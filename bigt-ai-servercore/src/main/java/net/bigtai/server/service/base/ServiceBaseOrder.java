@@ -80,15 +80,14 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	private static final String SETTLEMENT_POS_SERVICE = "ordersettle";
 
-	/** Beacon whose accepted set is being confirmed on this thread. */
-	private final ThreadLocal<Sha256Hash> settlementBeacon = new ThreadLocal<>();
-
+	/**
+	 * Compatibility no-op: the confirming beacon is now passed explicitly to
+	 * the confirmation and veto methods instead of being stored on the thread.
+	 */
 	public void beginSettlement(Sha256Hash beacon) {
-		settlementBeacon.set(beacon);
 	}
 
 	public void endSettlement() {
-		settlementBeacon.remove();
 	}
 
 	/**
@@ -96,13 +95,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 * block. The persisted record must reflect the post-veto membership, not
 	 * the candidate list saved before the handlers ran.
 	 */
-	public void settlementReferenceVetoed(Sha256Hash blockHash, BlockStoreInterface store)
-			throws BlockStoreException {
-		Sha256Hash beacon = settlementBeacon.get();
-		if (beacon == null) {
+	public void settlementReferenceVetoed(Sha256Hash confirmingBeacon, Sha256Hash blockHash,
+			BlockStoreInterface store) throws BlockStoreException {
+		if (confirmingBeacon == null) {
 			return;
 		}
-		Set<Sha256Hash> current = settlementReferences(beacon, store);
+		Set<Sha256Hash> current = settlementReferences(confirmingBeacon, store);
 		if (current == null || !current.contains(blockHash)) {
 			return;
 		}
@@ -110,7 +108,28 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				java.util.Comparator.comparing(Sha256Hash::toString));
 		updated.addAll(current);
 		updated.remove(blockHash);
-		recordSettlementReferences(beacon, updated, store);
+		recordSettlementReferences(confirmingBeacon, updated, store);
+	}
+
+	/**
+	 * Legacy direct-call overload for unit fixtures. Production confirmation
+	 * always passes the confirming beacon explicitly so sibling/nested
+	 * confirmations cannot affect each other.
+	 */
+	public void settlementReferenceVetoed(Sha256Hash blockHash, BlockStoreInterface store)
+			throws BlockStoreException {
+		Sha256Hash match = null;
+		for (Map.Entry<Sha256Hash, Set<Sha256Hash>> entry : acceptedSettlementReferences.entrySet()) {
+			if (entry.getValue() != null && entry.getValue().contains(blockHash)) {
+				if (match != null) {
+					return; // ambiguous without an explicit beacon
+				}
+				match = entry.getKey();
+			}
+		}
+		if (match != null) {
+			settlementReferenceVetoed(match, blockHash, store);
+		}
 	}
 
 	/** Record the blocks this beacon accepts (excluding the beacon) in memory only. */

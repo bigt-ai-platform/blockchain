@@ -56,14 +56,15 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
         List<PQKey> validators = validators(3);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
-        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), epoch * spe, null);
         Block tip = checkpoint;
         for (int i = 0; i < 2; i++) {
             AttestationData v = vote(validators.get(i), epoch, base, checkpoint.getHash());
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-            tip = beacon(tip, 2 + i, sd);
+            tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
@@ -83,14 +84,15 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
         List<PQKey> validators = validators(5);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
-        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), epoch * spe, null);
         Block tip = checkpoint;
         for (int i = 0; i < 3; i++) {
             AttestationData v = vote(validators.get(i), epoch, base, checkpoint.getHash());
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-            tip = beacon(tip, 2 + i, sd);
+            tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
@@ -103,14 +105,15 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
         List<PQKey> validators = validators(2);
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
-        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), epoch * spe, null);
         Block tip = checkpoint;
         for (int i = 0; i < 2; i++) {
             AttestationData v = vote(validators.get(i), epoch, base, checkpoint.getHash());
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-            tip = beacon(tip, 2 + i, sd);
+            tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);

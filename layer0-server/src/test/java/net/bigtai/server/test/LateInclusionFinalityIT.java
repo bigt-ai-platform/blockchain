@@ -64,7 +64,8 @@ public class LateInclusionFinalityIT extends AbstractIntegrationTest {
         }
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
-        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), epoch * spe, null);
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
 
         // First tick: no attestations included yet.
@@ -78,7 +79,7 @@ public class LateInclusionFinalityIT extends AbstractIntegrationTest {
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-            tip = beacon(tip, 2 + i, sd);
+            tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
 
         // A later evaluation of the same epoch must observe the late votes.

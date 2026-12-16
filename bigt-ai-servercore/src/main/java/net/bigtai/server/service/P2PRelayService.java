@@ -168,10 +168,12 @@ public class P2PRelayService {
         this.genesisHash = genesis;
         long services = prunedBelow > 0 ? P2PServices.NODE_NETWORK_LIMITED
                 : P2PServices.NODE_NETWORK;
+        byte[] consensusDigest = networkParameters.consensusDigest();
+        Map<String, byte[]> consensusGroups = networkParameters.consensusParameterGroupDigests();
         P2PNodeConfig config = new P2PNodeConfig(port,
                 ChainMagic.forChainId(networkParameters.getChainId()), seedList,
                 userAgent, 0, maxPeers, maxMessageBytes, pingIntervalMs, connectIntervalMs,
-                genesis);
+                genesis, consensusDigest, consensusGroups);
         try {
             node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow);
             node.start();

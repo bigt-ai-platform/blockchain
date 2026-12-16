@@ -25,8 +25,10 @@ class JustifiedCacheExactKeyTest {
         Sha256Hash tip = Sha256Hash.of("tip".getBytes());
         BlockStoreInterface store = mock(BlockStoreInterface.class);
 
-        Map<String, AttestationData> viewA = Map.of("a", vote(1L));
-        Map<String, AttestationData> viewB = Map.of("b", vote(2L));
+        CasperService.IncludedVotes viewA = new CasperService.IncludedVotes();
+        viewA.record(vote(1L), 1L);
+        CasperService.IncludedVotes viewB = new CasperService.IncludedVotes();
+        viewB.record(vote(2L), 1L);
 
         Set<Long> first = CasperService.justifiedOnAncestry(tip, 0L, viewA, tip, 32L, store);
         CasperService.justifiedOnAncestry(tip, 0L, viewB, tip, 32L, store);

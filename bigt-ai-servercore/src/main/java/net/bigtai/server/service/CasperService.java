@@ -109,13 +109,10 @@ public class CasperService {
      *
      * <p>FFG equivocation: epoch -> validator -> the distinct NON-ZERO target
      * checkpoints seen for that epoch. A validator with two different targets
-     * for one epoch has signed conflicting finality votes; K10 (2026-12-02)
-     * makes that pair slashable as {@code SlashingService.isDoubleVote} form
-     * (b), but its stake must ALSO never count toward ANY target's
-     * justification or finalization — a slash only bites once its container
-     * confirms, and the 2026-10-02 epoch-2528 sibling race certified both
-     * siblings at once precisely because every branch counted the equivocators
-     * toward its own hash.
+     * for one epoch has signed conflicting finality votes, slashable as
+     * {@code SlashingService.isDoubleVote} form (b). Counting follows the
+     * sequential first-valid-copy rule: a later conflicting copy is retained as
+     * slash evidence only and never retroactively removes counted weight.
      */
     private static final class EquivocationState {
         final ConcurrentHashMap<Long, ConcurrentHashMap<String, Set<Sha256Hash>>> seenVoteTargets =
@@ -124,15 +121,10 @@ public class CasperService {
         final Set<Long> storeLoaded = ConcurrentHashMap.newKeySet();
         final Set<Long> loggedEpochs = ConcurrentHashMap.newKeySet();
         /**
-         * M1 (2026-12-01 review): the CHAIN-EVIDENCE equivocation registry —
-         * the only one consensus counting may consult. {@code equivocators} is
-         * fed by the gossip receive path as well as by the chain walk, and a
-         * gossip-only conflict is not a chain fact: two nodes with different
-         * delivery histories would then exclude different stake from the SAME
-         * chain. Markers here are written only when a conflicting pair is
-         * visible in embedded attestations ({@code chainEquivocators}), and are
-         * durable so a restart beyond the attestation lookback keeps the
-         * exclusion.
+         * Chain-visible conflict evidence recorded durably for slash/evidence
+         * consumers. It is no longer a counting exclusion: finality, leak,
+         * voter and RANDAO consumers use the same sequential first-valid-copy
+         * fold and keep weight that already counted.
          */
         final ConcurrentHashMap<Long, Set<String>> chainEquivocators = new ConcurrentHashMap<>();
         final Set<Long> chainStoreLoaded = ConcurrentHashMap.newKeySet();
@@ -215,7 +207,7 @@ public class CasperService {
         epochVoteTargets.clear();
         epochVoteSources.clear();
         includedCacheTip = null;
-        includedCache = java.util.Collections.emptyMap();
+        includedCache = new java.util.LinkedHashMap<>();
         Map<Long, Checkpoint> restoredCheckpoints = new java.util.LinkedHashMap<>();
         int checkpointRows = 0;
         try {
@@ -1026,13 +1018,27 @@ public class CasperService {
             java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
             while (cursor != null && visited.add(cursor)) {
                 Block b = store.get(cursor);
+                BranchFacts.BeaconFact fact = null;
                 if (b == null) {
+                    fact = BranchFacts.read(cursor, store);
+                }
+                if (b == null && fact == null) {
                     // A pruned/unstored block is missing chain state, not the
                     // genesis floor. Returning the cursor here pinned the cached
                     // checkpoint to a block that is not this epoch's boundary.
                     throw new TransientCheckException(
                             "reward block " + cursor + " is unavailable while deriving the boundary of epoch "
                                     + epoch);
+                }
+                if (fact != null) {
+                    long cl = fact.chainlength();
+                    if (cl > boundaryChainlength) {
+                        cursor = fact.prevReward();
+                        continue;
+                    }
+                    // The first beacon at/below the boundary on the branch is
+                    // the deterministic epoch checkpoint; its body may be pruned.
+                    return cursor;
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     // Reached genesis: it is the boundary of epoch 0 and the
@@ -1823,36 +1829,66 @@ public class CasperService {
         }
         java.util.Map<String, java.util.Map<Long, java.util.Set<String>>> targets =
                 new java.util.HashMap<>();
-        for (AttestationData a : included.values()) {
-            if (a == null || a.getValidatorPubkey() == null) {
-                continue;
-            }
-            Sha256Hash target = a.getTargetCheckpoint();
-            if (target == null || Sha256Hash.ZERO_HASH.equals(target)) {
-                continue;
-            }
-            targets.computeIfAbsent(Utils.HEX.encode(a.getValidatorPubkey()), k -> new java.util.HashMap<>())
-                    .computeIfAbsent(a.getTargetEpoch(), k -> new java.util.HashSet<>())
-                    .add(target.toString());
-        }
-        for (AttestationData a : included.values()) {
+        java.util.Map<String, java.util.List<AttestationData>> copies = new java.util.HashMap<>();
+        for (VoteCopy copy : orderedCopies(included)) {
+            AttestationData a = copy.att;
             if (a == null || a.getValidatorPubkey() == null) {
                 continue;
             }
             String vkey = Utils.HEX.encode(a.getValidatorPubkey());
+            copies.computeIfAbsent(vkey, k -> new ArrayList<>()).add(a);
+            Sha256Hash target = a.getTargetCheckpoint();
+            if (target == null || Sha256Hash.ZERO_HASH.equals(target)) {
+                continue;
+            }
+            targets.computeIfAbsent(vkey, k -> new java.util.HashMap<>())
+                    .computeIfAbsent(a.getTargetEpoch(), k -> new java.util.HashSet<>())
+                    .add(target.toString());
+        }
+        java.util.Set<String> checkedValidators = new HashSet<>();
+        for (Map.Entry<String, java.util.List<AttestationData>> entry : copies.entrySet()) {
+            String vkey = entry.getKey();
             java.util.Map<Long, java.util.Set<String>> perEpoch = targets.get(vkey);
             if (perEpoch == null) {
                 continue;
             }
-            java.util.Set<String> seen = perEpoch.get(a.getTargetEpoch());
-            if (seen == null || seen.size() < 2) {
+            boolean conflicting = false;
+            for (AttestationData a : entry.getValue()) {
+                java.util.Set<String> seen = perEpoch.get(a.getTargetEpoch());
+                if (seen != null && seen.size() >= 2) {
+                    conflicting = true;
+                    break;
+                }
+            }
+            if (!conflicting) {
+                // Same target epoch/checkpoint with different signed vote data
+                // is also slashable, regardless of which copy counted.
+                java.util.Map<Long, java.util.Set<Sha256Hash>> hashes = new java.util.HashMap<>();
+                for (AttestationData a : entry.getValue()) {
+                    if (a.getTargetCheckpoint() == null
+                            || Sha256Hash.ZERO_HASH.equals(a.getTargetCheckpoint())) {
+                        continue;
+                    }
+                    hashes.computeIfAbsent(a.getTargetEpoch(), k -> new java.util.HashSet<>())
+                            .add(a.getMessageHash());
+                }
+                for (java.util.Set<Sha256Hash> hs : hashes.values()) {
+                    if (hs.size() >= 2) {
+                        conflicting = true;
+                        break;
+                    }
+                }
+            }
+            if (!conflicting || !checkedValidators.add(vkey)) {
                 continue;
             }
-            try {
-                slashIfConflicting(a, vkey, store);
-            } catch (Exception e) {
-                log.warn("On-chain slashing check failed for pubkey={} slot={}: {}",
-                        vkey, a.getSlot(), e.getMessage());
+            for (AttestationData a : entry.getValue()) {
+                try {
+                    slashIfConflicting(a, vkey, store);
+                } catch (Exception e) {
+                    log.warn("On-chain slashing check failed for pubkey={} slot={}: {}",
+                            vkey, a.getSlot(), e.getMessage());
+                }
             }
         }
     }
@@ -2059,15 +2095,10 @@ public class CasperService {
      * Null/zero targets are malformed and never count as evidence.
      *
      * <p>The first detection persists {@code eq_<epoch>_<pubkey>} under the
-     * {@code casper} service so exclusion survives restarts, and logs once.
-     * Callers (receive path and chain walk) then drop the validator out of
-     * fork choice ({@code ghostService.markEquivocating}) and out of every
-     * justification/finalization count ({@link #isEquivocator}).
-     *
-     * <p>K10 (2026-12-02): the same conflict is also slashable now (form (b)
-     * of {@link SlashingService#isDoubleVote}). The registry is still needed
-     * because a slashing block only bites once it is confirmed, and until then
-     * the validator must contribute to no count at all.
+     * {@code casper} service and logs once. The pair is slash evidence (form
+     * (b) of {@link SlashingService#isDoubleVote}); consensus counting does not
+     * consult this gossip-fed registry (the chain fold selects the first valid
+     * embedded copy).
      */
     static boolean noteVoteTarget(long epoch, String vkey, Sha256Hash target,
             BlockStoreInterface store) {
@@ -2102,8 +2133,8 @@ public class CasperService {
                 log.warn("Failed to persist equivocation marker for epoch {} pubkey={}",
                         epoch, vkey, e);
             }
-            log.error("EQUIVOCATION: pubkey={} signed {} conflicting target checkpoints "
-                    + "for epoch {} {} — excluded from justification/finalization counting",
+            log.warn("EQUIVOCATION EVIDENCE: pubkey={} signed {} conflicting target checkpoints "
+                    + "for epoch {} {} — retained as slash evidence",
                     vkey, targets.size(), epoch, targets);
         }
         return true;
@@ -2497,6 +2528,11 @@ public class CasperService {
                     && a.getTargetEpoch() < chainEpoch - ATTESTATION_LOOKBACK_EPOCHS) {
                 continue;
             }
+            // Consensus byte bounds are symmetric between proposer and
+            // verifier: never embed a vote validation would reject.
+            if (!a.withinByteBounds()) {
+                continue;
+            }
             if (!active.isEmpty() && !active.contains(Utils.HEX.encode(a.getValidatorPubkey()))) {
                 continue;
             }
@@ -2782,7 +2818,7 @@ public class CasperService {
         /** False when the walk stopped early (cap, missing block, bad header). */
         boolean complete = true;
         boolean truncatedAtCap = false;
-        final Map<String, AttestationData> included = new HashMap<>();
+        final IncludedVotes included = new IncludedVotes();
         final Map<Long, Sha256Hash> boundaries = new HashMap<>();
     }
 
@@ -2793,11 +2829,23 @@ public class CasperService {
      */
     public static AncestryFinality finalityOnAncestry(Block beacon, BlockStoreInterface store,
             long slotsPerEpoch, long chainEpoch) {
-        if (beacon == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
+        if (beacon == null) {
+            return new AncestryFinality(-1L, true);
+        }
+        long cl = chainlengthOfBlock(beacon, store);
+        return finalityOnAncestry(beacon.getHash(), cl, store, slotsPerEpoch, chainEpoch);
+    }
+
+    /**
+     * Body-free finality read: the beacon is identified by hash + position, and
+     * the ancestry is read from branch facts when old block bytes are pruned.
+     */
+    public static AncestryFinality finalityOnAncestry(Sha256Hash beaconHash, long beaconChainlength,
+            BlockStoreInterface store, long slotsPerEpoch, long chainEpoch) {
+        if (beaconHash == null || store == null || slotsPerEpoch <= 0 || chainEpoch < 1) {
             return new AncestryFinality(-1L, true);
         }
         try {
-            long beaconChainlength = chainlengthOfBlock(beacon, store);
             if (beaconChainlength < 0) {
                 return new AncestryFinality(-1L, false);
             }
@@ -2814,7 +2862,7 @@ public class CasperService {
             // boundaries.get(epoch + 1) null for every candidate, so the chain
             // finality proof could never succeed.
             long nextEpoch = highestEpoch + 1;
-            Sha256Hash cursor = beacon.getHash();
+            Sha256Hash cursor = beaconHash;
             Set<Sha256Hash> visited = new HashSet<>();
             int steps = 0;
             while (cursor != null) {
@@ -2828,26 +2876,32 @@ public class CasperService {
                     break;
                 }
                 Block b = store.get(cursor);
-                if (b == null) {
+                BranchFacts.BeaconFact fact = b == null ? BranchFacts.read(cursor, store) : null;
+                if (b == null && fact == null) {
                     scan.complete = false; // missing block: absence unproven
                     break;
+                }
+                if (fact != null) {
+                    long cl = fact.chainlength();
+                    for (AttestationData att : fact.embeddedVotes()) {
+                        if (att != null) {
+                            scan.included.record(att, cl, cursor);
+                        }
+                    }
+                    if (cl >= 0) {
+                        while (nextEpoch >= 1 && nextEpoch * slotsPerEpoch >= cl) {
+                            scan.boundaries.putIfAbsent(nextEpoch, cursor);
+                            nextEpoch--;
+                        }
+                    }
+                    cursor = fact.prevReward();
+                    continue;
                 }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     for (long epoch = nextEpoch; epoch >= 1; epoch--) {
                         scan.boundaries.putIfAbsent(epoch, cursor);
                     }
                     break;
-                }
-                for (AttestationData att : embeddedAttestationsOf(b)) {
-                    if (att == null) {
-                        continue;
-                    }
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
-                            + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    AttestationData existing = scan.included.get(key);
-                    if (existing == null || att.getSlot() > existing.getSlot()) {
-                        scan.included.put(key, att);
-                    }
                 }
                 net.bigtai.core.RewardInfo ri;
                 try {
@@ -2862,6 +2916,12 @@ public class CasperService {
                     break;
                 }
                 long cl = ri.getChainlength();
+                for (AttestationData att : embeddedAttestationsOf(b)) {
+                    if (att == null) {
+                        continue;
+                    }
+                    scan.included.record(att, cl, cursor);
+                }
                 if (cl >= 0) {
                     // Walking down the reward chain: the first block at or below
                     // an epoch's slot boundary is that epoch's boundary hash.
@@ -2877,7 +2937,8 @@ public class CasperService {
             }
             Map<Long, Set<String>> equivocators = chainEquivocators(scan.included);
             java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
-            for (AttestationData att : scan.included.values()) {
+            for (VoteCopy copy : orderedCopies(scan.included)) {
+                AttestationData att = copy.att;
                 if (att == null || att.getTargetCheckpoint() == null) {
                     continue;
                 }
@@ -2893,7 +2954,7 @@ public class CasperService {
                 if (source == null || target == null) {
                     continue;
                 }
-                if (isEpochFinalized(epoch, source, target, beacon.getHash(), beaconChainlength,
+                if (isEpochFinalized(epoch, source, target, beaconHash, beaconChainlength,
                         slotsPerEpoch, scan.included, equivocators, store)) {
                     scan.highestFinalizedEpoch = epoch;
                     return new AncestryFinality(epoch, scan.complete, scan.truncatedAtCap);
@@ -2910,10 +2971,10 @@ public class CasperService {
                     || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
                 throw new TransientCheckException(
                         "ancestry-derived ever-finalized scan is not readable for "
-                                + beacon.getHashAsString(), e);
+                                + beaconHash, e);
             }
             log.debug("Ancestry-derived ever-finalized scan failed for beacon {}: {}",
-                    beacon.getHashAsString(), e.getMessage());
+                    beaconHash, e.getMessage());
             return new AncestryFinality(-1L, false); // unreadable: absence unproven
         }
     }
@@ -2979,60 +3040,29 @@ public class CasperService {
         if (sourceTotal.signum() <= 0 || targetTotal.signum() <= 0) {
             return false;
         }
-        Set<String> sourceExcluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
-        Set<String> targetExcluded = equivocators.getOrDefault(epoch + 1,
-                java.util.Collections.emptySet());
-        Set<Long> justified = justifiedOnAncestry(ancestryTip, ancestryChainlength, included,
+        VoteFoldResult fold = voteFoldOnAncestry(ancestryTip, ancestryChainlength, included,
                 ancestryTip, slotsPerEpoch, store);
-        BigInteger sourceVotes = votesForCheckpoint(epoch, source, null, included, sourceExcluded,
-                sourceStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
-        BigInteger targetVotes = votesForCheckpoint(epoch + 1, target, null, included, targetExcluded,
-                targetStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
-        BigInteger link = votesForCheckpoint(epoch + 1, target, source, included, targetExcluded,
-                targetStake, ancestryTip, ancestryChainlength, slotsPerEpoch, justified, store);
+        BigInteger sourceVotes = votesForChosen(fold.chosen(epoch), null, sourceStake);
+        BigInteger targetVotes = votesForChosen(fold.chosen(epoch + 1), null, targetStake);
+        BigInteger link = votesForChosen(fold.chosen(epoch + 1), source, targetStake);
         return isSupermajority(sourceVotes, sourceTotal)
                 && isSupermajority(targetVotes, targetTotal)
                 && isSupermajority(link, targetTotal);
     }
 
-    /**
-     * Vote weight for {@code target} from the ancestry's embedded attestations.
-     * When {@code requiredSource} is non-null only votes linking from that exact
-     * source checkpoint count (the FFG consecutive-epoch link).
-     */
-    private static BigInteger votesForCheckpoint(long targetEpoch, Sha256Hash target, Sha256Hash requiredSource,
-            Map<String, AttestationData> included, Set<String> excluded,
-            Map<String, BigInteger> stakeByPubkey, Sha256Hash ancestryTip, long ancestryChainlength,
-            long slotsPerEpoch, Set<Long> justified, BlockStoreInterface store) {
+    /** Weight of chosen votes, optionally restricted to a link from {@code requiredSource}. */
+    private static BigInteger votesForChosen(Map<String, AttestationData> chosen, Sha256Hash requiredSource,
+            Map<String, BigInteger> stakeByPubkey) {
         BigInteger votes = BigInteger.ZERO;
-        Map<Long, Sha256Hash> boundaries = new HashMap<>();
-        for (AttestationData att : included.values()) {
-            if (att == null || att.getTargetEpoch() != targetEpoch || att.getTargetCheckpoint() == null) {
-                continue;
-            }
-            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-            if (excluded.contains(pubkeyHex)) {
-                continue; // chain-visible equivocation never certifies
-            }
-            BigInteger weight = stakeByPubkey.getOrDefault(pubkeyHex, BigInteger.ZERO);
+        if (chosen == null) {
+            return votes;
+        }
+        for (Map.Entry<String, AttestationData> entry : chosen.entrySet()) {
+            BigInteger weight = stakeByPubkey.getOrDefault(entry.getKey(), BigInteger.ZERO);
             if (weight.signum() <= 0) {
                 continue;
             }
-            Sha256Hash source = att.getSourceCheckpoint();
-            long sourceEpoch = att.getSourceEpoch();
-            if (source == null || sourceEpoch < 0 || sourceEpoch >= targetEpoch
-                    || !justified.contains(sourceEpoch)) {
-                continue;
-            }
-            Sha256Hash boundary = boundaryCached(sourceEpoch, ancestryTip, ancestryChainlength,
-                    slotsPerEpoch, store, boundaries);
-            if (boundary == null || !boundary.equals(source)) {
-                continue;
-            }
-            if (!target.equals(att.getTargetCheckpoint())) {
-                continue;
-            }
-            if (requiredSource != null && !requiredSource.equals(source)) {
+            if (requiredSource != null && !requiredSource.equals(entry.getValue().getSourceCheckpoint())) {
                 continue;
             }
             votes = votes.add(weight);
@@ -3423,8 +3453,7 @@ public class CasperService {
                 log.debug("Inactivity leak for epoch {} deferred: finality is not a chain fact yet", epoch);
                 return;
             }
-            Set<String> voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch,
-                    chainEquivocators(included).get(epoch));
+            Set<String> voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch, null);
             long delay = epoch - finality.finalizedEpoch;
             if (delay <= inactivityPenaltyThresholdEpochs(slotsPerEpoch)) {
                 store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
@@ -3952,40 +3981,20 @@ public class CasperService {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
             total = total.add(weight);
         }
-        Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
         long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
-        Set<Long> justifiedEpochs = justifiedOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
+        VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
                 included, boundaryBeacon.getHash(), slotsPerEpoch, store);
+        Set<Long> justifiedEpochs = fold.justified;
         BigInteger voted = BigInteger.ZERO;
         BigInteger link = BigInteger.ZERO;
-        Map<Long, Sha256Hash> boundaries = new HashMap<>();
-        for (AttestationData att : included.values()) {
-            if (att == null || att.getTargetEpoch() != epoch) {
-                continue;
-            }
-            if (att.getTargetCheckpoint() == null || !att.getTargetCheckpoint().equals(target)) {
-                continue;
-            }
-            String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-            if (excluded.contains(pubkeyHex)) {
-                continue; // chain-visible equivocation never certifies
-            }
-            Sha256Hash source = att.getSourceCheckpoint();
-            long sourceEpoch = att.getSourceEpoch();
-            if (source == null || sourceEpoch < 0 || sourceEpoch >= epoch
-                    || !justifiedEpochs.contains(sourceEpoch)) {
-                continue;
-            }
-            Sha256Hash boundary = boundaryCached(sourceEpoch, boundaryBeacon.getHash(), boundaryChainlength,
-                    slotsPerEpoch, store, boundaries);
-            if (boundary == null || !boundary.equals(source)) {
-                continue;
-            }
-            BigInteger weight = stakeByPubkey.getOrDefault(pubkeyHex, BigInteger.ZERO);
+        Map<String, AttestationData> chosen = fold.chosen(epoch);
+        for (Map.Entry<String, AttestationData> entry : chosen.entrySet()) {
+            BigInteger weight = stakeByPubkey.getOrDefault(entry.getKey(), BigInteger.ZERO);
             if (weight.signum() <= 0) {
                 continue;
             }
             voted = voted.add(weight);
+            Sha256Hash source = entry.getValue().getSourceCheckpoint();
             if (justifiedEpochs.contains(epoch - 1) && previous.blockHash != null
                     && previous.blockHash.equals(source)) {
                 link = link.add(weight);
@@ -4149,11 +4158,11 @@ public class CasperService {
     // same tip evicted each other, so the cache effectively never hit. A
     // bounded exact-key map keeps each view and stays memory-bounded.
     private record JustifiedCacheKey(BlockStoreInterface store, Sha256Hash tip, long chainlength,
-            long slots, Sha256Hash inclusionTip) {
+            long slots, Sha256Hash inclusionTip, Sha256Hash voteSetDigest, long requiredChosenEpoch) {
     }
 
     private static final int JUSTIFIED_CACHE_MAX = 64;
-    private static final java.util.concurrent.ConcurrentHashMap<JustifiedCacheKey, Set<Long>>
+    private static final java.util.concurrent.ConcurrentHashMap<JustifiedCacheKey, VoteFoldResult>
             JUSTIFIED_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Test/chain-reset hook. */
@@ -4197,21 +4206,70 @@ public class CasperService {
         // R-7 (2026-12-15 review): the inclusion VIEW is derived from the chain
         // at inclusionTipHash. Keying on its digest made a re-derived view miss
         // after every batch; the inclusion tip is the stable identity.
+        return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
+                slotsPerEpoch, store).justified;
+    }
+
+    /** Cached ordered branch-local vote fold (justification + chosen copies + effects). */
+    static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
+                slotsPerEpoch, store, null);
+    }
+
+    static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
+            long slotsPerEpoch, BlockStoreInterface store,
+            Map<Long, Set<String>> extraExcluded) {
+        return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
+                slotsPerEpoch, store, extraExcluded, 0L);
+    }
+
+    static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
+            long slotsPerEpoch, BlockStoreInterface store,
+            Map<Long, Set<String>> extraExcluded, long requiredChosenEpoch) {
+        if (tipHash == null || store == null || slotsPerEpoch <= 0) {
+            return VoteFoldResult.genesisOnly();
+        }
+        Map<Long, Set<String>> extras = normalizeExcluded(extraExcluded);
+        if (!extras.isEmpty()) {
+            // An ad-hoc exclusion set is not part of the persisted justified
+            // state/cache key; compute it without writing frozen seed rows.
+            return chainJustificationFold(tipHash, tipChainlength,
+                    inclusionTipHash == null ? tipHash : inclusionTipHash,
+                    included, slotsPerEpoch, store, extras, false, requiredChosenEpoch);
+        }
         JustifiedCacheKey key = new JustifiedCacheKey(store, tipHash, tipChainlength, slotsPerEpoch,
-                inclusionTipHash == null ? tipHash : inclusionTipHash);
-        Set<Long> cached = JUSTIFIED_CACHE.get(key);
+                inclusionTipHash == null ? tipHash : inclusionTipHash, voteSetDigest(included),
+                requiredChosenEpoch);
+        VoteFoldResult cached = JUSTIFIED_CACHE.get(key);
         if (cached != null) {
             return cached;
         }
-        Set<Long> result = java.util.Collections.unmodifiableSet(new HashSet<>(
-                chainJustificationState(tipHash, tipChainlength,
-                        inclusionTipHash == null ? tipHash : inclusionTipHash,
-                        included, slotsPerEpoch, store)));
+        VoteFoldResult result = chainJustificationFold(tipHash, tipChainlength,
+                inclusionTipHash == null ? tipHash : inclusionTipHash,
+                included, slotsPerEpoch, store, null, true, requiredChosenEpoch);
         if (JUSTIFIED_CACHE.size() >= JUSTIFIED_CACHE_MAX) {
             JUSTIFIED_CACHE.clear();
         }
         JUSTIFIED_CACHE.put(key, result);
         return result;
+    }
+
+    private static Map<Long, Set<String>> normalizeExcluded(Map<Long, Set<String>> extraExcluded) {
+        if (extraExcluded == null || extraExcluded.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Set<String>> out = new HashMap<>();
+        for (Map.Entry<Long, Set<String>> e : extraExcluded.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) {
+                continue;
+            }
+            out.put(e.getKey(), new HashSet<>(e.getValue()));
+        }
+        return out;
     }
 
     /**
@@ -4311,6 +4369,432 @@ public class CasperService {
     private static final String JUSTIFICATION_SERVICE = "casper";
     private static final String JUSTIFICATION_STATE_PREFIX = "jstate_";
 
+    /** Stable digest of the complete materialized vote set (copies + positions). */
+    static Sha256Hash voteSetDigest(Map<String, AttestationData> included) {
+        IncludedVotes iv = materialized(included);
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            java.io.DataOutputStream dos = new java.io.DataOutputStream(out);
+            for (VoteCopy copy : iv.orderedCopies()) {
+                dos.writeLong(copy.embeddingChainlength);
+                dos.writeLong(copy.sequence);
+                dos.writeLong(copy.embeddingAnchor == null ? -1L : 1L);
+                if (copy.embeddingAnchor != null) {
+                    dos.write(copy.embeddingAnchor.getBytes());
+                }
+                writeAttestationForDigest(dos, copy.att);
+            }
+            dos.flush();
+            return Sha256Hash.of(out.toByteArray());
+        } catch (Exception e) {
+            return Sha256Hash.ZERO_HASH;
+        }
+    }
+
+    private static void writeAttestationForDigest(java.io.DataOutputStream dos, AttestationData att)
+            throws java.io.IOException {
+        if (att == null) {
+            dos.writeBoolean(false);
+            return;
+        }
+        dos.writeBoolean(true);
+        dos.writeLong(att.getSlot());
+        dos.writeLong(att.getEpoch());
+        dos.writeLong(att.getSourceEpoch());
+        dos.writeLong(att.getTargetEpoch());
+        writeHashForDigest(dos, att.getValidatorPubkey() == null ? null : Sha256Hash.of(att.getValidatorPubkey()));
+        writeHashForDigest(dos, att.getBeaconBlockHash());
+        writeHashForDigest(dos, att.getSourceCheckpoint());
+        writeHashForDigest(dos, att.getTargetCheckpoint());
+        writeHashForDigest(dos, att.getMessageHash());
+        byte[] sig = att.getSignature();
+        dos.writeInt(sig == null ? -1 : sig.length);
+        if (sig != null) {
+            dos.write(sig);
+        }
+        byte[] c = att.getRandaoCommitment();
+        dos.writeInt(c == null ? -1 : c.length);
+        if (c != null) dos.write(c);
+        byte[] r = att.getRandaoReveal();
+        dos.writeInt(r == null ? -1 : r.length);
+        if (r != null) dos.write(r);
+    }
+
+    private static void writeHashForDigest(java.io.DataOutputStream dos, Sha256Hash h) throws java.io.IOException {
+        if (h == null) {
+            dos.writeBoolean(false);
+        } else {
+            dos.writeBoolean(true);
+            dos.write(h.getBytes());
+        }
+    }
+
+    /** One embedded vote copy with its validator, signed identity, target and branch position. */
+    static final class VoteCopy {
+        final AttestationData att;
+        final long embeddingChainlength;
+        final long sequence;
+        /** Reward-chain block hash at the copy's embedding position. */
+        final Sha256Hash embeddingAnchor;
+        final String validatorHex;
+        final Sha256Hash voteIdentity;
+        final long targetEpoch;
+        final Sha256Hash targetCheckpoint;
+
+        VoteCopy(AttestationData att, long embeddingChainlength, long sequence) {
+            this(att, embeddingChainlength, sequence, null);
+        }
+
+        VoteCopy(AttestationData att, long embeddingChainlength, long sequence, Sha256Hash embeddingAnchor) {
+            this.att = att;
+            this.embeddingChainlength = embeddingChainlength;
+            this.sequence = sequence;
+            this.embeddingAnchor = embeddingAnchor;
+            this.validatorHex = att == null || att.getValidatorPubkey() == null ? null
+                    : Utils.HEX.encode(att.getValidatorPubkey());
+            this.voteIdentity = att == null ? null : att.getMessageHash();
+            this.targetEpoch = att == null ? -1L : att.getTargetEpoch();
+            this.targetCheckpoint = att == null ? null : att.getTargetCheckpoint();
+        }
+    }
+
+    static String voteKey(AttestationData att) {
+        return Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
+                + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
+    }
+
+    /**
+     * Ordered branch-local inclusion view. The legacy map API keeps the first
+     * embedded copy per (validator, target epoch, target checkpoint); the full
+     * ordered copy list is retained so the fold can apply "first valid copy
+     * wins" without letting a later adversarial copy replace counted weight.
+     */
+    static final class IncludedVotes extends java.util.LinkedHashMap<String, AttestationData> {
+        final List<VoteCopy> copies = new ArrayList<>();
+        private long sequence;
+
+        IncludedVotes() {
+        }
+
+        /** Exact copy: preserves every copy's position, sequence and embedding anchor. */
+        IncludedVotes(IncludedVotes other) {
+            if (other == null) {
+                return;
+            }
+            for (VoteCopy copy : other.copies) {
+                VoteCopy cloned = new VoteCopy(copy.att, copy.embeddingChainlength, copy.sequence,
+                        copy.embeddingAnchor);
+                copies.add(cloned);
+                put(encodeCopyKey(cloned), cloned.att);
+            }
+            this.sequence = other.sequence;
+        }
+
+        IncludedVotes copy() {
+            return new IncludedVotes(this);
+        }
+
+        void record(AttestationData att, long embeddingChainlength) {
+            record(att, embeddingChainlength, null);
+        }
+
+        void record(AttestationData att, long embeddingChainlength, Sha256Hash embeddingAnchor) {
+            if (att == null || att.getValidatorPubkey() == null) {
+                return;
+            }
+            VoteCopy copy = new VoteCopy(att, embeddingChainlength, sequence++, embeddingAnchor);
+            copies.add(copy);
+            put(encodeCopyKey(copy), att);
+        }
+
+        /** Replace both views with the fold's exact selected copies (positions preserved). */
+        void materialize(Map<Long, Map<String, VoteCopy>> chosenCopies) {
+            clear();
+            copies.clear();
+            if (chosenCopies == null) {
+                return;
+            }
+            for (Map<String, VoteCopy> chosen : chosenCopies.values()) {
+                if (chosen == null) {
+                    continue;
+                }
+                for (VoteCopy copy : chosen.values()) {
+                    if (copy != null && copy.att != null) {
+                        copies.add(copy);
+                        put(encodeCopyKey(copy), copy.att);
+                    }
+                }
+            }
+        }
+
+        List<VoteCopy> orderedCopies() {
+            List<VoteCopy> ordered = new ArrayList<>(copies);
+            // Branch order is embedding chainlength first. Within one beacon,
+            // apply lower target epochs before higher ones so a source
+            // justification achieved by the same beacon's votes is visible to
+            // its dependent target votes; same-epoch copies keep list order.
+            ordered.sort(java.util.Comparator
+                    .comparingLong((VoteCopy c) -> c.embeddingChainlength)
+                    .thenComparingLong(c -> c.att == null ? Long.MIN_VALUE : c.att.getTargetEpoch())
+                    .thenComparingLong(c -> c.sequence));
+            return ordered;
+        }
+    }
+
+    private static String encodeCopyKey(VoteCopy copy) {
+        return voteKey(copy.att) + "@" + copy.embeddingChainlength + "@" + copy.sequence + "@"
+                + (copy.embeddingAnchor == null ? "-" : copy.embeddingAnchor);
+    }
+
+    /**
+     * The only accepted vote representation is the materialized
+     * {@link IncludedVotes} container. There is deliberately no map conversion
+     * fallback: converting a plain map loses copy positions/anchors and could
+     * resurrect a vote that was invalid at its embedding position.
+     */
+    static IncludedVotes materialized(Map<String, AttestationData> included) {
+        if (included == null) {
+            return new IncludedVotes();
+        }
+        if (included instanceof IncludedVotes iv) {
+            return iv;
+        }
+        throw new IllegalArgumentException(
+                "votes must be a materialized CasperService.IncludedVotes container");
+    }
+
+    static List<VoteCopy> orderedCopies(Map<String, AttestationData> included) {
+        return materialized(included).orderedCopies();
+    }
+
+    static final class VoteFoldResult {
+        final Set<Long> justified;
+        final Map<Long, Map<String, AttestationData>> chosenByEpoch;
+        final Map<Long, Sha256Hash> boundaries;
+        final List<VoteCopy> evidence;
+        /** Selected copies materialized from the fold, never the caller's input container. */
+        final IncludedVotes selected;
+
+        VoteFoldResult(Set<Long> justified, Map<Long, Map<String, AttestationData>> chosenByEpoch,
+                Map<Long, Sha256Hash> boundaries) {
+            this(justified, chosenByEpoch, boundaries, List.of(), new IncludedVotes());
+        }
+
+        VoteFoldResult(Set<Long> justified, Map<Long, Map<String, AttestationData>> chosenByEpoch,
+                Map<Long, Sha256Hash> boundaries, List<VoteCopy> evidence) {
+            this(justified, chosenByEpoch, boundaries, evidence, new IncludedVotes());
+        }
+
+        VoteFoldResult(Set<Long> justified, Map<Long, Map<String, AttestationData>> chosenByEpoch,
+                Map<Long, Sha256Hash> boundaries, List<VoteCopy> evidence, IncludedVotes selected) {
+            Set<Long> j = new HashSet<>(justified == null ? Set.of(0L) : justified);
+            j.add(0L);
+            this.justified = java.util.Collections.unmodifiableSet(j);
+            this.chosenByEpoch = chosenByEpoch == null
+                    ? java.util.Collections.emptyMap() : chosenByEpoch;
+            this.boundaries = boundaries == null ? new HashMap<>() : boundaries;
+            this.evidence = evidence == null ? List.of()
+                    : java.util.Collections.unmodifiableList(new ArrayList<>(evidence));
+            this.selected = selected == null ? new IncludedVotes() : selected.copy();
+        }
+
+        static VoteFoldResult genesisOnly() {
+            return new VoteFoldResult(new HashSet<>(Set.of(0L)), new HashMap<>(), new HashMap<>());
+        }
+
+        Map<String, AttestationData> chosen(long epoch) {
+            return chosenByEpoch.getOrDefault(epoch, java.util.Collections.emptyMap());
+        }
+
+        List<VoteCopy> evidence() {
+            return evidence;
+        }
+
+        IncludedVotes selected() {
+            return selected.copy();
+        }
+    }
+
+    /**
+     * Sequential branch-local transition rule for embedded votes.
+     *
+     * <p>Copies are applied in branch order (embedding chainlength, then
+     * in-block sequence). For each (validator, target epoch), the FIRST copy
+     * whose source is already justified and whose source/target checkpoints are
+     * the canonical epoch boundaries on this branch counts; later copies never
+     * replace it. Adding a later adversarial copy can therefore never remove
+     * counted weight, and a copy that was invalid at its branch position cannot
+     * be resurrected by later state. Every copy stays available as evidence for
+     * equivocation/slashing.
+     */
+    static VoteFoldResult foldVotes(IncludedVotes included, Set<Long> seedJustified,
+            Sha256Hash branchTip, long branchChainlength, long slotsPerEpoch,
+            BlockStoreInterface store, Map<Long, Set<String>> extraExcluded,
+            Map<Long, Sha256Hash> sharedBoundaries) {
+        Set<Long> justified = new HashSet<>(seedJustified == null ? Set.of(0L) : seedJustified);
+        justified.add(0L);
+        Map<Long, Map<String, AttestationData>> chosenByEpoch = new java.util.LinkedHashMap<>();
+        Map<Long, Map<String, VoteCopy>> chosenCopies = new java.util.LinkedHashMap<>();
+        Map<Long, Set<String>> countedByEpoch = new HashMap<>();
+        Map<Long, BigInteger> votedByEpoch = new HashMap<>();
+        Map<String, StakeWeights> weightsByPosition = new HashMap<>();
+        Map<Long, Sha256Hash> boundaries = sharedBoundaries == null
+                ? new HashMap<>() : new HashMap<>(sharedBoundaries);
+        Map<Long, Set<String>> excludedByEpoch = new HashMap<>();
+        // A later conflicting copy is slash evidence, never a retroactive
+        // removal of the first valid vote that already counted. The sequential
+        // first-valid-copy rule below is the whole counting rule; any explicit
+        // caller-supplied exclusion remains supported for targeted callers.
+        if (extraExcluded != null) {
+            for (Map.Entry<Long, Set<String>> e : extraExcluded.entrySet()) {
+                if (e.getValue() != null) {
+                    excludedByEpoch.computeIfAbsent(e.getKey(), k -> new HashSet<>()).addAll(e.getValue());
+                }
+            }
+        }
+        for (VoteCopy copy : orderedCopies(included)) {
+            AttestationData att = copy.att;
+            if (att == null || att.getValidatorPubkey() == null) {
+                continue;
+            }
+            long targetEpoch = att.getTargetEpoch();
+            if (targetEpoch <= 0 || att.getTargetCheckpoint() == null) {
+                continue;
+            }
+            String voter = Utils.HEX.encode(att.getValidatorPubkey());
+            if (countedByEpoch.getOrDefault(targetEpoch, java.util.Collections.emptySet()).contains(voter)) {
+                continue;
+            }
+            if (excludedByEpoch.getOrDefault(targetEpoch, java.util.Collections.emptySet()).contains(voter)) {
+                continue;
+            }
+            long sourceEpoch = att.getSourceEpoch();
+            if (sourceEpoch < 0 || sourceEpoch >= targetEpoch) {
+                continue;
+            }
+            // Source justification is evaluated at THIS branch position, not
+            // against the final justified set of the whole scan.
+            if (!justified.contains(sourceEpoch)) {
+                continue;
+            }
+            Sha256Hash copyAnchor = copy.embeddingAnchor != null ? copy.embeddingAnchor : branchTip;
+            long copyChainlength = copy.embeddingChainlength >= 0
+                    ? copy.embeddingChainlength : branchChainlength;
+            Sha256Hash targetBoundary = boundaryAtCopyPosition(targetEpoch, copyAnchor, copyChainlength,
+                    branchTip, branchChainlength, slotsPerEpoch, store, boundaries);
+            if (targetBoundary == null || !targetBoundary.equals(att.getTargetCheckpoint())) {
+                continue;
+            }
+            Sha256Hash sourceBoundary = boundaryAtCopyPosition(sourceEpoch, copyAnchor, copyChainlength,
+                    branchTip, branchChainlength, slotsPerEpoch, store, boundaries);
+            if (sourceBoundary == null || !sourceBoundary.equals(att.getSourceCheckpoint())) {
+                continue;
+            }
+            String weightsKey = targetEpoch + ":" + copyAnchor;
+            StakeWeights weights = weightsByPosition.get(weightsKey);
+            if (weights == null) {
+                // Branch state at the copy's own embedding position, not the
+                // final branch tip (which may include a later exit/slash).
+                weights = loadStakeWeights(store, targetEpoch, copyAnchor);
+                weightsByPosition.put(weightsKey, weights);
+            }
+            countedByEpoch.computeIfAbsent(targetEpoch, k -> new HashSet<>()).add(voter);
+            chosenByEpoch.computeIfAbsent(targetEpoch, k -> new java.util.LinkedHashMap<>())
+                    .put(voter, att);
+            chosenCopies.computeIfAbsent(targetEpoch, k -> new java.util.LinkedHashMap<>())
+                    .put(voter, copy);
+            BigInteger weight = weights.byPubkey.getOrDefault(voter, BigInteger.ZERO);
+            if (weights.total.signum() > 0 && weight.signum() > 0) {
+                BigInteger votes = votedByEpoch.getOrDefault(targetEpoch, BigInteger.ZERO).add(weight);
+                votedByEpoch.put(targetEpoch, votes);
+                if (isSupermajority(votes, weights.total)) {
+                    justified.add(targetEpoch);
+                }
+            }
+        }
+        List<VoteCopy> evidence = new ArrayList<>(orderedCopies(included));
+        // Materialize the selected copies into a NEW container. Mutating the
+        // caller's/cached IncludedVotes dropped every unchosen and equivocating
+        // copy, so a second fold of the same chain view saw reduced evidence.
+        IncludedVotes selected = new IncludedVotes();
+        selected.materialize(chosenCopies);
+        return new VoteFoldResult(justified, chosenByEpoch, boundaries, evidence, selected);
+    }
+
+    /**
+     * Epoch boundary as seen from a copy's own embedding position. When the
+     * copy carries no anchor (legacy map view) or is at the final tip, use the
+     * shared cache; otherwise derive from the branch prefix ending there.
+     */
+    private static Sha256Hash boundaryAtCopyPosition(long epoch, Sha256Hash copyAnchor,
+            long copyChainlength, Sha256Hash branchTip, long branchChainlength,
+            long slotsPerEpoch, BlockStoreInterface store, Map<Long, Sha256Hash> cache) {
+        if (copyAnchor == null || copyAnchor.equals(branchTip) || copyChainlength < 0) {
+            return boundaryCached(epoch, branchTip, branchChainlength, slotsPerEpoch, store, cache);
+        }
+        return epochBoundaryHash(epoch, copyAnchor, copyChainlength, slotsPerEpoch, store);
+    }
+
+    private static final class StakeWeights {
+        final Map<String, BigInteger> byPubkey;
+        final BigInteger total;
+
+        StakeWeights(Map<String, BigInteger> byPubkey, BigInteger total) {
+            this.byPubkey = byPubkey;
+            this.total = total;
+        }
+    }
+
+    private static StakeWeights loadStakeWeights(BlockStoreInterface store, long epoch,
+            Sha256Hash anchor) {
+        List<StakeRecord> active;
+        try {
+            active = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
+        } catch (Exception e) {
+            throw new TransientCheckException("justification stake read failed at epoch " + epoch, e);
+        }
+        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
+        BigInteger total = BigInteger.ZERO;
+        if (active != null) {
+            for (StakeRecord v : active) {
+                if (v == null || v.getPubkey() == null) {
+                    continue;
+                }
+                BigInteger weight = StakeService.effectiveBalance(v);
+                stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
+                total = total.add(weight);
+            }
+        }
+        return new StakeWeights(stakeByPubkey, total);
+    }
+
+    /**
+     * First copy, in branch embedding order, that is valid for the requested
+     * target/source under the branch state at the point it is applied. At most
+     * one copy per validator counts.
+     */
+    static Map<String, AttestationData> firstValidVotes(Map<String, AttestationData> included,
+            long targetEpoch, Sha256Hash target, Set<String> excluded,
+            Set<Long> justified, Sha256Hash ancestryTip, long ancestryChainlength,
+            long slotsPerEpoch, BlockStoreInterface store, Map<Long, Sha256Hash> boundaries) {
+        IncludedVotes ordered = materialized(included);
+        Map<Long, Set<String>> extra = new HashMap<>();
+        if (excluded != null && !excluded.isEmpty()) {
+            extra.put(targetEpoch, excluded);
+        }
+        VoteFoldResult fold = foldVotes(ordered, Set.of(0L), ancestryTip, ancestryChainlength,
+                slotsPerEpoch, store, extra,
+                boundaries == null ? new HashMap<>() : boundaries);
+        Map<String, AttestationData> out = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, AttestationData> e : fold.chosen(targetEpoch).entrySet()) {
+            if (target != null && !target.equals(e.getValue().getTargetCheckpoint())) {
+                continue;
+            }
+            out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
     private static final class JustificationSeed {
         final long epoch;
         final Set<Long> justified;
@@ -4326,7 +4810,7 @@ public class CasperService {
     /** One chain read used to carry justification forward. */
     private static final class JustificationScan {
         final Map<Long, Sha256Hash> boundaries = new HashMap<>();
-        final Map<String, AttestationData> votes = new HashMap<>();
+        final IncludedVotes votes = new IncludedVotes();
     }
 
     /**
@@ -4346,131 +4830,74 @@ public class CasperService {
     static Set<Long> chainJustificationState(Sha256Hash tipHash, long tipChainlength,
             Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
             long slotsPerEpoch, BlockStoreInterface store) {
+        return chainJustificationFold(tipHash, tipChainlength, inclusionTipHash, included,
+                slotsPerEpoch, store).justified;
+    }
+
+    static VoteFoldResult chainJustificationFold(Sha256Hash tipHash, long tipChainlength,
+            Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
+            long slotsPerEpoch, BlockStoreInterface store) {
+        return chainJustificationFold(tipHash, tipChainlength, inclusionTipHash, included,
+                slotsPerEpoch, store, null, true, 0L);
+    }
+
+    private static VoteFoldResult chainJustificationFold(Sha256Hash tipHash, long tipChainlength,
+            Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
+            long slotsPerEpoch, BlockStoreInterface store,
+            Map<Long, Set<String>> extraExcluded, boolean persistSeeds, long requiredChosenEpoch) {
         Set<Long> genesis = new HashSet<>();
         genesis.add(0L);
         if (tipHash == null || store == null || slotsPerEpoch <= 0 || tipChainlength <= 0) {
-            return genesis;
+            return VoteFoldResult.genesisOnly();
         }
         long lastEpoch = (tipChainlength - 1) / slotsPerEpoch;
         if (lastEpoch < 1) {
-            return genesis;
+            return VoteFoldResult.genesisOnly();
         }
-        // Only an epoch older than the inclusion window is frozen. Its votes
-        // can no longer be embedded by any valid block, so its state is a pure
-        // function of the ancestry and can be keyed without an inclusion tip.
         long frozenEpoch = lastEpoch - JUSTIFICATION_INCLUSION_WINDOW_EPOCHS;
         Map<Long, Sha256Hash> boundaries = new HashMap<>();
         JustificationSeed seed = readJustificationSeed(tipHash, tipChainlength, lastEpoch,
                 frozenEpoch, slotsPerEpoch, store, boundaries);
-        Set<Long> justified = new HashSet<>(seed.justified);
-        justified.add(0L);
+        if (requiredChosenEpoch > 0 && seed.epoch >= requiredChosenEpoch) {
+            // A frozen seed above the requested epoch would skip the votes for
+            // that epoch entirely. Re-fold from genesis for this view so the
+            // consumer still receives the sequential chosen copies it needs.
+            seed = JustificationSeed.EMPTY;
+        }
+        Set<Long> seedJustified = new HashSet<>(seed.justified);
+        seedJustified.add(0L);
         long firstEpoch = seed.epoch >= 0 ? seed.epoch + 1 : 1L;
 
-        // One forward pass from the frozen seed (or genesis) to the tip. Votes
-        // embedded above the target epoch's inclusion window are ignored, so a
-        // late/old vote can never invalidate or stall the fold.
         JustificationScan scan = scanJustificationChain(tipHash, tipChainlength, inclusionTipHash,
                 lastEpoch, firstEpoch - 1, slotsPerEpoch, store);
-        // The scan may only FILL missing boundaries. Rows already computed by
-        // readJustificationSeed are canonical for a freeze block that may be
-        // above the start of this walk, and the scan must never replace them
-        // with a boundary derived from a shorter prefix.
         for (Map.Entry<Long, Sha256Hash> entry : scan.boundaries.entrySet()) {
             boundaries.putIfAbsent(entry.getKey(), entry.getValue());
         }
-        Map<Long, Set<String>> equivocators = chainEquivocators(scan.votes);
-        for (long epoch = firstEpoch; epoch <= lastEpoch; epoch++) {
-            if (justified.contains(epoch)) {
-                continue;
-            }
-            Sha256Hash target = boundaryCached(epoch, tipHash, tipChainlength, slotsPerEpoch,
-                    store, boundaries);
-            if (target == null) {
-                continue;
-            }
-            List<StakeRecord> active;
-            try {
-                active = store.getActiveStakeDepositsOnAncestry(epoch, tipHash);
-            } catch (Exception e) {
-                throw new TransientCheckException(
-                        "justification stake read failed at epoch " + epoch, e);
-            }
-            if (active == null || active.isEmpty()) {
-                continue;
-            }
-            Map<String, BigInteger> stakeByPubkey = new HashMap<>();
-            BigInteger total = BigInteger.ZERO;
-            for (StakeRecord v : active) {
-                BigInteger weight = StakeService.effectiveBalance(v);
-                stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
-                total = total.add(weight);
-            }
-            if (total.signum() <= 0) {
-                continue;
-            }
-            Set<String> excluded = equivocators.getOrDefault(epoch, java.util.Collections.emptySet());
-            BigInteger votes = BigInteger.ZERO;
-            for (AttestationData att : scan.votes.values()) {
-                if (att == null || att.getTargetEpoch() != epoch
-                        || att.getTargetCheckpoint() == null || !target.equals(att.getTargetCheckpoint())) {
+        VoteFoldResult fold = foldVotes(scan.votes, seedJustified, tipHash, tipChainlength,
+                slotsPerEpoch, store, extraExcluded, boundaries);
+        Set<Long> justified = fold.justified;
+        if (persistSeeds) {
+            for (long epoch = Math.max(1L, firstEpoch); epoch <= Math.min(frozenEpoch, lastEpoch); epoch++) {
+                if (seed.justified.contains(epoch)) {
                     continue;
                 }
-                String voter = Utils.HEX.encode(att.getValidatorPubkey());
-                if (excluded.contains(voter)) {
-                    continue;
-                }
-                BigInteger weight = stakeByPubkey.getOrDefault(voter, BigInteger.ZERO);
-                if (weight.signum() <= 0) {
-                    continue;
-                }
-                long sourceEpoch = att.getSourceEpoch();
-                if (sourceEpoch < 0 || sourceEpoch >= epoch || !justified.contains(sourceEpoch)) {
-                    continue;
-                }
-                Sha256Hash source = boundaryCached(sourceEpoch, tipHash, tipChainlength,
-                        slotsPerEpoch, store, boundaries);
-                if (source == null || !source.equals(att.getSourceCheckpoint())) {
-                    continue;
-                }
-                votes = votes.add(weight);
-            }
-            if (isSupermajority(votes, total)) {
-                justified.add(epoch);
-            }
-            // Only a frozen epoch may be persisted. A row for an epoch that can
-            // still receive votes would freeze one node's early view and make
-            // the same chain answer differently on another node.
-            if (epoch <= frozenEpoch) {
-                // Key by the block where this epoch becomes frozen, not by
-                // boundary(epoch): two branches can share the boundary and
-                // still carry different votes inside the inclusion window.
                 long freezeEpoch = epoch + JUSTIFICATION_INCLUSION_WINDOW_EPOCHS;
                 Sha256Hash freeze = boundaryCached(
                         freezeEpoch, tipHash, tipChainlength, slotsPerEpoch, store, boundaries);
-                // Only a freeze block the walk actually covered can be a
-                // snapshot: persisting a higher block's hash would make the
-                // row look usable on this branch while its vote set is
-                // incomplete.
                 if (freeze != null && scan.boundaries.containsKey(freezeEpoch)) {
-                    // R-7 (2026-12-15 review): write inside the caller's batch
-                    // too. The row is transactional, and skipping it made a
-                    // cross-epoch reorg re-walk the whole chain.
                     persistJustificationState(epoch, freeze, justified, store);
                 }
             }
+            long pruneFloor = frozenEpoch;
+            long finalizedEpoch = highestPersistedFinalizedEpoch(store);
+            if (finalizedEpoch >= 0) {
+                pruneFloor = Math.min(pruneFloor,
+                        Math.max(0L, finalizedEpoch - JUSTIFICATION_INCLUSION_WINDOW_EPOCHS - 1));
+            }
+            pruneJustificationStatesBelow(pruneFloor, store);
         }
-        // FIN-N3/R-7: keep the ledger bounded, but never prune rows a reorg can
-        // still need. The finalized epoch is irreversible, so retaining from
-        // (finalized - W - 1) is safe and avoids walking back to genesis after a
-        // cross-epoch reorg.
-        long pruneFloor = frozenEpoch;
-        long finalizedEpoch = highestPersistedFinalizedEpoch(store);
-        if (finalizedEpoch >= 0) {
-            pruneFloor = Math.min(pruneFloor,
-                    Math.max(0L, finalizedEpoch - JUSTIFICATION_INCLUSION_WINDOW_EPOCHS - 1));
-        }
-        pruneJustificationStatesBelow(pruneFloor, store);
-        return justified;
+        return new VoteFoldResult(justified, fold.chosenByEpoch, boundaries, fold.evidence(),
+                fold.selected());
     }
 
     /**
@@ -4774,32 +5201,44 @@ public class CasperService {
             } catch (Exception e) {
                 throw new TransientCheckException("justification walk read failed at " + cursor, e);
             }
-            if (b == null) {
+            BranchFacts.BeaconFact fact = b == null ? BranchFacts.read(cursor, store) : null;
+            if (b == null && fact == null) {
                 throw new TransientCheckException("justification walk is missing block " + cursor);
             }
             if (cursor.equals(tipHash)) {
                 sawTarget = true;
             }
-            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                for (long epoch = nextEpoch; epoch >= 1; epoch--) {
-                    scan.boundaries.putIfAbsent(epoch, cursor);
+            long cl;
+            List<AttestationData> embedded;
+            Sha256Hash prevReward;
+            if (fact != null) {
+                cl = fact.chainlength();
+                embedded = fact.embeddedVotes();
+                prevReward = fact.prevReward();
+            } else {
+                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    for (long epoch = nextEpoch; epoch >= 1; epoch--) {
+                        scan.boundaries.putIfAbsent(epoch, cursor);
+                    }
+                    break;
                 }
-                break;
+                net.bigtai.core.RewardInfo ri;
+                try {
+                    ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(b.getTransactions().get(0).getData());
+                } catch (Exception e) {
+                    throw new TransientCheckException(
+                            "justification reward header is unreadable at " + cursor, e);
+                }
+                if (ri == null) {
+                    throw new TransientCheckException(
+                            "justification reward header is missing at " + cursor);
+                }
+                cl = ri.getChainlength();
+                embedded = embeddedAttestationsOf(b);
+                prevReward = ri.getPrevRewardHash();
             }
-            net.bigtai.core.RewardInfo ri;
-            try {
-                ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(b.getTransactions().get(0).getData());
-            } catch (Exception e) {
-                throw new TransientCheckException(
-                        "justification reward header is unreadable at " + cursor, e);
-            }
-            if (ri == null) {
-                throw new TransientCheckException(
-                        "justification reward header is missing at " + cursor);
-            }
-            long cl = ri.getChainlength();
-            for (AttestationData att : embeddedAttestationsOf(b)) {
+            for (AttestationData att : embedded) {
                 if (att == null) {
                     continue;
                 }
@@ -4813,12 +5252,7 @@ public class CasperService {
                 if (!voteEmbeddingWithinInclusionWindow(cl, targetEpoch, slotsPerEpoch)) {
                     continue;
                 }
-                String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
-                        + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                AttestationData existing = scan.votes.get(key);
-                if (existing == null || att.getSlot() > existing.getSlot()) {
-                    scan.votes.put(key, att);
-                }
+                scan.votes.record(att, cl, cursor);
             }
             if (cl >= 0) {
                 while (nextEpoch >= 1 && nextEpoch * slotsPerEpoch >= cl) {
@@ -4835,7 +5269,7 @@ public class CasperService {
                     break;
                 }
             }
-            cursor = ri.getPrevRewardHash();
+            cursor = prevReward;
         }
         if (!sawTarget) {
             // The start was validated as on the target's ancestry (at or
@@ -4982,8 +5416,10 @@ public class CasperService {
     /** Chain-visible equivocators: two distinct non-zero targets for one epoch. */
     static Map<Long, Set<String>> chainEquivocators(Map<String, AttestationData> included) {
         Map<Long, Map<String, Set<Sha256Hash>>> seen = new HashMap<>();
-        for (AttestationData att : included.values()) {
-            if (att == null || att.getTargetCheckpoint() == null) {
+        for (VoteCopy copy : orderedCopies(included)) {
+            AttestationData att = copy.att;
+            if (att == null || att.getValidatorPubkey() == null || att.getTargetCheckpoint() == null
+                    || Sha256Hash.ZERO_HASH.equals(att.getTargetCheckpoint())) {
                 continue;
             }
             seen.computeIfAbsent(att.getTargetEpoch(), k -> new HashMap<>())
@@ -5014,7 +5450,26 @@ public class CasperService {
      */
     static Map<String, AttestationData> includedAttestationsFrom(Sha256Hash tipHash, BlockStoreInterface store,
             long slotsPerEpoch) {
-        Map<String, AttestationData> latest = new HashMap<>();
+        return includedAttestationsFrom(tipHash, null, store, slotsPerEpoch);
+    }
+
+    /**
+     * Same body-free included-vote walk, with an in-hand tip block for the
+     * caller that has not persisted the beacon yet. Everything below the tip
+     * is read from BranchFacts when its body is absent/pruned; physical pruning
+     * therefore never truncates the vote window.
+     */
+    static IncludedVotes includedAttestationsFrom(Block tipBlock, BlockStoreInterface store,
+            long slotsPerEpoch) {
+        if (tipBlock == null) {
+            return new IncludedVotes();
+        }
+        return materialized(includedAttestationsFrom(tipBlock.getHash(), tipBlock, store, slotsPerEpoch));
+    }
+
+    private static IncludedVotes includedAttestationsFrom(Sha256Hash tipHash, Block tipBlock,
+            BlockStoreInterface store, long slotsPerEpoch) {
+        IncludedVotes latest = new IncludedVotes();
         if (tipHash == null) {
             return latest;
         }
@@ -5026,7 +5481,15 @@ public class CasperService {
             while (cursor != null && visited.add(cursor) && count < limit) {
                 count++;
                 Block b = store.get(cursor);
+                BranchFacts.BeaconFact fact = null;
                 if (b == null) {
+                    fact = BranchFacts.read(cursor, store);
+                }
+                if (b == null && fact == null && count == 1 && tipBlock != null
+                        && cursor.equals(tipBlock.getHash())) {
+                    b = tipBlock;
+                }
+                if (b == null && fact == null) {
                     // VAL-N16 (2026-12-13 review): a hole in the CONFIRMED
                     // ancestry is missing chain data, not the window's end. Only
                     // a block this node has PRUNED, the walk's own start (the
@@ -5040,19 +5503,24 @@ public class CasperService {
                     throw new TransientCheckException(
                             "anchored-attestation walk is missing confirmed block " + cursor);
                 }
+                if (fact != null) {
+                    for (AttestationData att : fact.embeddedVotes()) {
+                        if (att != null) {
+                            latest.record(att, fact.chainlength(), cursor);
+                        }
+                    }
+                    cursor = fact.prevReward();
+                    continue;
+                }
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
                 }
-                for (AttestationData att : embeddedAttestationsOf(b)) {
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
-					+ ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    AttestationData existing = latest.get(key);
-                    if (existing == null || att.getSlot() > existing.getSlot()) {
-                        latest.put(key, att);
-                    }
-                }
                 net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
+                long cl = ri.getChainlength();
+                for (AttestationData att : embeddedAttestationsOf(b)) {
+                    latest.record(att, cl, cursor);
+                }
                 cursor = ri.getPrevRewardHash();
             }
         } catch (TransientCheckException e) {
@@ -5874,7 +6342,18 @@ public class CasperService {
      *  attestations — the basis for per-attestation rewards.
      */
     public static Set<String> votersForEpoch(long epoch, BlockStoreInterface store, long slotsPerEpoch) {
-        return votersForEpoch(epoch, includedAttestations(store, slotsPerEpoch));
+        if (store == null) {
+            return new HashSet<>();
+        }
+        try {
+            net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+            if (tip == null || tip.getBlockHash() == null) {
+                return new HashSet<>();
+            }
+            return votersForEpoch(epoch, tip.getBlockHash(), store, slotsPerEpoch);
+        } catch (Exception e) {
+            throw new TransientCheckException("voter-set tip is not readable", e);
+        }
     }
 
     /**
@@ -5890,11 +6369,42 @@ public class CasperService {
      */
     public static Set<String> votersForEpoch(long epoch, Sha256Hash ancestryTip,
             BlockStoreInterface store, long slotsPerEpoch) {
-        if (ancestryTip == null) {
+        if (ancestryTip == null || store == null || slotsPerEpoch <= 0) {
             return new HashSet<>();
         }
-        return votersForEpoch(epoch, includedAttestationsFrom(ancestryTip, store, slotsPerEpoch));
+        Block tipBlock;
+        try {
+            tipBlock = store.get(ancestryTip);
+        } catch (Exception e) {
+            throw new TransientCheckException("voter-set ancestry block is not readable", e);
+        }
+        long tipChainlength = tipBlock != null ? chainlengthOfBlock(tipBlock, store)
+                : rewardChainlengthOf(ancestryTip, store);
+        if (tipChainlength < 0) {
+            return new HashSet<>();
+        }
+        IncludedVotes included = materialized(includedAttestationsFrom(ancestryTip, store, slotsPerEpoch));
+        if (epoch <= 0) {
+            // Epoch 0 has no earlier justified source checkpoint; keep the
+            // bootstrap/genesis-epoch voter attribution while positive epochs
+            // come from the strict ordered fold below.
+            Set<String> bootstrap = new HashSet<>();
+            for (VoteCopy copy : orderedCopies(included)) {
+                AttestationData att = copy.att;
+                if (att != null && att.getValidatorPubkey() != null
+                        && att.getTargetEpoch() == epoch) {
+                    bootstrap.add(Utils.HEX.encode(att.getValidatorPubkey()));
+                }
+            }
+            return bootstrap;
+        }
+        // Voter sets come from the SAME ordered branch-local fold as finality:
+        // canonical checkpoints, justified source, and first-valid-copy rule.
+        VoteFoldResult fold = voteFoldOnAncestry(ancestryTip, tipChainlength, included,
+                ancestryTip, slotsPerEpoch, store, null, epoch);
+        return new HashSet<>(fold.chosen(epoch).keySet());
     }
+
 
     /**
      * Voter set over an explicit chain view. The inactivity leak uses the view
@@ -5949,91 +6459,24 @@ public class CasperService {
             if (boundaryChainlength < 0) {
                 throw new TransientCheckException("leak voter window cannot read the confirming position");
             }
-            // Collect the chain's votes first: the justified-source test needs
-            // the same inclusion view the finality fold uses.
-            Map<String, AttestationData> included = new HashMap<>();
-            Sha256Hash cursor = boundaryBeacon.getHash();
-            Set<Sha256Hash> visited = new HashSet<>();
-            long steps = 0;
-            long maxSteps = (long) ATTESTATION_LOOKBACK_EPOCHS * Math.max(1L, slotsPerEpoch);
-            while (cursor != null && visited.add(cursor) && steps < maxSteps) {
-                steps++;
-                Block b = store.get(cursor);
-                if (b == null) {
-                    if (store.isBlockPruned(cursor)) {
-                        break;
-                    }
-                    if (steps != 1) {
-                        throw new TransientCheckException(
-                                "leak voter window walk is missing confirmed block " + cursor);
-                    }
-                    b = boundaryBeacon;
+            // Collect the chain's votes first from the SAME body-free
+            // branch-fact/IncludedVotes view the finality fold consumes. A
+            // pruned beacon keeps its chainlength and embedded votes in its
+            // branch fact, so pruning never truncates the voter window and a
+            // pruned node counts the same online validators as a full node.
+            IncludedVotes included = includedAttestationsFrom(boundaryBeacon, store, slotsPerEpoch);
+            Map<Long, Set<String>> extraExcluded = new HashMap<>();
+            if (excludedEquivocators != null && !excludedEquivocators.isEmpty()) {
+                for (long targetEpoch = Math.max(0L, epoch - 1); targetEpoch <= epoch + 1; targetEpoch++) {
+                    extraExcluded.put(targetEpoch, excludedEquivocators);
                 }
-                for (AttestationData att : embeddedAttestationsOf(b)) {
-                    if (att == null || att.getValidatorPubkey() == null) {
-                        continue;
-                    }
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
-                            + ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    AttestationData existing = included.get(key);
-                    if (existing == null || att.getSlot() > existing.getSlot()) {
-                        included.put(key, att);
-                    }
-                }
-                if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                    break;
-                }
-                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(b.getTransactions().get(0).getData());
-                cursor = ri.getPrevRewardHash();
             }
-            if (included.isEmpty()) {
-                return voters;
-            }
-            Set<Long> justified = justifiedOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
-                    included, boundaryBeacon.getHash(), slotsPerEpoch, store);
-            java.util.Map<Long, Sha256Hash> boundaries = new HashMap<>();
-            for (AttestationData att : included.values()) {
-                // 2026-12-21 decision 3 + 2026-12-22 item 7: online means the vote
-                // would count in votesForCheckpoint: canonical target (+/-1) AND a
-                // canonical, justified source.
-                long targetEpoch = att.getTargetEpoch();
-                if (targetEpoch < epoch - 1 || targetEpoch > epoch + 1) {
-                    continue;
-                }
-                Sha256Hash canonical = boundaries.computeIfAbsent(targetEpoch, e -> {
-                    try {
-                        return epochBoundaryHash(e, boundaryBeacon.getHash(), boundaryChainlength,
-                                slotsPerEpoch, store);
-                    } catch (Exception ex) {
-                        throw new java.util.concurrent.CompletionException(ex);
-                    }
-                });
-                if (canonical == null || att.getTargetCheckpoint() == null
-                        || !canonical.equals(att.getTargetCheckpoint())) {
-                    continue;
-                }
-                long sourceEpoch = att.getSourceEpoch();
-                if (sourceEpoch < 0 || sourceEpoch >= targetEpoch || !justified.contains(sourceEpoch)) {
-                    continue;
-                }
-                Sha256Hash sourceBoundary = boundaries.computeIfAbsent(-sourceEpoch - 1, e -> {
-                    try {
-                        return epochBoundaryHash(sourceEpoch, boundaryBeacon.getHash(), boundaryChainlength,
-                                slotsPerEpoch, store);
-                    } catch (Exception ex) {
-                        throw new java.util.concurrent.CompletionException(ex);
-                    }
-                });
-                if (sourceBoundary == null || att.getSourceCheckpoint() == null
-                        || !sourceBoundary.equals(att.getSourceCheckpoint())) {
-                    continue;
-                }
-                String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
-                if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
-                    continue;
-                }
-                voters.add(pubkeyHex);
+            long requiredChosenEpoch = epoch > 0 ? Math.max(1L, epoch - 1L) : 0L;
+            VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
+                    included, boundaryBeacon.getHash(), slotsPerEpoch, store, extraExcluded,
+                    requiredChosenEpoch);
+            for (long targetEpoch = Math.max(0L, epoch - 1); targetEpoch <= epoch + 1; targetEpoch++) {
+                voters.addAll(fold.chosen(targetEpoch).keySet());
             }
         } catch (TransientCheckException e) {
             throw e;
@@ -6052,16 +6495,32 @@ public class CasperService {
 
     static Set<String> votersForEpoch(long epoch, Map<String, AttestationData> included,
             Set<String> excludedEquivocators) {
+        // Map-only callers have no store/anchor to evaluate the canonical
+        // checkpoints. Still apply the ordered first-copy rule and the basic
+        // validity fields (positive target, source < target, non-zero target
+        // checkpoint) so malformed/later adversarial copies never add a voter.
         Set<String> voters = new HashSet<>();
-        for (AttestationData att : included.values()) {
-            if (att.getTargetEpoch() != epoch) {
+        Set<String> seen = new HashSet<>();
+        for (VoteCopy copy : orderedCopies(included)) {
+            AttestationData att = copy.att;
+            if (att == null || att.getValidatorPubkey() == null || att.getTargetEpoch() != epoch) {
+                continue;
+            }
+            if (epoch <= 0 || att.getSourceEpoch() < 0 || att.getSourceEpoch() >= epoch) {
+                continue;
+            }
+            if (att.getTargetCheckpoint() == null
+                    || Sha256Hash.ZERO_HASH.equals(att.getTargetCheckpoint())
+                    || att.getSourceCheckpoint() == null) {
                 continue;
             }
             String pubkeyHex = Utils.HEX.encode(att.getValidatorPubkey());
             if (excludedEquivocators != null && excludedEquivocators.contains(pubkeyHex)) {
                 continue;
             }
-            voters.add(pubkeyHex);
+            if (seen.add(pubkeyHex)) {
+                voters.add(pubkeyHex);
+            }
         }
         return voters;
     }
@@ -6147,25 +6606,14 @@ public class CasperService {
                     epoch, e.getMessage());
             return;
         }
-        // M1: persist the CHAIN-VISIBLE equivocators of this ancestry view. Only
-        // this evidence may exclude stake from a consensus count; the marker is
-        // durable so a restart beyond the lookback keeps the exclusion without
-        // reading the gossip-fed registry.
+        // Persist the CHAIN-VISIBLE conflicting-target pairs as slash evidence.
+        // A conflict is evidence for slashing; it never removes a first valid
+        // vote that already counted (sequential first-valid-copy fold below).
         Map<Long, Set<String>> chainEq = chainEquivocators(included);
         recordChainEquivocators(chainEq, target.blockHash, store);
-        if (ghostService != null) {
-            for (Set<String> vkeys : chainEq.values()) {
-                if (vkeys == null) {
-                    continue;
-                }
-                for (String vkey : vkeys) {
-                    try {
-                        ghostService.markChainEquivocating(Utils.HEX.decode(vkey));
-                    } catch (Exception ignore) {
-                        // A malformed persisted key must not abort the pass.
-                    }
-                }
-            }
+        if (!chainEq.isEmpty() && stateFor(store).loggedEpochs.add(epoch)) {
+            log.warn("Chain-visible equivocation evidence recorded for {} validator/epoch pair(s) at epoch {}",
+                    chainEq.size(), epoch);
         }
 
         // C-3: an equivocation that exists only INSIDE confirmed blocks (never
@@ -6173,17 +6621,6 @@ public class CasperService {
         // per (validator, target epoch); when the chain itself shows two
         // different targets, run the same slashing gate gossip uses.
         slashChainVisibleConflicts(included, store);
-
-        // Fail-closed visibility: equivocating validators never count toward
-        // any vote sum below, so an apparent supermajority resting on them
-        // simply fails the 2/3 gate — but the operator must see WHY finality
-        // refuses instead of an unexplained stake shortfall. Once per epoch.
-        Set<String> excludedEquivocators = chainEquivocatorsForBranch(epoch, target.blockHash, store);
-        if (!excludedEquivocators.isEmpty() && stateFor(store).loggedEpochs.add(epoch)) {
-            log.error("Finality EXCLUDES {} equivocating validator(s) at epoch {}: "
-                    + "conflicting target votes cannot certify a checkpoint",
-                    excludedEquivocators.size(), epoch);
-        }
 
         // F-01: MORE than 2/3, evaluated on the CHECKPOINT's chain epoch, so
         // every node decides a given epoch the same way regardless of local tip.
@@ -6442,7 +6879,7 @@ public class CasperService {
     // both sit on the same tip hash — genesis especially — and the old cache
     // would then answer one store's walk from the other's chain data.
     private static volatile BlockStoreInterface includedCacheStore;
-    private static volatile Map<String, AttestationData> includedCache = java.util.Collections.emptyMap();
+    private static volatile Map<String, AttestationData> includedCache = new java.util.LinkedHashMap<>();
 
     /**
      * {@link #collectIncludedAttestations} memoized per confirmed tip. Racy
@@ -6459,12 +6896,17 @@ public class CasperService {
             throw new TransientCheckException("confirmed tip read failed", e);
         }
         if (tip == null) {
-            return new HashMap<>();
+            return new IncludedVotes();
         }
         Map<String, AttestationData> cached = includedCache;
         if (store == includedCacheStore && tip.equals(includedCacheTip)
                 && includedCacheLookback == slotsPerEpoch && cached != null) {
-            return cached;
+            // The cache is shared process-wide: return a copy so a caller can
+            // never mutate the memoized chain view.
+            if (cached instanceof IncludedVotes iv) {
+                return iv.copy();
+            }
+            return new java.util.LinkedHashMap<>(cached);
         }
         Map<String, AttestationData> fresh = collectIncludedAttestations(store, slotsPerEpoch);
         synchronized (INCLUDED_CACHE_LOCK) {
@@ -6473,7 +6915,10 @@ public class CasperService {
             includedCacheStore = store;
             includedCache = fresh;
         }
-        return fresh;
+        if (fresh instanceof IncludedVotes iv) {
+            return iv.copy();
+        }
+        return new java.util.LinkedHashMap<>(fresh);
     }
 
     /**
@@ -6483,7 +6928,7 @@ public class CasperService {
      * confirmed chain — the source of truth for justification.
      */
     static Map<String, AttestationData> collectIncludedAttestations(BlockStoreInterface store, long slotsPerEpoch) {
-        Map<String, AttestationData> latest = new HashMap<>();
+        IncludedVotes latest = new IncludedVotes();
         try {
             TXReward tip = store.getMaxConfirmedReward();
             if (tip == null) {
@@ -6514,6 +6959,9 @@ public class CasperService {
                 if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                     break;
                 }
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                long embeddingCl = ri.getChainlength();
                 for (AttestationData att : embeddedAttestationsOf(b)) {
                     // Chain-view equivocation detection: an embedded vote can
                     // reveal a conflicting pair this node never saw via gossip
@@ -6527,15 +6975,8 @@ public class CasperService {
                             att.getValidatorPubkey() == null ? null
                                     : Utils.HEX.encode(att.getValidatorPubkey()),
                             att.getTargetCheckpoint(), store);
-                    String key = Utils.HEX.encode(att.getValidatorPubkey()) + ":" + att.getTargetEpoch()
-					+ ":" + (att.getTargetCheckpoint() == null ? "-" : att.getTargetCheckpoint());
-                    AttestationData existing = latest.get(key);
-                    if (existing == null || att.getSlot() > existing.getSlot()) {
-                        latest.put(key, att);
-                    }
+                    latest.record(att, embeddingCl, cursor);
                 }
-                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(b.getTransactions().get(0).getData());
                 cursor = ri.getPrevRewardHash();
             }
         } catch (TransientCheckException e) {
@@ -6625,97 +7066,90 @@ public class CasperService {
         return out;
     }
 
+    private static long chainlengthOfInclusionTip(Sha256Hash tipHash, BlockStoreInterface store) {
+        if (tipHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            long cl = store.getRewardChainLength(tipHash);
+            if (cl >= 0) {
+                return cl;
+            }
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inclusion tip chainlength is not readable at " + tipHash, e);
+        }
+        Block b = null;
+        try {
+            b = store.get(tipHash);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inclusion tip block is not readable at " + tipHash, e);
+        }
+        if (b != null) {
+            long cl = chainlengthOfBlock(b, store);
+            if (cl >= 0) {
+                return cl;
+            }
+            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return 0L;
+            }
+        }
+        BranchFacts.BeaconFact fact = BranchFacts.read(tipHash, store);
+        if (fact != null) {
+            return fact.chainlength();
+        }
+        return -1L;
+    }
+
     private BigInteger votedStakeFromChain(Checkpoint target, Sha256Hash requiredSource,
             BlockStoreInterface store, Map<String, AttestationData> included) throws Exception {
         // Stake is counted only for validators active at the TARGET epoch: a
         // deposit still in its activation-delay window has zero weight.
-        // H-8: read the set from the CHAIN at the checkpoint, not the local
-        // confirmed/exiting columns, so a non-voter's locally-applied EXIT (or
-        // different confirmation progress) cannot change this checkpoint's vote
-        // weight on one node only.
         List<StakeRecord> validators = checkpointStakeSet(store, target.epoch, target.blockHash);
         Map<String, BigInteger> stakeByPubkey = new HashMap<>();
         for (StakeRecord v : validators) {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), StakeService.effectiveBalance(v));
         }
-        BigInteger voted = BigInteger.ZERO;
-        Set<String> chainEq = chainEquivocators(included).getOrDefault(target.epoch,
-        		java.util.Collections.emptySet());
-        // 2026-12-09 review: only evidence recorded for THIS branch may exclude.
-        Set<String> persistedBranchEq = chainEquivocatorsForBranch(target.epoch, target.blockHash, store);
-        // C4: one ancestry-justified set for every vote in this sum.
-        long targetChainlength = -1L;
+        IncludedVotes votes = materialized(included);
+        // Consume the SAME materialized fold as finality/leak/voters: first
+        // valid copy at its branch position, canonical checkpoints, justified
+        // source. There is no second reconstruction path.
         Block targetBlock = store.get(target.blockHash);
-        if (targetBlock != null) {
-            targetChainlength = chainlengthOfBlock(targetBlock, store);
-        }
+        long targetChainlength = targetBlock == null ? -1L : chainlengthOfBlock(targetBlock, store);
         long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
-        Set<Long> justified = targetChainlength < 0 ? Set.of(0L)
-                : new HashSet<>(justifiedOnAncestry(target.blockHash, targetChainlength, included,
-                        currentInclusionTip(store, target.blockHash), slotsPerEpoch, store));
-        // C4 (latest review): the justified set is a pure function of the
-        // target's ancestry. The old local-checkpoint top-up made this counter
-        // disagree with `isEpochFinalized`/`evaluateLeakEpoch` on a node whose
-        // own checkpoint map was ahead, so it is gone.
-        Map<String, Boolean> countableSource = new HashMap<>();
-        for (AttestationData att : included.values()) {
-            if (att.getTargetEpoch() != target.epoch) {
-                continue;
+        // Same branch-local justified fold as finality/leak/voters (persisted
+        // justification seeds, canonical boundaries, first-valid-copy). The
+        // fold is rooted at the inclusion tip, which carries the votes for the
+        // target epoch; using the epoch boundary itself would stop below them.
+        Sha256Hash inclusionTip = currentInclusionTip(store, target.blockHash);
+        long inclusionChainlength = chainlengthOfInclusionTip(inclusionTip, store);
+        if (inclusionChainlength < 0) {
+            for (VoteCopy copy : votes.copies) {
+                if (copy != null && copy.embeddingChainlength > inclusionChainlength) {
+                    inclusionChainlength = copy.embeddingChainlength;
+                }
             }
-            if (att.getTargetCheckpoint() == null || !att.getTargetCheckpoint().equals(target.blockHash)) {
-                continue;
-            }
-            // Equivocators never certify: a validator that signed a different
-            // target for this epoch cannot count toward ANY target — counting
-            // its latest vote per branch is exactly how the 2026-10-02
-            // epoch-2528 race certified both siblings at once.
-        String voterHex = Utils.HEX.encode(att.getValidatorPubkey());
-        // M1: only CHAIN evidence excludes. The old `isEquivocator` also read
-        // the gossip-fed registry/durable `eq_` marker, so a conflict seen only
-        // on this node's receive path removed stake from the count and made two
-        // nodes disagree about the same checkpoint.
-        if (chainEq.contains(voterHex) || persistedBranchEq.contains(voterHex)) {
-        	continue;
         }
-            // C-2 (2026-12-04 review): the DECLARED source epoch must be the
-            // source block's own chain epoch. Without this tie a validator could
-            // claim any (source, target) pair, which is exactly what makes a
-            // surround unprovable and the safety proof vacuous.
-            Sha256Hash declaredSource = att.getSourceCheckpoint();
-            long sourceBlockEpoch = chainEpochOfCheckpoint(declaredSource, store);
-            if (!sourceEpochMatches(att.getSourceEpoch(), sourceBlockEpoch)) {
+        if (inclusionChainlength < 0) {
+            inclusionChainlength = targetChainlength;
+        }
+        VoteFoldResult fold = voteFoldOnAncestry(inclusionTip, inclusionChainlength, votes,
+                inclusionTip, slotsPerEpoch, store, null, target.epoch);
+        BigInteger voted = BigInteger.ZERO;
+        for (Map.Entry<String, AttestationData> entry : fold.chosen(target.epoch).entrySet()) {
+            AttestationData att = entry.getValue();
+            if (att == null || att.getTargetCheckpoint() == null
+                    || !att.getTargetCheckpoint().equals(target.blockHash)) {
                 continue;
             }
-            if (requiredSource != null) {
-                if (!requiredSource.equals(att.getSourceCheckpoint())) {
-                    continue;
-                }
-            } else {
-                Sha256Hash src = att.getSourceCheckpoint();
-                if (src == null) {
-                    continue;
-                }
-                // C-3/C4: a justification link must come from a LOWER justified
-                // epoch whose checkpoint is the canonical boundary on THIS
-                // target's ancestry. The cache key includes the source epoch:
-                // the same hash can be re-rooted at a different epoch.
-                long sourceEpoch = att.getSourceEpoch();
-                if (sourceEpoch < 0 || sourceEpoch >= target.epoch || !justified.contains(sourceEpoch)) {
-                	continue;
-                }
-                String cacheKey = src + "|" + sourceEpoch;
-                Boolean ok = countableSource.get(cacheKey);
-                if (ok == null) {
-                    Sha256Hash boundary = targetChainlength < 0 ? null : epochBoundaryHash(sourceEpoch,
-                            target.blockHash, targetChainlength, slotsPerEpoch, store);
-                    ok = boundary != null && boundary.equals(src);
-                    countableSource.put(cacheKey, ok);
-                }
-                if (!ok) {
-                    continue;
-                }
+            if (requiredSource != null && !requiredSource.equals(att.getSourceCheckpoint())) {
+                continue;
             }
-            voted = voted.add(stakeByPubkey.getOrDefault(voterHex, BigInteger.ZERO));
+            BigInteger weight = stakeByPubkey.getOrDefault(entry.getKey(), BigInteger.ZERO);
+            if (weight.signum() > 0) {
+                voted = voted.add(weight);
+            }
         }
         return voted;
     }

@@ -389,7 +389,7 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         // The replacement STAKE is on a losing/unconfirmed branch and is stale.
         store.updateBlockEvaluationConfirmed(stake.getHash(), false);
         store.updateBlockEvaluationConfirmed(confirming.getHash(), false);
-        stakeService.processWithdrawals(epochOne + 10_000, store);
+        stakeService.processWithdrawalsForConfirmingBeacon(epochOne + 10_000, confirming, store);
 
         StakeRecord restored = store.getStakeDeposit(GENESIS_VALIDATOR.getPubKey());
         assertNotNull(restored, "an unconfirmed STAKE must not deactivate the genesis seed");

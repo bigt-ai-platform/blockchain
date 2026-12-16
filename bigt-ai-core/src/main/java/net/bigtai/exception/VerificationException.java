@@ -33,6 +33,19 @@ public class VerificationException extends RuntimeException {
         super(msg, t);
     }
 
+    /** A block refused by a sibling/fork-choice gate tied to currently confirmed markers. */
+    public static class ForkChoiceLossException extends VerificationException {
+        private static final long serialVersionUID = 1L;
+
+        public ForkChoiceLossException(String msg) {
+            super(msg);
+        }
+
+        public ForkChoiceLossException(String msg, Throwable cause) {
+            super(msg, cause);
+        }
+    }
+
     public static class InfeasiblePrototypeException extends VerificationException {
         public InfeasiblePrototypeException(String string) {
             super(string);

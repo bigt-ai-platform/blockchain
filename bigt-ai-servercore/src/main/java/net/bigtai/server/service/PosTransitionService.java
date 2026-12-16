@@ -92,7 +92,18 @@ public final class PosTransitionService {
         if (stakeService == null || blocks == null) {
             return;
         }
-        applyWithdrawals(stakeService, casperService, confirmingBeacon, chainEpoch, withdrawalEpochLimit, store);
+        if (confirmingBeacon != null) {
+            List<Block> accepted = new ArrayList<>();
+            for (net.bigtai.server.core.BlockWrap wrap : blocks) {
+                if (wrap != null && wrap.getBlock() != null) {
+                    accepted.add(wrap.getBlock());
+                }
+            }
+            // Record the immutable branch fact BEFORE withdrawals/transitions
+            // consume it, so a pruned node can derive the same branch without
+            // loading old block bodies.
+            BranchFacts.record(confirmingBeacon, accepted, store);
+        }
         // Finding 3: this method is called ONLY for blocks the confirming beacon
         // actually confirmed. Record each STAKE block's confirming reward
         // position here so the ancestry reader has a positive confirmation fact.
@@ -132,6 +143,10 @@ public final class PosTransitionService {
         // instead of in a HashMap's iteration order.
         applyChainOrderedTransitions(casperService, stakeService, blocks, chainEpoch, slotsPerEpoch,
                 confirmingBeacon, store);
+        // Slashing transitions record their applied/no-op branch outcomes (and
+        // update the confirming beacon's lifecycle fact) before withdrawals
+        // consume the branch fold.
+        applyWithdrawals(stakeService, casperService, confirmingBeacon, chainEpoch, withdrawalEpochLimit, store);
     }
 
     /**
@@ -207,8 +222,6 @@ public final class PosTransitionService {
         // branch's confirmation of the same transition block.
         for (Block block : ordered(blocks, store, true)) {
             if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-                StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
-                StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
                 // H2 (2026-12-05 review): a churn/retry marker written by an
                 // unconfirmed beacon must not keep that transition queued — the
                 // block may never be confirmed, and the marker would apply it
@@ -274,9 +287,8 @@ public final class PosTransitionService {
                         stakeService.revertStakeBlock(block, store);
                         break;
                     case BLOCKTYPE_SLASHING:
-                        stakeService.revertSlashingBlock(block, store);
-                        // H2: the unwound container no longer reports the
-                        // offence, so allow a new slashing proposal for it.
+                        // Branch-position effects are replayed from the
+                        // surviving fold below; there is no per-block undo.
                         if (casperService != null) {
                             casperService.clearSlashingReport(block);
                         }
@@ -303,6 +315,29 @@ public final class PosTransitionService {
                 // node refused to re-propose the evidence on the winning branch.
                 throw new net.bigtai.server.data.TransientCheckException(
                         "unconfirm-time PoS revert failed for " + block.getHashAsString(), e);
+            }
+        }
+        // Withdrawal releases and slashing outcomes are immutable branch
+        // facts. Recompute the affected validators' materialized rows, bonds,
+        // lifecycle and release markers from the surviving selected branch's
+        // fold. No pre-release snapshot is restored and no individual effect
+        // is undone.
+        try {
+            stakeService.reconcileUnwoundBranchStakeState(toRevert.keySet(), store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "unconfirm-time branch state replay failed", e);
+        }
+        // Now that the surviving branch state has been materialized, drop the
+        // unconfirmed beacons' branch-position facts so the store matches a
+        // fresh replay of the surviving branch exactly.
+        for (Block block : ordered(blocks, store, true)) {
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                StakeService.clearStakeConfirmationsForBeacon(block.getHash(), store);
+                StakeService.clearBranchLedgersForBeacon(block.getHash(), store);
+                StakeService.clearBranchEffectFactsForBeacon(block.getHash(), store);
             }
         }
     }
@@ -975,7 +1010,7 @@ public final class PosTransitionService {
                     // immediate activation so the first validators can start.
                     long stakeActivation = applyEpoch <= 0 ? 0L
                             : applyEpoch + net.bigtai.server.service.StakeService.activationDelayEpochs();
-                    stakeService.applyStakeBlock(block, store, stakeActivation);
+                    stakeService.applyStakeBlockOnBranch(block, store, stakeActivation, confirmingBeacon);
                     // The confirmation ledger is written by applyConfirmed for
                     // every confirmed STAKE block, independent of this gate.
                     break;
@@ -997,7 +1032,8 @@ public final class PosTransitionService {
                     }
                     long confirmationEpochAtParent = chainEpochAtPosition(confirmationPosition,
                             slotsPerEpoch, confirmingBeacon);
-                    stakeService.applySlashingBlockDeferred(block, store, confirmationPosition);
+                    stakeService.applySlashingBlockDeferred(block, store, confirmationPosition,
+                            confirmingBeacon.getHash());
                     stakeService.applySlashingConfirmed(block, confirmationEpochAtParent, store,
                             confirmingBeacon.getHash(), confirmationPosition);
                     break;

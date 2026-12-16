@@ -113,7 +113,7 @@ public class OkHttp3Util {
         Response response = client.newCall(request).execute();
         try {
             if (!response.isSuccessful()) {
-                throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
+                throw new net.bigtai.exception.ServerErrorException(response.code(), url, response.message());
             }
 
             byte[] resp = readBodyCapped(response, url);
@@ -181,7 +181,7 @@ public class OkHttp3Util {
 
         try {
             if (!response.isSuccessful()) {
-                throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
+                throw new net.bigtai.exception.ServerErrorException(response.code(), url, response.message());
             }
             byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);
@@ -260,7 +260,7 @@ public class OkHttp3Util {
         Response response = gclient.newCall(request).execute();
         try {
             if (!response.isSuccessful()) {
-                throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
+                throw new net.bigtai.exception.ServerErrorException(response.code(), url, response.message());
             }
             byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);
@@ -352,7 +352,7 @@ public class OkHttp3Util {
         Response response = client.newCall(request).execute();
         try {
             if (!response.isSuccessful()) {
-                throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
+                throw new net.bigtai.exception.ServerErrorException(response.code(), url, response.message());
             }
 
             byte[] resp = readBodyCapped(response, url);
@@ -377,7 +377,7 @@ public class OkHttp3Util {
 
         try {
             if (!response.isSuccessful()) {
-                throw new RuntimeException("Server:" + url + "  HTTP  Error: " + response);
+                throw new net.bigtai.exception.ServerErrorException(response.code(), url, response.message());
             }
             byte[] resp = readBodyCapped(response, url);
             checkResponse(resp, url);

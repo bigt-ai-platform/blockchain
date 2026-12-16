@@ -753,6 +753,232 @@ public abstract class NetworkParameters {
 		return alertSigningKey;
 	}
 
- 
- 
+	// ---------------------------------------------------------------------
+	// Consensus-parameter identity (P2P handshake binding).
+	//
+	// The genesis hash alone does not commit every validity/fork-choice rule
+	// (a node can share genesis and still run a different slotsPerEpoch, fee,
+	// activation height, anchor set, ...). These methods define ONE canonical
+	// SHA-256 digest over all consensus-critical parameters, grouped so a
+	// handshake mismatch can name the differing parameter group. Operational
+	// settings (dnsSeeds/serverSeeds/registrySeeds, alert keys, credentials,
+	// thread counts, ports, user agents) are deliberately EXCLUDED.
+	// ---------------------------------------------------------------------
+
+	private static String canonicalPart(String name, Object value) {
+		if (value == null) {
+			return name + "=null;";
+		}
+		String text = String.valueOf(value);
+		return name + "=" + text.length() + ":" + text + ";";
+	}
+
+	private static String canonicalList(String name, java.util.Collection<String> values) {
+		StringBuilder out = new StringBuilder();
+		out.append(name).append("=[");
+		if (values != null) {
+			boolean first = true;
+			for (String value : values) {
+				if (!first) {
+					out.append(',');
+				}
+				first = false;
+				String text = value == null ? "" : value;
+				out.append(text.length()).append(':').append(text);
+			}
+		}
+		out.append("];");
+		return out.toString();
+	}
+
+	private static byte[] sha256(String canonical) {
+		try {
+			java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+			return digest.digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 unavailable", e);
+		}
+	}
+
+	private String canonicalChainIdentity() {
+		StringBuilder out = new StringBuilder();
+		out.append(canonicalPart("id", getId()));
+		out.append(canonicalPart("chainId", getChainId()));
+		out.append(canonicalPart("packetMagic", getPacketMagic()));
+		out.append(canonicalPart("genesisPub", getGenesisPub()));
+		out.append(canonicalList("permissionDomainname",
+				permissionDomainname == null ? java.util.List.<String>of() : permissionDomainname));
+		java.util.List<String> resolvedDomains = new java.util.ArrayList<>();
+		java.util.List<PermissionDomainname> resolved = getPermissionDomainnameList();
+		if (resolved != null) {
+			for (PermissionDomainname domain : resolved) {
+				if (domain != null) {
+					resolvedDomains.add(String.valueOf(domain.getPubKeyHex()));
+				}
+			}
+		}
+		out.append(canonicalList("permissionDomainnameResolved", resolvedDomains));
+		out.append(canonicalPart("genesisTag", genesisTag()));
+		out.append(canonicalPart("genesisMintsBIG", genesisMintsBIG()));
+		out.append(canonicalPart("genesisCarryoverAllowed", genesisCarryoverAllowed()));
+		return out.toString();
+	}
+
+	private String canonicalSlotSchedule() {
+		StringBuilder out = new StringBuilder();
+		out.append(canonicalPart("slotsPerEpoch", getSlotsPerEpoch()));
+		out.append(canonicalPart("slotIntervalMs", getSlotIntervalMs()));
+		out.append(canonicalPart("maxSlotIntervalMs", getMaxSlotIntervalMs()));
+		out.append(canonicalPart("beaconClockSkewMs", getBeaconClockSkewMs()));
+		out.append(canonicalPart("singleProposer", isSingleProposer()));
+		out.append(canonicalPart("singleProposerRotationSlots", getSingleProposerRotationSlots()));
+		return out.toString();
+	}
+
+	private String canonicalFeesAndForkChoice() {
+		StringBuilder out = new StringBuilder();
+		out.append(canonicalPart("defaultFee", getDefaultFee()));
+		out.append(canonicalPart("forkOrderLengthLead", getForkOrderLengthLead()));
+		return out.toString();
+	}
+
+	private String canonicalGenesisFixed() {
+		StringBuilder out = new StringBuilder();
+		out.append("anchorChainPubKeys={");
+		java.util.TreeMap<String, java.util.List<String>> anchors = new java.util.TreeMap<>();
+		java.util.Map<String, java.util.List<String>> anchorMap = getAnchorChainPubKeys();
+		if (anchorMap != null) {
+			anchors.putAll(anchorMap);
+		}
+		for (java.util.Map.Entry<String, java.util.List<String>> entry : anchors.entrySet()) {
+			java.util.TreeSet<String> keys = new java.util.TreeSet<>();
+			if (entry.getValue() != null) {
+				for (String key : entry.getValue()) {
+					if (key != null) {
+						keys.add(key);
+					}
+				}
+			}
+			out.append(canonicalPart(entry.getKey(), canonicalList("keys", keys)));
+		}
+		out.append("};");
+		out.append(canonicalPart("anchorChainSignersRequired", getAnchorChainSignersRequired()));
+		out.append(canonicalPart("anchorSignersGenesisFixed", anchorSignersGenesisFixed()));
+		out.append("bridgeVaultScripts={");
+		java.util.TreeMap<String, String> vaults = new java.util.TreeMap<>();
+		java.util.Map<String, String> vaultMap = getBridgeVaultScripts();
+		if (vaultMap != null) {
+			vaults.putAll(vaultMap);
+		}
+		for (java.util.Map.Entry<String, String> entry : vaults.entrySet()) {
+			out.append(canonicalPart(entry.getKey(), entry.getValue()));
+		}
+		out.append("};");
+		out.append(canonicalPart("bridgeVaultMinAmount", getBridgeVaultMinAmount()));
+		return out.toString();
+	}
+
+	private String canonicalRuleActivationAndBlockRules() {
+		StringBuilder out = new StringBuilder();
+		out.append(canonicalPart("hardeningChainlength", getHardeningChainlength()));
+		out.append(canonicalPart("moneyFormatChainlength", getMoneyFormatChainlength()));
+		out.append(canonicalPart("orderSettlementChain", orderSettlementChain()));
+		out.append(canonicalPart("orderPriceShiftBIGT",
+				getOrderPriceShift(BIGT_AI_TOKENID_STRING)));
+		out.append(canonicalPart("orderPriceShiftOther", getOrderPriceShift("")));
+		java.util.TreeSet<String> allowed = new java.util.TreeSet<>();
+		for (BlockType type : getAllowedBlockTypes()) {
+			if (type != null) {
+				allowed.add(type.name());
+			}
+		}
+		out.append(canonicalList("allowedBlockTypes", allowed));
+		out.append(canonicalPart("addressHeader", getAddressHeader()));
+		out.append(canonicalPart("p2shHeader", getP2SHHeader()));
+		out.append(canonicalPart("dumpedPrivateKeyHeader", getDumpedPrivateKeyHeader()));
+		out.append(canonicalPart("acceptableAddressCodes",
+				java.util.Arrays.toString(getAcceptableAddressCodes())));
+		out.append(canonicalPart("bip32HeaderPub", getBip32HeaderPub()));
+		out.append(canonicalPart("bip32HeaderPriv", getBip32HeaderPriv()));
+		out.append(canonicalPart("spendableCoinbaseDepth", getSpendableCoinbaseDepth()));
+		java.util.TreeSet<String> verifyFlags = new java.util.TreeSet<>();
+		for (Script.VerifyFlag flag : getTransactionVerificationFlags()) {
+			if (flag != null) {
+				verifyFlags.add(flag.name());
+			}
+		}
+		out.append(canonicalList("transactionVerificationFlags", verifyFlags));
+		// Protocol-wide consensus constants (some are mutable statics in tests).
+		out.append(canonicalPart("BLOCK_VERSION_GENESIS", BLOCK_VERSION_GENESIS));
+		out.append(canonicalPart("MAX_DEFAULT_BLOCK_SIZE", MAX_DEFAULT_BLOCK_SIZE));
+		out.append(canonicalPart("MAX_TX_BYTES", MAX_TX_BYTES));
+		out.append(canonicalPart("MAX_EXECUTED_SIGOPS", MAX_EXECUTED_SIGOPS));
+		out.append(canonicalPart("MAX_BLOCK_SIGOPS", MAX_BLOCK_SIGOPS));
+		out.append(canonicalPart("ALLOWED_TIME_DRIFT", ALLOWED_TIME_DRIFT));
+		out.append(canonicalPart("HEADER_SIZE", HEADER_SIZE));
+		out.append(canonicalPart("ORDER_TIMEOUT_MAX", ORDER_TIMEOUT_MAX));
+		out.append(canonicalPart("BigtaiCoinTotal", BigtaiCoinTotal));
+		out.append(canonicalPart("BIGT_AI_TOKENID_STRING", BIGT_AI_TOKENID_STRING));
+		out.append(canonicalPart("BIGT_AI_TOKENNAME", BIGT_AI_TOKENNAME));
+		out.append(canonicalPart("BIGT_AI_DECIMAL", BIGT_AI_DECIMAL));
+		out.append(canonicalPart("TARGET_MAX_BLOCKS_IN_REWARD", TARGET_MAX_BLOCKS_IN_REWARD));
+		out.append(canonicalPart("MAX_REWARD_BLOCK_SIZE", MAX_REWARD_BLOCK_SIZE));
+		out.append(canonicalPart("CHAINLENGTH_CUTOFF", CHAINLENGTH_CUTOFF));
+		out.append(canonicalPart("FORWARD_BLOCK_HORIZON", FORWARD_BLOCK_HORIZON));
+		return out.toString();
+	}
+
+	/**
+	 * Per-group canonical SHA-256 digests. Labels literally list the field names
+	 * in each group so a handshake failure reason names the parameter group.
+	 */
+	public java.util.Map<String, byte[]> consensusParameterGroupDigests() {
+		java.util.LinkedHashMap<String, String> groups = new java.util.LinkedHashMap<>();
+		groups.put("chain-identity(id,chainId,packetMagic,genesisPub,permissionDomainname,genesisTag,"
+				+ "genesisMintsBIG,genesisCarryoverAllowed)", canonicalChainIdentity());
+		groups.put("slot-schedule(slotsPerEpoch,slotIntervalMs,maxSlotIntervalMs,beaconClockSkewMs,"
+				+ "singleProposer,singleProposerRotationSlots)", canonicalSlotSchedule());
+		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)", canonicalFeesAndForkChoice());
+		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
+				+ "anchorSignersGenesisFixed,bridgeVaultScripts,bridgeVaultMinAmount)", canonicalGenesisFixed());
+		groups.put("rule-activation-and-block-rules(hardeningChainlength,moneyFormatChainlength,"
+				+ "orderSettlementChain,orderPriceShift,allowedBlockTypes,addressHeaders,"
+				+ "spendableCoinbaseDepth,verificationFlags,protocolConstants)",
+				canonicalRuleActivationAndBlockRules());
+		java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>(groups);
+		java.util.LinkedHashMap<String, byte[]> out = new java.util.LinkedHashMap<>();
+		for (java.util.Map.Entry<String, String> entry : sorted.entrySet()) {
+			out.put(entry.getKey(), sha256(entry.getValue()));
+		}
+		return java.util.Collections.unmodifiableMap(out);
+	}
+
+	/**
+	 * One canonical 32-byte digest over all consensus-critical parameters:
+	 * SHA-256 over the sorted group labels and their per-group digests.
+	 */
+	public byte[] consensusDigest() {
+		try {
+			java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+			for (java.util.Map.Entry<String, byte[]> entry
+					: consensusParameterGroupDigests().entrySet()) {
+				byte[] label = entry.getKey().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+				byte[] length = new byte[4];
+				length[0] = (byte) (label.length >>> 24);
+				length[1] = (byte) (label.length >>> 16);
+				length[2] = (byte) (label.length >>> 8);
+				length[3] = (byte) label.length;
+				digest.update(length);
+				digest.update(label);
+				digest.update(entry.getValue());
+			}
+			return digest.digest();
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 unavailable", e);
+		}
+	}
+
+	public String consensusDigestHex() {
+		return HEX.encode(consensusDigest());
+	}
 }

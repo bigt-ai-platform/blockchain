@@ -1,129 +1,90 @@
 package net.bigtai.server.service;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.lang.reflect.Field;
 import java.math.BigInteger;
-import java.util.HashMap;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
-import net.bigtai.core.BlockType;
-import net.bigtai.core.PQKey;
-import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
-import net.bigtai.core.Transaction;
-import net.bigtai.core.Utils;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
-import net.bigtai.store.BlockStoreInterface;
 
 /**
- * STK-3 (review 2026-12-05): withdrawal release read the tip-state row, so a
- * slash confirmed only on a losing branch moved the withdrawable epoch on one
- * node and not another. With a finalized anchor, the release must come from the
- * branch ledgers: an EXIT/SLASH confirmed outside that ancestry does not release.
+ * Withdrawal release derives solely from the confirming beacon's branch facts:
+ * a local row with a stale exit epoch is not a candidate, and a slashing
+ * refund lock is released only from its recorded branch slash outcome.
  */
 class WithdrawalBranchDerivationTest {
+
+    private static StakeService service(NetworkParameters params) throws Exception {
+        StakeService service = new StakeService();
+        Field f = StakeService.class.getDeclaredField("networkParameters");
+        f.setAccessible(true);
+        f.set(service, params);
+        return service;
+    }
 
     @Test
     void anEventConfirmedOnlyOffTheFinalizedBranchDoesNotRelease() throws Exception {
         NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
         Block genesis = UtilGeneseBlock.createGenesis(params);
-        Block anchor = Block.createBlock(params, genesis, genesis);
-        anchor.setBlockType(BlockType.BLOCKTYPE_BEACON);
-        Transaction rtx = new Transaction(params);
-        rtx.setData(new RewardInfo(genesis.getHash(), new java.util.HashSet<>(),
-                4 * params.getSlotsPerEpoch()).toByteArray());
-        anchor.addTransaction(rtx);
+        store.putBlock(genesis, 0L, true);
+        Block beacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(),
+                4L * params.getSlotsPerEpoch(), List.of());
+        store.putBlock(beacon, 4L * params.getSlotsPerEpoch(), true);
+        BranchFactTestSupport.recordConfirmed(beacon, List.of(), store.proxy());
 
-        byte[] pubkey = PQKey.createNew().getPubKey();
-        StakeRecord row = new StakeRecord(pubkey, BigInteger.valueOf(40_000_000_000L), null);
-        row.setWithdrawableEpoch(5); // locally applied; must not be trusted
+        StakeRecord row = new StakeRecord(new byte[] { 1, 2, 3, 4 },
+                StakeService.MIN_STAKE, null);
+        row.setWithdrawableEpoch(5);
         row.setActivatedEpoch(0);
+        store.deposits.put(BranchTestStore.hex(row.getPubkey()), row);
 
-        Block foreign = Block.createBlock(params, genesis, genesis);
-        foreign.setBlockType(BlockType.BLOCKTYPE_BEACON);
-        Transaction frtx = new Transaction(params);
-        frtx.setData(new RewardInfo(genesis.getHash(), new java.util.HashSet<>(),
-                5 * params.getSlotsPerEpoch()).toByteArray());
-        foreign.addTransaction(frtx);
-        Sha256Hash foreignBeacon = foreign.getHash();
-        Map<String, byte[]> exitLedger = new HashMap<>();
-        exitLedger.put(Utils.HEX.encode(pubkey) + ":" + foreignBeacon,
-                "4".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        service(params).processWithdrawalsForConfirmingBeacon(5L, beacon, store.proxy());
 
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getAllStakeDeposits()).thenReturn(List.of(row));
-        when(store.get(anchor.getHash())).thenReturn(anchor);
-        when(store.get(genesis.getHash())).thenReturn(genesis);
-        when(store.get(foreignBeacon)).thenReturn(foreign);
-        when(store.getRewardChainLength(foreignBeacon)).thenReturn(5L * params.getSlotsPerEpoch());
-        when(store.getRewardChainLength(anchor.getHash())).thenReturn(4L * params.getSlotsPerEpoch());
-        when(store.getPosStateByServicePrefix(eq(StakeService.EXIT_LEDGER_SERVICE), anyString()))
-                .thenReturn(exitLedger);
-        when(store.getPosStateByServicePrefix(eq(StakeService.SLASH_LEDGER_SERVICE), anyString()))
-                .thenReturn(new HashMap<>());
-        when(store.getPosStateByServicePrefix(eq(StakeService.WITHDRAW_SERVICE), anyString()))
-                .thenReturn(new HashMap<>());
-        when(store.getPosState(anyString(), anyString())).thenReturn(null);
-
-        StakeService service = new StakeService();
-        set(service, "networkParameters", params);
-        service.processWithdrawals(5L, anchor.getHash(), store);
-
-        verify(store, never()).deleteStakeDeposit(any());
+        assertNotNull(store.getStakeDeposit(row.getPubkey()),
+                "a local row with no branch exit fact must not be released");
     }
 
-    /**
-     * Review of d843bc856: a slashing-refund lock is not a validator deposit.
-     * Skipping it on the branch-derived path left the lock row (and the
-     * mempool's refund-spend refusal) forever. It must still be released at its
-     * stored withdrawable epoch.
-     */
     @Test
-    void aRefundLockIsStillReleasedOnTheBranchDerivedPath() throws Exception {
+    void aRefundLockIsReleasedFromTheBranchSlashOutcome() throws Exception {
         NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
         Block genesis = UtilGeneseBlock.createGenesis(params);
-        Block anchor = Block.createBlock(params, genesis, genesis);
-        anchor.setBlockType(BlockType.BLOCKTYPE_BEACON);
-        Transaction rtx = new Transaction(params);
-        rtx.setData(new RewardInfo(genesis.getHash(), new java.util.HashSet<>(),
-                4 * params.getSlotsPerEpoch()).toByteArray());
-        anchor.addTransaction(rtx);
+        store.putBlock(genesis, 0L, true);
+        Block beacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(),
+                4L * params.getSlotsPerEpoch(), List.of());
+        store.putBlock(beacon, 4L * params.getSlotsPerEpoch(), true);
+        BranchFactTestSupport.recordConfirmed(beacon, List.of(), store.proxy());
 
-        StakeRecord lock = new StakeRecord(new byte[] { 9, 9, 9 }, BigInteger.valueOf(1000), null);
-        lock.setRefundLock(true);
-        lock.setWithdrawableEpoch(3);
+        byte[] validator = new byte[] { 7, 7, 7 };
+        Sha256Hash slashBlock = Sha256Hash.of("branch-slash".getBytes(StandardCharsets.UTF_8));
+        Sha256Hash mintTx = Sha256Hash.of("branch-refund-mint".getBytes(StandardCharsets.UTF_8));
+        String key = BranchTestStore.key("slashout",
+                BranchTestStore.hex(beacon.getHash().getBytes()) + "|" + slashBlock);
+        String outcome = String.join("|",
+                "applied", BranchTestStore.hex(validator), "-", "1000", "-", "0", "3",
+                "false", "true", "-", "1000", "250", "true", "10", "10", "3", "750", "7",
+                mintTx.toString(), slashBlock.toString()) + "|";
+        store.pos.put(key, outcome.getBytes(StandardCharsets.UTF_8));
 
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getAllStakeDeposits()).thenReturn(List.of(lock));
-        when(store.get(anchor.getHash())).thenReturn(anchor);
-        when(store.getRewardChainLength(anchor.getHash())).thenReturn(4L * params.getSlotsPerEpoch());
-        when(store.getPosStateByServicePrefix(anyString(), anyString())).thenReturn(new HashMap<>());
-        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        StakeRecord localLock = new StakeRecord(mintTx.getBytes(), BigInteger.valueOf(750), null);
+        localLock.setRefundLock(true);
+        localLock.setWithdrawableEpoch(3);
+        store.deposits.put(BranchTestStore.hex(localLock.getPubkey()), localLock);
 
-        StakeService service = new StakeService();
-        set(service, "networkParameters", params);
-        service.processWithdrawals(5L, anchor.getHash(), store);
+        service(params).processWithdrawalsForConfirmingBeacon(5L, beacon, store.proxy());
 
-        verify(store).deleteStakeDeposit(lock.getPubkey());
-    }
-
-    private static void set(Object target, String name, Object value) throws Exception {
-        Field f = target.getClass().getDeclaredField(name);
-        f.setAccessible(true);
-        f.set(target, value);
+        assertNull(store.getStakeDeposit(localLock.getPubkey()),
+                "the branch-scoped slash outcome releases its refund lock");
     }
 }

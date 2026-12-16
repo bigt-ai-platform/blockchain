@@ -2,6 +2,7 @@ package net.bigtai.server.service.base.handler;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.ServiceBase;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -26,6 +27,10 @@ public final class SolidityContext {
 	private final long chainlength;
 	private final Sha256Hash blockHash;
 	private final ServiceBase base;
+	private final java.util.Set<net.bigtai.core.Sha256Hash> rejectedReferences;
+	private final Sha256Hash confirmingBeacon;
+	private final Sha256Hash branchAnchor;
+	private final ReferenceVerdicts.Result referenceVerdict;
 
 	private SolidityContext(Builder b) {
 		this.block = b.block;
@@ -36,6 +41,10 @@ public final class SolidityContext {
 		this.chainlength = b.chainlength;
 		this.blockHash = b.blockHash;
 		this.base = b.base;
+		this.rejectedReferences = b.rejectedReferences;
+		this.confirmingBeacon = b.confirmingBeacon;
+		this.branchAnchor = b.branchAnchor;
+		this.referenceVerdict = b.referenceVerdict;
 	}
 
 	public Block block() {
@@ -70,6 +79,30 @@ public final class SolidityContext {
 		return base;
 	}
 
+	/**
+	 * References already vetoed in this same beacon, or null when the caller
+	 * is not running the shared reference-verdict pass (legacy direct handler
+	 * callers may still use the old store predicate).
+	 */
+	public java.util.Set<net.bigtai.core.Sha256Hash> rejectedReferences() {
+		return rejectedReferences;
+	}
+
+	/** The beacon confirming this block, carried explicitly through the call. */
+	public Sha256Hash confirmingBeacon() {
+		return confirmingBeacon;
+	}
+
+	/** The branch position against which branch-scoped decisions are judged. */
+	public Sha256Hash branchAnchor() {
+		return branchAnchor;
+	}
+
+	/** The one reference verdict for the confirming beacon, or null outside that pass. */
+	public ReferenceVerdicts.Result referenceVerdict() {
+		return referenceVerdict;
+	}
+
 	public static Builder builder() {
 		return new Builder();
 	}
@@ -83,6 +116,10 @@ public final class SolidityContext {
 		private long chainlength;
 		private Sha256Hash blockHash;
 		private ServiceBase base;
+		private java.util.Set<net.bigtai.core.Sha256Hash> rejectedReferences;
+		private Sha256Hash confirmingBeacon;
+		private Sha256Hash branchAnchor;
+		private ReferenceVerdicts.Result referenceVerdict;
 
 		public Builder block(Block v) { this.block = v; return this; }
 		public Builder store(BlockStoreInterface v) { this.store = v; return this; }
@@ -92,6 +129,14 @@ public final class SolidityContext {
 		public Builder chainlength(long v) { this.chainlength = v; return this; }
 		public Builder blockHash(Sha256Hash v) { this.blockHash = v; return this; }
 		public Builder base(ServiceBase v) { this.base = v; return this; }
+		public Builder rejectedReferences(java.util.Set<net.bigtai.core.Sha256Hash> v) {
+			this.rejectedReferences = v == null ? null
+					: java.util.Collections.unmodifiableSet(new java.util.HashSet<>(v));
+			return this;
+		}
+		public Builder confirmingBeacon(Sha256Hash v) { this.confirmingBeacon = v; return this; }
+		public Builder branchAnchor(Sha256Hash v) { this.branchAnchor = v; return this; }
+		public Builder referenceVerdict(ReferenceVerdicts.Result v) { this.referenceVerdict = v; return this; }
 
 		public SolidityContext build() {
 			return new SolidityContext(this);

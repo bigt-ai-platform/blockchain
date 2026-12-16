@@ -7,6 +7,10 @@ import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Bitcoin-style {@code version} payload, plus our PoS fields: start height,
@@ -21,10 +25,14 @@ import java.util.Arrays;
 public record VersionMessage(int version, long services, long timestamp,
         NetAddress addrRecv, NetAddress addrFrom, long nonce, String userAgent,
         int startHeight, boolean relay, byte[] genesisHash, int prunedBelow,
-        long finalizedEpoch, byte[] finalizedHash) {
+        long finalizedEpoch, byte[] finalizedHash, byte[] consensusDigest,
+        Map<String, byte[]> consensusGroupDigests) {
 
     public static final int MAX_USER_AGENT = 256;
     public static final int GENESIS_HASH_SIZE = 32;
+    public static final int CONSENSUS_DIGEST_SIZE = 32;
+    public static final int MAX_CONSENSUS_GROUPS = 16;
+    public static final int MAX_GROUP_LABEL = 256;
 
     public VersionMessage {
         if (version < 0) {
@@ -56,6 +64,47 @@ public record VersionMessage(int version, long services, long timestamp,
             throw new IllegalArgumentException("finalized hash must be " + GENESIS_HASH_SIZE + " bytes");
         }
         finalizedHash = finalizedHash.clone();
+        if (consensusDigest == null) {
+            consensusDigest = new byte[CONSENSUS_DIGEST_SIZE];
+        }
+        if (consensusDigest.length != CONSENSUS_DIGEST_SIZE) {
+            throw new IllegalArgumentException(
+                    "consensus digest must be " + CONSENSUS_DIGEST_SIZE + " bytes");
+        }
+        consensusDigest = consensusDigest.clone();
+        if (consensusGroupDigests == null) {
+            consensusGroupDigests = Collections.emptyMap();
+        }
+        if (consensusGroupDigests.size() > MAX_CONSENSUS_GROUPS) {
+            throw new IllegalArgumentException(
+                    "consensus group count " + consensusGroupDigests.size()
+                            + " exceeds " + MAX_CONSENSUS_GROUPS);
+        }
+        TreeMap<String, byte[]> sortedGroups = new TreeMap<>();
+        for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+            String label = entry.getKey();
+            byte[] value = entry.getValue();
+            if (label == null || label.isEmpty()
+                    || label.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_GROUP_LABEL) {
+                throw new IllegalArgumentException("invalid consensus parameter group label");
+            }
+            if (value == null || value.length != CONSENSUS_DIGEST_SIZE) {
+                throw new IllegalArgumentException(
+                        "consensus group digest must be " + CONSENSUS_DIGEST_SIZE + " bytes");
+            }
+            sortedGroups.put(label, value.clone());
+        }
+        consensusGroupDigests = Collections.unmodifiableMap(new LinkedHashMap<>(sortedGroups));
+    }
+
+    /** Legacy constructor without consensus-parameter identity. */
+    public VersionMessage(int version, long services, long timestamp,
+            NetAddress addrRecv, NetAddress addrFrom, long nonce, String userAgent,
+            int startHeight, boolean relay, byte[] genesisHash, int prunedBelow,
+            long finalizedEpoch, byte[] finalizedHash) {
+        this(version, services, timestamp, addrRecv, addrFrom, nonce, userAgent,
+                startHeight, relay, genesisHash, prunedBelow, finalizedEpoch, finalizedHash,
+                new byte[CONSENSUS_DIGEST_SIZE], Collections.emptyMap());
     }
 
     /** Constructor without a pinned genesis (unit tests / legacy callers). */
@@ -83,6 +132,24 @@ public record VersionMessage(int version, long services, long timestamp,
     @Override
     public byte[] finalizedHash() {
         return finalizedHash.clone();
+    }
+
+    @Override
+    public byte[] consensusDigest() {
+        return consensusDigest.clone();
+    }
+
+    @Override
+    public Map<String, byte[]> consensusGroupDigests() {
+        LinkedHashMap<String, byte[]> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+            copy.put(entry.getKey(), entry.getValue().clone());
+        }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    public boolean hasConsensusDigest() {
+        return !isZero(consensusDigest);
     }
 
     public boolean hasGenesisHash() {
@@ -116,7 +183,7 @@ public record VersionMessage(int version, long services, long timestamp,
     public VersionMessage withServices(long newServices) {
         return new VersionMessage(version, newServices, timestamp, addrRecv, addrFrom,
                 nonce, userAgent, startHeight, relay, genesisHash, prunedBelow,
-                finalizedEpoch, finalizedHash);
+                finalizedEpoch, finalizedHash, consensusDigest, consensusGroupDigests);
     }
 
     /** Rebuilds this version with the mutable chain-state fields refreshed. */
@@ -124,7 +191,16 @@ public record VersionMessage(int version, long services, long timestamp,
             long newFinalizedEpoch, byte[] newFinalizedHash) {
         return new VersionMessage(version, services, System.currentTimeMillis() / 1000,
                 addrRecv, addrFrom, nonce, userAgent, newStartHeight, relay,
-                genesisHash, newPrunedBelow, newFinalizedEpoch, newFinalizedHash);
+                genesisHash, newPrunedBelow, newFinalizedEpoch, newFinalizedHash,
+                consensusDigest, consensusGroupDigests);
+    }
+
+    /** Rebuilds this version with the consensus-parameter identity attached. */
+    public VersionMessage withConsensusParameters(byte[] digest,
+            Map<String, byte[]> groupDigests) {
+        return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                nonce, userAgent, startHeight, relay, genesisHash, prunedBelow,
+                finalizedEpoch, finalizedHash, digest, groupDigests);
     }
 
     public byte[] serialize() {
@@ -144,6 +220,14 @@ public record VersionMessage(int version, long services, long timestamp,
             P2PWire.writeUint32LE(out, prunedBelow);
             P2PWire.writeInt64LE(out, finalizedEpoch);
             out.write(finalizedHash);
+            // Consensus-parameter identity: one canonical digest plus sorted
+            // per-group digests so a mismatch can name the parameter group.
+            out.write(consensusDigest);
+            P2PWire.writeVarInt(out, consensusGroupDigests.size());
+            for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+                P2PWire.writeVarStr(out, entry.getKey(), MAX_GROUP_LABEL);
+                P2PWire.writeVarBytes(out, entry.getValue());
+            }
             out.flush();
             return bytes.toByteArray();
         } catch (IOException e) {
@@ -175,9 +259,33 @@ public record VersionMessage(int version, long services, long timestamp,
             byte[] finalized = in.available() >= GENESIS_HASH_SIZE
                     ? P2PWire.readFully(in, GENESIS_HASH_SIZE)
                     : new byte[GENESIS_HASH_SIZE];
+            byte[] consensusDigest = new byte[CONSENSUS_DIGEST_SIZE];
+            Map<String, byte[]> consensusGroups = Collections.emptyMap();
+            if (in.available() >= CONSENSUS_DIGEST_SIZE) {
+                consensusDigest = P2PWire.readFully(in, CONSENSUS_DIGEST_SIZE);
+                if (in.available() > 0) {
+                    int groupCount = P2PWire.readCount(in, MAX_CONSENSUS_GROUPS,
+                            "consensus parameter group");
+                    TreeMap<String, byte[]> groups = new TreeMap<>();
+                    for (int i = 0; i < groupCount; i++) {
+                        String label = P2PWire.readVarStr(in, MAX_GROUP_LABEL);
+                        byte[] value = P2PWire.readVarBytes(in, CONSENSUS_DIGEST_SIZE);
+                        if (value.length != CONSENSUS_DIGEST_SIZE) {
+                            throw new P2PProtocolException(
+                                    "consensus group digest has wrong length: " + value.length);
+                        }
+                        groups.put(label, value);
+                    }
+                    consensusGroups = groups;
+                }
+            }
+            if (in.available() > 0) {
+                throw new P2PProtocolException(
+                        "trailing bytes in version payload: " + in.available());
+            }
             return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
                     nonce, userAgent, startHeight, relay, genesis, prunedBelow,
-                    finalizedEpoch, finalized);
+                    finalizedEpoch, finalized, consensusDigest, consensusGroups);
         } catch (EOFException e) {
             throw new P2PProtocolException("truncated version payload", e);
         } catch (IOException e) {
@@ -212,12 +320,34 @@ public record VersionMessage(int version, long services, long timestamp,
                 && prunedBelow == m.prunedBelow
                 && finalizedEpoch == m.finalizedEpoch
                 && Arrays.equals(genesisHash, m.genesisHash)
-                && Arrays.equals(finalizedHash, m.finalizedHash);
+                && Arrays.equals(finalizedHash, m.finalizedHash)
+                && Arrays.equals(consensusDigest, m.consensusDigest)
+                && sameConsensusGroups(consensusGroupDigests, m.consensusGroupDigests);
+    }
+
+    private static boolean sameConsensusGroups(Map<String, byte[]> left,
+            Map<String, byte[]> right) {
+        if (left == null || right == null || left.size() != right.size()) {
+            return false;
+        }
+        for (Map.Entry<String, byte[]> entry : left.entrySet()) {
+            byte[] other = right.get(entry.getKey());
+            if (other == null || !Arrays.equals(entry.getValue(), other)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
     public int hashCode() {
+        int groupsHash = 0;
+        for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+            groupsHash = 31 * groupsHash + entry.getKey().hashCode()
+                    + Arrays.hashCode(entry.getValue());
+        }
         return 31 * Integer.hashCode(version) + Long.hashCode(nonce)
-                + Arrays.hashCode(genesisHash) + userAgent.hashCode();
+                + Arrays.hashCode(genesisHash) + userAgent.hashCode()
+                + Arrays.hashCode(consensusDigest) + groupsHash;
     }
 }

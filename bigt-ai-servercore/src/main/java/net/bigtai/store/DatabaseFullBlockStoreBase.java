@@ -507,9 +507,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ " FROM ordercancel WHERE 1 = 1";
 	protected final String ORDERCANCEL_UPDATE_SPENT_SQL = "UPDATE ordercancel SET spent = ?, spenderblockhash=?  WHERE blockhash = ? ";
 
-	protected final String ChainBlockQueueColumn = " hash, block, chainlength, orphan, inserttime";
+	protected final String ChainBlockQueueColumn =
+			" hash, block, chainlength, orphan, inserttime, parent, source, qpriority";
 	protected final String INSERT_CHAINBLOCKQUEUE = getInsert() + "  INTO chainblockqueue (" + ChainBlockQueueColumn
-			+ ") " + " VALUES (?, ?, ?,?,?)" + duplicateInsert();
+			+ ") " + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)" + duplicateInsert();
 	protected final String SELECT_CHAINBLOCKQUEUE = " select " + ChainBlockQueueColumn + " from chainblockqueue  ";
 
 	protected final String INSERT_ANCHOR_SQL = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -885,8 +886,17 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 				minsignnumber = script.getNumberOfSignaturesRequiredToSpend();
 			}
 
+			String address;
+			try {
+				address = script.getToAddress(params, true).toString();
+			} catch (RuntimeException notPayToAddress) {
+				// Production genesis distributions can be M-of-N multisig or
+				// other non-pay-to-address scripts; such an output is still a
+				// valid UTXO row and must not fail store creation.
+				address = "";
+			}
 			UTXO newOut = new UTXO(block.getTransactions().get(0).getHash(), out.getIndex(), out.getValue(), true,
-					script, script.getToAddress(params, true).toString(), block.getHash(), "",
+					script, address, block.getHash(), "",
 					block.getTransactions().get(0).getMemo(), Utils.HEX.encode(out.getValue().getTokenid()), false,
 					true, false, minsignnumber, 0, block.getTimeSeconds(), null);
 			List<UTXO> a = new ArrayList<>();
@@ -976,6 +986,10 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		try {
 			BlockEvaluation blockEval = BlockEvaluation.buildInitial(block);
 			putUpdateStoredBlock(block, blockEval);
+			net.bigtai.server.service.BranchFacts.recordActionFact(block, this, params);
+			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+				net.bigtai.server.service.BranchFacts.recordRawBeaconFactPublic(block, this, params);
+			}
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);
 		}
@@ -2672,6 +2686,23 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			s.setBytes(2, txHash.getBytes());
 			s.setLong(3, index);
 			s.setBytes(4, blockHash.getBytes());
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void deleteTransactionOutput(Sha256Hash blockHash, Sha256Hash txHash, long index)
+			throws BlockStoreException {
+		if (blockHash == null || txHash == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM outputs WHERE blockhash = ? AND hash = ? AND outputindex = ?")) {
+			s.setBytes(1, blockHash.getBytes());
+			s.setBytes(2, txHash.getBytes());
+			s.setLong(3, index);
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);

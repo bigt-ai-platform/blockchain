@@ -19,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -131,17 +132,23 @@ public class TwoNodeConvergenceDbTest {
 
         // ---- The shared block set. Built once: both nodes see the same bytes.
         Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
-        Block depositBeacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
-        Block slashBeacon = beacon(depositBeacon, SLASH_BEACON_CHAINLENGTH);
         PQKey validator = PQKey.createNew();
-        Block deposit = stakeBlock(depositBeacon, validator, 32_000_000_000L, 10);
-        Block topUp = stakeBlock(depositBeacon, validator, 32_000_000_000L, 11); // >= MIN_STAKE
+        Block deposit = stakeBlock(genesis, validator, 32_000_000_000L, 10);
+        Block topUp = stakeBlock(genesis, validator, 32_000_000_000L, 11); // >= MIN_STAKE
+        Block depositBeacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH,
+                java.util.Set.of(deposit.getHash(), topUp.getHash()));
         AttestationData a1 = signedAttestation(validator, "head-a");
         AttestationData a2 = signedAttestation(validator, "head-b");
-        Block slashing = slashingBlock(slashBeacon, a1, a2, 20);
+        Block slashing = slashingBlock(depositBeacon, a1, a2, 20);
+        Block slashBeacon = beacon(depositBeacon, SLASH_BEACON_CHAINLENGTH,
+                java.util.Set.of(slashing.getHash()));
 
         for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
-            seed(store, depositBeacon, slashBeacon, deposit, topUp, slashing);
+            seed(store, genesis, depositBeacon, slashBeacon, deposit, topUp, slashing);
+            net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(depositBeacon,
+                    List.of(deposit, topUp), store);
+            net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(slashBeacon,
+                    List.of(slashing), store);
         }
         assertEquals(fingerprint(storeX), fingerprint(storeY), "precondition: identical starting state");
 
@@ -163,11 +170,14 @@ public class TwoNodeConvergenceDbTest {
         assertEquals(2, storeY.getStakeBonds(validator.getPubKey()).size());
 
         // ---- Slash on both (same block, same confirming epoch).
-        stakeService.applySlashingBlock(slashing, storeX);
-        stakeService.applySlashingBlock(slashing, storeY);
-        long slashEpoch = SLASH_BEACON_CHAINLENGTH / params.getSlotsPerEpoch();
-        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeX);
-        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeY);
+        long slashPosition = SLASH_BEACON_CHAINLENGTH - 1;
+        long slashEpoch = slashPosition / params.getSlotsPerEpoch();
+        stakeService.applySlashingBlockDeferred(slashing, storeX, slashPosition, slashBeacon.getHash());
+        stakeService.applySlashingBlockDeferred(slashing, storeY, slashPosition, slashBeacon.getHash());
+        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeX,
+                slashBeacon.getHash(), slashPosition);
+        stakeService.applySlashingConfirmed(slashing, slashEpoch, storeY,
+                slashBeacon.getHash(), slashPosition);
 
         assertTrue(storeX.getStakeDeposit(validator.getPubKey()).isSlashed());
         assertEquals(fingerprint(storeX), fingerprint(storeY),
@@ -176,6 +186,9 @@ public class TwoNodeConvergenceDbTest {
         // ---- Reverts, in the reverse order, on both nodes.
         for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
             store.updateBlockEvaluationConfirmed(slashing.getHash(), false);
+            store.updateBlockEvaluationConfirmed(slashBeacon.getHash(), false);
+            store.updateRewardConfirmed(slashBeacon.getHash(), false);
+            StakeService.clearBranchEffectFactsForBeacon(slashBeacon.getHash(), store);
             stakeService.revertSlashingBlock(slashing, store);
         }
         assertEquals(fingerprint(storeX), fingerprint(storeY), "reverting the slash must converge");
@@ -380,16 +393,31 @@ public class TwoNodeConvergenceDbTest {
             store.put(block);
             store.updateBlockEvaluationConfirmed(block.getHash(), true);
             store.updateBlockEvaluationChainlength(block.getHash(), block.getHeight());
+            store.updateBlockEvaluationSolid(block.getHash(), 0);
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                store.insertReward(block.getHash(), block.getHash(), 0L);
+                store.updateRewardConfirmed(block.getHash(), true);
+            } else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    && !block.getTransactions().isEmpty()) {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+                store.insertReward(block.getHash(), ri.getPrevRewardHash(), ri.getChainlength());
+                store.updateRewardConfirmed(block.getHash(), true);
+            }
         }
     }
 
     /** A confirmed beacon carrying the RewardInfo the epoch derivations read. */
     private Block beacon(Block parent, long chainlength) throws Exception {
+        return beacon(parent, chainlength, java.util.Set.of());
+    }
+
+    private Block beacon(Block parent, long chainlength, java.util.Set<Sha256Hash> refs) throws Exception {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_BEACON);
         block.setHeight(chainlength);
         Transaction tx = new Transaction(params);
-        tx.setData(new RewardInfo(parent.getHash(), new java.util.HashSet<>(), chainlength).toByteArray());
+        tx.setData(new RewardInfo(parent.getHash(), new HashSet<>(refs), chainlength).toByteArray());
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         return block;
@@ -439,12 +467,13 @@ public class TwoNodeConvergenceDbTest {
 
     private AttestationData signedAttestation(PQKey key, String head) {
         long slots = params.getSlotsPerEpoch();
+        long targetEpoch = 10L;
         AttestationData a = new AttestationData();
         a.setValidatorPubkey(key.getPubKey());
-        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), 0, slots));
-        a.setEpoch(0);
-        a.setSourceEpoch(0);
-        a.setTargetEpoch(0);
+        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), targetEpoch, slots));
+        a.setEpoch(targetEpoch);
+        a.setSourceEpoch(targetEpoch - 1);
+        a.setTargetEpoch(targetEpoch);
         a.setBeaconBlockHash(Sha256Hash.of(head.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         a.setSignature(key.sign(a.signingHash(params)).serialize());
         return a;

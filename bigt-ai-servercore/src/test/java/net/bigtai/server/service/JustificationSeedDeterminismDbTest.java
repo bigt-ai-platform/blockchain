@@ -116,7 +116,7 @@ public class JustificationSeedDeterminismDbTest {
     private Set<Long> justified(PostgreSQLFullBlockStore store, Block tip, long tipChainlength)
             throws Exception {
         return CasperService.justifiedOnAncestry(tip.getHash(), tipChainlength,
-                new HashMap<>(), tip.getHash(), spe, store);
+                new CasperService.IncludedVotes(), tip.getHash(), spe, store);
     }
 
     private Chain buildChain() throws Exception {

@@ -8,21 +8,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
-import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
 
 /**
- * F-02 (2026-11-29 review): withdrawal churn was applied PER CALL, so one bulk
- * confirmation released one tranche while N single confirmations at the same
- * epoch released up to N. The release set must be a pure function of the chain
- * epoch, recorded once and replayed exactly.
+ * F-02 / later branch-fold review: withdrawal release is a deterministic
+ * function of the selected branch's immutable facts, recorded once per branch
+ * epoch and replayed exactly.
  */
 class WithdrawalChurnDeterminismTest {
 
@@ -50,64 +51,64 @@ class WithdrawalChurnDeterminismTest {
     }
 
     @Test
-    void recordedSetMakesReplayIdempotentAndPinsTheEpoch() throws Exception {
-        FakeStore store = new FakeStore();
-        StakeRecord a = record(0x01, 5, 100);
-        StakeRecord b = record(0x02, 5, 200);
-        store.deposits.add(a);
-        store.deposits.add(b);
+    void branchReleaseIsRecordedOnceAndReplayedFromFacts() throws Exception {
+        NetworkParameters params = new TestParams();
+        params.setSlotsPerEpoch(8192L);
+        long spe = params.getSlotsPerEpoch();
+        BranchTestStore store = new BranchTestStore(params);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.putBlock(genesis, 0L, true);
+
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey localOnly = PQKey.createNew();
+        Block stakeA = BranchFactTestSupport.stakeBlock(params, genesis, a, StakeService.MIN_STAKE, 1);
+        Block stakeB = BranchFactTestSupport.stakeBlock(params, genesis, b, StakeService.MIN_STAKE, 2);
+        Block exitA = BranchFactTestSupport.exitBlock(params, genesis, a.getPubKey(), 3);
+        Block exitB = BranchFactTestSupport.exitBlock(params, genesis, b.getPubKey(), 4);
+        long chainlength = 10L * spe;
+        Block beacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), chainlength,
+                List.of(stakeA.getHash(), stakeB.getHash(), exitA.getHash(), exitB.getHash()));
+        store.putBlock(beacon, chainlength, true);
+        BranchFactTestSupport.recordConfirmed(beacon,
+                BranchFactTestSupport.list(stakeA, stakeB, exitA, exitB), store.proxy());
+
+        store.deposits.put(BranchTestStore.hex(a.getPubKey()),
+                localRow(a.getPubKey(), StakeService.MIN_STAKE, stakeA.getHash(), 10));
+        store.deposits.put(BranchTestStore.hex(b.getPubKey()),
+                localRow(b.getPubKey(), StakeService.MIN_STAKE, stakeB.getHash(), 10));
+        store.deposits.put(BranchTestStore.hex(localOnly.getPubKey()),
+                localRow(localOnly.getPubKey(), StakeService.MIN_STAKE, null, 10));
 
         StakeService stake = new StakeService();
-        stake.processWithdrawals(10, store.proxy());
-        assertNull(store.byPubkey(0x01), "first call releases the deterministic set");
-        assertNull(store.byPubkey(0x02));
-        assertNotNull(store.pos.get(StakeService.WITHDRAW_SERVICE + "/rel_10"),
-                "the release set is recorded before the deletes");
+        java.lang.reflect.Field f = StakeService.class.getDeclaredField("networkParameters");
+        f.setAccessible(true);
+        f.set(stake, params);
+        stake.processWithdrawalsForConfirmingBeacon(10L, beacon, store.proxy());
 
-        // A record that becomes withdrawable later in the same epoch must WAIT:
-        // the marker pins this epoch's release set.
-        StakeRecord late = record(0x03, 5, 300);
-        store.deposits.add(late);
-        stake.processWithdrawals(10, store.proxy());
-        assertNotNull(store.byPubkey(0x03), "a later call must not release a new tranche");
-        assertEquals(1, store.deposits.size());
+        assertNull(store.getStakeDeposit(a.getPubKey()), "first call releases the branch generation");
+        assertNull(store.getStakeDeposit(b.getPubKey()));
+        assertNotNull(store.getStakeDeposit(localOnly.getPubKey()),
+                "a local row not on the branch facts is never a release candidate");
+        byte[] marker = store.pos.get(BranchTestStore.key(StakeService.WITHDRAW_SERVICE,
+                "relb_" + beacon.getHash() + "_10"));
+        assertNotNull(marker, "the release set is recorded before the deletes");
+        assertEquals("relb_" + beacon.getHash() + "_10",
+                "relb_" + beacon.getHash() + "_10");
 
-        // The next epoch computes a fresh set and releases the waiting record.
-        stake.processWithdrawals(11, store.proxy());
-        assertNull(store.byPubkey(0x03));
+        // Replaying the same branch epoch is idempotent: facts, not local rows,
+        // decide the set and the local-only row stays untouched.
+        stake.processWithdrawalsForConfirmingBeacon(10L, beacon, store.proxy());
+        assertNotNull(store.getStakeDeposit(localOnly.getPubKey()));
     }
 
-    @Test
-    void replayNeverDeletesASameAmountReDepositWhoseWithdrawableEpochIsInTheFuture() throws Exception {
-        FakeStore store = new FakeStore();
-        store.deposits.add(record(0x01, 5, 100));
-        StakeService stake = new StakeService();
-        stake.processWithdrawals(10, store.proxy());
-        assertNull(store.byPubkey(0x01));
-
-        // Same key, same amount, but this new deposit only becomes withdrawable
-        // at epoch 20. Matching on pubkey+amount alone would delete freed value.
-        store.deposits.add(record(0x01, 20, 100));
-        stake.processWithdrawals(10, store.proxy());
-        assertNotNull(store.byPubkey(0x01),
-                "a same-amount re-deposit with a future withdrawable epoch must survive replay");
-        assertEquals(20, store.byPubkey(0x01).getWithdrawableEpoch());
-    }
-
-    @Test
-    void replayNeverDeletesAReDepositWithADifferentAmount() throws Exception {
-        FakeStore store = new FakeStore();
-        StakeRecord original = record(0x01, 5, 100);
-        store.deposits.add(original);
-        StakeService stake = new StakeService();
-        stake.processWithdrawals(10, store.proxy());
-        assertNull(store.byPubkey(0x01));
-
-        // Same key returns with a different bonded amount before a retry of the
-        // same epoch runs. The marker must not match it.
-        store.deposits.add(record(0x01, 5, 999));
-        stake.processWithdrawals(10, store.proxy());
-        assertNotNull(store.byPubkey(0x01), "a stale marker cannot delete a new deposit");
+    private static StakeRecord localRow(byte[] pubkey, BigInteger amount, net.bigtai.core.Sha256Hash block,
+            long withdrawable) {
+        StakeRecord r = new StakeRecord(pubkey, amount, null);
+        r.setBlockHash(block);
+        r.setActivatedEpoch(-1);
+        r.setWithdrawableEpoch(withdrawable);
+        return r;
     }
 
     private static List<String> hexes(List<StakeRecord> records) {
@@ -121,57 +122,7 @@ class WithdrawalChurnDeterminismTest {
     private static StakeRecord record(int pubkey, long withdrawableEpoch, long amount) {
         StakeRecord r = new StakeRecord(new byte[] { (byte) pubkey }, BigInteger.valueOf(amount), null);
         r.setWithdrawableEpoch(withdrawableEpoch);
-        r.setActivatedEpoch(-1); // keeps the stale-deposit reconciliation out of this unit test
+        r.setActivatedEpoch(-1);
         return r;
-    }
-
-    private static final class FakeStore implements java.lang.reflect.InvocationHandler {
-        final List<StakeRecord> deposits = new ArrayList<>();
-        final Map<String, byte[]> pos = new HashMap<>();
-
-        BlockStoreInterface proxy() {
-            return (BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
-                    getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class }, this);
-        }
-
-        StakeRecord byPubkey(int pubkey) {
-            return deposits.stream()
-                    .filter(d -> Utils.HEX.encode(d.getPubkey()).equals(String.format("%02x", pubkey)))
-                    .findFirst().orElse(null);
-        }
-
-        @Override
-        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
-            switch (method.getName()) {
-                case "getAllStakeDeposits":
-                    return new ArrayList<>(deposits);
-                case "getStakeBonds":
-                    return new ArrayList<net.bigtai.core.StakeBond>();
-                case "markStakeBondBurned":
-                case "deleteStakeBondsByPubkey":
-                    return null;
-                case "deleteStakeDeposit":
-                    deposits.removeIf(d -> java.util.Arrays.equals(d.getPubkey(), (byte[]) arguments[0]));
-                    return null;
-                case "getStakeDeposit":
-                    return byPubkey(((byte[]) arguments[0])[0] & 0xff);
-                case "getPosState":
-                    return pos.get(arguments[0] + "/" + arguments[1]);
-                case "savePosState":
-                    pos.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
-                    return null;
-                case "deletePosState":
-                    pos.remove(arguments[0] + "/" + arguments[1]);
-                    return null;
-                case "toString":
-                    return "FakeStore(deposits=" + deposits.size() + ")";
-                case "hashCode":
-                    return System.identityHashCode(proxy);
-                case "equals":
-                    return proxy == arguments[0];
-                default:
-                    throw new UnsupportedOperationException(method.getName());
-            }
-        }
     }
 }

@@ -277,14 +277,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	private static final ThreadLocal<List<SpentRow>> pendingSpentRows = ThreadLocal.withInitial(ArrayList::new);
 
-	/**
-	 * R-1 (2026-12-15 review): the beacon whose references are being confirmed
-	 * in the current cycle. Referenced blocks are confirmed BEFORE the beacon's
-	 * reward row exists, so resolving it by chainlength returns null and drops
-	 * the spend-index row. The confirm path carries the beacon explicitly.
-	 */
-	private static final ThreadLocal<Sha256Hash> pendingConfirmingBeacon = new ThreadLocal<>();
-
 	// Per-confirm-cycle block-evaluation writes (confirmed + chainlength), flushed
 	// as ONE batched UPDATE per cycle instead of 2 UPDATEs per block.
 	private static final ThreadLocal<List<Object[]>> pendingBlockEval = ThreadLocal.withInitial(ArrayList::new);
@@ -325,7 +317,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		return false;
 	}
 
-	private void flushBlockEvaluationBatch(BlockStoreInterface store) throws BlockStoreException {
+	private void flushBlockEvaluationBatch(BlockStoreInterface store, Sha256Hash confirmingBeacon)
+			throws BlockStoreException {
 		List<Object[]> rows = pendingBlockEval.get();
 		if (rows.isEmpty()) {
 			return;
@@ -339,15 +332,19 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		// N9: resolve the confirming beacon per position so a reorg
 		// re-confirmation on the winning branch takes the new position while a
-		// same-branch re-reference keeps the earliest (VAL-N13).
+		// same-branch re-reference keeps the earliest (VAL-N13). The live
+		// confirm path passes the beacon explicitly; legacy direct tests fall
+		// back to the confirmed reward row for that position.
 		List<Sha256Hash> confirmingBeacons = new ArrayList<>(n);
 		java.util.Map<Long, Sha256Hash> beaconByPosition = new java.util.HashMap<>();
 		for (Long chainlength : chainlengths) {
 			Sha256Hash beacon;
-			if (beaconByPosition.containsKey(chainlength)) {
+			if (confirmingBeacon != null) {
+				beacon = confirmingBeacon;
+			} else if (beaconByPosition.containsKey(chainlength)) {
 				beacon = beaconByPosition.get(chainlength);
 			} else {
-				beacon = currentConfirmingBeacon(chainlength, store);
+				beacon = confirmedBeaconAtPosition(chainlength, store);
 				beaconByPosition.put(chainlength, beacon);
 			}
 			confirmingBeacons.add(beacon);
@@ -655,29 +652,21 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	protected SolidityState checkReferencedBlockForSweep(Block block, BlockStoreInterface store)
 			throws BlockStoreException {
-		SolidityState state = new ServiceBaseCheck(serverConfiguration, networkParameters,
+		// Structural/full validation only. The pre-confirm veto depends on
+		// ordered prior references in the beacon and is evaluated once over the
+		// selected reference set at the beacon's own chainlength, not per
+		// candidate against stale state.
+		return new ServiceBaseCheck(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper).checkReferencedBlockSolidity(block, store);
-		if (state.notSuccessState()) {
-			return state;
+	}
+
+	private long nextBeaconChainlengthForSweep(BlockStoreInterface store) {
+		try {
+			net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+			return tip != null ? tip.getChainLength() + 1 : 1L;
+		} catch (Exception e) {
+			return 1L;
 		}
-		// 2026-12-22 item 6: do not name a block its type handler will veto at
-		// pre-confirm; the fee of a vetoed block is not part of the reward pool.
-		if (handlerFor(block.getBlockType()).isPresent()) {
-			SolidityContext ctx = SolidityContext.builder().block(block).store(store)
-					.blockHash(block.getHash()).height(block.getHeight()).confirmation(false)
-					.base(this).build();
-			try {
-				if (!handlerFor(block.getBlockType()).get().checkPreConfirm(ctx)) {
-					return SolidityState.getFailState();
-				}
-			} catch (net.bigtai.server.data.TransientCheckException e) {
-				throw e;
-			} catch (Exception e) {
-				throw new net.bigtai.server.data.TransientCheckException(
-						"pre-confirm veto is not derivable for " + block.getHashAsString(), e);
-			}
-		}
-		return state;
 	}
 
 	/**
@@ -738,6 +727,25 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void addAllUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
 			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced)
+			throws BlockStoreException {
+		addAllUnconfirmedBlocks(blocks, cutoffheight, blocktypes, checkChainlength, store, alreadyReferenced,
+				nextBeaconChainlengthForSweep(store));
+	}
+
+	public void addAllUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
+			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced,
+			long beaconChainlength)
+			throws BlockStoreException {
+		if (!Boolean.parseBoolean(System.getProperty("pos.referenceAllBlocks", "true"))) {
+			return;
+		}
+		addAllUnconfirmedBlocksInternal(blocks, cutoffheight, blocktypes, checkChainlength, store,
+				alreadyReferenced);
+	}
+
+	private void addAllUnconfirmedBlocksInternal(Set<BlockWrap> blocks, long cutoffheight,
+			List<BlockType> blocktypes, boolean checkChainlength, BlockStoreInterface store,
+			Set<Sha256Hash> alreadyReferenced)
 			throws BlockStoreException {
 		if (!Boolean.parseBoolean(System.getProperty("pos.referenceAllBlocks", "true"))) {
 			return;
@@ -1073,7 +1081,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				|| store.getBlockEvaluationsByhashs(block.getPrevBranchBlockHash()) == null) {
 			return true;
 		}
-		if (cacheBlockService.isTxValidated(block.getHash())) {
+		if (cacheBlockService.isTxValidated(block)) {
 			return false;
 		}
 		for (Sha256Hash req : getAllRequiredBlockHashes(block)) {
@@ -2538,54 +2546,71 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 * special data. Confirmation of order and contract event are controlled by its
 	 * execution via referenced only.
 	 */
- 	private void confirmBlockTransactionWithType(BlockWrap block, long chainlength, boolean confirmation,
- 			BlockStoreInterface blockStore) throws BlockStoreException {
+	private void applyPreConfirmVeto(BlockWrap block, BlockStoreInterface blockStore,
+			boolean markGlobalInvalid, Sha256Hash confirmingBeacon) throws BlockStoreException {
+		if (markGlobalInvalid) {
+			blockStore.updateBlockEvaluationSolid(block.getBlockHash(), -1);
+		}
+		if (blockStore instanceof DurableAdmissionStore durableStore) {
+			// ORDER-only. Propagate a failure: continuing would leave the
+			// durable claim held by a vetoed block.
+			durableStore.releaseDurableReservations(block.getBlock());
+			// A vetoed block will never confirm, so its publication
+			// claim is authoritative invalidation: mark it DROPPED so
+			// the sender can retry immediately instead of waiting out
+			// the publication lease.
+			durableStore.invalidatePublishedActions(block.getBlock());
+			net.bigtai.server.service.MempoolService pool = mempool();
+			if (pool != null) {
+				pool.releaseDurableAdmission(block.getBlock());
+			}
+		}
+		// Remove the vetoed block from the persisted settlement set, so
+		// a restart/rollback never sees a member confirmation rejected.
+		settlementReferenceVetoed(confirmingBeacon, block.getBlockHash(), blockStore);
+	}
 
- 		// Pre-confirm veto: a handler may reject a block BEFORE any of its
- 		// outputs are confirmed (e.g. a replayed CROSSTANGLE issuance — the same
- 		// L0 lock must never be minted twice). The block is marked invalid so it
- 		// is excluded from future confirmation passes. Deterministic because it
- 		// reads only chain-derived state written at prior confirmations.
- 		if (confirmation && handlerFor(block.getBlock().getBlockType()).isPresent()) {
- 			SolidityContext preCtx = SolidityContext.builder().block(block.getBlock()).store(blockStore)
- 					.chainlength(chainlength).confirmation(confirmation)
- 					.blockHash(block.getBlockHash()).base(this).build();
- 			if (!handlerFor(block.getBlock().getBlockType()).get().checkPreConfirm(preCtx)) {
- 				blockStore.updateBlockEvaluationSolid(block.getBlockHash(), -1);
-				if (blockStore instanceof DurableAdmissionStore durableStore) {
-					// ORDER-only. Propagate a failure: continuing would leave the
-					// durable claim held by a vetoed block.
-					durableStore.releaseDurableReservations(block.getBlock());
-					// A vetoed block will never confirm, so its publication
-					// claim is authoritative invalidation: mark it DROPPED so
-					// the sender can retry immediately instead of waiting out
-					// the publication lease.
-					durableStore.invalidatePublishedActions(block.getBlock());
-					net.bigtai.server.service.MempoolService pool = mempool();
-					if (pool != null) {
-						pool.releaseDurableAdmission(block.getBlock());
-					}
-				}
-				// Remove the vetoed block from the persisted settlement set, so
- 				// a restart/rollback never sees a member confirmation rejected.
- 				settlementReferenceVetoed(block.getBlockHash(), blockStore);
- 				return;
- 			}
- 		}
+	private void confirmBlockTransactionWithType(BlockWrap block, long chainlength, boolean confirmation,
+			BlockStoreInterface blockStore, ReferenceVerdicts.Result activeVerdict,
+			Sha256Hash confirmingBeacon) throws BlockStoreException {
+		Sha256Hash effectiveBeacon = effectiveConfirmingBeacon(confirmation, chainlength, blockStore,
+				confirmingBeacon);
 
- 		if (confirmation) {
-			Sha256Hash confirmingBeacon = currentConfirmingBeacon(chainlength, blockStore);
- 			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, confirmingBeacon, blockStore);
- 		} else {
+		// Pre-confirm veto: consume the ONE shared reference verdict passed by
+		// the beacon verifier. A contextual rejection is a branch-scoped effect,
+		// never a global block invalidation; an accepted reference is not
+		// re-judged with a different chainlength/state.
+		if (confirmation && activeVerdict != null && activeVerdict.wasEvaluated(block.getBlockHash())) {
+			if (activeVerdict.isVetoed(block.getBlockHash())) {
+				applyPreConfirmVeto(block, blockStore, false, effectiveBeacon);
+				return;
+			}
+		} else if (confirmation && handlerFor(block.getBlock().getBlockType()).isPresent()) {
+			SolidityContext preCtx = SolidityContext.builder().block(block.getBlock()).store(blockStore)
+					.chainlength(chainlength).confirmation(confirmation)
+					.blockHash(block.getBlockHash()).base(this)
+					.confirmingBeacon(effectiveBeacon).branchAnchor(effectiveBeacon)
+					.referenceVerdict(activeVerdict).build();
+			if (!handlerFor(block.getBlock().getBlockType()).get().checkPreConfirm(preCtx)) {
+				applyPreConfirmVeto(block, blockStore, true, effectiveBeacon);
+				return;
+			}
+		}
+
+		if (confirmation) {
+			confirmBlockTransactionSpentBatch(block.getBlock(), chainlength, effectiveBeacon, blockStore);
+		} else {
 			for (final Transaction tx : block.getBlock().getTransactions()) {
-				confirmTransactionSpent(block.getBlock(), false, tx, blockStore);
+				confirmTransactionSpent(block.getBlock(), false, tx, blockStore, effectiveBeacon);
 			}
 		}
 		// Layer strategy: delegate to a registered handler if present.
 		if (handlerFor(block.getBlock().getBlockType()).isPresent()) {
 			SolidityContext ctx = SolidityContext.builder().block(block.getBlock()).store(blockStore)
 					.chainlength(chainlength).confirmation(confirmation)
-					.blockHash(block.getBlockHash()).base(this).build();
+					.blockHash(block.getBlockHash()).base(this)
+					.confirmingBeacon(effectiveBeacon).branchAnchor(effectiveBeacon)
+					.referenceVerdict(activeVerdict).build();
 			handlerFor(block.getBlock().getBlockType()).get().confirm(ctx);
 			return;
 		}
@@ -2767,15 +2792,25 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void confirmTransaction(Block block, boolean confirm, BlockStoreInterface blockStore)
 			throws BlockStoreException {
+		confirmTransaction(block, confirm, blockStore, null);
+	}
+
+	public void confirmTransaction(Block block, boolean confirm, BlockStoreInterface blockStore,
+			Sha256Hash confirmingBeacon) throws BlockStoreException {
 
 		// un/confirm transactions
 		for (final Transaction tx : block.getTransactions()) {
-			confirmTransaction(block, confirm, tx, blockStore);
+			confirmTransaction(block, confirm, tx, blockStore, confirmingBeacon);
 		}
 	}
 
 	public void confirmTransaction(Block block, boolean confirm, Transaction tx, BlockStoreInterface blockStore)
 			throws BlockStoreException {
+		confirmTransaction(block, confirm, tx, blockStore, null);
+	}
+
+	public void confirmTransaction(Block block, boolean confirm, Transaction tx, BlockStoreInterface blockStore,
+			Sha256Hash confirmingBeacon) throws BlockStoreException {
 
 		// Set previous outputs as spent
 		for (TransactionInput in : tx.getInputs()) {
@@ -2790,7 +2825,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					if (prevOut != null) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), true, block.getHash());
-						saveSpendIndexFor(block, prevOut, blockStore);
+						saveSpendIndexFor(block, prevOut, blockStore, confirmingBeacon);
 					}
 				} else {
 					if (prevOut != null && !checkSpentChainlength(prevOut, block, blockStore)) {
@@ -2805,8 +2840,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 	}
 
-	private void confirmTransactionSpent(Block block, boolean confirm, Transaction tx, BlockStoreInterface blockStore)
-			throws BlockStoreException {
+	private void confirmTransactionSpent(Block block, boolean confirm, Transaction tx,
+			BlockStoreInterface blockStore, Sha256Hash confirmingBeacon) throws BlockStoreException {
 
 		for (TransactionInput in : tx.getInputs()) {
 
@@ -2822,7 +2857,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					if (prevOut != null) {
 						blockStore.updateTransactionOutputSpent(prevOut.getBlockHash(), prevOut.getTxHash(),
 								prevOut.getIndex(), true, block.getHash());
-						saveSpendIndexFor(block, prevOut, blockStore);
+						saveSpendIndexFor(block, prevOut, blockStore, confirmingBeacon);
 					}
 				} else {
 					// prevOut can be confirmed by other chainlength
@@ -2886,8 +2921,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		pending.clear();
 	}
 
-	private void saveSpendIndexFor(Block spender, UTXO prevOut, BlockStoreInterface store)
-			throws BlockStoreException {
+	private void saveSpendIndexFor(Block spender, UTXO prevOut, BlockStoreInterface store,
+			Sha256Hash confirmingBeacon) throws BlockStoreException {
 		long chainlength = -1L;
 		try {
 			chainlength = store.getRewardChainLength(spender.getHash());
@@ -2895,7 +2930,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// The read path resolves an unknown position from the block row.
 			logger.debug("spend-index chainlength unavailable for {}: {}", spender.getHash(), e.toString());
 		}
-		Sha256Hash beacon = currentConfirmingBeacon(chainlength, store);
+		Sha256Hash beacon = confirmingBeacon != null ? confirmingBeacon
+				: confirmedBeaconAtPosition(chainlength, store);
 		if (beacon == null || chainlength < 0) {
 			// Not a branch-scoped fact yet. No row: the deep-spend check defers.
 			return;
@@ -2911,16 +2947,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	/** The reward beacon confirmed at {@code chainlength}, or null when not stored. */
-	/**
-	 * The beacon for the current confirm cycle when the caller supplied it,
-	 * otherwise the historical reward-row lookup. The supplied value is the
-	 * only correct one while the referenced blocks are confirmed before their
-	 * beacon's reward row exists (R-1).
-	 */
-	private static Sha256Hash currentConfirmingBeacon(long chainlength, BlockStoreInterface store)
-			throws BlockStoreException {
-		Sha256Hash confirmingBeacon = pendingConfirmingBeacon.get();
-		return confirmingBeacon != null ? confirmingBeacon : confirmedBeaconAtPosition(chainlength, store);
+	private static Sha256Hash effectiveConfirmingBeacon(boolean confirmation, long chainlength,
+			BlockStoreInterface store, Sha256Hash explicit) throws BlockStoreException {
+		if (explicit != null) {
+			return explicit;
+		}
+		return confirmation ? confirmedBeaconAtPosition(chainlength, store) : null;
 	}
 
 	private static Sha256Hash confirmedBeaconAtPosition(long chainlength, BlockStoreInterface store)
@@ -3029,12 +3061,24 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
 			boolean confirmation, BlockStoreInterface store) throws BlockStoreException {
+		confirm(blockWrap, traversedBlockHashes, chainlength, confirmation, store, null, null);
+	}
+
+	protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
+			boolean confirmation, BlockStoreInterface store, ReferenceVerdicts.Result verdict)
+			throws BlockStoreException {
+		confirm(blockWrap, traversedBlockHashes, chainlength, confirmation, store, verdict, null);
+	}
+
+	protected void confirm(BlockWrap blockWrap, HashSet<Sha256Hash> traversedBlockHashes, long chainlength,
+			boolean confirmation, BlockStoreInterface store, ReferenceVerdicts.Result verdict,
+			Sha256Hash confirmingBeacon) throws BlockStoreException {
 		// If already confirmed, return
 		if (traversedBlockHashes.contains(blockWrap.getBlockHash()))
 			return;
 
 		// ORDER_OPEN blocks confirmed inline via the reward chain handler.
-		updateBlockConfirm(blockWrap, chainlength, confirmation, store);
+		updateBlockConfirm(blockWrap, chainlength, confirmation, store, verdict, confirmingBeacon);
 
 		// Keep track of confirmed blocks
 		traversedBlockHashes.add(blockWrap.getBlockHash());
@@ -3042,9 +3086,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	}
 
 	private void updateBlockConfirm(BlockWrap blockWrap, long chainlength, boolean confirmation,
-			BlockStoreInterface store) throws BlockStoreException {
+			BlockStoreInterface store, ReferenceVerdicts.Result verdict, Sha256Hash confirmingBeacon)
+			throws BlockStoreException {
 
-		confirmBlockTransactionWithType(blockWrap, chainlength, confirmation, store);
+		confirmBlockTransactionWithType(blockWrap, chainlength, confirmation, store, verdict, confirmingBeacon);
 
 		evictTransactionsAndBlockEva(blockWrap.getBlock(), store);
 	}
@@ -3161,45 +3206,72 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, Collection<BlockWrap> blocks,
 			HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
-		confirmBlocksSorted(store, chainlength, false, null, blocks, traversedConfirms);
+		confirmBlocksSorted(store, chainlength, false, blocks, traversedConfirms);
 	}
 
 	/**
 	 * R-1: the caller knows which beacon is confirming this set. Carrying it
 	 * explicitly is the only way to name it before its reward row exists.
+	 * Routes through the overridable 5-arg confirm pass with call-scoped state.
 	 */
+	public void confirmBlocksSortedWithContext(BlockStoreInterface store, long chainlength,
+			Sha256Hash confirmingBeacon, Collection<BlockWrap> blocks,
+			HashSet<Sha256Hash> traversedConfirms, ReferenceVerdicts.Result verdict)
+			throws BlockStoreException {
+		if (usesLegacyConfirmChecksumHook()) {
+			// Preserve the overridable 5-arg hook for test/extension subclasses.
+			confirmBlocksSorted(store, chainlength, false, blocks, traversedConfirms);
+			return;
+		}
+		confirmBlocksSorted(store, chainlength, false, confirmingBeacon, blocks, traversedConfirms, verdict);
+	}
+
+	private boolean usesLegacyConfirmChecksumHook() {
+		try {
+			java.lang.reflect.Method m = getClass().getMethod("confirmBlocksSorted",
+					BlockStoreInterface.class, long.class, boolean.class, Collection.class, HashSet.class);
+			return m.getDeclaringClass() != ServiceBaseConfirmation.class;
+		} catch (NoSuchMethodException e) {
+			return false;
+		}
+	}
+
+	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, Sha256Hash confirmingBeacon,
+			Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms,
+			ReferenceVerdicts.Result verdict) throws BlockStoreException {
+		confirmBlocksSortedWithContext(store, chainlength, confirmingBeacon, blocks, traversedConfirms, verdict);
+	}
+
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, Sha256Hash confirmingBeacon,
 			Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
-		// Delegate through the existing checksum overload so subclasses that
-		// override the confirm pass still see it, and scope the explicit beacon
-		// to that call only.
-		Sha256Hash previousBeacon = pendingConfirmingBeacon.get();
-		pendingConfirmingBeacon.set(confirmingBeacon);
-		try {
-			confirmBlocksSorted(store, chainlength, false, blocks, traversedConfirms);
-		} finally {
-			if (previousBeacon == null) {
-				pendingConfirmingBeacon.remove();
-			} else {
-				pendingConfirmingBeacon.set(previousBeacon);
-			}
-		}
+		confirmBlocksSortedWithContext(store, chainlength, confirmingBeacon, blocks, traversedConfirms, null);
 	}
 
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, boolean checksum,
 			Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms) throws BlockStoreException {
-		confirmBlocksSorted(store, chainlength, checksum, null, blocks, traversedConfirms);
+		confirmBlocksSorted(store, chainlength, checksum, null, blocks, traversedConfirms, null);
 	}
 
 	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, boolean checksum,
 			Sha256Hash confirmingBeacon, Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms)
 			throws BlockStoreException {
-		Sha256Hash previousBeacon = pendingConfirmingBeacon.get();
-		if (confirmingBeacon != null) {
-			pendingConfirmingBeacon.set(confirmingBeacon);
-		}
+		confirmBlocksSorted(store, chainlength, checksum, confirmingBeacon, blocks, traversedConfirms, null);
+	}
+
+	public void confirmBlocksSorted(BlockStoreInterface store, long chainlength, boolean checksum,
+			Sha256Hash confirmingBeacon, Collection<BlockWrap> blocks, HashSet<Sha256Hash> traversedConfirms,
+			ReferenceVerdicts.Result activeVerdict) throws BlockStoreException {
 		ArrayList<BlockWrap> arrayList = new ArrayList<>(blocks);
-		arrayList.sort(Comparator.comparingLong((BlockWrap w) -> w.getBlock().getHeight()));
+		Map<Sha256Hash, Integer> verdictOrder = new HashMap<>();
+		if (activeVerdict != null) {
+			for (int i = 0; i < activeVerdict.ordered().size(); i++) {
+				verdictOrder.put(activeVerdict.ordered().get(i), i);
+			}
+		}
+		arrayList.sort(Comparator
+				.comparingInt((BlockWrap w) -> verdictOrder.getOrDefault(w.getBlockHash(), Integer.MAX_VALUE))
+				.thenComparingLong((BlockWrap w) -> w.getBlock().getHeight())
+				.thenComparing(w -> w.getBlockHash().toString()));
 		// The confirm loop issues a handful of large statements per block; each
 		// is committed separately (shared single connection, autocommit). Relax
 		// synchronous_commit for the loop exactly like the micro-batch path does,
@@ -3223,7 +3295,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					if (approvedBlock.getBlock().getTransactions() != null) {
 						totalTx += approvedBlock.getBlock().getTransactions().size();
 					}
-					confirm(approvedBlock, traversedConfirms, chainlength, true, store);
+					confirm(approvedBlock, traversedConfirms, chainlength, true, store, activeVerdict,
+							confirmingBeacon);
 
 				}
 			} finally {
@@ -3232,7 +3305,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				// Even on a mid-cycle exception the collected rows are written,
 				// so confirmed block state is not left half-applied.
 				try {
-					flushBlockEvaluationBatch(store);
+					flushBlockEvaluationBatch(store, confirmingBeacon);
 				} finally {
 					flushConfirmSpentBatch(pending, store);
 				}
@@ -3244,12 +3317,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			// (a flush that throws before draining leaves rows behind).
 			pending.clear();
 			pendingBlockEval.get().clear();
-			// R-1: the explicit beacon is scoped to this confirm cycle only.
-			if (previousBeacon == null) {
-				pendingConfirmingBeacon.remove();
-			} else {
-				pendingConfirmingBeacon.set(previousBeacon);
-			}
 		}
 		long[] s = confirmSpentStats.get();
 		logConfirmPerf(arrayList.size(), totalTx, loopMs, s[0], s[1], s[2], evalStats[0], evalStats[1]);

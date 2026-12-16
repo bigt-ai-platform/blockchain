@@ -1,0 +1,829 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+[30m2026-12-16T19:12:09,621[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Starting Layer0ServerStart using Java 25.0.5.1 with PID 87002 (/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar started by jcui in /home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-20261216T175232Z/runtime/node-1)
+[30m2026-12-16T19:12:09,630[m [36mDEBUG [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Running with Spring Boot v3.5.16, Spring v6.2.19
+[30m2026-12-16T19:12:09,631[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.SpringApplication[m: No active profile set, falling back to 1 default profile: "default"
+[30m2026-12-16T19:12:11,392[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: server.apiKey is not set on Mainnet — stakeDeposit/activateValidator/processWithdrawal/setValidatorKey are restricted to a direct localhost caller; set server.apiKey and send it in the X-Api-Key header.
+[30m2026-12-16T19:12:11,393[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: TLS is disabled on Mainnet (server.ssl.enabled=false) — requests including the X-Api-Key travel in cleartext. Enable SSL or front the API with a TLS-terminating proxy.
+[30m2026-12-16T19:12:11,395[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: the PostgreSQL password is the well-known default 'test1234' — set db.password to a deployment-specific value.
+[30m2026-12-16T19:12:11,432[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_2
+[30m2026-12-16T19:12:11,434[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-16T19:12:11,527[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.BeforeStartup[m: server config: ServerConfiguration [requester=http://127.0.0.1:28085, port=28082, net=Mainnet, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+[30m2026-12-16T19:12:11,550[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.DatabaseFullBlockStoreBase[m: setting table   Exists
+[30m2026-12-16T19:12:11,702[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_2
+[30m2026-12-16T19:12:11,702[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-16T19:12:11,809[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:12:11,811[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.k.KafkaMessageProducer[m: Kafka disabled (server.runKafkaStream=false) — producer not started
+[30m2026-12-16T19:12:11,816[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GossipProtocol[m: GossipProtocol started on port 29094
+[30m2026-12-16T19:12:11,820[m [36mDEBUG [m[[1;34mpool-5-thread-1[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:12:11,831[m [36mDEBUG [m[[1;34mpool-5-thread-3[m] [1;33mn.b.s.s.GossipProtocol[m: Failed to connect to 127.0.0.1:29097 - Connection refused
+[30m2026-12-16T19:12:11,837[m [32mINFO  [m[[1;34mpool-5-thread-2[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29094
+[30m2026-12-16T19:12:11,892[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: restore: rejected checkpoint row ckpt_-1 (negative epoch)
+[30m2026-12-16T19:12:11,985[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.SlotService[m: SlotService: single-proposer election = false (chain=L0)
+[30m2026-12-16T19:12:12,057[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.DiscoveryService[m: DiscoveryService listening on UDP 39309
+[30m2026-12-16T19:12:12,058[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:12:12,058[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: DNS seed enrtree://0000000000000000000000000000000000000000000000000000000000000000@seeds.bigtangle.org resolved to 0 peers
+[30m2026-12-16T19:12:12,059[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: PeerManager started, nodeId=b3007b8f0e51e1f3992886ef22edc8b139b3e97c5e8691583498ea635c9478b0
+[30m2026-12-16T19:12:12,060[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.RequesterSeedDiscovery[m: Requester discovery: 1 endpoint(s) known
+[30m2026-12-16T19:12:12,124[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: init sync window opened; stream consumers held off until it completes
+[30m2026-12-16T19:12:12,151[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.P2PRelayService[m: P2P relay disabled (p2p.enabled=false)
+[30m2026-12-16T19:12:12,153[m [36mDEBUG [m[[1;34mseed-registry-register[m] [1;33mn.b.s.s.SeedRegistryRegistrar[m: no server.serverurl set; skipping registry registration
+[30m2026-12-16T19:12:12,161[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.s.UpdateChainService[m: UpdateChainService driver started (cadence 1000 ms)
+[30m2026-12-16T19:12:12,237[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.hazelcast.shaded.org.jctools.util.UnsafeAccess (jar:nested:/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar/!BOOT-INF/lib/hazelcast-5.7.0.jar!/)
+WARNING: Please consider reporting this to the maintainers of class com.hazelcast.shaded.org.jctools.util.UnsafeAccess
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[30m2026-12-16T19:12:13,130[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] No join method is enabled! Starting standalone.
+[30m2026-12-16T19:12:13,597[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Started Layer0ServerStart in 4.381 seconds (process running for 5.214)
+[30m2026-12-16T19:12:13,617[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: AbstractScheduleInitService starting: ScheduleConfiguration [chainlength_active=true, blockBatchService_active=true, blockbatchrate=1000, syncrate=2000, initSync=true, initSyncRunning=true, microBatch_active=true]
+[30m2026-12-16T19:12:13,633[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:13,750[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+[30m2026-12-16T19:12:13,750[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: syncBlockService startInit
+[30m2026-12-16T19:12:13,757[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  Start SyncBlockService startInit: 
+[30m2026-12-16T19:12:13,826[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:13,827[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:384)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-16T19:12:13,830[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 84 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:13,830[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:13,831[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:385)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-16T19:12:14,061[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  end startInit: 
+[30m2026-12-16T19:12:14,068[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:14,069[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+[30m2026-12-16T19:12:14,069[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:14,070[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer chain length http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+[30m2026-12-16T19:12:14,070[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: serviceReady = true, initSync -> false
+[30m2026-12-16T19:12:15,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:15,634[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:15,637[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 84 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:15,638[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:15,641[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:15,645[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:12:15,647[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28085 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2275)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2265)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:15,653[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 22 ms.
+[30m2026-12-16T19:12:17,120[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-16T19:12:17,302[m [33mWARN  [m[[1;34mhz.hazelcast-instance-1.partition-operation.thread-1[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] The max size configuration for map "blocksCache" does not allow any data in the map. Given the current cluster size of 1 members with 271 partitions, max size should be at least 271. Map size is forced set to 271 for backward compatibility
+[30m2026-12-16T19:12:17,388[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.b.ServiceBaseConfirmation[m: rehabilitateInvalidBlocks: reset 1 invalid non-chain block(s) above cutoff 44
+[30m2026-12-16T19:12:17,389[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon propose diag: slot=22045719 refs=0 sweep=50ms trunk=38ms branch=2ms allUnconfirmed=10ms addAllUnconfirmed=true
+[30m2026-12-16T19:12:17,450[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=2bb1a87c75ddf780525fa545f5eab8ae6cf69a056b1748eb59e5ac53b95c6d8e height =85
+[30m2026-12-16T19:12:17,450[m [36mDEBUG [m[[1;34mpool-4-thread-3[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=2bb1a87c75ddf780525fa545f5eab8ae6cf69a056b1748eb59e5ac53b95c6d8e height =85
+[30m2026-12-16T19:12:17,451[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  85
+[30m2026-12-16T19:12:17,454[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon block proposed at slot 22045719 by validator 3 (epoch 2755714, chainlength 85)
+[30m2026-12-16T19:12:17,630[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:17,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:17,637[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 84 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:17,638[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:17,639[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:17,645[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:12:17,646[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28085 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2275)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2265)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:17,653[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 23 ms.
+[30m2026-12-16T19:12:17,960[m [33mWARN  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.ValidatorDutyService[m: Migrating legacy duty history for validator 050101010a20d02d…: legacy=22045712:029f182a9597f56ec0e33ba5cad9d4f2060fefa1e5cefbb479cf9964346ab5b6:24e168a11f78207842a71c82d7b6ad50471b8bb585c1e964005ae35a8d8f3771 -> signing targetEpoch=10 slot=22045719
+[30m2026-12-16T19:12:18,018[m [36mDEBUG [m[[1;34mgossip[m] [1;33mn.b.u.OkHttp3Util[m: gossip start:  http://127.0.0.1:28082/submitAttestation
+[30m2026-12-16T19:12:18,018[m [36mDEBUG [m[[1;34mgossip[m] [1;33mn.b.u.OkHttp3Util[m: gossip start:  http://127.0.0.1:28085/submitAttestation
+[30m2026-12-16T19:12:18,019[m [36mDEBUG [m[[1;34mpos-duty-1[m] [1;33mn.b.u.OkHttp3Util[m: gossip start:  http://127.0.0.1:28085/submitAttestation
+[30m2026-12-16T19:12:18,020[m [36mDEBUG [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.ValidatorDutyService[m: Loopback attestation post failed: all servers are failed:  [http://127.0.0.1:28085/submitAttestation]
+[30m2026-12-16T19:12:18,021[m [36mDEBUG [m[[1;34mgossip[m] [1;33mn.b.s.s.GossipService[m: gossip to http://127.0.0.1:28085 failed: Failed to connect to /127.0.0.1:28085
+[30m2026-12-16T19:12:18,073[m [36mDEBUG [m[[1;34mpool-4-thread-3[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  85
+[30m2026-12-16T19:12:18,123[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-16T19:12:18,239[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-16T19:12:18,616[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-54[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-16T19:12:18,635[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-54[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-16T19:12:18,645[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:18,646[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+2026-12-16T18:12:19.056014844Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:19,055[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint not justified: epoch=1, votedStake=db199fa317f9a65e0cbe19af7cdc23dc585c2a9dacd718c3cbdace3d5e18f871/96000000000 (need 160000000000)
+2026-12-16T18:12:19.056842194Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:19,125[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+2026-12-16T18:12:19.510587853Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:19,510[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint not justified: epoch=2, votedStake=491c166abfeba4faf6308db656c1718d6ff6d718ecac5c889e8e807094b744af/96000000000 (need 160000000000)
+2026-12-16T18:12:19.510810784Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:19,628[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:19,629[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:19,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 84 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:19,632[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:19,634[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:19,635[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:12:19,637[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28085 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2275)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2265)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:19,641[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 12 ms.
+[30m2026-12-16T19:12:19,908[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=3, block=762327f84918697f1cef261f88a83644fb791a22323d959e00dd5941051d8f1a, votedStake=128000000000/160000000000
+[30m2026-12-16T19:12:20,127[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-16T19:12:20,296[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=4, block=defc0297ea12c4aebef9e9a1c5f22ab14fefa5d4a3c44fe5b057c16f3e22676d, votedStake=128000000000/160000000000
+[30m2026-12-16T19:12:20,307[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint FINALIZED via consecutive-epoch link: epoch=3, block=762327f84918697f1cef261f88a83644fb791a22323d959e00dd5941051d8f1a
+[30m2026-12-16T19:12:20,734[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=5, block=d672dde7b1f894a4883453911d166520d74e117cc43abeebde74090222e035b4, votedStake=128000000000/160000000000
+[30m2026-12-16T19:12:21,128[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+2026-12-16T18:12:21.184258852Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:21,184[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint not justified: epoch=6, votedStake=29bbab381583e88db8e8d11a2e55a0af419e6f47b547c85632a56d31ae026db2/96000000000 (need 160000000000)
+2026-12-16T18:12:21.184444501Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:12:21,628[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:21,629[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:21,630[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 84 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:21,630[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:21,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:21,632[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:12:21,633[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28085 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2275)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2265)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:21,636[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 8 ms.
+[30m2026-12-16T19:12:22,129[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-16T19:12:22,250[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=9, block=6cc1f80c9c62e5ee55f6a5a394f4d1d2bb4eed878a467579682a59d1e6402b10, votedStake=128000000000/160000000000
+[30m2026-12-16T19:12:22,281[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=1ms dep=12ms
+[30m2026-12-16T19:12:22,317[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=7ms
+[30m2026-12-16T19:12:22,351[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SlotService[m: Epoch 9 (L0) processed: finality updated
+[30m2026-12-16T19:12:23,060[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-16T19:12:23,061[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=2bb1a87c75ddf780525fa545f5eab8ae6cf69a056b1748eb59e5ac53b95c6d8e cl=85 slotData=true
+[30m2026-12-16T19:12:23,079[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 4840 ms.
+[30m2026-12-16T19:12:23,079[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 4841 ms.
+[30m2026-12-16T19:12:23,131[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-16T19:12:23,616[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-109[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-16T19:12:23,619[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-109[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-16T19:12:23,623[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:23,624[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+[30m2026-12-16T19:12:23,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:23,632[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2241)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:23,633[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 85 remote http://127.0.0.1:28085
+[30m2026-12-16T19:12:23,633[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:12:23,634[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1552)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1689)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:23,635[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:12:23,636[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28085 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2275)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2265)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 27 more
+[30m2026-12-16T19:12:23,640[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 9 ms.

@@ -1,0 +1,29 @@
+date_utc=2026-12-16T00:51:37Z
+host=jcui-ideacentre-Y900-34ISZ
+uname=Linux jcui-ideacentre-Y900-34ISZ 6.17.0-40-generic #40~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Jun 23 16:48:12 UTC 2 x86_64 x86_64 x86_64 GNU/Linux
+uid=uid=1000(jcui) gid=1000(jcui) groups=1000(jcui),65534(nogroup)
+---uid_map---
+      1000          0          1
+---gid_map---
+      1000          0          1
+---docker socket---
+ls: cannot access '/var/run/docker.sock': No such file or directory
+---newuidmap---
+absent
+---java---
+openjdk version "25.0.5.1" 2026-11-17
+OpenJDK Runtime Environment (build 25.0.5.1+2-1-24.04.1-Ubuntu)
+OpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-24.04.1-Ubuntu, mixed mode, sharing)
+---mvn---
+[1mApache Maven 3.8.7[m
+Maven home: /usr/share/maven
+Java version: 25.0.5.1, vendor: Ubuntu, runtime: /usr/lib/jvm/java-25-openjdk-amd64
+---docker---
+Docker version 29.10.1, build c48360f
+---compose---
+Docker Compose version v5.8.1
+---workaround---
+docker daemon runs in unshare -Ur -n -C -m with cgroup2 mounted at /sys/fs/cgroup;
+single-UID mapping uses vfs storage and OCI mount adaptation; host network bridged by unix-socket relays.
+---postgres tcp---
+reachable

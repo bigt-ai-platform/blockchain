@@ -92,9 +92,22 @@ public final class SettlementReferences {
         }
         List<BlockWrap> wraps = new ArrayList<>();
         Map<Sha256Hash, Block> byHash = new HashMap<>();
+        // Load branch-recorded outcomes BEFORE any body read so a recorded
+        // accepted/vetoed reference is never loaded through getBlockWrap on a
+        // pruned node. A missing summary falls back to the historical body
+        // validation path.
+        ReferenceVerdicts.BranchRecorded recorded;
+        try {
+            recorded = ReferenceVerdicts.recordedOnBranch(store, beaconPrevRewardHash);
+        } catch (VerificationException.MissingDependencyException e) {
+            recorded = null;
+        }
         for (Sha256Hash hash : declared) {
             if (hash == null) {
                 return false;
+            }
+            if (recorded != null && recorded.isRecorded(hash)) {
+                continue;
             }
             BlockWrap wrap = store.getBlockWrap(hash);
             if (wrap == null) {
@@ -231,6 +244,11 @@ public final class SettlementReferences {
         for (Sha256Hash confirmed : confirmedOnAncestry) {
             if (confirmed == null || confirmed.equals(beaconHash)
                     || scanned.put(confirmed, Boolean.TRUE) != null) {
+                continue;
+            }
+            if (store.isBlockPruned(confirmed)) {
+                // Branch-derived spend rows/spend index cover a pruned body;
+                // additional body validation is not possible or required.
                 continue;
             }
             BlockWrap wrap = store.getBlockWrap(confirmed);

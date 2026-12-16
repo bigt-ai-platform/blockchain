@@ -61,34 +61,48 @@ public class GhostService {
     private final java.util.concurrent.atomic.AtomicLong equivocationVersion =
             new java.util.concurrent.atomic.AtomicLong();
 
-    // Blocks proven INVALID: a reorg reconnect threw a verification error
-    // (checkSolidity / checkRewardReferencedBlocks), so the block can never be
-    // confirmed. Fork choice must not keep re-selecting it — otherwise the
-    // same unconfirmable winner is chosen every tick and the confirmed chain
-    // wedges behind an invalid sibling while a valid sibling sits ready
-    // (observed on L1 ordermatch: sibling 9fbed7ba at cl 37361 looped forever).
-    // In-memory: after one node confirms the valid sibling the heavier canonical
-    // branch wins anyway, and a restart re-evaluates from the chain.
-    private final java.util.Set<Sha256Hash> rejectedBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    /** Bound on quarantined hashes; a long-lived node must not accumulate them forever. */
-    private static final int REJECTED_BLOCKS_MAX =
-            Integer.getInteger("pos.rejectedBlocksMax", 8192);
+    // Bounded per-process RETRY HINTS. These are deliberately NOT part of
+    // fork choice: two nodes with the same chain but different reconnect
+    // histories must select the same tip. A proven consensus-invalid verdict is
+    // persisted keyed to exact chain context + wire bytes by
+    // BlockStoreService.markConsensusInvalid and consulted from the store.
+    // Eviction is ordered (oldest insertion first), never clear-all.
+    private final java.util.Map<Sha256Hash, Long> rejectedRetryHints = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<Sha256Hash, Long>(256, 0.75f, false) {
+                private static final long serialVersionUID = 1L;
 
-    /** Quarantine a block that failed reward verification from fork choice. */
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<Sha256Hash, Long> eldest) {
+                    return size() > REJECTED_BLOCKS_MAX;
+                }
+            });
+    /** Bound on retry hints; a long-lived node must not accumulate them forever. */
+    private static final int REJECTED_BLOCKS_MAX =
+            Math.max(1, Integer.getInteger("pos.rejectedBlocksMax", 8192));
+
+    /** Record a local retry hint (never a consensus verdict, never used by fork choice). */
     public void rejectBlock(Sha256Hash hash) {
         if (hash != null) {
-            if (rejectedBlocks.size() >= REJECTED_BLOCKS_MAX) {
-                // In-memory quarantine: dropping the oldest verdicts is safe
-                // (they are re-derived if the block is ever re-delivered).
-                rejectedBlocks.clear();
-            }
-            rejectedBlocks.add(hash);
+            rejectedRetryHints.put(hash, System.currentTimeMillis());
         }
     }
 
-    /** Observability/test hook: true when a block has been quarantined. */
+    /** Observability/test hook: true when a local retry hint exists. */
     public boolean isRejected(Sha256Hash hash) {
-        return hash != null && rejectedBlocks.contains(hash);
+        return hash != null && rejectedRetryHints.containsKey(hash);
+    }
+
+    /** True when the store holds a context-bound proof this exact block is invalid. */
+    private static boolean isProvenInvalid(Sha256Hash hash, BlockStoreInterface store) {
+        try {
+            return net.bigtai.store.BlockStoreService.isConsensusInvalid(hash, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            // A store read failure must not turn into "invalid".
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "could not read the validity verdict for " + hash, e);
+        }
     }
 
     // Chain-read fork-choice weights are a pure function of the CONFIRMED chain
@@ -293,7 +307,8 @@ public class GhostService {
         if (excludeSubtree != null) {
             collectSubtree(excludeSubtree, excluded, store);
         }
-        excluded.addAll(rejectedBlocks);
+        // Never exclude an in-memory rejection history here: fork choice is a
+        // function of the confirmed chain and verified block state only.
         // Fork-choice weight: the confirmed chain's LMD head votes unioned with
         // the gossip-observed view.
         Map<Sha256Hash, Long> weights = applyProposerBoost(effectiveForkChoiceWeights(store), store);
@@ -309,6 +324,10 @@ public class GhostService {
         while (true) {
             List<Sha256Hash> children = getChildren(head, store);
             children.removeAll(excluded);
+            // Skip a child only when the store holds an explicit, context-bound
+            // proof that this exact block is consensus-invalid. A transient
+            // failure or a local retry hint is never evidence of invalidity.
+            children.removeIf(child -> isProvenInvalid(child, store));
             if (children.isEmpty()) break;
 
             Sha256Hash bestChild = null;
@@ -825,6 +844,23 @@ public class GhostService {
     }
 
     /**
+     * Pure chain-derived sibling preference used by the confirmation gates and
+     * regression tests that do not hold a Spring-managed GhostService. The
+     * decision is the SAME one {@link #decideAdoptBranch} makes: head votes
+     * decide first (including an intra-epoch split whose target checkpoint is
+     * shared history), then the deterministic length/slot/stake order, never a
+     * hash when a head vote exists.
+     */
+    public static AdoptDecision decideSiblingPreference(BlockStoreInterface store,
+            Sha256Hash currentTip, Sha256Hash candidateTip, long totalValidators,
+            NetworkParameters params, CasperService casper) {
+        GhostService ghost = new GhostService();
+        ghost.networkParameters = params;
+        ghost.casperService = casper;
+        return ghost.decideAdoptBranch(store, currentTip, candidateTip, totalValidators);
+    }
+
+    /**
      * FC-N1 (2026-12-11 review): the fork-choice decision with an explicit
      * "unknown" value. The boolean {@link #shouldAdoptBranch} callers are
      * FORWARD decisions, where {@code unknown} must mean "do not adopt" and
@@ -928,6 +964,17 @@ public class GhostService {
                         ? latest.getTargetCheckpoint()
                         : latest.getBeaconBlockHash();
                 side = voteBranchSide(voted, fp, store);
+                // 2026-12-23 review item 16: inside an epoch the epoch
+                // boundary target can be at or below an intra-epoch split, so
+                // target attribution returns 0 for BOTH sides and equal-length
+                // siblings fall through to the grindable hash tie-break. When
+                // the target does not commit to either side, attribute the
+                // vote to the branch containing the head it actually names.
+                // Proposer/verifier/fork-choice all use this same direction
+                // rule; the hash is never the arbiter while a head vote exists.
+                if (side == 0 && latest.getBeaconBlockHash() != null) {
+                    side = voteBranchSide(latest.getBeaconBlockHash(), fp, store);
+                }
             } else {
                 // No computable split (equal/ancestor tips, missing rows, or
                 // the walk hit its bound): keep the historical copy-slot
@@ -1492,7 +1539,8 @@ public class GhostService {
             net.bigtai.server.service.CasperService.Checkpoint anchor;
             anchor = casper.getJustifiedCheckpoint(store);
             if (anchor == null || anchor.blockHash == null
-                    || !casper.descendsFrom(fp.split, anchor.blockHash, store)) {
+                    || !(fp.split.equals(anchor.blockHash)
+                            || casper.descendsFrom(fp.split, anchor.blockHash, store))) {
                 anchor = casper.getLastFinalizedCheckpoint(store);
             }
             if (anchor == null || anchor.blockHash == null) {
@@ -1500,7 +1548,8 @@ public class GhostService {
             }
             // Both branches must contain the anchor: their common ancestor is
             // the anchor itself or descends from it.
-            if (!casper.descendsFrom(fp.split, anchor.blockHash, store)) {
+            if (!(fp.split.equals(anchor.blockHash)
+                    || casper.descendsFrom(fp.split, anchor.blockHash, store))) {
                 return null;
             }
             // Deterministic, LENGTH-AWARE fork order: prefer the LONGER branch,

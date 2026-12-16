@@ -93,7 +93,7 @@ class JustificationInclusionTipBelowTargetTest {
 
         // Query 1: the confirmed tip is a strict ancestor of the target.
         Set<Long> justifiedWithAncestor = CasperService.justifiedOnAncestry(
-                targetHash, 25L * spe, new HashMap<>(), ancestorInclusionTip, spe,
+                targetHash, 25L * spe, new CasperService.IncludedVotes(), ancestorInclusionTip, spe,
                 store.proxy());
         Map<String, byte[]> seedsWithAncestor = snapshot(store.posState);
 
@@ -101,7 +101,7 @@ class JustificationInclusionTipBelowTargetTest {
         store.posState.clear();
         CasperService.clearJustifiedOnAncestryCache();
         Set<Long> justifiedWithTarget = CasperService.justifiedOnAncestry(
-                targetHash, 25L * spe, new HashMap<>(), targetHash, spe,
+                targetHash, 25L * spe, new CasperService.IncludedVotes(), targetHash, spe,
                 store.proxy());
         Map<String, byte[]> seedsWithTarget = snapshot(store.posState);
 
@@ -135,7 +135,7 @@ class JustificationInclusionTipBelowTargetTest {
                 org.junit.jupiter.api.Assertions.assertThrows(
                         net.bigtai.server.data.TransientCheckException.class,
                         () -> CasperService.justifiedOnAncestry(targetHash, 25L * spe,
-                                new HashMap<>(), siblingTip, spe, other.proxy()));
+                                new CasperService.IncludedVotes(), siblingTip, spe, other.proxy()));
         assertTrue(thrown.getMessage().contains("is not on"),
                 "a sibling inclusion tip is deferred as a competing chain view");
     }

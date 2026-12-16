@@ -1,14 +1,20 @@
 package net.bigtai.p2p.node;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import net.bigtai.p2p.wire.NetAddress;
+import net.bigtai.p2p.wire.VersionMessage;
 
 /** Configuration for one chain's P2P listener/connector. */
 public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String userAgent,
         int startHeight, int maxPeers, int maxMessageBytes, long pingIntervalMs,
-        long connectIntervalMs, byte[] genesisHash) {
+        long connectIntervalMs, byte[] genesisHash, byte[] consensusDigest,
+        Map<String, byte[]> consensusGroupDigests) {
 
     public P2PNodeConfig {
         if (port < 0 || port > 0xffff) {
@@ -41,6 +47,38 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
             throw new IllegalArgumentException("genesisHash must be 32 bytes");
         }
         genesisHash = genesisHash.clone();
+        if (consensusDigest == null) {
+            consensusDigest = new byte[VersionMessage.CONSENSUS_DIGEST_SIZE];
+        }
+        if (consensusDigest.length != VersionMessage.CONSENSUS_DIGEST_SIZE) {
+            throw new IllegalArgumentException("consensusDigest must be "
+                    + VersionMessage.CONSENSUS_DIGEST_SIZE + " bytes");
+        }
+        consensusDigest = consensusDigest.clone();
+        if (consensusGroupDigests == null) {
+            consensusGroupDigests = Collections.emptyMap();
+        }
+        if (consensusGroupDigests.size() > VersionMessage.MAX_CONSENSUS_GROUPS) {
+            throw new IllegalArgumentException("too many consensus parameter groups");
+        }
+        TreeMap<String, byte[]> sorted = new TreeMap<>();
+        for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null
+                    || entry.getValue().length != VersionMessage.CONSENSUS_DIGEST_SIZE) {
+                throw new IllegalArgumentException("invalid consensus parameter group digest");
+            }
+            sorted.put(entry.getKey(), entry.getValue().clone());
+        }
+        consensusGroupDigests = Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
+    }
+
+    /** Legacy constructor: genesis-only, no consensus-parameter digest. */
+    public P2PNodeConfig(int port, byte[] magic, List<String> seeds, String userAgent,
+            int startHeight, int maxPeers, int maxMessageBytes, long pingIntervalMs,
+            long connectIntervalMs, byte[] genesisHash) {
+        this(port, magic, seeds, userAgent, startHeight, maxPeers, maxMessageBytes,
+                pingIntervalMs, connectIntervalMs, genesisHash,
+                new byte[VersionMessage.CONSENSUS_DIGEST_SIZE], Collections.emptyMap());
     }
 
     /** Constructor without a pinned genesis (unit tests / legacy callers). */
@@ -59,6 +97,20 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
     @Override
     public byte[] genesisHash() {
         return genesisHash.clone();
+    }
+
+    @Override
+    public byte[] consensusDigest() {
+        return consensusDigest.clone();
+    }
+
+    @Override
+    public Map<String, byte[]> consensusGroupDigests() {
+        LinkedHashMap<String, byte[]> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> entry : consensusGroupDigests.entrySet()) {
+            copy.put(entry.getKey(), entry.getValue().clone());
+        }
+        return Collections.unmodifiableMap(copy);
     }
 
     public static P2PNodeConfig defaults(int port, byte[] magic, List<String> seeds) {

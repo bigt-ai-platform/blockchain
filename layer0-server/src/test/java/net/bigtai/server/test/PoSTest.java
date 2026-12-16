@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +42,7 @@ import net.bigtai.server.service.FeeService;
 import net.bigtai.server.service.GhostService;
 import net.bigtai.server.service.RandaoService;
 import net.bigtai.server.service.SlashingService;
+import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.StoreService;
@@ -240,17 +243,18 @@ public class PoSTest extends AbstractIntegrationTest {
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
 
         // Checkpoint beacon C (epoch-1 boundary), descending from genesis.
+        long be = networkParameters.getSlotsPerEpoch();
         Block c = Block.createBlock(networkParameters, genesis, genesis);
         c.setBlockType(BlockType.BLOCKTYPE_BEACON);
         Transaction crtx = new Transaction(networkParameters);
         RewardInfo cri = new RewardInfo();
-        cri.setChainlength(1);
+        cri.setChainlength(be);
         cri.setPrevRewardHash(genesis.getHash());
         cri.setBlocks(new java.util.HashSet<>());
         crtx.setData(cri.toByteArray());
         c.addTransaction(crtx);
         store.put(c);
-        store.insertReward(c.getHash(), genesis.getHash(), 1);
+        store.insertReward(c.getHash(), genesis.getHash(), be);
         store.updateRewardConfirmed(c.getHash(), true);
 
         // Vote beacon V, descending from C, carrying an attestation targeting C.
@@ -258,7 +262,7 @@ public class PoSTest extends AbstractIntegrationTest {
         v.setBlockType(BlockType.BLOCKTYPE_BEACON);
         Transaction vrtx = new Transaction(networkParameters);
         RewardInfo vri = new RewardInfo();
-        vri.setChainlength(2);
+        vri.setChainlength(be + 1);
         vri.setPrevRewardHash(c.getHash());
         vri.setBlocks(new java.util.HashSet<>());
         vrtx.setData(vri.toByteArray());
@@ -271,7 +275,7 @@ public class PoSTest extends AbstractIntegrationTest {
         Transaction slotTx = slotDataTx(sd);
         v.addTransaction(slotTx);
         store.put(v);
-        store.insertReward(v.getHash(), c.getHash(), 2);
+        store.insertReward(v.getHash(), c.getHash(), be + 1);
         store.updateRewardConfirmed(v.getHash(), true);
 
         // Pre-create the checkpoint for epoch 1 at C's hash, then finalize —
@@ -672,14 +676,11 @@ public class PoSTest extends AbstractIntegrationTest {
     }
 
     @Test
-    public void testSlashingWithdrawableOverwritesOnReconfirmation() throws Exception {
+    public void testSlashingConfirmationRequiresARecordedBranchOutcome() throws Exception {
         store.saveStakeDeposit(new StakeRecord(
                 validatorKey.getPubKey(), StakeService.MIN_STAKE, validatorKey.getPubKeyHash()));
         stakeService.activateValidator(validatorKey.getPubKey(), 0, store);
 
-        // A SLASHING block for this validator with a valid payload. It needs a
-        // real chain parent so its hash (the store-level refund/reporter mint
-        // key) is computable.
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
         Block slashBlock = Block.createBlock(networkParameters, genesis, genesis);
         slashBlock.setBlockType(BlockType.BLOCKTYPE_SLASHING);
@@ -692,18 +693,17 @@ public class PoSTest extends AbstractIntegrationTest {
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("attestation1", att)));
         slashBlock.addTransaction(tx);
 
-        // The first confirming beacon sets the withdrawable epoch...
-        stakeService.applySlashingConfirmed(slashBlock, 10, store);
-        StakeRecord slashed = store.getStakeDeposit(validatorKey.getPubKey());
-        assertTrue(slashed.isSlashed());
-        assertEquals(10 + StakeService.withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()), slashed.getWithdrawableEpoch());
-
-        // ...and a re-confirming beacon (e.g. after the first beacon was
-        // unconfirmed) OVERWRITES it, so a stale epoch can never be frozen by a
-        // keep-first guard.
-        stakeService.applySlashingConfirmed(slashBlock, 20, store);
-        slashed = store.getStakeDeposit(validatorKey.getPubKey());
-        assertEquals(20 + StakeService.withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()), slashed.getWithdrawableEpoch());
+        // No recorded branch outcome exists for this confirming beacon. The
+        // removed legacy fallback used to reload the local row and recompute a
+        // penalty; confirmation must instead defer until the branch outcome is
+        // recorded, without touching the local row.
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> stakeService.applySlashingConfirmed(slashBlock, 10, store,
+                        Sha256Hash.of("missing-anchor".getBytes()), 10L),
+                "confirmation cannot reconstruct a slash from local state");
+        StakeRecord untouched = store.getStakeDeposit(validatorKey.getPubKey());
+        assertFalse(untouched.isSlashed(),
+                "a missing branch outcome must not slash the local stake row");
     }
 
     @Test
@@ -973,7 +973,13 @@ public class PoSTest extends AbstractIntegrationTest {
         }
 
         Block slashBlock = buildSlashBlockFor(validatorKey);
-        stakeService.applySlashingBlock(slashBlock, store);
+        TXReward tip = store.getMaxConfirmedReward();
+        Block confirming = store.get(tip.getBlockHash());
+        long slots = networkParameters.getSlotsPerEpoch();
+        long slashPosition = 10L * slots;
+        stakeService.applySlashingBlockDeferred(slashBlock, store, slashPosition, confirming.getHash());
+        stakeService.applySlashingConfirmed(slashBlock, 10L, store,
+                confirming.getHash(), slashPosition);
 
         assertTrue(store.getStakeDeposit(validatorKey.getPubKey()).isSlashed());
 
@@ -990,17 +996,14 @@ public class PoSTest extends AbstractIntegrationTest {
         StakeRecord lock = store.getStakeDeposit(mintHash.getBytes());
         assertNotNull(lock, "the refund must be registered as a lock row");
         assertTrue(lock.isSlashed());
-        assertTrue(lock.getWithdrawableEpoch() < 0,
+        long withdrawable = 10 + StakeService.withdrawalDelayEpochs(slots);
+        assertEquals(withdrawable, lock.getWithdrawableEpoch(),
                 "the refund lock's withdrawable epoch is fixed at confirmation");
 
-        stakeService.applySlashingConfirmed(slashBlock, 10, store);
-        long withdrawable = 10 + StakeService.withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch());
-        assertEquals(withdrawable, store.getStakeDeposit(mintHash.getBytes()).getWithdrawableEpoch());
-
-        stakeService.processWithdrawals(0, store);
+        stakeService.processWithdrawalsForConfirmingBeacon(0, confirming, store);
         assertNotNull(store.getStakeDeposit(mintHash.getBytes()),
                 "the refund stays locked before the withdrawal delay elapses");
-        stakeService.processWithdrawals(withdrawable, store);
+        stakeService.processWithdrawalsForConfirmingBeacon(withdrawable, confirming, store);
         assertNull(store.getStakeDeposit(mintHash.getBytes()),
                 "the withdrawal releases the refund lock, making the UTXO spendable");
     }
@@ -1429,14 +1432,15 @@ public class PoSTest extends AbstractIntegrationTest {
         long e1 = base.getEpoch() + 1;
         long e2 = base.getEpoch() + 2;
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
-        Block b2 = chainBeacon(b1, 2, e2 * 32, List.of());
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block b1 = chainBeacon(genesis, e1 * spe, e1 * spe, List.of());
+        Block b2 = chainBeacon(b1, e2 * spe, e2 * spe, List.of());
         CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
         CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2, b2.getHash());
 
         // Vote for epoch e1, THEN for epoch e2. With latest-vote-only accounting
         // the second vote would erase the first; per-epoch records must keep it.
-        chainBeacon(b2, 3, e2 * 32 + 31, List.of(
+        chainBeacon(b2, e2 * spe + 31, e2 * spe + 31, List.of(
                 signedVote(e1 * 32, base.getEpoch(), e1, base.getBlockHash(), cp1.getBlockHash()),
                 signedVote(e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash())));
 
@@ -1548,15 +1552,97 @@ public class PoSTest extends AbstractIntegrationTest {
     @Test
     public void testProcessWithdrawals() throws Exception {
         registerValidator();
-        store.updateStakeExit(validatorKey.getPubKey(), 5);
+        long slots = networkParameters.getSlotsPerEpoch();
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        store.put(genesis);
+        store.insertReward(genesis.getHash(), genesis.getHash(), 0L);
+        store.updateRewardConfirmed(genesis.getHash(), true);
 
-        stakeService.processWithdrawals(4, store);
+        Block stake = testStakeBlock(genesis, validatorKey);
+        Block exit = testExitBlock(genesis, validatorKey);
+        store.put(stake);
+        store.put(exit);
+        long eventChainlength = 5L * slots;
+        Block eventBeacon = testBeacon(genesis, genesis.getHash(), eventChainlength,
+                java.util.Set.of(stake.getHash(), exit.getHash()));
+        store.put(eventBeacon);
+        store.insertReward(eventBeacon.getHash(), genesis.getHash(), eventChainlength);
+        store.updateRewardConfirmed(eventBeacon.getHash(), true);
+        store.updateBlockEvaluationChainlength(eventBeacon.getHash(), eventChainlength);
+        store.updateBlockEvaluationConfirmed(eventBeacon.getHash(), true);
+        store.updateBlockEvaluationChainlength(stake.getHash(), eventChainlength);
+        store.updateBlockEvaluationConfirmed(stake.getHash(), true);
+        store.updateBlockEvaluationChainlength(exit.getHash(), eventChainlength);
+        store.updateBlockEvaluationConfirmed(exit.getHash(), true);
+        PosTransitionService.applyConfirmed(stakeService,
+                List.of(blockService.getBlockWrap(stake.getHash(), store),
+                        blockService.getBlockWrap(exit.getHash(), store)),
+                5L, slots, -1L, eventBeacon, store);
+
+        long withdrawable = (eventChainlength - 1) / slots
+                + StakeService.withdrawalDelayEpochs(slots);
+        long tipChainlength = (withdrawable + 2L) * slots;
+        Block tip = testBeacon(eventBeacon, eventBeacon.getHash(), tipChainlength, java.util.Set.of());
+        store.put(tip);
+        store.insertReward(tip.getHash(), eventBeacon.getHash(), tipChainlength);
+        store.updateRewardConfirmed(tip.getHash(), true);
+        store.updateBlockEvaluationChainlength(tip.getHash(), tipChainlength);
+        store.updateBlockEvaluationConfirmed(tip.getHash(), true);
+        PosTransitionService.applyConfirmed(stakeService, List.of(), withdrawable + 2L,
+                slots, -1L, tip, store);
+
+        stakeService.processWithdrawalsForConfirmingBeacon(withdrawable - 1L, tip, store);
         assertNotNull(store.getStakeDeposit(validatorKey.getPubKey()),
                 "not yet withdrawable before the withdrawable epoch");
 
-        stakeService.processWithdrawals(5, store);
+        stakeService.processWithdrawalsForConfirmingBeacon(withdrawable, tip, store);
         assertNull(store.getStakeDeposit(validatorKey.getPubKey()),
                 "bond released once the chain reaches the withdrawable epoch");
+    }
+
+    private Block testBeacon(Block parent, Sha256Hash prevReward, long chainlength,
+            java.util.Set<Sha256Hash> refs) {
+        Block b = Block.createBlock(networkParameters, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        b.setHeight(chainlength);
+        Transaction rtx = new Transaction(networkParameters);
+        rtx.setData(new RewardInfo(prevReward, new java.util.HashSet<>(refs), chainlength).toByteArray());
+        b.addTransaction(rtx);
+        b.invalidateTransactionHashes();
+        return b;
+    }
+
+    private Block testStakeBlock(Block parent, PQKey depositor) throws Exception {
+        Block b = Block.createBlock(networkParameters, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream out = new DataOutputStream(bytes)) {
+            byte[] pubkey = depositor.getPubKey();
+            out.writeInt(pubkey.length);
+            out.write(pubkey);
+            byte[] creds = depositor.getPubKeyHash();
+            out.writeInt(creds.length);
+            out.write(creds);
+        }
+        tx.setData(bytes.toByteArray());
+        tx.addOutput(new Coin(StakeService.MIN_STAKE, NetworkParameters.BIGT_AI_TOKENID), depositor);
+        b.addTransaction(tx);
+        b.invalidateTransactionHashes();
+        return b;
+    }
+
+    private Block testExitBlock(Block parent, PQKey validator) throws Exception {
+        Block b = Block.createBlock(networkParameters, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_EXIT);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(StakeService.EXIT_DATA_CLASS);
+        tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of(
+                "pubkey", Utils.HEX.encode(validator.getPubKey()))));
+        b.addTransaction(tx);
+        b.invalidateTransactionHashes();
+        return b;
     }
 
     // ========= Proposal equivocation slashing =========
@@ -1937,7 +2023,8 @@ public class PoSTest extends AbstractIntegrationTest {
         long e1 = base.getEpoch() + 1;
         long e2 = e1 + 1;
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-        Block b1 = chainBeacon(genesis, 1, e1 * 32, List.of());
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block b1 = chainBeacon(genesis, e1 * spe, e1 * spe, List.of());
         CasperService.Checkpoint cp1 = casperService.ensureCheckpoint(e1, b1.getHash());
 
         // Healthy network: all four vote for e1 -> full-stake 2/3 justification.
@@ -1946,16 +2033,16 @@ public class PoSTest extends AbstractIntegrationTest {
             e1Votes.add(signedVoteFor(k, e1 * 32, base.getEpoch(), e1, base.getBlockHash(),
                     cp1.getBlockHash()));
         }
-        Block tip = chainBeacon(b1, 2, e1 * 32 + 31, e1Votes);
+        Block tip = chainBeacon(b1, e1 * spe + 31, e1 * 32 + 31, e1Votes);
         casperService.finalizeCheckpoint(e1, store);
         assertTrue(casperService.isCheckpointJustified(e1), "all validators voting justifies");
         assertFalse(casperService.isCheckpointFinalized(e1),
                 "C-3: e1 finalizes only when e2 links from it");
 
         // v3 + v4 go offline: only half the stake votes for e2. This must STALL.
-        Block b2 = chainBeacon(tip, 3, e2 * 32, List.of());
+        Block b2 = chainBeacon(tip, e2 * spe, e2 * 32, List.of());
         CasperService.Checkpoint cp2 = casperService.ensureCheckpoint(e2, b2.getHash());
-        long cl = 4;
+        long cl = e2 * spe + 1;
         tip = chainBeacon(b2, cl++, e2 * 32 + 31, List.of(
                 signedVoteFor(v1, e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash()),
                 signedVoteFor(v2, e2 * 32, e1, e2, cp1.getBlockHash(), cp2.getBlockHash())));

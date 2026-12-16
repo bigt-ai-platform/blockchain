@@ -470,73 +470,149 @@ public class RandaoService {
      */
     public static byte[] electionSeedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot,
             long slotsPerEpoch, BlockStoreInterface store) {
-        Sha256Hash boundary = boundaryHashForAncestry(ancestryAnchor, slot, slotsPerEpoch, store);
-        if (boundary == null) {
+        if (ancestryAnchor == null || store == null || slotsPerEpoch <= 0) {
             return null;
         }
-        // H1 (2026-12-03 review): attestation targetEpoch is a CHAIN epoch
-        // (chainlength / slotsPerEpoch), while boundaryEpochForSlot is a
-        // SLOT-derived epoch. Using the slot epoch here made every
-        // commit/reveal lookup miss, so the commitment set was always empty and
-        // the seed silently fell back to the (grindable) boundary hash while
-        // the missing-reveal slashing still applied. Derive the commit/reveal
-        // epoch from the boundary beacon's reward chainlength instead.
-        long commitRevealEpoch = boundaryEpochForSlot(slot, slotsPerEpoch);
+        // 2026-12-23 review item 5: the boundary is a fixed position on the
+        // CHAIN axis derived from the ancestry anchor itself. It never consults
+        // the slot-selected boundary block, so skipped slots, a different
+        // boundary block and boundary offsets cannot move the epoch or anchors.
+        long anchorChainlength;
         try {
-            net.bigtai.core.Block boundaryBlock = store.get(boundary);
-            long boundaryChainlength = rewardChainlength(boundaryBlock, store);
-            if (boundaryChainlength >= 0) {
-                commitRevealEpoch = slotsPerEpoch > 0 ? boundaryChainlength / slotsPerEpoch : commitRevealEpoch;
-            }
-        } catch (Exception e) {
-            // H1 (2026-12-09 review): an unreadable boundary chainlength is
-            // missing chain state; the slot-derived epoch would change the seed
-            // (and therefore who is elected).
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "election seed boundary chainlength is not derivable", e);
-        }
-        byte[] mixed = commitRevealSeedAtBoundary(commitRevealEpoch, boundary, slotsPerEpoch, store);
-        if (mixed != null) {
-            return mixed;
-        }
-        // 2026-12-22 review item 36: do NOT fall back to the boundary block
-        // hash. Its proposer can vary the block's own bytes until the hash
-        // elects a favourable proposer. The pre-boundary reward anchor is
-        // fixed before the boundary, so it is not the boundary proposer's
-        // choice.
-        net.bigtai.core.Block boundaryBlock;
-        try {
-            boundaryBlock = store.get(boundary);
+            anchorChainlength = rewardChainlength(ancestryAnchor, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
-                    "election-seed fallback boundary read failed", e);
+                    "election seed ancestry chainlength is not derivable", e);
         }
-        // The boundary block COMMITS to its reward parent, so every node that
-        // has the boundary derives the same fallback even when the parent block
-        // itself is not stored yet (a node-local dependency would split the
-        // seed). A non-canonical parent cannot survive the verifier.
-        Sha256Hash preBoundary = null;
-        if (boundaryBlock != null && boundaryBlock.getTransactions() != null
-                && !boundaryBlock.getTransactions().isEmpty()) {
-            try {
-                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(boundaryBlock.getTransactions().get(0).getData());
-                preBoundary = ri == null ? null : ri.getPrevRewardHash();
-            } catch (Exception e) {
-                preBoundary = null; // a malformed boundary: keep the hash fallback
+        if (anchorChainlength < 0) {
+            return null;
+        }
+        // The commit/reveal epoch is fixed on the CHAIN axis (the anchor's
+        // chain epoch), capped by the requested slot's epoch so a lagging
+        // node's earlier slot uses the same historical seed, and never read
+        // from a slot-selected boundary block's chainlength.
+        long anchorEpoch = anchorChainlength / slotsPerEpoch;
+        long slotEpoch = slot >= 0 ? slot / slotsPerEpoch : anchorEpoch + 1L;
+        long commitRevealEpoch = Math.min(slotEpoch, anchorEpoch + 1L) - 2L;
+        long voteAnchorChainlength = commitRevealEpoch >= 0
+                ? safeMultiply(commitRevealEpoch + 1L, slotsPerEpoch) : -1L;
+        long checkpointChainlength = commitRevealEpoch >= 0
+                ? safeMultiply(commitRevealEpoch, slotsPerEpoch) - 2L : 0L;
+        if (checkpointChainlength < 0) {
+            checkpointChainlength = 0;
+        }
+        net.bigtai.core.Block voteAnchor = commitRevealEpoch >= 0
+                ? blockAtOrBelowChainlength(ancestryAnchor, Math.max(0L, voteAnchorChainlength - 1L),
+                        slotsPerEpoch, store)
+                : null;
+        net.bigtai.core.Block checkpointAnchor = blockAtOrBelowChainlength(ancestryAnchor,
+                checkpointChainlength, slotsPerEpoch, store);
+        if (voteAnchor != null) {
+            // The voteAnchor is the block at chainlength (B+1)*S - 1. Include it
+            // in the fold: reveal collection accepts the whole [B*S, (B+1)*S)
+            // window, and starting from its parent silently dropped the last
+            // eligible reveal position.
+            byte[] mixed = commitRevealSeedAtBoundary(commitRevealEpoch, voteAnchor.getHash(),
+                    slotsPerEpoch, store);
+            if (mixed != null) {
+                return mixed;
             }
         }
-        if (preBoundary != null && !boundary.equals(preBoundary)
-                && !Sha256Hash.ZERO_HASH.equals(preBoundary)) {
+        // Fallback: hash a FIXED ancestor before the boundary and its parent,
+        // never the boundary or current block hash (both can be chosen by their
+        // proposer). The checkpoint anchor is selected on fixed chain history
+        // at chainlength max(0, B*S - 2); early/legacy ancestry uses genesis.
+        if (checkpointAnchor != null) {
             byte[] preimage = new byte[RANDAO_FALLBACK_DOMAIN.length + 32 + 8];
             System.arraycopy(RANDAO_FALLBACK_DOMAIN, 0, preimage, 0, RANDAO_FALLBACK_DOMAIN.length);
-            System.arraycopy(preBoundary.getBytes(), 0, preimage,
+            System.arraycopy(checkpointAnchor.getHash().getBytes(), 0, preimage,
                     RANDAO_FALLBACK_DOMAIN.length, 32);
             java.nio.ByteBuffer.wrap(preimage, RANDAO_FALLBACK_DOMAIN.length + 32, 8)
                     .putLong(commitRevealEpoch);
             return Sha256Hash.of(preimage).getBytes();
         }
-        return boundary.getBytes();
+        return null;
+    }
+
+    private static long safeMultiply(long left, long right) {
+        try {
+            return Math.multiplyExact(left, right);
+        } catch (ArithmeticException overflow) {
+            return -1L;
+        }
+    }
+
+    /**
+     * The reward-chain block at the highest chainlength at or below
+     * {@code targetChainlength} on {@code ancestryAnchor}'s ancestry.
+     */
+    private static net.bigtai.core.Block blockAtOrBelowChainlength(net.bigtai.core.Block ancestryAnchor,
+            long targetChainlength, long slotsPerEpoch, BlockStoreInterface store) {
+        if (ancestryAnchor == null || store == null || targetChainlength < 0) {
+            return null;
+        }
+        net.bigtai.core.Block cursor = ancestryAnchor;
+        int steps = 0;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        boolean first = true;
+        while (cursor != null && steps++ < MAX_BOUNDARY_WALK && visited.add(cursor.getHash())) {
+            if (cursor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                return cursor;
+            }
+            long chainlength;
+            try {
+                chainlength = rewardChainlength(cursor, store);
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "seed ancestor chainlength read failed", e);
+            }
+            if (chainlength < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "seed ancestor chainlength is not derivable for " + cursor.getHash());
+            }
+            if (chainlength <= targetChainlength) {
+                if (first && chainlength < targetChainlength) {
+                    // The requested fixed position is ahead of this (short)
+                    // ancestry. Use its already-fixed reward parent rather than
+                    // the block currently being proposed/verified; if none is
+                    // reachable, fall back to genesis/this stable ancestor.
+                    if (cursor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                        return cursor;
+                    }
+                    Sha256Hash parentHash = rewardPrevHash(cursor);
+                    if (parentHash != null && !Sha256Hash.ZERO_HASH.equals(parentHash)) {
+                        try {
+                            net.bigtai.core.Block parent = store.get(parentHash);
+                            if (parent != null) {
+                                return parent;
+                            }
+                        } catch (Exception e) {
+                            throw new net.bigtai.server.data.TransientCheckException(
+                                    "seed parent ancestor read failed", e);
+                        }
+                    }
+                }
+                return cursor;
+            }
+            first = false;
+            Sha256Hash prev = rewardPrevHash(cursor);
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                return null;
+            }
+            try {
+                cursor = store.get(prev);
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "seed ancestor walk failed at " + prev, e);
+            }
+        }
+        if (cursor == null) {
+            return null;
+        }
+        throw new net.bigtai.server.data.TransientCheckException(
+                "seed ancestor walk exceeded its bound");
     }
 
     /**
@@ -579,19 +655,12 @@ public class RandaoService {
         if (boundary == null) {
             return null;
         }
-        net.bigtai.core.Block anchor;
-        try {
-            anchor = net.bigtai.server.service.SlotService.storedAncestryAnchor(boundary, store);
-        } catch (net.bigtai.server.data.TransientCheckException e) {
-            throw e;
-        } catch (Exception e) {
-            // VAL-N15: a failed ancestry read must not silently fall back to the
-            // raw boundary hash and then be cached as if it were the complete
-            // commit/reveal seed. Defer the election decision instead.
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "commit/reveal ancestry anchor read failed", e);
-        }
-        if (anchor == null || boundaryHash.equals(anchor.getHash())) {
+        // The supplied block is the fixed CHAIN-AXIS top of the collection
+        // window and is INCLUDED in the fold (it can carry the last eligible
+        // reveal at chainlength (B+1)*S - 1). It is never the current block or
+        // a boundary block selected by slot.
+        net.bigtai.core.Block anchor = boundary;
+        if (anchor == null || anchor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
             return null; // genesis / no pre-boundary ancestry: chain fallback
         }
         // FAIL CLOSED ON A GAP: walk the reward ancestry down past epoch B-1.
@@ -620,16 +689,19 @@ public class RandaoService {
         // censorship/offline case and must never become evidence.
         java.util.Set<String> boundaryVoters = votes.boundaryVoters;
 
-        // The checkpoint term is derived from the pre-boundary ancestry. Prefer
-        // the canonical epoch-B boundary (the last block of B-1); fall back to the
-        // pre-boundary anchor itself, never to the boundary block.
+        // The checkpoint term is derived from an EARLIER fixed epoch boundary,
+        // never from the boundary block or its parent: varying either must not
+        // move the randomness.
         long anchorChainlength = rewardChainlength(anchor, store);
+        long checkpointEpoch = Math.max(0L, boundaryEpoch - 1L);
         Sha256Hash checkpoint = anchorChainlength >= 0
-                ? CasperService.epochBoundaryHash(boundaryEpoch, anchor.getHash(), anchorChainlength,
+                ? CasperService.epochBoundaryHash(checkpointEpoch, anchor.getHash(), anchorChainlength,
                         slotsPerEpoch, store)
                 : null;
         if (checkpoint == null) {
-            checkpoint = anchor.getHash();
+            // Missing earlier fixed ancestry: fail/defer rather than substituting
+            // the selected window/boundary block hash, which its proposer controls.
+            return null;
         }
 
         List<String> sorted = new ArrayList<>(commitments.keySet());
@@ -687,87 +759,87 @@ public class RandaoService {
      * the seed. Late commitments are IGNORED here, never rejected in block
      * validation — rejecting the honest boundary vote stalled finality.
      *
-     * <p>The first accepted commitment per validator/epoch wins (earliest
-     * embedding, then earliest slot, then byte tie-break), so a later copy
-     * cannot replace an earlier one.
-     * Reveals keep the latest-slot rule; they are preimages of the commitment
-     * and carry no choice.
+     * <p>Both commitments and reveals are read from the ordered
+     * {@link CasperService.VoteFoldResult} selected view (first copy valid at
+     * its embedding position, with the fold's justified-source, canonical
+     * checkpoint and equivocation rules). A copy ignored by the fold can
+     * therefore neither contribute a commitment nor suppress a later valid
+     * reveal. The last eligibility checks below remain the RANDAO-specific
+     * chain-axis windows; they never reselect among copies.
      */
     static CommitRevealVotes collectCommitRevealVotes(net.bigtai.core.Block anchor,
             long boundaryEpoch, long slotsPerEpoch, BlockStoreInterface store) {
         CommitRevealVotes votes = new CommitRevealVotes();
-        Sha256Hash cursor = anchor.getHash();
-        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
-        long steps = 0;
-        long limit = (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * Math.max(1L, slotsPerEpoch);
-        while (cursor != null && visited.add(cursor) && steps < limit) {
-            steps++;
-            net.bigtai.core.Block b;
-            try {
-                b = store.get(cursor);
-            } catch (Exception e) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "commit/reveal walk read failed at " + cursor, e);
+        if (anchor == null || store == null || slotsPerEpoch <= 0) {
+            return votes;
+        }
+        // Consume the one materialized branch-local vote set (every copy with
+        // its exact embedding position) and its ordered fold. This guarantees
+        // RANDAO selects the same copies/order as finality, voters, rewards,
+        // leaks and slashing (justified source, canonical checkpoints,
+        // first-valid-copy and equivocation exclusion).
+        CasperService.IncludedVotes included = CasperService.materialized(
+                CasperService.includedAttestationsFrom(anchor.getHash(), store, slotsPerEpoch));
+        long anchorChainlength = rewardChainlength(anchor, store);
+        if (anchorChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "RANDAO anchor chainlength is not derivable for " + anchor.getHash());
+        }
+        // Use the SAME branch-local justified fold as finality: persisted
+        // justification seeds, canonical ancestry boundaries and the ordered
+        // first-valid-copy selection. A fresh seed {0} over a bounded walk
+        // loses every commitment/reveal once the boundary epoch is older than
+        // the walk window because source checkpoints are no longer justified.
+        CasperService.VoteFoldResult fold = CasperService.voteFoldOnAncestry(
+                anchor.getHash(), anchorChainlength, included, anchor.getHash(),
+                slotsPerEpoch, store);
+        long revealLower;
+        long revealUpper;
+        try {
+            revealLower = Math.multiplyExact(boundaryEpoch, slotsPerEpoch);
+            revealUpper = Math.multiplyExact(boundaryEpoch + 1L, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            return votes;
+        }
+        for (CasperService.VoteCopy copy : fold.selected().orderedCopies()) {
+            AttestationData att = copy.att;
+            if (att == null || att.getValidatorPubkey() == null
+                    || att.getValidatorPubkey().length == 0) {
+                continue;
             }
-            if (b == null) {
-                boolean pruned;
-                try {
-                    pruned = store.isBlockPruned(cursor);
-                } catch (Exception e) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "commit/reveal walk pruned-state read failed at " + cursor, e);
-                }
-                if (steps == 1) {
-                    break;
-                }
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "commit/reveal walk is missing confirmed block " + cursor
-                                + (pruned ? " (pruned)" : ""));
-            }
-            if (b.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
-                break;
-            }
-            long embeddingChainlength = rewardChainlength(b, store);
+            long embeddingChainlength = copy.embeddingChainlength;
             if (embeddingChainlength < 0) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "commit/reveal embedding chainlength is unreadable at " + cursor);
+                continue;
             }
-            for (AttestationData att : CasperService.embeddedAttestationsOf(b)) {
-                if (att == null || att.getValidatorPubkey() == null
-                        || att.getValidatorPubkey().length == 0) {
+            String pk = Utils.HEX.encode(att.getValidatorPubkey());
+            if (att.getTargetEpoch() == boundaryEpoch - 1) {
+                byte[] commitment = att.getRandaoCommitment();
+                if (commitment == null || commitment.length == 0) {
                     continue;
                 }
-                String pk = Utils.HEX.encode(att.getValidatorPubkey());
-                if (att.getTargetEpoch() == boundaryEpoch - 1) {
-                    byte[] commitment = att.getRandaoCommitment();
-                    if (commitment == null || commitment.length == 0) {
-                        continue;
-                    }
-                    if (!CasperService.commitmentEmbeddingAllowed(embeddingChainlength,
-                            att.getTargetEpoch(), true, slotsPerEpoch)) {
-                        continue; // late: withheld until the seed inputs were public
-                    }
-                    if (preferFirst(embeddingChainlength, att.getSlot(), commitment,
-                            votes.commitmentEmbeddings.get(pk), votes.commitmentSlots.get(pk),
-                            votes.commitments.get(pk))) {
-                        votes.commitments.put(pk, commitment);
-                        votes.commitmentSlots.put(pk, att.getSlot());
-                        votes.commitmentEmbeddings.put(pk, embeddingChainlength);
-                    }
-                } else if (att.getTargetEpoch() == boundaryEpoch) {
-                    votes.boundaryVoters.add(pk);
-                    byte[] reveal = att.getRandaoReveal();
-                    if (reveal != null && reveal.length > 0
-                            && preferAttestation(att.getSlot(), reveal, votes.revealSlots.get(pk),
-                                    votes.reveals.get(pk))) {
-                        votes.reveals.put(pk, reveal);
-                        votes.revealSlots.put(pk, att.getSlot());
-                    }
+                if (!CasperService.commitmentEmbeddingAllowed(embeddingChainlength,
+                        att.getTargetEpoch(), true, slotsPerEpoch)) {
+                    continue;
+                }
+                if (!votes.commitments.containsKey(pk)) {
+                    votes.commitments.put(pk, commitment);
+                    votes.commitmentSlots.put(pk, att.getSlot());
+                    votes.commitmentEmbeddings.put(pk, embeddingChainlength);
+                }
+            } else if (att.getTargetEpoch() == boundaryEpoch) {
+                // Reveal eligibility is a CHAIN-AXIS window: the vote for
+                // epoch B must be embedded inside chain epochs [B, B+1).
+                if (embeddingChainlength < revealLower || embeddingChainlength >= revealUpper) {
+                    continue;
+                }
+                votes.boundaryVoters.add(pk);
+                byte[] reveal = att.getRandaoReveal();
+                // First accepted copy per validator/target epoch wins.
+                if (reveal != null && reveal.length > 0 && !votes.reveals.containsKey(pk)) {
+                    votes.reveals.put(pk, reveal);
+                    votes.revealSlots.put(pk, att.getSlot());
                 }
             }
-            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                    .parseChecked(b.getTransactions().get(0).getData());
-            cursor = ri.getPrevRewardHash();
         }
         return votes;
     }
@@ -814,7 +886,7 @@ public class RandaoService {
 
     /**
      * True when the reward ancestry from {@code anchor} is fully present down to
-     * a block whose SLOT epoch is below {@code boundaryEpoch - 1} (or to
+     * a block whose CHAIN epoch is below {@code boundaryEpoch - 1} (or to
      * genesis). The seed only reads attestations targeting {@code boundaryEpoch}
      * and {@code boundaryEpoch - 1}, but their embedding blocks can be anywhere
      * in epochs B and B-1; this walk proves those links exist before the set is
@@ -833,27 +905,6 @@ public class RandaoService {
             if (cursor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
                 return true;
             }
-            net.bigtai.core.SlotData sd;
-            try {
-                sd = net.bigtai.core.SlotDataCodec.of(cursor);
-            } catch (net.bigtai.core.PubkeyLookupException e) {
-                // N22 (2026-12-14 review): a pubkey lookup failure is missing
-                // state, not an incomplete ancestry. Falling back to the
-                // boundary hash changed the grindable seed on this node only.
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "commit/reveal ancestry attester key is not indexed at "
-                                + cursor.getHashAsString(), e);
-            } catch (Exception e) {
-                // A non-beacon ancestor (genesis coinbase, a reward block) is
-                // not a missing dependency; it simply means this ancestry has
-                // no commit/reveal carrier to read.
-                return false;
-            }
-            if (sd == null) {
-                return false;
-            }
-            // H1: attestation targets are CHAIN epochs, so the completeness
-            // bound must use the block's reward chainlength, not its slot epoch.
             long cursorChainlength = rewardChainlength(cursor, store);
             if (cursorChainlength < 0) {
                 // VAL-N15: an unreadable position is missing chain state; treating

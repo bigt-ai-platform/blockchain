@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
@@ -57,6 +58,7 @@ final class LeakBondFixture implements InvocationHandler {
     final Map<String, UTXO> outputs = new LinkedHashMap<>();
     final Map<String, byte[]> pos = new HashMap<>();
     final Map<Sha256Hash, Block> blocks = new HashMap<>();
+    final Set<Sha256Hash> pruned = new HashSet<>();
     final Map<Long, Block> blocksByEpoch = new HashMap<>();
     final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
     Block genesis;
@@ -135,6 +137,25 @@ final class LeakBondFixture implements InvocationHandler {
 
     Block blockAt(long epoch) {
         return epoch == 0 ? genesis : blocksByEpoch.get(epoch);
+    }
+
+    /** Persist branch facts for every beacon, as the confirmation path does. */
+    void recordFacts() {
+        for (long e = 1; e <= LEAK_EPOCH; e++) {
+            Block b = blocksByEpoch.get(e);
+            if (b != null) {
+                BranchFacts.record(b, List.of(), proxy());
+            }
+        }
+        if (boundary != null) {
+            BranchFacts.record(boundary, List.of(), proxy());
+        }
+    }
+
+    /** Simulate physical pruning of a confirmed beacon body. */
+    void prune(Block block) {
+        blocks.remove(block.getHash());
+        pruned.add(block.getHash());
     }
 
     private Block beacon(Block prev, long chainlength, List<AttestationData> attestations) throws Exception {
@@ -535,6 +556,8 @@ final class LeakBondFixture implements InvocationHandler {
                 return evaluations.get(arguments[0]);
             case "get":
                 return blocks.get(arguments[0]);
+            case "isBlockPruned":
+                return pruned.contains(arguments[0]);
             case "getRewardConfirmed":
                 return false;
             case "getMaxConfirmedReward":

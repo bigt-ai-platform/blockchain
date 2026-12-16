@@ -1,0 +1,196 @@
+services:
+  l0-server-0:
+    image: local/l0base:latest
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    working_dir: /work
+    depends_on: !reset {}
+    environment:
+      DB_HOSTNAME: "127.0.0.1"
+      DB_PORT: "15432"
+      DB_NAME: "layer0_0"
+      SERVER_NET: "Test"
+      POS_GOSSIP_PEERS: "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083,127.0.0.1:8084,127.0.0.1:8085"
+      REQUESTER: "http://127.0.0.1:8085"
+      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SINGLEPROPOSER: "true"
+      LOGGING_LEVEL_BIGTANGLE: "INFO"
+      HIKARI_MAX_POOL: "8"
+      HIKARI_MIN_IDLE: "1"
+      SERVICE_SCHEDULE_UPCHAINRATE: "1000"
+      SERVICE_SYNC_RATE: "4000"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Xmx1g -Dgossip.port=19093 -Dgossip.peers=127.0.0.1:19093,127.0.0.1:19094,127.0.0.1:19095,127.0.0.1:19096,127.0.0.1:19097 -Dpeer.udpPort=19303 -Dpeer.tcpPort=19304 -XX:+UseSerialGC -XX:ActiveProcessorCount=1"
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+      - "/tmp/opencode/verify/work/node-0:/work"
+  postgres-l0-0:
+    image: local/l0base:latest
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep 3600; done"]
+    command: !reset []
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck:
+      disable: true
+    depends_on: !reset {}
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+  l0-server-1:
+    image: local/l0base:latest
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    working_dir: /work
+    depends_on: !reset {}
+    environment:
+      DB_HOSTNAME: "127.0.0.1"
+      DB_PORT: "15432"
+      DB_NAME: "layer0_1"
+      SERVER_NET: "Test"
+      POS_GOSSIP_PEERS: "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083,127.0.0.1:8084,127.0.0.1:8085"
+      REQUESTER: "http://127.0.0.1:8085"
+      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SINGLEPROPOSER: "true"
+      LOGGING_LEVEL_BIGTANGLE: "INFO"
+      HIKARI_MAX_POOL: "8"
+      HIKARI_MIN_IDLE: "1"
+      SERVICE_SCHEDULE_UPCHAINRATE: "1000"
+      SERVICE_SYNC_RATE: "4000"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Xmx1g -Dgossip.port=19094 -Dgossip.peers=127.0.0.1:19093,127.0.0.1:19094,127.0.0.1:19095,127.0.0.1:19096,127.0.0.1:19097 -Dpeer.udpPort=19305 -Dpeer.tcpPort=19306 -XX:+UseSerialGC -XX:ActiveProcessorCount=1"
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+      - "/tmp/opencode/verify/work/node-1:/work"
+  postgres-l0-1:
+    image: local/l0base:latest
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep 3600; done"]
+    command: !reset []
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck:
+      disable: true
+    depends_on: !reset {}
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+  l0-server-2:
+    image: local/l0base:latest
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    working_dir: /work
+    depends_on: !reset {}
+    environment:
+      DB_HOSTNAME: "127.0.0.1"
+      DB_PORT: "15432"
+      DB_NAME: "layer0_2"
+      SERVER_NET: "Test"
+      POS_GOSSIP_PEERS: "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083,127.0.0.1:8084,127.0.0.1:8085"
+      REQUESTER: "http://127.0.0.1:8085"
+      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SINGLEPROPOSER: "true"
+      LOGGING_LEVEL_BIGTANGLE: "INFO"
+      HIKARI_MAX_POOL: "8"
+      HIKARI_MIN_IDLE: "1"
+      SERVICE_SCHEDULE_UPCHAINRATE: "1000"
+      SERVICE_SYNC_RATE: "4000"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Xmx1g -Dgossip.port=19095 -Dgossip.peers=127.0.0.1:19093,127.0.0.1:19094,127.0.0.1:19095,127.0.0.1:19096,127.0.0.1:19097 -Dpeer.udpPort=19307 -Dpeer.tcpPort=19308 -XX:+UseSerialGC -XX:ActiveProcessorCount=1"
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+      - "/tmp/opencode/verify/work/node-2:/work"
+  postgres-l0-2:
+    image: local/l0base:latest
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep 3600; done"]
+    command: !reset []
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck:
+      disable: true
+    depends_on: !reset {}
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+  l0-server-3:
+    image: local/l0base:latest
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    working_dir: /work
+    depends_on: !reset {}
+    environment:
+      DB_HOSTNAME: "127.0.0.1"
+      DB_PORT: "15432"
+      DB_NAME: "layer0_3"
+      SERVER_NET: "Test"
+      POS_GOSSIP_PEERS: "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083,127.0.0.1:8084,127.0.0.1:8085"
+      REQUESTER: "http://127.0.0.1:8085"
+      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SINGLEPROPOSER: "true"
+      LOGGING_LEVEL_BIGTANGLE: "INFO"
+      HIKARI_MAX_POOL: "8"
+      HIKARI_MIN_IDLE: "1"
+      SERVICE_SCHEDULE_UPCHAINRATE: "1000"
+      SERVICE_SYNC_RATE: "4000"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Xmx1g -Dgossip.port=19096 -Dgossip.peers=127.0.0.1:19093,127.0.0.1:19094,127.0.0.1:19095,127.0.0.1:19096,127.0.0.1:19097 -Dpeer.udpPort=19309 -Dpeer.tcpPort=19310 -XX:+UseSerialGC -XX:ActiveProcessorCount=1"
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+      - "/tmp/opencode/verify/work/node-3:/work"
+  postgres-l0-3:
+    image: local/l0base:latest
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep 3600; done"]
+    command: !reset []
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck:
+      disable: true
+    depends_on: !reset {}
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+  l0-server-4:
+    image: local/l0base:latest
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    working_dir: /work
+    depends_on: !reset {}
+    environment:
+      DB_HOSTNAME: "127.0.0.1"
+      DB_PORT: "15432"
+      DB_NAME: "layer0_4"
+      SERVER_NET: "Test"
+      POS_GOSSIP_PEERS: "127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083,127.0.0.1:8084,127.0.0.1:8085"
+      REQUESTER: "http://127.0.0.1:8085"
+      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SINGLEPROPOSER: "true"
+      LOGGING_LEVEL_BIGTANGLE: "INFO"
+      HIKARI_MAX_POOL: "8"
+      HIKARI_MIN_IDLE: "1"
+      SERVICE_SCHEDULE_UPCHAINRATE: "1000"
+      SERVICE_SYNC_RATE: "4000"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Xmx1g -Dgossip.port=19097 -Dgossip.peers=127.0.0.1:19093,127.0.0.1:19094,127.0.0.1:19095,127.0.0.1:19096,127.0.0.1:19097 -Dpeer.udpPort=19311 -Dpeer.tcpPort=19312 -XX:+UseSerialGC -XX:ActiveProcessorCount=1"
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"
+      - "/tmp/opencode/verify/work/node-4:/work"
+  postgres-l0-4:
+    image: local/l0base:latest
+    entrypoint: ["/bin/sh", "-c", "while true; do sleep 3600; done"]
+    command: !reset []
+    network_mode: host
+    networks: !reset []
+    ports: !reset []
+    healthcheck:
+      disable: true
+    depends_on: !reset {}
+    volumes:
+      - "/usr:/usr:ro"
+      - "/etc:/etc:ro"

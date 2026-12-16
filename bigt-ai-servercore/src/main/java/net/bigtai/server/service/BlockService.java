@@ -429,6 +429,9 @@ public class BlockService {
 		synchronized (stripe) {
 			BlockStoreInterface store = storeService.getStore();
 			try {
+				if (BlockStoreService.isRejected(block, store)) {
+					return Optional.empty();
+				}
 				if (!store.existBlock(block.getHash())) {
 					try {
 						if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {

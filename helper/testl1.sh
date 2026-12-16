@@ -52,14 +52,10 @@ DB_ARGS="-DDB_HOSTNAME=localhost -DDB_PORT=$PG_PORT -DDB_USERNAME=root -DDB_PASS
 
 echo "=== Building modules ==="
 mvn install -DskipTests -q -f "$ROOT/pom.xml" -am \
-  -pl l1-contract-server,l1-order-server,l1-social-server,l1-payment-server 2>&1 | tail -1
+  -pl l1-order-server,l1-social-server,l1-payment-server 2>&1 | tail -1
 echo "=== Modules built ==="
 
 EXIT_CODE=0
-
-echo "=== Running Contract tests ==="
-mvn test -pl l1-contract-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \
-  -Dsurefire.failIfNoSpecifiedTests=false $DB_ARGS -DDB_NAME=info_contract || { echo "Contract tests FAILED"; EXIT_CODE=1; }
 
 echo "=== Running Order tests ==="
 mvn test -pl l1-order-server -q -f "$ROOT/pom.xml" "${JVM_ARGS[@]}" "${FORK_ARGS[@]}" \

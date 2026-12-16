@@ -1,0 +1,204 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+[30m2026-12-16T19:03:39,881[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Starting Layer0ServerStart using Java 25.0.5.1 with PID 54811 (/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar started by jcui in /home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-20261216T175232Z/runtime/node-2)
+[30m2026-12-16T19:03:39,893[m [36mDEBUG [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Running with Spring Boot v3.5.16, Spring v6.2.19
+[30m2026-12-16T19:03:39,895[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.SpringApplication[m: No active profile set, falling back to 1 default profile: "default"
+[30m2026-12-16T19:03:41,850[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: server.apiKey is not set on Mainnet — stakeDeposit/activateValidator/processWithdrawal/setValidatorKey are restricted to a direct localhost caller; set server.apiKey and send it in the X-Api-Key header.
+[30m2026-12-16T19:03:41,851[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: TLS is disabled on Mainnet (server.ssl.enabled=false) — requests including the X-Api-Key travel in cleartext. Enable SSL or front the API with a TLS-terminating proxy.
+[30m2026-12-16T19:03:41,853[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: the PostgreSQL password is the well-known default 'test1234' — set db.password to a deployment-specific value.
+[30m2026-12-16T19:03:41,904[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_3
+[30m2026-12-16T19:03:41,909[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-16T19:03:42,289[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.BeforeStartup[m: server config: ServerConfiguration [requester=http://127.0.0.1:28081,http://127.0.0.1:28082,http://127.0.0.1:28084,http://127.0.0.1:28085, port=28083, net=Mainnet, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+[30m2026-12-16T19:03:42,408[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.DatabaseFullBlockStoreBase[m: setting table   Exists
+[30m2026-12-16T19:03:43,058[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_3
+[30m2026-12-16T19:03:43,059[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-16T19:03:43,483[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:03:43,487[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.k.KafkaMessageProducer[m: Kafka disabled (server.runKafkaStream=false) — producer not started
+[30m2026-12-16T19:03:43,501[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GossipProtocol[m: GossipProtocol started on port 29095
+[30m2026-12-16T19:03:43,510[m [36mDEBUG [m[[1;34mpool-5-thread-1[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:03:43,517[m [32mINFO  [m[[1;34mpool-5-thread-2[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29093
+[30m2026-12-16T19:03:43,548[m [32mINFO  [m[[1;34mpool-5-thread-3[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29094
+[30m2026-12-16T19:03:43,551[m [32mINFO  [m[[1;34mpool-5-thread-5[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29096
+[30m2026-12-16T19:03:43,554[m [32mINFO  [m[[1;34mpool-5-thread-4[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29095
+[30m2026-12-16T19:03:43,555[m [32mINFO  [m[[1;34mpool-5-thread-6[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29097
+[30m2026-12-16T19:03:43,743[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: restore: rejected checkpoint row ckpt_-1 (negative epoch)
+[30m2026-12-16T19:03:43,865[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.SlotService[m: SlotService: single-proposer election = false (chain=L0)
+[30m2026-12-16T19:03:43,993[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.DiscoveryService[m: DiscoveryService listening on UDP 39311
+[30m2026-12-16T19:03:43,993[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-16T19:03:43,993[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: DNS seed enrtree://0000000000000000000000000000000000000000000000000000000000000000@seeds.bigtangle.org resolved to 0 peers
+[30m2026-12-16T19:03:43,994[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: PeerManager started, nodeId=5d2f37dc22543bb6580ff18ce602d64d7cb575258b4c61040ba39b3c18fafd1f
+[30m2026-12-16T19:03:43,995[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.RequesterSeedDiscovery[m: Requester discovery: 4 endpoint(s) known
+[30m2026-12-16T19:03:44,062[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: init sync window opened; stream consumers held off until it completes
+[30m2026-12-16T19:03:44,089[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.P2PRelayService[m: P2P relay disabled (p2p.enabled=false)
+[30m2026-12-16T19:03:44,091[m [36mDEBUG [m[[1;34mseed-registry-register[m] [1;33mn.b.s.s.SeedRegistryRegistrar[m: no server.serverurl set; skipping registry registration
+[30m2026-12-16T19:03:44,100[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.s.UpdateChainService[m: UpdateChainService driver started (cadence 1000 ms)
+[30m2026-12-16T19:03:44,176[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.hazelcast.shaded.org.jctools.util.UnsafeAccess (jar:nested:/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar/!BOOT-INF/lib/hazelcast-5.7.0.jar!/)
+WARNING: Please consider reporting this to the maintainers of class com.hazelcast.shaded.org.jctools.util.UnsafeAccess
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[30m2026-12-16T19:03:45,076[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] No join method is enabled! Starting standalone.
+[30m2026-12-16T19:03:45,582[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Started Layer0ServerStart in 6.111 seconds (process running for 7.05)
+[30m2026-12-16T19:03:45,598[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: AbstractScheduleInitService starting: ScheduleConfiguration [chainlength_active=true, blockBatchService_active=true, blockbatchrate=1000, syncrate=2000, initSync=true, initSyncRunning=true, microBatch_active=true]
+[30m2026-12-16T19:03:45,615[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:45,833[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-16T19:03:45,837[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-16T19:03:45,841[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:03:45,847[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: syncBlockService startInit
+[30m2026-12-16T19:03:45,852[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  Start SyncBlockService startInit: 
+[30m2026-12-16T19:03:45,860[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:45,865[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:45,867[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:45,869[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:45,871[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:45,873[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:45,876[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:45,877[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:45,879[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 49 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:45,880[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:45,885[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getBlockByHash
+[30m2026-12-16T19:03:45,890[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [50]
+[30m2026-12-16T19:03:45,893[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  50 server: http://127.0.0.1:28081 my chain length 49
+[30m2026-12-16T19:03:45,894[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  start sync remote ChainLength: 49 to: 50 ghostPreferred=false
+[30m2026-12-16T19:03:45,896[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromChainLength
+[30m2026-12-16T19:03:45,902[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: block size: 2 remote chain start: 49 end: 1048 at server: http://127.0.0.1:28081
+[30m2026-12-16T19:03:47,200[m [33mWARN  [m[[1;34mhz.hazelcast-instance-1.partition-operation.thread-0[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] The max size configuration for map "blocksCache" does not allow any data in the map. Given the current cluster size of 1 members with 271 partitions, max size should be at least 271. Map size is forced set to 271 for backward compatibility
+[30m2026-12-16T19:03:47,209[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-16T19:03:47,294[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=1ms slotData=0ms dep=9ms
+[30m2026-12-16T19:03:47,331[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=8ms
+[30m2026-12-16T19:03:47,771[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-16T19:03:47,772[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=7187ffa4f3b79579d6efdb3ceb0246c04b547b240a16109b0860d58821a43bad cl=50 slotData=true
+[30m2026-12-16T19:03:47,796[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 587 ms.
+[30m2026-12-16T19:03:47,797[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 49 of 50 from http://127.0.0.1:28081 (1 s)
+[30m2026-12-16T19:03:47,861[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  end startInit: 
+[30m2026-12-16T19:03:47,865[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:47,868[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-16T19:03:47,871[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-16T19:03:47,874[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:03:47,877[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: readiness: confirmed tip 50 reached peers' finalized checkpoint 24
+[30m2026-12-16T19:03:47,877[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: serviceReady = true, initSync -> false
+[30m2026-12-16T19:03:49,613[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:49,617[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:49,619[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:49,623[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:49,625[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:49,628[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:49,630[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:49,634[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:49,636[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 50 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:49,636[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:49,642[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [50]
+[30m2026-12-16T19:03:49,643[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  50 server: http://127.0.0.1:28081 my chain length 50
+[30m2026-12-16T19:03:49,646[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getPendingTransactions
+[30m2026-12-16T19:03:49,651[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-16T19:03:49,655[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-16T19:03:49,657[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:03:49,663[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 51 ms.
+[30m2026-12-16T19:03:50,598[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-59[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-16T19:03:50,605[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-59[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-16T19:03:50,605[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:50,614[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-16T19:03:50,617[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-16T19:03:50,621[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+2026-12-16T18:03:50.908777317Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:03:50,908[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint not justified: epoch=1, votedStake=db199fa317f9a65e0cbe19af7cdc23dc585c2a9dacd718c3cbdace3d5e18f871/96000000000 (need 160000000000)
+2026-12-16T18:03:50.909703077Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+2026-12-16T18:03:51.147069095Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:03:51,146[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint not justified: epoch=2, votedStake=491c166abfeba4faf6308db656c1718d6ff6d718ecac5c889e8e807094b744af/96000000000 (need 160000000000)
+2026-12-16T18:03:51.147277837Z pos-epoch-1 WARN found 4 argument placeholders, but provided 5 for pattern `Checkpoint not justified: epoch={}, votedStake={}/{} (need {})`
+[30m2026-12-16T19:03:51,607[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:51,612[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:51,614[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:51,618[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:51,618[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:51,620[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:51,621[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:51,625[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:51,626[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 50 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:51,627[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:51,630[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [50]
+[30m2026-12-16T19:03:51,632[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  50 server: http://127.0.0.1:28081 my chain length 50
+[30m2026-12-16T19:03:51,632[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getPendingTransactions
+[30m2026-12-16T19:03:51,634[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-16T19:03:51,638[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-16T19:03:51,640[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:03:51,647[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 40 ms.
+[30m2026-12-16T19:03:51,780[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SlotService[m: Epoch 5 (L0) processed: finality updated
+[30m2026-12-16T19:03:53,618[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:53,628[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:53,629[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:53,636[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:53,638[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:53,641[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:53,645[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:53,655[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:53,659[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 50 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:53,663[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:53,668[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [50]
+[30m2026-12-16T19:03:53,673[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  50 server: http://127.0.0.1:28081 my chain length 50
+[30m2026-12-16T19:03:53,679[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getPendingTransactions
+[30m2026-12-16T19:03:53,686[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-16T19:03:53,690[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-16T19:03:53,699[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:03:53,709[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 93 ms.
+[30m2026-12-16T19:03:53,928[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=a12af802ebc9b055750defe64d772f40d9cb216fba6872c7a6c832097db374a7 height =51
+[30m2026-12-16T19:03:53,931[m [36mDEBUG [m[[1;34mpool-4-thread-11[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=a12af802ebc9b055750defe64d772f40d9cb216fba6872c7a6c832097db374a7 height =51
+[30m2026-12-16T19:03:53,937[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  51
+[30m2026-12-16T19:03:54,190[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-16T19:03:54,848[m [36mDEBUG [m[[1;34mpool-4-thread-11[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  51
+[30m2026-12-16T19:03:55,606[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:55,607[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-113[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-16T19:03:55,613[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-16T19:03:55,621[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-16T19:03:55,622[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=32ms
+[30m2026-12-16T19:03:55,653[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-113[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-16T19:03:55,653[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-16T19:03:55,666[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:55,684[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:55,687[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:55,698[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:55,699[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:55,710[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:55,711[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:55,718[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:55,723[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 50 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:55,723[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:55,733[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [50]
+[30m2026-12-16T19:03:55,736[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  50 server: http://127.0.0.1:28081 my chain length 50
+[30m2026-12-16T19:03:55,747[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getPendingTransactions
+[30m2026-12-16T19:03:55,748[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=22ms
+[30m2026-12-16T19:03:55,751[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-16T19:03:55,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-16T19:03:55,777[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:03:55,804[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 138 ms.
+[30m2026-12-16T19:03:56,538[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-16T19:03:56,538[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=a12af802ebc9b055750defe64d772f40d9cb216fba6872c7a6c832097db374a7 cl=51 slotData=true
+[30m2026-12-16T19:03:56,590[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected phases: verify=0ms solidify=0ms check=107ms connect=912ms (connectReward=912ms commit=0ms) total=1019ms
+[30m2026-12-16T19:03:56,597[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 2404 ms.
+[30m2026-12-16T19:03:56,597[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 2409 ms.
+[30m2026-12-16T19:03:57,625[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+[30m2026-12-16T19:03:57,627[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28081
+[30m2026-12-16T19:03:57,628[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-16T19:03:57,630[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-16T19:03:57,631[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-16T19:03:57,634[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-16T19:03:57,635[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-16T19:03:57,637[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-16T19:03:57,637[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 51 remote http://127.0.0.1:28081
+[30m2026-12-16T19:03:57,638[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getChainNumber
+[30m2026-12-16T19:03:57,640[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [51]
+[30m2026-12-16T19:03:57,641[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  51 server: http://127.0.0.1:28081 my chain length 51
+[30m2026-12-16T19:03:57,641[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28081/getPendingTransactions
+[30m2026-12-16T19:03:57,643[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-16T19:03:57,644[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-16T19:03:57,646[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-16T19:03:57,651[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 26 ms.

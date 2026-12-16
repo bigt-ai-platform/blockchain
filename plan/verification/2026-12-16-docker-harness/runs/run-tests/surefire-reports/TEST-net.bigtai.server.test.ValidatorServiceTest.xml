@@ -1,0 +1,610 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="net.bigtai.server.test.ValidatorServiceTest" time="19.196" tests="25" errors="0" skipped="6" failures="0">
+  <properties>
+    <property name="genesis.validators.optional" value="true"/>
+    <property name="java.specification.version" value="25"/>
+    <property name="DB_PORT" value="5432"/>
+    <property name="sun.jnu.encoding" value="UTF-8"/>
+    <property name="java.class.path" value="/home/jcui/git/blockchain/layer0-server/target/test-classes:/home/jcui/git/blockchain/layer0-server/target/classes:/home/jcui/.m2/repository/net/bigtai/bigt-ai-servercore/0.6.120/bigt-ai-servercore-0.6.120.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-web/3.5.16/spring-boot-starter-web-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-json/3.5.16/spring-boot-starter-json-3.5.16.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/datatype/jackson-datatype-jdk8/2.21.8/jackson-datatype-jdk8-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/datatype/jackson-datatype-jsr310/2.21.8/jackson-datatype-jsr310-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/module/jackson-module-parameter-names/2.21.8/jackson-module-parameter-names-2.21.8.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-tomcat/3.5.16/spring-boot-starter-tomcat-3.5.16.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-core/10.1.61/tomcat-embed-core-10.1.61.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/10.1.61/tomcat-embed-el-10.1.61.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-websocket/10.1.61/tomcat-embed-websocket-10.1.61.jar:/home/jcui/.m2/repository/org/springframework/spring-web/6.2.19/spring-web-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-beans/6.2.19/spring-beans-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-webmvc/6.2.19/spring-webmvc-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-aop/6.2.19/spring-aop-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-context/6.2.19/spring-context-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-expression/6.2.19/spring-expression-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-log4j2/3.5.16/spring-boot-starter-log4j2-3.5.16.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-slf4j2-impl/2.25.5/log4j-slf4j2-impl-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-api/2.25.5/log4j-api-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-core/2.25.5/log4j-core-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-jul/2.25.5/log4j-jul-2.25.5.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-actuator/3.5.16/spring-boot-starter-actuator-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-actuator-autoconfigure/3.5.16/spring-boot-actuator-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-actuator/3.5.16/spring-boot-actuator-3.5.16.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-observation/1.15.12/micrometer-observation-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-commons/1.15.12/micrometer-commons-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-jakarta9/1.15.12/micrometer-jakarta9-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-core/1.15.12/micrometer-core-1.15.12.jar:/home/jcui/.m2/repository/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.jar:/home/jcui/.m2/repository/org/latencyutils/LatencyUtils/2.0.3/LatencyUtils-2.0.3.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-cache/3.5.16/spring-boot-starter-cache-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/spring-context-support/6.2.19/spring-context-support-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-configuration-processor/3.5.16/spring-boot-configuration-processor-3.5.16.jar:/home/jcui/.m2/repository/org/apache/kafka/kafka-streams/3.9.2/kafka-streams-3.9.2.jar:/home/jcui/.m2/repository/org/apache/kafka/kafka-clients/3.9.2/kafka-clients-3.9.2.jar:/home/jcui/.m2/repository/com/github/luben/zstd-jni/1.5.6-4/zstd-jni-1.5.6-4.jar:/home/jcui/.m2/repository/org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar:/home/jcui/.m2/repository/org/rocksdb/rocksdbjni/7.9.2/rocksdbjni-7.9.2.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar:/home/jcui/.m2/repository/at/yawk/lz4/lz4-java/1.11.4/lz4-java-1.11.4.jar:/home/jcui/.m2/repository/com/zaxxer/HikariCP/6.3.3/HikariCP-6.3.3.jar:/home/jcui/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar:/home/jcui/.m2/repository/org/checkerframework/checker-qual/3.55.1/checker-qual-3.55.1.jar:/home/jcui/.m2/repository/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-core/0.6.120/bigt-ai-core-0.6.120.jar:/home/jcui/.m2/repository/jakarta/annotation/jakarta.annotation-api/2.1.1/jakarta.annotation-api-2.1.1.jar:/home/jcui/.m2/repository/com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar:/home/jcui/.m2/repository/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar:/home/jcui/.m2/repository/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar:/home/jcui/.m2/repository/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar:/home/jcui/.m2/repository/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar:/home/jcui/.m2/repository/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1.jar:/home/jcui/.m2/repository/org/bouncycastle/bcprov-jdk18on/1.85/bcprov-jdk18on-1.85.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-databind/2.21.8/jackson-databind-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-core/2.21.8/jackson-core-2.21.8.jar:/home/jcui/.m2/repository/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar:/home/jcui/.m2/repository/com/squareup/okio/okio/3.6.0/okio-3.6.0.jar:/home/jcui/.m2/repository/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-common/1.9.25/kotlin-stdlib-common-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.25/kotlin-stdlib-jdk8-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib/1.9.25/kotlin-stdlib-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/annotations/13.0/annotations-13.0.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.25/kotlin-stdlib-jdk7-1.9.25.jar:/home/jcui/.m2/repository/net/jcip/jcip-annotations/1.0/jcip-annotations-1.0.jar:/home/jcui/.m2/repository/com/google/protobuf/protobuf-java/3.25.9/protobuf-java-3.25.9.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-servercore/0.6.120/bigt-ai-servercore-0.6.120-tests.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-bridge/0.6.120/bigt-ai-bridge-0.6.120.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-test/3.5.16/spring-boot-starter-test-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter/3.5.16/spring-boot-starter-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot/3.5.16/spring-boot-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-autoconfigure/3.5.16/spring-boot-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/org/yaml/snakeyaml/2.4/snakeyaml-2.4.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-test/3.5.16/spring-boot-test-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-test-autoconfigure/3.5.16/spring-boot-test-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/com/jayway/jsonpath/json-path/2.9.0/json-path-2.9.0.jar:/home/jcui/.m2/repository/jakarta/xml/bind/jakarta.xml.bind-api/4.0.5/jakarta.xml.bind-api-4.0.5.jar:/home/jcui/.m2/repository/jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar:/home/jcui/.m2/repository/net/minidev/json-smart/2.5.2/json-smart-2.5.2.jar:/home/jcui/.m2/repository/net/minidev/accessors-smart/2.5.2/accessors-smart-2.5.2.jar:/home/jcui/.m2/repository/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar:/home/jcui/.m2/repository/org/assertj/assertj-core/3.27.7/assertj-core-3.27.7.jar:/home/jcui/.m2/repository/net/bytebuddy/byte-buddy/1.17.8/byte-buddy-1.17.8.jar:/home/jcui/.m2/repository/org/awaitility/awaitility/4.2.2/awaitility-4.2.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest/3.0/hamcrest-3.0.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter/5.12.2/junit-jupiter-5.12.2.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-params/5.12.2/junit-jupiter-params-5.12.2.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-engine/5.12.2/junit-jupiter-engine-5.12.2.jar:/home/jcui/.m2/repository/org/junit/platform/junit-platform-engine/1.12.2/junit-platform-engine-1.12.2.jar:/home/jcui/.m2/repository/org/mockito/mockito-core/5.17.0/mockito-core-5.17.0.jar:/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar:/home/jcui/.m2/repository/org/objenesis/objenesis/3.3/objenesis-3.3.jar:/home/jcui/.m2/repository/org/mockito/mockito-junit-jupiter/5.17.0/mockito-junit-jupiter-5.17.0.jar:/home/jcui/.m2/repository/org/skyscreamer/jsonassert/1.5.3/jsonassert-1.5.3.jar:/home/jcui/.m2/repository/org/springframework/spring-core/6.2.19/spring-core-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-jcl/6.2.19/spring-jcl-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-test/6.2.19/spring-test-6.2.19.jar:/home/jcui/.m2/repository/org/xmlunit/xmlunit-core/2.10.4/xmlunit-core-2.10.4.jar:/home/jcui/.m2/repository/it/unimi/dsi/fastutil/8.5.15/fastutil-8.5.15.jar:/home/jcui/.m2/repository/com/hazelcast/hazelcast/5.7.0/hazelcast-5.7.0.jar:/home/jcui/.m2/repository/com/hazelcast/hazelcast-spring/5.7.0/hazelcast-spring-5.7.0.jar:/home/jcui/.m2/repository/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar:/home/jcui/.m2/repository/org/jgrapht/jgrapht-core/1.5.2/jgrapht-core-1.5.2.jar:/home/jcui/.m2/repository/org/jheaps/jheaps/0.14/jheaps-0.14.jar:/home/jcui/.m2/repository/org/apfloat/apfloat/1.10.1/apfloat-1.10.1.jar:/home/jcui/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-api/5.12.2/junit-jupiter-api-5.12.2.jar:/home/jcui/.m2/repository/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.jar:/home/jcui/.m2/repository/org/junit/platform/junit-platform-commons/1.12.2/junit-platform-commons-1.12.2.jar:/home/jcui/.m2/repository/org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest-library/2.2/hamcrest-library-2.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest-core/3.0/hamcrest-core-3.0.jar:/home/jcui/.m2/repository/org/json/json/20250107/json-20250107.jar:"/>
+    <property name="DB_NAME" value="layer0_selftest"/>
+    <property name="java.vm.vendor" value="Ubuntu"/>
+    <property name="sun.arch.data.model" value="64"/>
+    <property name="DB_HOSTNAME" value="localhost"/>
+    <property name="DB_USERNAME" value="root"/>
+    <property name="java.vendor.url" value="https://ubuntu.com/"/>
+    <property name="catalina.useNaming" value="false"/>
+    <property name="user.timezone" value="Europe/Berlin"/>
+    <property name="os.name" value="Linux"/>
+    <property name="java.vm.specification.version" value="25"/>
+    <property name="sun.java.launcher" value="SUN_STANDARD"/>
+    <property name="user.country" value="US"/>
+    <property name="sun.boot.library.path" value="/usr/lib/jvm/java-25-openjdk-amd64/lib"/>
+    <property name="sun.java.command" value="/home/jcui/git/blockchain/layer0-server/target/surefire/surefirebooter-20261216042635483_3.jar /home/jcui/git/blockchain/layer0-server/target/surefire 2026-12-16T04-26-35_379-jvmRun1 surefire-20261216042635483_1tmp surefire_0-20261216042635483_2tmp"/>
+    <property name="jdk.debug" value="release"/>
+    <property name="surefire.test.class.path" value="/home/jcui/git/blockchain/layer0-server/target/test-classes:/home/jcui/git/blockchain/layer0-server/target/classes:/home/jcui/.m2/repository/net/bigtai/bigt-ai-servercore/0.6.120/bigt-ai-servercore-0.6.120.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-web/3.5.16/spring-boot-starter-web-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-json/3.5.16/spring-boot-starter-json-3.5.16.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/datatype/jackson-datatype-jdk8/2.21.8/jackson-datatype-jdk8-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/datatype/jackson-datatype-jsr310/2.21.8/jackson-datatype-jsr310-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/module/jackson-module-parameter-names/2.21.8/jackson-module-parameter-names-2.21.8.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-tomcat/3.5.16/spring-boot-starter-tomcat-3.5.16.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-core/10.1.61/tomcat-embed-core-10.1.61.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-el/10.1.61/tomcat-embed-el-10.1.61.jar:/home/jcui/.m2/repository/org/apache/tomcat/embed/tomcat-embed-websocket/10.1.61/tomcat-embed-websocket-10.1.61.jar:/home/jcui/.m2/repository/org/springframework/spring-web/6.2.19/spring-web-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-beans/6.2.19/spring-beans-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-webmvc/6.2.19/spring-webmvc-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-aop/6.2.19/spring-aop-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-context/6.2.19/spring-context-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-expression/6.2.19/spring-expression-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-log4j2/3.5.16/spring-boot-starter-log4j2-3.5.16.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-slf4j2-impl/2.25.5/log4j-slf4j2-impl-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-api/2.25.5/log4j-api-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-core/2.25.5/log4j-core-2.25.5.jar:/home/jcui/.m2/repository/org/apache/logging/log4j/log4j-jul/2.25.5/log4j-jul-2.25.5.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-actuator/3.5.16/spring-boot-starter-actuator-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-actuator-autoconfigure/3.5.16/spring-boot-actuator-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-actuator/3.5.16/spring-boot-actuator-3.5.16.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-observation/1.15.12/micrometer-observation-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-commons/1.15.12/micrometer-commons-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-jakarta9/1.15.12/micrometer-jakarta9-1.15.12.jar:/home/jcui/.m2/repository/io/micrometer/micrometer-core/1.15.12/micrometer-core-1.15.12.jar:/home/jcui/.m2/repository/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.jar:/home/jcui/.m2/repository/org/latencyutils/LatencyUtils/2.0.3/LatencyUtils-2.0.3.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-cache/3.5.16/spring-boot-starter-cache-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/spring-context-support/6.2.19/spring-context-support-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-configuration-processor/3.5.16/spring-boot-configuration-processor-3.5.16.jar:/home/jcui/.m2/repository/org/apache/kafka/kafka-streams/3.9.2/kafka-streams-3.9.2.jar:/home/jcui/.m2/repository/org/apache/kafka/kafka-clients/3.9.2/kafka-clients-3.9.2.jar:/home/jcui/.m2/repository/com/github/luben/zstd-jni/1.5.6-4/zstd-jni-1.5.6-4.jar:/home/jcui/.m2/repository/org/xerial/snappy/snappy-java/1.1.10.12/snappy-java-1.1.10.12.jar:/home/jcui/.m2/repository/org/rocksdb/rocksdbjni/7.9.2/rocksdbjni-7.9.2.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar:/home/jcui/.m2/repository/at/yawk/lz4/lz4-java/1.11.4/lz4-java-1.11.4.jar:/home/jcui/.m2/repository/com/zaxxer/HikariCP/6.3.3/HikariCP-6.3.3.jar:/home/jcui/.m2/repository/org/postgresql/postgresql/42.7.14/postgresql-42.7.14.jar:/home/jcui/.m2/repository/org/checkerframework/checker-qual/3.55.1/checker-qual-3.55.1.jar:/home/jcui/.m2/repository/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-core/0.6.120/bigt-ai-core-0.6.120.jar:/home/jcui/.m2/repository/jakarta/annotation/jakarta.annotation-api/2.1.1/jakarta.annotation-api-2.1.1.jar:/home/jcui/.m2/repository/com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar:/home/jcui/.m2/repository/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar:/home/jcui/.m2/repository/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar:/home/jcui/.m2/repository/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar:/home/jcui/.m2/repository/com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar:/home/jcui/.m2/repository/com/google/j2objc/j2objc-annotations/3.1/j2objc-annotations-3.1.jar:/home/jcui/.m2/repository/org/bouncycastle/bcprov-jdk18on/1.85/bcprov-jdk18on-1.85.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-databind/2.21.8/jackson-databind-2.21.8.jar:/home/jcui/.m2/repository/com/fasterxml/jackson/core/jackson-core/2.21.8/jackson-core-2.21.8.jar:/home/jcui/.m2/repository/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar:/home/jcui/.m2/repository/com/squareup/okio/okio/3.6.0/okio-3.6.0.jar:/home/jcui/.m2/repository/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-common/1.9.25/kotlin-stdlib-common-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.25/kotlin-stdlib-jdk8-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib/1.9.25/kotlin-stdlib-1.9.25.jar:/home/jcui/.m2/repository/org/jetbrains/annotations/13.0/annotations-13.0.jar:/home/jcui/.m2/repository/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.25/kotlin-stdlib-jdk7-1.9.25.jar:/home/jcui/.m2/repository/net/jcip/jcip-annotations/1.0/jcip-annotations-1.0.jar:/home/jcui/.m2/repository/com/google/protobuf/protobuf-java/3.25.9/protobuf-java-3.25.9.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-servercore/0.6.120/bigt-ai-servercore-0.6.120-tests.jar:/home/jcui/.m2/repository/net/bigtai/bigt-ai-bridge/0.6.120/bigt-ai-bridge-0.6.120.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter-test/3.5.16/spring-boot-starter-test-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-starter/3.5.16/spring-boot-starter-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot/3.5.16/spring-boot-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-autoconfigure/3.5.16/spring-boot-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/org/yaml/snakeyaml/2.4/snakeyaml-2.4.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-test/3.5.16/spring-boot-test-3.5.16.jar:/home/jcui/.m2/repository/org/springframework/boot/spring-boot-test-autoconfigure/3.5.16/spring-boot-test-autoconfigure-3.5.16.jar:/home/jcui/.m2/repository/com/jayway/jsonpath/json-path/2.9.0/json-path-2.9.0.jar:/home/jcui/.m2/repository/jakarta/xml/bind/jakarta.xml.bind-api/4.0.5/jakarta.xml.bind-api-4.0.5.jar:/home/jcui/.m2/repository/jakarta/activation/jakarta.activation-api/2.1.4/jakarta.activation-api-2.1.4.jar:/home/jcui/.m2/repository/net/minidev/json-smart/2.5.2/json-smart-2.5.2.jar:/home/jcui/.m2/repository/net/minidev/accessors-smart/2.5.2/accessors-smart-2.5.2.jar:/home/jcui/.m2/repository/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar:/home/jcui/.m2/repository/org/assertj/assertj-core/3.27.7/assertj-core-3.27.7.jar:/home/jcui/.m2/repository/net/bytebuddy/byte-buddy/1.17.8/byte-buddy-1.17.8.jar:/home/jcui/.m2/repository/org/awaitility/awaitility/4.2.2/awaitility-4.2.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest/3.0/hamcrest-3.0.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter/5.12.2/junit-jupiter-5.12.2.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-params/5.12.2/junit-jupiter-params-5.12.2.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-engine/5.12.2/junit-jupiter-engine-5.12.2.jar:/home/jcui/.m2/repository/org/junit/platform/junit-platform-engine/1.12.2/junit-platform-engine-1.12.2.jar:/home/jcui/.m2/repository/org/mockito/mockito-core/5.17.0/mockito-core-5.17.0.jar:/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar:/home/jcui/.m2/repository/org/objenesis/objenesis/3.3/objenesis-3.3.jar:/home/jcui/.m2/repository/org/mockito/mockito-junit-jupiter/5.17.0/mockito-junit-jupiter-5.17.0.jar:/home/jcui/.m2/repository/org/skyscreamer/jsonassert/1.5.3/jsonassert-1.5.3.jar:/home/jcui/.m2/repository/org/springframework/spring-core/6.2.19/spring-core-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-jcl/6.2.19/spring-jcl-6.2.19.jar:/home/jcui/.m2/repository/org/springframework/spring-test/6.2.19/spring-test-6.2.19.jar:/home/jcui/.m2/repository/org/xmlunit/xmlunit-core/2.10.4/xmlunit-core-2.10.4.jar:/home/jcui/.m2/repository/it/unimi/dsi/fastutil/8.5.15/fastutil-8.5.15.jar:/home/jcui/.m2/repository/com/hazelcast/hazelcast/5.7.0/hazelcast-5.7.0.jar:/home/jcui/.m2/repository/com/hazelcast/hazelcast-spring/5.7.0/hazelcast-spring-5.7.0.jar:/home/jcui/.m2/repository/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar:/home/jcui/.m2/repository/org/jgrapht/jgrapht-core/1.5.2/jgrapht-core-1.5.2.jar:/home/jcui/.m2/repository/org/jheaps/jheaps/0.14/jheaps-0.14.jar:/home/jcui/.m2/repository/org/apfloat/apfloat/1.10.1/apfloat-1.10.1.jar:/home/jcui/.m2/repository/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar:/home/jcui/.m2/repository/org/junit/jupiter/junit-jupiter-api/5.12.2/junit-jupiter-api-5.12.2.jar:/home/jcui/.m2/repository/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.jar:/home/jcui/.m2/repository/org/junit/platform/junit-platform-commons/1.12.2/junit-platform-commons-1.12.2.jar:/home/jcui/.m2/repository/org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest-library/2.2/hamcrest-library-2.2.jar:/home/jcui/.m2/repository/org/hamcrest/hamcrest-core/3.0/hamcrest-core-3.0.jar:/home/jcui/.m2/repository/org/json/json/20250107/json-20250107.jar:"/>
+    <property name="sun.cpu.endian" value="little"/>
+    <property name="user.home" value="/home/jcui"/>
+    <property name="user.language" value="en"/>
+    <property name="java.specification.vendor" value="Oracle Corporation"/>
+    <property name="java.version.date" value="2026-11-17"/>
+    <property name="java.home" value="/usr/lib/jvm/java-25-openjdk-amd64"/>
+    <property name="file.separator" value="/"/>
+    <property name="basedir" value="/home/jcui/git/blockchain/layer0-server"/>
+    <property name="java.vm.compressedOopsMode" value="Zero based"/>
+    <property name="line.separator" value="&#10;"/>
+    <property name="java.vm.specification.vendor" value="Oracle Corporation"/>
+    <property name="java.specification.name" value="Java Platform API Specification"/>
+    <property name="FILE_LOG_CHARSET" value="UTF-8"/>
+    <property name="java.awt.headless" value="true"/>
+    <property name="surefire.real.class.path" value="/home/jcui/git/blockchain/layer0-server/target/surefire/surefirebooter-20261216042635483_3.jar"/>
+    <property name="sun.management.compiler" value="HotSpot 64-Bit Tiered Compilers"/>
+    <property name="java.runtime.version" value="25.0.5.1+2-1-24.04.1-Ubuntu"/>
+    <property name="user.name" value="jcui"/>
+    <property name="stdout.encoding" value="UTF-8"/>
+    <property name="path.separator" value=":"/>
+    <property name="os.version" value="6.17.0-40-generic"/>
+    <property name="java.runtime.name" value="OpenJDK Runtime Environment"/>
+    <property name="file.encoding" value="UTF-8"/>
+    <property name="java.vm.name" value="OpenJDK 64-Bit Server VM"/>
+    <property name="localRepository" value="/home/jcui/.m2/repository"/>
+    <property name="java.vendor.url.bug" value="https://bugs.launchpad.net/ubuntu/+source/openjdk-25"/>
+    <property name="java.io.tmpdir" value="/tmp"/>
+    <property name="catalina.home" value="/tmp/tomcat.0.16122850028557747178"/>
+    <property name="com.zaxxer.hikari.pool_number" value="2"/>
+    <property name="java.version" value="25.0.5.1"/>
+    <property name="user.dir" value="/home/jcui/git/blockchain/layer0-server"/>
+    <property name="kafka.bootstrapServers" value=""/>
+    <property name="os.arch" value="amd64"/>
+    <property name="java.vm.specification.name" value="Java Virtual Machine Specification"/>
+    <property name="PID" value="876323"/>
+    <property name="CONSOLE_LOG_CHARSET" value="UTF-8"/>
+    <property name="catalina.base" value="/tmp/tomcat.0.16122850028557747178"/>
+    <property name="native.encoding" value="UTF-8"/>
+    <property name="java.library.path" value="/usr/java/packages/lib:/usr/lib/x86_64-linux-gnu/jni:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib/jni:/lib:/usr/lib"/>
+    <property name="java.vm.info" value="mixed mode, sharing"/>
+    <property name="stderr.encoding" value="UTF-8"/>
+    <property name="java.vendor" value="Ubuntu"/>
+    <property name="java.vm.version" value="25.0.5.1+2-1-24.04.1-Ubuntu"/>
+    <property name="stdin.encoding" value="UTF-8"/>
+    <property name="sun.io.unicode.encoding" value="UnicodeLittle"/>
+    <property name="java.class.version" value="69.0"/>
+    <property name="DB_PASSWORD" value="test1234"/>
+  </properties>
+  <testcase name="testSolidityPredecessorConsensusInheritance" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="public void net.bigtai.server.test.ValidatorServiceTest.testSolidityPredecessorConsensusInheritance() throws java.lang.Exception is @Disabled"/>
+  </testcase>
+  <testcase name="testUnsolidBlockReconnectBlock" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.783">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:53,022&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:53,028&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:53,030&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:53,055&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:26:53,063&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:26:53,071&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=b497aba09b465322b0a0c296455df99d1d986e4310d0d9c6c86e7a2c2dba546d height =2
+&amp#27;[30m2026-12-16T04:26:53,073&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=b497aba09b465322b0a0c296455df99d1d986e4310d0d9c6c86e7a2c2dba546d
+&amp#27;[30m2026-12-16T04:26:53,083&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=00fdd0f59a3c78a9bd0a04643c6186b385cdf4a12561acbdd5400152dd591492 height =1
+&amp#27;[30m2026-12-16T04:26:53,084&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=00fdd0f59a3c78a9bd0a04643c6186b385cdf4a12561acbdd5400152dd591492
+=== ValidatorServiceTest op timing ===
+  setUp                               715ms
+]]></system-out>
+  </testcase>
+  <testcase name="testAdjustTimestamp" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="public void net.bigtai.server.test.ValidatorServiceTest.testAdjustTimestamp() throws java.lang.Exception is @Disabled"/>
+  </testcase>
+  <testcase name="testSolidityTXOutputNonNegative" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.722">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:53,611&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-57&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:53,615&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-57&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:53,800&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:53,805&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:53,807&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:53,828&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:26:53,836&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:26:53,844&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=e4704c6a1b6f0bd95bc956dc31dc33c83a0d7e492cd3fb37eb28c95578c40326
+=== ValidatorServiceTest op timing ===
+  setUp                               704ms
+]]></system-out>
+  </testcase>
+  <testcase name="testUnsolidMissingToken" classname="net.bigtai.server.test.ValidatorServiceTest" time="1.558">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:54,563&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:54,564&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:54,566&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:54,588&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:26:54,596&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=34cbf3ca5734c24b7caf663bb26c9db68b694d3f175bed1a34da4a8433e01f72
+&amp#27;[30m2026-12-16T04:26:54,612&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=db2e0a7a35ab29c91e9aaa83b15805f0a1a016dce02cf78d91a0489808efd3be
+&amp#27;[30m2026-12-16T04:26:55,344&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:55,349&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:55,351&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:55,363&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=db2e0a7a35ab29c91e9aaa83b15805f0a1a016dce02cf78d91a0489808efd3be height =2
+&amp#27;[30m2026-12-16T04:26:55,366&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=db2e0a7a35ab29c91e9aaa83b15805f0a1a016dce02cf78d91a0489808efd3be
+&amp#27;[30m2026-12-16T04:26:55,376&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=34cbf3ca5734c24b7caf663bb26c9db68b694d3f175bed1a34da4a8433e01f72
+=== ValidatorServiceTest op timing ===
+  setUp                               739ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityTXInputScriptsCorrect" classname="net.bigtai.server.test.ValidatorServiceTest" time="1.557">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:56,115&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:56,119&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:56,123&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:56,162&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:26:56,175&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:26:56,186&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=65e2e78d7ba22bff7930550d5ed81148e698da61800889d3d6e484c48b7346ef
+&amp#27;[30m2026-12-16T04:26:56,931&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:56,933&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:56,935&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:56,945&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:26:56,952&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=d0f0ec4b4cec251bcf1d7563b5f554db3443d8331e5ac81d292a6a11d8f5e5e0
+&amp#27;[30m2026-12-16T04:26:56,961&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mScript verification&amp#27;[m] &amp#27;[1;33mn.b.s.Script&amp#27;[m: ScriptPubKey execution failed for tx: fc38909aa80b1c0aee00353447bb0a30d21ba52e076ea5ca28c27fb58ad56222, input index: 0, error: Attempted OP_DUP on an empty stack
+&amp#27;[30m2026-12-16T04:26:56,961&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: 
+net.bigtai.exception.ScriptException: Attempted OP_DUP on an empty stack
+	at net.bigtai.script.Script.executeScript(Script.java:1055)
+	at net.bigtai.script.Script.correctlySpends(Script.java:1617)
+	at net.bigtai.server.service.base.ServiceBaseCheck$Verifier.call(ServiceBaseCheck.java:4827)
+	at net.bigtai.server.service.base.ServiceBaseCheck$Verifier.call(ServiceBaseCheck.java:4810)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at net.bigtai.utils.ContextPropagatingThreadFactory$1.run(ContextPropagatingThreadFactory.java:53)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+=== ValidatorServiceTest op timing ===
+  setUp                               756ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxWithMissingRewardInfo" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.784">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:57,669&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:57,671&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:57,672&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:57,692&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=f09aeb70f6752914b9c6c3a46d4ac9e45cac71683802dac6a978ae4585396d41
+&amp#27;[30m2026-12-16T04:26:57,699&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=f2c467ec204aff54f083416b2e5a709cfb785c0bf394830611861a7154038d0b
+&amp#27;[30m2026-12-16T04:26:57,706&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=43182e6cd9a87b6c0b3ef3b48a1550ed6da9808f1881e0a13a9acb47804de41c
+&amp#27;[30m2026-12-16T04:26:57,724&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: rehabilitateInvalidBlocks: reset 3 invalid non-chain block(s) above cutoff 0
+&amp#27;[30m2026-12-16T04:26:57,732&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate f2c467ec204aff54f083416b2e5a709cfb785c0bf394830611861a7154038d0b: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:26:57,737&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate f09aeb70f6752914b9c6c3a46d4ac9e45cac71683802dac6a978ae4585396d41: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:26:57,737&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks: scanned=3 refs=1 skipped=0 query=0ms load=4ms conflict=1ms prefetch=0ms loop=0ms grouping=0ms total=13ms
+&amp#27;[30m2026-12-16T04:26:57,737&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks breakdown: scanned=3 added=0 skipExisting=1 skipConfirmed=0 skipNullWrap=0 skipType=0 skipConflict=0 skipChain=0 skipMissing=0 skipTransient=0 skipInvalid=0 skipUnproven=2 lastBeaconReprocess=0
+&amp#27;[30m2026-12-16T04:26:57,746&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 33 ms.
+&amp#27;[30m2026-12-16T04:26:57,746&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: Unhandled exception in checkSolidity: 
+java.lang.IllegalStateException: beacon has no canonical SlotData identity
+	at net.bigtai.core.Block.getHash(Block.java:568)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkFormalBlockSolidity(ServiceBaseCheck.java:4675)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3982)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3968)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3963)
+	at net.bigtai.server.test.ValidatorServiceTest.checkSolidityRejects(ValidatorServiceTest.java:727)
+	at net.bigtai.server.test.ValidatorServiceTest.testSolidityRewardTxWithMissingRewardInfo(ValidatorServiceTest.java:699)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+=== ValidatorServiceTest op timing ===
+  setUp                               728ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSoliditySigOps" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.878">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:58,436&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:58,439&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:58,443&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:58,474&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:26:58,540&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:26:58,585&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=2012ec9ec1fb88e1e1e6f02382c0f0ed42deaf1b705e2ab5735ec49cf6334f44
+&amp#27;[30m2026-12-16T04:26:58,611&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-109&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:58,613&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-109&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+=== ValidatorServiceTest op timing ===
+  setUp                               725ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxMalformedData1" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.696">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:26:59,291&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:26:59,292&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:26:59,295&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:26:59,322&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 10 ms.
+&amp#27;[30m2026-12-16T04:26:59,322&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: Unhandled exception in checkSolidity: 
+java.lang.IllegalStateException: beacon has no canonical SlotData identity
+	at net.bigtai.core.Block.getHash(Block.java:568)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkFormalBlockSolidity(ServiceBaseCheck.java:4675)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3982)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3968)
+	at net.bigtai.server.service.base.ServiceBaseCheck.checkSolidity(ServiceBaseCheck.java:3963)
+	at net.bigtai.server.test.ValidatorServiceTest.checkSolidityRejects(ValidatorServiceTest.java:727)
+	at net.bigtai.server.test.ValidatorServiceTest.testSolidityRewardTxMalformedData1(ValidatorServiceTest.java:715)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+=== ValidatorServiceTest op timing ===
+  setUp                               683ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxMalformedData2" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.811">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:00,042&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:00,045&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:00,046&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:00,062&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=99959476d010317b82974b2353d07234c9a6a6c8a6d23bd040eca128a1cf0640
+&amp#27;[30m2026-12-16T04:27:00,074&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=a9a745a5eb3d80bb28349ef111bb9113e63cc8327134e517f47b99921e977595
+&amp#27;[30m2026-12-16T04:27:00,082&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=4793c24de7068541fb419e2d80b984f104486bcff3edacbd35a1474b2f8c333d
+&amp#27;[30m2026-12-16T04:27:00,102&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: rehabilitateInvalidBlocks: reset 3 invalid non-chain block(s) above cutoff 0
+&amp#27;[30m2026-12-16T04:27:00,109&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate a9a745a5eb3d80bb28349ef111bb9113e63cc8327134e517f47b99921e977595: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:27:00,113&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate 99959476d010317b82974b2353d07234c9a6a6c8a6d23bd040eca128a1cf0640: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:27:00,113&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks: scanned=3 refs=1 skipped=0 query=0ms load=3ms conflict=0ms prefetch=0ms loop=0ms grouping=0ms total=11ms
+&amp#27;[30m2026-12-16T04:27:00,113&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks breakdown: scanned=3 added=0 skipExisting=1 skipConfirmed=0 skipNullWrap=0 skipType=0 skipConflict=0 skipChain=0 skipMissing=0 skipTransient=0 skipInvalid=0 skipUnproven=2 lastBeaconReprocess=0
+&amp#27;[30m2026-12-16T04:27:00,125&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 36 ms.
+&amp#27;[30m2026-12-16T04:27:00,134&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.c.Block&amp#27;[m: Merkle tree did not verify
+&amp#27;[30m2026-12-16T04:27:00,134&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.c.Block&amp#27;[m: Merkle tree did not verify
+&amp#27;[30m2026-12-16T04:27:00,134&amp#27;[m &amp#27;[1;31mERROR &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.c.Block&amp#27;[m: Merkle tree did not verify
+=== ValidatorServiceTest op timing ===
+  setUp                               734ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxWithTransfers1" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.77">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:00,843&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:00,844&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:00,845&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:00,862&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=99959476d010317b82974b2353d07234c9a6a6c8a6d23bd040eca128a1cf0640
+&amp#27;[30m2026-12-16T04:27:00,869&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=a9a745a5eb3d80bb28349ef111bb9113e63cc8327134e517f47b99921e977595
+&amp#27;[30m2026-12-16T04:27:00,876&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=4793c24de7068541fb419e2d80b984f104486bcff3edacbd35a1474b2f8c333d
+&amp#27;[30m2026-12-16T04:27:00,889&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: rehabilitateInvalidBlocks: reset 1 invalid non-chain block(s) above cutoff 0
+&amp#27;[30m2026-12-16T04:27:00,898&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 15 ms.
+&amp#27;[30m2026-12-16T04:27:00,899&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+=== ValidatorServiceTest op timing ===
+  setUp                               725ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxWithTransfers2" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.752">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:01,579&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:01,580&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:01,581&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:01,595&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=53bd3c53bb2d2e35ca7416696ca83aa002a8239cc7f48e885f05d7e856d12735
+&amp#27;[30m2026-12-16T04:27:01,602&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=aeac7bb2e4622a05c5329e9bda4ab76177f4861b3828b021ebbcd52c910f805d
+&amp#27;[30m2026-12-16T04:27:01,609&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=dde8ae401bb10e9b8ead02d49f79be9d9083bde4cf706b64d41bec4d454e8aea
+&amp#27;[30m2026-12-16T04:27:01,630&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: rehabilitateInvalidBlocks: reset 3 invalid non-chain block(s) above cutoff 0
+&amp#27;[30m2026-12-16T04:27:01,639&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate aeac7bb2e4622a05c5329e9bda4ab76177f4861b3828b021ebbcd52c910f805d: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:27:01,644&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks skipped candidate 53bd3c53bb2d2e35ca7416696ca83aa002a8239cc7f48e885f05d7e856d12735: verifier rejects the referenced block
+&amp#27;[30m2026-12-16T04:27:01,644&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks: scanned=3 refs=1 skipped=0 query=1ms load=7ms conflict=0ms prefetch=0ms loop=0ms grouping=0ms total=14ms
+&amp#27;[30m2026-12-16T04:27:01,644&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: addAllUnconfirmedBlocks breakdown: scanned=3 added=0 skipExisting=1 skipConfirmed=0 skipNullWrap=0 skipType=0 skipConflict=0 skipChain=0 skipMissing=0 skipTransient=0 skipInvalid=0 skipUnproven=2 lastBeaconReprocess=0
+&amp#27;[30m2026-12-16T04:27:01,653&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 38 ms.
+&amp#27;[30m2026-12-16T04:27:01,654&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+=== ValidatorServiceTest op timing ===
+  setUp                               687ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityTXDoubleSpend" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="Pre-existing: fails in isolation (re-checked 2026-11-08) — the produced block hash differs from the expected block hash in the PoS async pipeline. Tracked in bug.md."/>
+  </testcase>
+  <testcase name="testVerificationPoWNonceAcceptedAfterPoSConversion" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="public void net.bigtai.server.test.ValidatorServiceTest.testVerificationPoWNonceAcceptedAfterPoSConversion() throws java.lang.Exception is @Disabled"/>
+  </testcase>
+  <testcase name="testUnsolidMissingPredecessor1" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.754">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:02,347&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:02,348&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:02,348&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:02,365&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:27:02,370&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:27:02,374&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=4cee0a3e8f9eda0d47a91aa3c3435734768fb143991dbae0e6fdce49e6ca8e79 height =2
+&amp#27;[30m2026-12-16T04:27:02,375&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=4cee0a3e8f9eda0d47a91aa3c3435734768fb143991dbae0e6fdce49e6ca8e79
+&amp#27;[30m2026-12-16T04:27:02,388&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=54d523970b7d30ae2999d03a7155fdb92cf69e9b73ab76b0e892377203e9fbf7
+=== ValidatorServiceTest op timing ===
+  setUp                               701ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityCoinbaseDisallowed" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.757">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:03,143&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:03,144&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:03,144&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:03,160&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=ebe7e8b51ff3b6ccc08355e5952f964763fd98d5ecb05307e2e78a66b7519142
+&amp#27;[30m2026-12-16T04:27:03,161&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=197103ba08cba212253e943a3c37179c105b7e7ccfd0d27360c98f43c97d9b5c
+&amp#27;[30m2026-12-16T04:27:03,162&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=e161869c2d8f18780a484f29c33c80b293aa01ddad1b02fd00319c8c2e6f74e9
+&amp#27;[30m2026-12-16T04:27:03,163&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=5133b503a084639eb58a32e18c5723c49f8282df192f9e12002755cf284d5316
+&amp#27;[30m2026-12-16T04:27:03,164&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=0b21163d45046ca634e24b605ef8e10cb81af8d0d0b00afc5e0ef17d74ec2ded
+&amp#27;[30m2026-12-16T04:27:03,164&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=e6b997b4c936a2eb0c62e0d92e5169dde4f6a5aac3931ce6389891c1354014ae
+&amp#27;[30m2026-12-16T04:27:03,165&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=4a75200673da58770814466946cf32f57110fe4ee85e4eeab89db8aad62b4e9c
+&amp#27;[30m2026-12-16T04:27:03,166&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=7010edcb1edcc070527b52bd8713c15cf9cc2e48a6d0a8b49604b75b22fe71df
+&amp#27;[30m2026-12-16T04:27:03,167&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=f366498db3186c550b970c2e5edc203254dd3a736966d4c83c0c457447e087ea
+&amp#27;[30m2026-12-16T04:27:03,167&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=b4e5f777eac9208fa0fe458218437f6304c55b82289db742ed63e0f47429268b
+&amp#27;[30m2026-12-16T04:27:03,168&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=5db8aa6e25cf89214cd4585fddb922eb9b8a96947bc6a19b602a013376c8571c
+&amp#27;[30m2026-12-16T04:27:03,169&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=d1d6c63ac82011e90d7e800cca99dea63bfedaebf30e73839c437e93a1b0c248
+&amp#27;[30m2026-12-16T04:27:03,169&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=f9311637f4af4a13a3b4fcac15ffa346d539dc64991c41a45ec9b7f99c97f925
+&amp#27;[30m2026-12-16T04:27:03,170&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=298d925f181ab6a9835f01d491b620a3dcae111ca1f567a890ad18f1ea8cb17e
+&amp#27;[30m2026-12-16T04:27:03,171&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=4042df82f7e0d7b9a56efbf5c6683cfe1063e64f13da8584b3959002cbf40d73
+&amp#27;[30m2026-12-16T04:27:03,171&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=aa863b40a8b342c97bff54234a0433bb82755dba4791ab173b3c3e1d35192a5a
+&amp#27;[30m2026-12-16T04:27:03,172&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=fc51f4f73c46bc4c34334c59e1faaf5b1ecb8f3e5b83752bd16d7635dac90188
+&amp#27;[30m2026-12-16T04:27:03,173&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=ad4ae7ac8d900c2bb33c1bc83885a835052f43c641c898d899082b3704d49492
+&amp#27;[30m2026-12-16T04:27:03,173&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=7deefc1eb1d98d50eb90933c3aa5a039fad3a8a29e12e8bf885473416e603af6
+=== ValidatorServiceTest op timing ===
+  setUp                               741ms
+]]></system-out>
+  </testcase>
+  <testcase name="testUnsolidMissingUTXO" classname="net.bigtai.server.test.ValidatorServiceTest" time="1.647">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:03,612&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-163&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:03,613&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-163&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:03,850&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:03,851&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:03,851&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:03,885&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:27:03,894&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:27:03,897&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=8486370ce2d54ddfed28835553a64cd902b5f9e0611372b9b3e7c2fef45b06d4
+&amp#27;[30m2026-12-16T04:27:03,938&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 15 ms.
+&amp#27;[30m2026-12-16T04:27:03,955&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: selectChainblockqueue with size  1
+&amp#27;[30m2026-12-16T04:27:03,980&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=2ms
+&amp#27;[30m2026-12-16T04:27:03,995&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:04,017&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.StakeService&amp#27;[m: C6: seeded the bond set from 0 STAKE block(s)
+&amp#27;[30m2026-12-16T04:27:04,019&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS called blocks=2 slotService=true
+&amp#27;[30m2026-12-16T04:27:04,020&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS beacon=1a71ee7821dbba05185dec1a88292668bcc9b1287f28c3d650985492b54c97cc cl=1 slotData=true
+&amp#27;[30m2026-12-16T04:27:04,030&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: saveChainConnected time 75 ms.
+&amp#27;[30m2026-12-16T04:27:04,034&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:27:04,038&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:27:04,042&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=533661d734125e8bd1e9fe94282ab547fd86062c3d711545d4940bb9f1431642
+&amp#27;[30m2026-12-16T04:27:04,767&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:04,770&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:04,771&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:04,775&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=1a71ee7821dbba05185dec1a88292668bcc9b1287f28c3d650985492b54c97cc height =1
+&amp#27;[30m2026-12-16T04:27:04,777&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  connected received chain block  1
+&amp#27;[30m2026-12-16T04:27:04,787&amp#27;[m &amp#27;[33mWARN  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: Bootstrap-window beacon verification failed (slot=1, block=1a71ee7821dbba05185dec1a88292668bcc9b1287f28c3d650985492b54c97cc): proposer signature matches no local deposit — will retry while local state replays
+&amp#27;[30m2026-12-16T04:27:04,788&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=533661d734125e8bd1e9fe94282ab547fd86062c3d711545d4940bb9f1431642 height =2
+&amp#27;[30m2026-12-16T04:27:04,788&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=533661d734125e8bd1e9fe94282ab547fd86062c3d711545d4940bb9f1431642
+&amp#27;[30m2026-12-16T04:27:04,795&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=8486370ce2d54ddfed28835553a64cd902b5f9e0611372b9b3e7c2fef45b06d4
+=== ValidatorServiceTest op timing ===
+  setUp                               709ms
+  makeRewardBlock                     111ms
+]]></system-out>
+  </testcase>
+  <testcase name="testUnsolidMissingReward" classname="net.bigtai.server.test.ValidatorServiceTest" time="2.829">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:05,529&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:05,530&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:05,531&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:05,559&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 9 ms.
+&amp#27;[30m2026-12-16T04:27:05,572&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: selectChainblockqueue with size  1
+&amp#27;[30m2026-12-16T04:27:05,591&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=2ms
+&amp#27;[30m2026-12-16T04:27:05,601&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:05,609&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.StakeService&amp#27;[m: C6: seeded the bond set from 0 STAKE block(s)
+&amp#27;[30m2026-12-16T04:27:05,610&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS called blocks=1 slotService=true
+&amp#27;[30m2026-12-16T04:27:05,610&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS beacon=461728979626cd6924c6bbc89a7a09e9fbe6dd5e59a86d164ab74148dfdf8236 cl=1 slotData=true
+&amp#27;[30m2026-12-16T04:27:05,617&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: saveChainConnected time 44 ms.
+&amp#27;[30m2026-12-16T04:27:05,626&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 4 ms.
+&amp#27;[30m2026-12-16T04:27:07,437&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:07,442&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:07,443&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:07,458&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  addConnected  Blockhash=e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0 height =2
+&amp#27;[30m2026-12-16T04:27:07,461&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.BlockService&amp#27;[m:  connected received chain block  2
+&amp#27;[30m2026-12-16T04:27:07,482&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: selectChainblockqueue with size  1
+&amp#27;[30m2026-12-16T04:27:07,489&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: Beacon isDirectlyMissing (SolidityState [state=MissingPredecessor, missingDependency=461728979626cd6924c6bbc89a7a09e9fbe6dd5e59a86d164ab74148dfdf8236, directlyMissing=true]), deferring for sync: e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0 [dependency=absent-local]
+&amp#27;[30m2026-12-16T04:27:07,490&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.DatabaseFullBlockStoreBase&amp#27;[m: Rollback database batch write with connection: HikariProxyConnection@1272216437 wrapping org.postgresql.jdbc.PgConnection@2f467bb9
+&amp#27;[30m2026-12-16T04:27:07,491&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock    hash: e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0
+   version: 1   time: 1797391625 (2026-12-16T03:27:05Z)
+   height: 2
+   chain length: 2
+   previous: fc7973b35ea2ee0fcbb51c101b2d2c65511d151077adb7e3bce80a341ac1e3b6
+   branch: fc7973b35ea2ee0fcbb51c101b2d2c65511d151077adb7e3bce80a341ac1e3b6
+   merkle: 79f45a26ca59e2eaf6d980d561fb747bbd474a42b3fd26e7aabf0889ab3cf456
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  3588988326fb2c40ad9f2d8d2cd898cb4cfdc6deef942e42259c456689ca0ee1
+        memo 000000010000001401000000046d656d6f0100000006526577617264
+  963708710fd4a2fd6db5166e3da10c344ba7c65d50c2d0b1be9c9ac0ccc2ca9f
+     
+&amp#27;[30m2026-12-16T04:27:07,499&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: chain-connect deferral sample e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0: beacon parent/reference not synced yet: e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0
+&amp#27;[30m2026-12-16T04:27:07,500&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: chain-connect deferred 1 of 1 queue entries awaiting referenced blocks (evicted 0 stale parallel)
+&amp#27;[30m2026-12-16T04:27:07,500&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: saveChainConnected time 17 ms.
+&amp#27;[30m2026-12-16T04:27:07,520&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: selectChainblockqueue with size  2
+&amp#27;[30m2026-12-16T04:27:07,539&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:07,548&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=2ms
+&amp#27;[30m2026-12-16T04:27:07,555&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.StakeService&amp#27;[m: C6: seeded the bond set from 0 STAKE block(s)
+&amp#27;[30m2026-12-16T04:27:07,556&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS called blocks=1 slotService=true
+&amp#27;[30m2026-12-16T04:27:07,556&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS beacon=461728979626cd6924c6bbc89a7a09e9fbe6dd5e59a86d164ab74148dfdf8236 cl=1 slotData=true
+&amp#27;[30m2026-12-16T04:27:07,596&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=15ms slotData=10ms dep=2ms
+&amp#27;[30m2026-12-16T04:27:07,605&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:07,614&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS called blocks=1 slotService=true
+&amp#27;[30m2026-12-16T04:27:07,614&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS beacon=e58c5622eb2c47abbf73725539433a8a6db2fd8ba7c82ba253b624e96fe73ba0 cl=2 slotData=true
+&amp#27;[30m2026-12-16T04:27:07,621&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: saveChainConnected time 101 ms.
+=== ValidatorServiceTest op timing ===
+  setUp                               725ms
+]]></system-out>
+  </testcase>
+  <testcase name="testVerificationFutureTimestamp" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.727">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:08,360&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:08,361&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:08,362&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:08,380&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=a0a62014e9608fd8457f831664011c0f7f8783f2fb23fa3e6d41083c85517142
+=== ValidatorServiceTest op timing ===
+  setUp                               723ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSameUTXOInput" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.82">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:08,612&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-216&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:08,613&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mSimpleAsyncTaskExecutor-216&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:09,093&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:09,098&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:09,102&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:09,130&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getBalances
+&amp#27;[30m2026-12-16T04:27:09,136&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:27:09,148&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/adjustHeight
+&amp#27;[30m2026-12-16T04:27:09,199&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=44624b16bbd4517d0c82c4664250c067c7b8459d44b63fd43b0c7c55c0ad509a
+=== ValidatorServiceTest op timing ===
+  setUp                               747ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityNewGenesis" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.713">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:09,901&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:09,901&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:09,902&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:09,916&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=1469bca9d9ba5fda7a90850e61544b1b270cd1b4f9388dc97b86271ec8c5629d
+=== ValidatorServiceTest op timing ===
+  setUp                               711ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityPredecessorTimeInheritance" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.86">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:10,569&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:10,570&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:10,573&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+&amp#27;[30m2026-12-16T04:27:10,597&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:27:10,604&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=b636d8ff76b7393770f31bc97913d098c9e291eba2e6f68307232fe9b58575a9
+&amp#27;[30m2026-12-16T04:27:10,640&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseConfirmation&amp#27;[m: rehabilitateInvalidBlocks: reset 1 invalid non-chain block(s) above cutoff 0
+&amp#27;[30m2026-12-16T04:27:10,649&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.t.RewardService&amp#27;[m: prepare Reward time 18 ms.
+&amp#27;[30m2026-12-16T04:27:10,669&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: selectChainblockqueue with size  1
+&amp#27;[30m2026-12-16T04:27:10,726&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:10,738&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceBaseCheck&amp#27;[m: rewardSolidity split: sig=0ms slotData=0ms dep=1ms
+&amp#27;[30m2026-12-16T04:27:10,754&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.StakeService&amp#27;[m: C6: seeded the bond set from 0 STAKE block(s)
+&amp#27;[30m2026-12-16T04:27:10,754&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS called blocks=2 slotService=true
+&amp#27;[30m2026-12-16T04:27:10,755&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.b.ServiceVerifyReward&amp#27;[m: PCC-POS beacon=f32677759f144446b122885805027c1ebc85576df9beafd757d052a4230a66d1 cl=1 slotData=true
+&amp#27;[30m2026-12-16T04:27:10,765&amp#27;[m &amp#27;[32mINFO  &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: saveChainConnected time 95 ms.
+&amp#27;[30m2026-12-16T04:27:10,769&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.u.OkHttp3Util&amp#27;[m: start:  http://localhost:42975/getOutputs
+&amp#27;[30m2026-12-16T04:27:10,776&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=3f0ff0440ae7acaca198fc96c199609abbbfa0da07ad90fdd670eaf88a9ba931
+=== ValidatorServiceTest op timing ===
+  setUp                               678ms
+  makeRewardBlock                     142ms
+]]></system-out>
+  </testcase>
+  <testcase name="testSolidityRewardTxDifficultyTargetAcceptedAfterPoSConversion" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="public void net.bigtai.server.test.ValidatorServiceTest.testSolidityRewardTxDifficultyTargetAcceptedAfterPoSConversion() throws java.lang.Exception is @Disabled"/>
+  </testcase>
+  <testcase name="testUnsolidBlockAllowed" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.0">
+    <skipped message="public void net.bigtai.server.test.ValidatorServiceTest.testUnsolidBlockAllowed() throws java.lang.Exception is @Disabled"/>
+  </testcase>
+  <testcase name="testUnsolidBlockDisallowed" classname="net.bigtai.server.test.ValidatorServiceTest" time="0.738">
+    <system-out><![CDATA[&amp#27;[30m2026-12-16T04:27:11,498&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictOutputs
+&amp#27;[30m2026-12-16T04:27:11,499&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictBlock
+&amp#27;[30m2026-12-16T04:27:11,500&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.s.CacheBlockService&amp#27;[m: evictAccountBalance
+5244e9a9e2f432a6e2896e0d0d07c06007036fc5119e458e472507a2fee3b281
+&amp#27;[30m2026-12-16T04:27:11,523&amp#27;[m &amp#27;[36mDEBUG &amp#27;[m[&amp#27;[1;34mmain&amp#27;[m] &amp#27;[1;33mn.b.s.BlockStoreService&amp#27;[m: addNonChain hash=5244e9a9e2f432a6e2896e0d0d07c06007036fc5119e458e472507a2fee3b281
+=== ValidatorServiceTest op timing ===
+  setUp                               731ms
+]]></system-out>
+  </testcase>
+</testsuite>

@@ -90,9 +90,9 @@ class JustificationSeedBranchTest {
         // Query the branch WITHOUT the vote first. Under the old boundary key
         // this write was the one a later branch A read.
         Set<Long> justifiedB = CasperService.justifiedOnAncestry(tipB.getHash(),
-                tipChainlength, new HashMap<>(), tipB.getHash(), spe, bs);
+                tipChainlength, new CasperService.IncludedVotes(), tipB.getHash(), spe, bs);
         Set<Long> justifiedA = CasperService.justifiedOnAncestry(tipA.getHash(),
-                tipChainlength, new HashMap<>(), tipA.getHash(), spe, bs);
+                tipChainlength, new CasperService.IncludedVotes(), tipA.getHash(), spe, bs);
 
         assertFalse(justifiedB.contains(1L), "branch B has no vote for epoch 1");
         assertTrue(justifiedA.contains(1L),

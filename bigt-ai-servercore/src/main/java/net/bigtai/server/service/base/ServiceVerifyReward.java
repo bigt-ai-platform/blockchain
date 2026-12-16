@@ -308,7 +308,6 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker.equals(mine)) {
 			return null; // already recorded — idempotent
 		}
-		int cmp = mine.toString().compareTo(marker.toString());
 		// "Confirmed" is the txreward.confirmed flag, NOT chainlength >= 0:
 		// unconfirm sets confirmed=false and blocks.chainlength=-1 but leaves
 		// txreward.chainlength (raise-only) intact. Reading chainlength here
@@ -316,18 +315,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// rewind — the throw then fired mid-reconnect on the stale path and
 		// the stale-marker reopen never worked.
 		boolean markerConfirmed = store.getRewardConfirmed(marker);
-		if (cmp < 0 && markerConfirmed) {
-			throw new VerificationException(" .sameSlot is failed: beacon " + mine
-					+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
+		if (!siblingSupersedes(beacon, marker, markerConfirmed, true, store)) {
+			if (markerConfirmed) {
+				throw new VerificationException.ForkChoiceLossException(" .sameSlot is failed: beacon " + mine
+						+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
+			}
+			return null;
 		}
-		if (cmp > 0 && markerConfirmed) {
-			// Supersede the lower-hash confirmed marker in the SAME batch as our
-			// confirm: never leave two confirmed rows for one slot across a commit.
+		if (markerConfirmed) {
+			// Supersede the confirmed marker in the SAME batch as our confirm:
+			// never leave two confirmed rows for one slot across a commit.
 			unconfirmBeaconAndInterval(store, marker);
 		}
 		return mine;
 	}
-
 	/**
 	 * VAL-N18 (2026-12-13 review): when a beacon at the same slot/height is
 	 * replaced, unconfirm the whole chainlength interval it owns, not only the
@@ -406,21 +407,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			return mine;
 		}
 		Sha256Hash marker = Sha256Hash.wrap(raw);
-		boolean markerConfirmed = store.getRewardConfirmed(marker);
-		switch (sameHeightGateDecision(mine, marker, markerConfirmed)) {
-		case HEIGHT_GATE_REFUSE:
-			throw new VerificationException(" .sameChainlength is failed: beacon " + mine
-					+ " loses chainlength " + chainlength + " to confirmed " + marker);
-		case HEIGHT_GATE_SUPERSEDE:
-			// Supersede the lower-hash confirmed marker in the SAME batch as our
-			// confirm: never leave two confirmed rows for one height across a commit.
-			unconfirmBeaconAndInterval(store, marker);
-			return mine;
-		case HEIGHT_GATE_RECORD:
-			return mine;
-		default:
+		if (marker.equals(mine)) {
 			return null; // HEIGHT_GATE_IDEMPOTENT
 		}
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		if (!markerConfirmed) {
+			return mine;
+		}
+		if (!siblingSupersedes(beacon, marker, true, false, store)) {
+			throw new VerificationException.ForkChoiceLossException(" .sameChainlength is failed: beacon " + mine
+					+ " loses chainlength " + chainlength + " to confirmed " + marker);
+		}
+		// Supersede the confirmed marker in the SAME batch as our confirm:
+		// never leave two confirmed rows for one height across a commit.
+		unconfirmBeaconAndInterval(store, marker);
+		return mine;
 	}
 
 	/**
@@ -448,7 +449,69 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker.equals(beacon.getHash())) {
 			return false;
 		}
-		return sameHeightGateDecision(beacon.getHash(), marker, store.getRewardConfirmed(marker)) == HEIGHT_GATE_REFUSE;
+		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		if (!markerConfirmed) {
+			return false;
+		}
+		return !siblingSupersedes(beacon, marker, true, false, store);
+	}
+
+	/**
+	 * The one equal-length sibling rule shared by confirmation gates and fork
+	 * choice. Head votes embedded on the two branches choose first (so an
+	 * intra-epoch split is decided by the named heads, never by a grindable
+	 * hash). With no head vote the earlier slot wins; the hash is only a last
+	 * resort for two same-slot encodings with no readable evidence.
+	 */
+	private boolean siblingSupersedes(Block candidate, Sha256Hash markerHash, boolean markerConfirmed,
+			boolean sameSlot, BlockStoreInterface store) throws BlockStoreException {
+		if (!markerConfirmed) {
+			return true;
+		}
+		// Only a POSITIVE fork-choice decision may supersede/unconfirm a
+		// confirmed sibling. An undecided comparison (incomplete votes, missing
+		// finality anchor, unreadable auxiliary state) is NOT permission to
+		// reorg; defer instead so both nodes keep the same marker.
+		Block marker = markerHash == null ? null : store.get(markerHash);
+		if (marker == null || candidate == null || store.get(candidate.getHash()) == null) {
+			return false;
+		}
+		try {
+			net.bigtai.server.service.CasperService casper = casperServiceProvider != null
+					? casperServiceProvider.getIfAvailable() : null;
+			long total = Math.max(activeValidatorCount(store, markerHash),
+					activeValidatorCount(store, candidate.getHash()));
+			net.bigtai.server.service.GhostService.AdoptDecision decision =
+					net.bigtai.server.service.GhostService.decideSiblingPreference(store,
+							markerHash, candidate.getHash(), total, networkParameters, casper);
+			return decision == net.bigtai.server.service.GhostService.AdoptDecision.ADOPT;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	private long activeValidatorCount(BlockStoreInterface store, Sha256Hash tip) {
+		if (store == null || tip == null || networkParameters == null) {
+			return 0L;
+		}
+		try {
+			Block block = store.get(tip);
+			if (block == null) {
+				return 0L;
+			}
+			long slots = networkParameters.getSlotsPerEpoch();
+			long epoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(block, store, slots);
+			if (epoch < 0) {
+				return 0L;
+			}
+			java.util.List<net.bigtai.core.StakeRecord> active =
+					store.getActiveStakeDepositsOnAncestry(epoch, tip);
+			return active == null ? 0L : active.size();
+		} catch (Exception e) {
+			return 0L;
+		}
 	}
 
 	/**
@@ -475,8 +538,26 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 */
 	protected SolidityState checkBeaconSolidity(Block beacon, BlockStoreInterface store)
 			throws BlockStoreException {
+		// Branch-recorded references are already decided on this ancestry; they
+		// need neither their old block bodies nor a repeated predecessor check.
+		java.util.Set<Sha256Hash> recordedReferences = java.util.Set.of();
+		try {
+			RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+			if (ri != null && ri.getPrevRewardHash() != null && ri.getBlocks() != null
+					&& !ri.getBlocks().isEmpty()) {
+				recordedReferences = ReferenceVerdicts.recordedOnBranch(store, ri.getPrevRewardHash())
+						.allRecorded();
+			}
+		} catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+			throw e;
+		} catch (net.bigtai.exception.VerificationException e) {
+			// The normal solidity check reports the malformed reward header.
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"beacon reference summary is not readable", e);
+		}
 		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-				.checkSolidity(beacon, false, store, false);
+				.checkSolidity(beacon, false, store, false, false, recordedReferences);
 	}
 
 	/**
@@ -486,7 +567,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 */
 	protected SolidityState checkReferencedSolidity(Block block, BlockStoreInterface store)
 			throws BlockStoreException {
+		return checkReferencedSolidity(block, store, null);
+	}
+
+	protected SolidityState checkReferencedSolidity(Block block, BlockStoreInterface store,
+			Sha256Hash slashingBranchAnchor) throws BlockStoreException {
 		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				.withReferenceSlashAnchor(slashingBranchAnchor)
 				.checkReferencedBlockSolidity(block, store);
 	}
 
@@ -564,9 +651,61 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// structurally impossible instead of relying on the reconcile sweep.
 		Sha256Hash chainlenMarkerToRecord = sameChainlengthGateEntry(newChainlengthBlock, chainlength, store);
 
+		// The branch view is the CONFIRMING beacon's reward parent, fixed before
+		// this candidate was chosen. Read the recorded outcomes once, before any
+		// body-dependent reference check: a pruned node must reach the same
+		// accept/veto verdict without loading old block bytes.
+		Sha256Hash referenceSlashAnchor = currRewardInfo.getPrevRewardHash();
+		ReferenceVerdicts.BranchRecorded recorded = (referrencedBlocks == null || referrencedBlocks.isEmpty())
+				? ReferenceVerdicts.recordedOnBranch(store, null)
+				: ReferenceVerdicts.recordedOnBranch(store, referenceSlashAnchor);
+
+		// ORDER chains settle a deterministic bounded set (shared with the
+		// matcher and virtual payout generation). The rule is bound to the
+		// chain parameters, not to a process-wide handler registry, so two
+		// contexts sharing a JVM cannot select it for a non-ORDER chain. A
+		// chain without an order book keeps the historical L0 selection.
+		final boolean orderSettlement = networkParameters.orderSettlementChain();
+		final List<Sha256Hash> settlementReferences;
+		if (orderSettlement) {
+			java.util.Set<Sha256Hash> selectable = new java.util.LinkedHashSet<>();
+			java.util.List<Sha256Hash> retainedRecordedAccepted = new java.util.ArrayList<>();
+			if (referrencedBlocks != null) {
+				for (Sha256Hash hash : referrencedBlocks) {
+					if (hash == null) {
+						continue;
+					}
+					if (recorded.isAccepted(hash)) {
+						// A recorded accepted reference named again by this beacon
+						// remains part of the accepted set (and its fee is still
+						// enforced), but it is not re-selected or re-confirmed.
+						retainedRecordedAccepted.add(hash);
+					} else if (!recorded.isVetoed(hash)) {
+						selectable.add(hash);
+					}
+				}
+			}
+			retainedRecordedAccepted.sort(Comparator.comparing(Sha256Hash::toString));
+			java.util.LinkedHashSet<Sha256Hash> settlement = new java.util.LinkedHashSet<>(
+					retainedRecordedAccepted);
+			settlement.addAll(SettlementReferences.select(selectable, store, chainlength,
+					currRewardInfo.getPrevRewardHash()));
+			settlementReferences = new java.util.ArrayList<>(settlement);
+		} else {
+			settlementReferences = SettlementReferences.selectOldest(referrencedBlocks, store);
+		}
+		// 2026-12-23 review item 4/8/9: ONE reference verdict at the beacon's
+		// chainlength is consumed by reward enforcement, confirmation and the
+		// PoS transition set. Evaluate it before the body-dependent checks so a
+		// recorded outcome can short-circuit them.
+		ReferenceVerdicts.Result referenceVerdict = ReferenceVerdicts.evaluate(chainlength,
+				settlementReferences, store, this, referenceSlashAnchor,
+				currRewardInfo.getPrevRewardHash());
+
 		// Check all referenced blocks have their requirements
 		long t = System.currentTimeMillis();
-		SolidityState solidityState = checkReferencedBlockRequirements(newChainlengthBlock, cutoffHeight, store);
+		SolidityState solidityState = checkReferencedBlockRequirements(newChainlengthBlock, cutoffHeight,
+				store, referenceVerdict, recorded);
 		if (solidityState.notSuccessState()) {
 			// H7 (2026-12-04 review): a missing referenced block OR a missing
 			// prerequisite of one is retryable on EVERY chain, not only ORDER.
@@ -592,7 +731,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		solidifyBlocks(currRewardInfo, store, inReorgReconnect ? null : getSolidifyStoreSupplier());
 
 		// Sanity check: No reward blocks are approved
-		checkContainsNoRewardBlocks(newChainlengthBlock, store);
+		checkContainsNoRewardBlocks(newChainlengthBlock, store, referenceVerdict, recorded);
 
 		// Check: At this point, predecessors must be solid
 		solidityState = checkBeaconSolidity(newChainlengthBlock, store);
@@ -663,17 +802,25 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// sweeps all still-unconfirmed blocks into its own reference set
 		// (SlotService.addAllUnconfirmedBlocks), so nothing is orphaned.
 		HashSet<BlockWrap> allApprovedNewBlocks = new HashSet<>();
-		// ORDER chains settle a deterministic bounded set (shared with the
-		// matcher and virtual payout generation). The rule is bound to the
-		// chain parameters, not to a process-wide handler registry, so two
-		// contexts sharing a JVM cannot select it for a non-ORDER chain. A
-		// chain without an order book keeps the historical L0 selection.
-		final boolean orderSettlement = networkParameters.orderSettlementChain();
-		final List<Sha256Hash> settlementReferences = orderSettlement
-				? SettlementReferences.select(referrencedBlocks, store, chainlength,
-						currRewardInfo.getPrevRewardHash())
-				: SettlementReferences.selectOldest(referrencedBlocks, store);
 		for (Sha256Hash hash : settlementReferences) {
+			if (referenceVerdict.isVetoed(hash)) {
+				if (!recorded.isVetoed(hash)) {
+					// Newly vetoed on this pass: keep the body for the
+					// confirmation-time veto effects (durable claim release) if
+					// it is available; a recorded/pruned loser needs no body.
+					BlockWrap vetoedWrap = getBlockWrap(hash, store);
+					if (vetoedWrap != null) {
+						allApprovedNewBlocks.add(vetoedWrap);
+					}
+				}
+				continue;
+			}
+			if (recorded.isAccepted(hash)) {
+				// Already accepted and confirmed on this branch. Its old body
+				// needs neither validation nor re-confirmation; the verdict
+				// carries its fee for reward enforcement.
+				continue;
+			}
 			BlockWrap blockWrap = getBlockWrap(hash, store);
 			// VAL-N2 (2026-12-11 review): the accepted set is built from CHAIN
 			// facts only. The old `solid < 0` gate consulted this node's local
@@ -724,7 +871,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// Missing state is a retryable deferral; only a genuine rule
 			// failure makes the beacon Invalid. The local `solid` flag is
 			// never consulted.
-			SolidityState referenceState = checkReferencedSolidity(blockWrap.getBlock(), store);
+			SolidityState referenceState = checkReferencedSolidity(
+					blockWrap.getBlock(), store, referenceSlashAnchor);
 			if (referenceState.isFailState()) {
 				throw new VerificationException("beacon " + newChainlengthBlock.getHash()
 						+ " names an invalid referenced block: " + hash);
@@ -751,11 +899,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		allApprovedNewBlocks.add(beaconWrap);
 
 		// R4-VETO (2026-12-16 review): funding closure must be judged on the
-		// ACCEPTED set, not the beacon's listed set. A listed block dropped by
-		// the signature/authorization gate above will never confirm, so it must
-		// not fund an output.
-		Set<Sha256Hash> acceptedReferences = allApprovedNewBlocks.stream().map(BlockWrap::getBlockHash)
-				.filter(h -> !h.equals(newChainlengthBlock.getHash())).collect(Collectors.toSet());
+		// ACCEPTED set, not the beacon's listed set. The ONE reference verdict
+		// already evaluated above is that set: vetoed references confirm
+		// nothing and recorded winners stay accepted without a body load.
+		Set<Sha256Hash> acceptedReferences = new java.util.LinkedHashSet<>(referenceVerdict.accepted());
+		// Record accepted AND rejected reference outcomes as branch-indexed
+		// effects before confirmation; later beacons query these rows instead of
+		// rescanning declared history or loading old block bytes.
+		ReferenceVerdicts.recordOutcomes(store, newChainlengthBlock.getHash(), referenceSlashAnchor,
+				referenceVerdict);
 
 		// If anything is already spent, remove those blocks and continue
 		// with the rest.  This handles the case where reward blocks are
@@ -770,7 +922,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// conflict this ancestry proves, and it raises a dependency for missing
 		// state (never "drop a reference").
 		t = System.currentTimeMillis();
-		if (!SettlementReferences.validateDeclared(acceptedReferences,
+		java.util.Set<Sha256Hash> newlyAcceptedReferences = new java.util.LinkedHashSet<>(acceptedReferences);
+		newlyAcceptedReferences.removeIf(recorded::isAccepted);
+		if (!SettlementReferences.validateDeclared(newlyAcceptedReferences,
 				currRewardInfo.getPrevRewardHash(), newChainlengthBlock.getHash(), store)) {
 			solidityState = SolidityState.getFailState();
 			throw new VerificationException(
@@ -794,9 +948,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// but the conflict gate above can drop a reference. The fee for a dropped
 		// block was still minted with nothing behind it. Re-check the payout
 		// against the set that will actually confirm.
-		enforceAcceptedReferenceReward(newChainlengthBlock, acceptedReferences, store);
+		enforceAcceptedReferenceReward(newChainlengthBlock, acceptedReferences, store, referenceVerdict);
 		recordSettlementReferences(newChainlengthBlock.getHash(), acceptedReferences, store);
-		beginSettlement(newChainlengthBlock.getHash());
 		try {
 			// Otherwise, all predecessors exist and were at least
 			// solid > 0, so we should be able to confirm everything
@@ -804,18 +957,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			solidifyBlock(newChainlengthBlock, solidityState, true, store);
 			perfSolidifyBlockMs = System.currentTimeMillis() - t;
 
-			confirmBlocksSorted(store, chainlength, newChainlengthBlock.getHash(), allApprovedNewBlocks,
-					new HashSet<>());
+			confirmBlocksSortedWithContext(store, chainlength, newChainlengthBlock.getHash(),
+					allApprovedNewBlocks, new HashSet<>(), referenceVerdict);
 			// C1b: apply the PoS transitions of the blocks this beacon just
 			// confirmed, in chainlength order, at the confirming beacon's chain
-			// epoch.
+			// epoch. Vetoed references take no transition.
+			java.util.List<net.bigtai.server.core.BlockWrap> transitionBlocks =
+					allApprovedNewBlocks.stream()
+							.filter(w -> !referenceVerdict.isVetoed(w.getBlockHash()))
+							.collect(Collectors.toList());
 			net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeServiceOrNull(),
 					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null,
-					allApprovedNewBlocks, chainlength / networkParameters.getSlotsPerEpoch(),
+					transitionBlocks, chainlength / networkParameters.getSlotsPerEpoch(),
 					networkParameters.getSlotsPerEpoch(),
 					finalizedChainEpoch(store, newChainlengthBlock), newChainlengthBlock, store);
 		} finally {
-			endSettlement();
 			clearSettlementReferences(newChainlengthBlock.getHash());
 		}
 
@@ -1021,18 +1177,26 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * check blocks are in not in chainlength
 	 */
 	private SolidityState checkReferencedBlockRequirements(Block newChainlengthBlock, long cutoffHeight,
-			BlockStoreInterface store) throws BlockStoreException {
+			BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict,
+			ReferenceVerdicts.BranchRecorded recorded) throws BlockStoreException {
 
 		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
 
 		for (Sha256Hash hash : currRewardInfo.getBlocks()) {
+			if (referenceVerdict.isVetoed(hash) || recorded.isVetoed(hash)
+					|| recorded.isAccepted(hash)) {
+				// Vetoed references confirm nothing; already-recorded accepted
+				// references were fully checked on this branch. Neither needs a
+				// body load on a pruned node.
+				continue;
+			}
 			BlockWrap block = getBlockWrap(hash, store);
 			if (block == null)
 				return SolidityState.fromReferenced(hash, true);
 			if (block.getBlock().getHeight() < cutoffHeight)
 				throw new VerificationException("Referenced blocks are below cutoff height.");
 
-			if (cacheBlockService.isTxValidated(hash)) {
+			if (cacheBlockService.isTxValidated(block.getBlock())) {
 				// Every input of this block was resolved against a local UTXO
 				// when the tx was verified on this node, so its source blocks
 				// existed here and are never pruned while unconfirmed. Skip
@@ -1053,12 +1217,21 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		return SolidityState.getSuccessState();
 	}
 
-	private void checkContainsNoRewardBlocks(Block newChainlengthBlock, BlockStoreInterface store)
+	private void checkContainsNoRewardBlocks(Block newChainlengthBlock, BlockStoreInterface store,
+			ReferenceVerdicts.Result referenceVerdict, ReferenceVerdicts.BranchRecorded recorded)
 			throws BlockStoreException {
 
 		RewardInfo currRewardInfo = new RewardInfo().parseChecked(newChainlengthBlock.getTransactions().get(0).getData());
 		for (Sha256Hash hash : currRewardInfo.getBlocks()) {
+			if (referenceVerdict.isVetoed(hash) || recorded.isVetoed(hash)
+					|| recorded.isAccepted(hash)) {
+				continue;
+			}
 			BlockWrap block = getBlockWrap(hash, store);
+			if (block == null) {
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"reward reference " + hash + " is not stored");
+			}
 			if (block.getBlock().getBlockType() == BlockType.BLOCKTYPE_BEACON)
 				throw new VerificationException("Reward block referenced block has other reward blocks" + block);
 		}
@@ -1097,6 +1270,121 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	public static boolean isRetryableMissingDependency(SolidityState solidityState) {
 		return solidityState.getState() != SolidityState.State.Invalid
 				|| solidityState.getMissingDependency() != null;
+	}
+
+	/**
+	 * Explicit classification of a verification failure. Only
+	 * {@link FailureVerdict#CONSENSUS_INVALID} may be persisted as a permanent
+	 * verdict on the exact block: missing dependencies, unsolid state, transient
+	 * store/transport failures, fork-choice losses tied to currently confirmed
+	 * markers, and generic {@code new VerificationException(cause)} wrappers are
+	 * all retryable or unsubstantiated and must never quarantine a block.
+	 */
+	public enum FailureVerdict {
+		/** An explicit, deterministic, intrinsic verdict that this block is invalid. */
+		CONSENSUS_INVALID,
+		/** A sibling/fork-choice gate loss tied to currently confirmed chain state. */
+		FORK_CHOICE_LOSS,
+		/** Missing/unsolid dependency or transient store/transport interruption. */
+		RETRYABLE,
+		/** An unsubstantiated failure (e.g. a generic wrapper), not a verdict. */
+		UNCLASSIFIED;
+
+		public boolean isConsensusInvalid() {
+			return this == CONSENSUS_INVALID;
+		}
+	}
+
+	public static FailureVerdict classifyFailure(Throwable failure) {
+		if (failure == null) {
+			return FailureVerdict.UNCLASSIFIED;
+		}
+		// An explicit BlockInvalidException is a deterministic intrinsic block
+		// verdict even when a generic wrapper (e.g. MissingDependencyException
+		// from a catch-all solidity path) or a plain BlockStoreException wraps
+		// it. Scan the whole cause chain first so a plain checked store wrapper
+		// cannot downgrade it to retryable.
+		boolean sawBlockInvalid = false;
+		boolean sawForkChoice = false;
+		Throwable scan = failure;
+		for (int depth = 0; scan != null && depth < 16; depth++) {
+			if (scan instanceof VerificationException.ForkChoiceLossException) {
+				sawForkChoice = true;
+			}
+			if (scan instanceof net.bigtai.exception.BlockInvalidException) {
+				sawBlockInvalid = true;
+			}
+			if (scan.getCause() == null || scan.getCause() == scan) {
+				break;
+			}
+			scan = scan.getCause();
+		}
+		if (sawForkChoice) {
+			return FailureVerdict.FORK_CHOICE_LOSS;
+		}
+		if (sawBlockInvalid) {
+			return FailureVerdict.CONSENSUS_INVALID;
+		}
+		boolean sawExplicitVerification = false;
+		boolean sawForkChoiceLoss = false;
+		Throwable current = failure;
+		for (int depth = 0; current != null && depth < 16; depth++) {
+			if (current instanceof VerificationException.ForkChoiceLossException) {
+				sawForkChoiceLoss = true;
+			}
+			if (current instanceof net.bigtai.exception.VerificationException.MissingDependencyException
+					|| current instanceof net.bigtai.exception.VerificationException.UnsolidException
+					|| current instanceof net.bigtai.exception.VerificationException.InfeasiblePrototypeException
+					|| current instanceof net.bigtai.server.data.TransientCheckException
+					|| current instanceof net.bigtai.exception.BlockStoreException
+					|| current instanceof java.sql.SQLException
+					|| current instanceof java.io.IOException
+					|| current instanceof InterruptedException
+					|| current instanceof java.util.concurrent.CancellationException
+					|| current instanceof java.util.concurrent.TimeoutException
+					|| current instanceof net.bigtai.core.PubkeyLookupException
+					|| current instanceof Error) {
+				return FailureVerdict.RETRYABLE;
+			}
+			if (current instanceof VerificationException) {
+				// A plain `new VerificationException(e)` wrapper is not itself an
+				// explicit verdict: inspect the cause chain instead of trusting the
+				// wrapper class. A message-only exception (or a typed subclass) is
+				// an explicit verdict.
+				boolean genericWrapper = current.getClass() == VerificationException.class
+						&& current.getCause() != null;
+				if (!genericWrapper) {
+					String message = current.getMessage();
+					if (current.getClass() == VerificationException.class
+							&& message != null
+							&& (message.contains(".sameSlot is failed")
+									|| message.contains(".sameChainlength is failed"))) {
+						// Compatibility for legacy/in-flight fork-choice loss
+						// messages predating ForkChoiceLossException.
+						sawForkChoiceLoss = true;
+					} else {
+						sawExplicitVerification = true;
+					}
+				}
+			}
+			if (current.getCause() == current) {
+				break;
+			}
+			current = current.getCause();
+		}
+		if (sawForkChoiceLoss) {
+			return FailureVerdict.FORK_CHOICE_LOSS;
+		}
+		return sawExplicitVerification ? FailureVerdict.CONSENSUS_INVALID
+				: FailureVerdict.UNCLASSIFIED;
+	}
+
+	/**
+	 * Compatibility predicate: true only when {@link #classifyFailure} returns
+	 * {@link FailureVerdict#CONSENSUS_INVALID}.
+	 */
+	public static boolean isDeterministicConsensusInvalid(Throwable failure) {
+		return classifyFailure(failure).isConsensusInvalid();
 	}
 
 	/**
@@ -1194,11 +1482,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		DEFERRED, ADOPTED, RECONNECT_FAILED
 	}
 
-	public record ReorgOutcome(Sha256Hash rejected, ReorgStatus status, Runnable afterCommit) {
-		public static final ReorgOutcome DEFERRED = new ReorgOutcome(null, ReorgStatus.DEFERRED, null);
+	public record ReorgOutcome(Sha256Hash rejected, ReorgStatus status, Runnable afterCommit,
+			String rejectionReason) {
+		public static final ReorgOutcome DEFERRED = new ReorgOutcome(null, ReorgStatus.DEFERRED, null, null);
 
 		public ReorgOutcome(Sha256Hash rejected, ReorgStatus status) {
-			this(rejected, status, null);
+			this(rejected, status, null, null);
+		}
+
+		public ReorgOutcome(Sha256Hash rejected, ReorgStatus status, Runnable afterCommit) {
+			this(rejected, status, afterCommit, null);
 		}
 
 		/** True when the old branch was left unwound without adopting a winner. */
@@ -1278,10 +1571,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	private ReorgOutcome handleNewBestChainInternal(Block newChainHead, BlockStoreInterface store,
 			java.util.List<BlockStoreInterface> prewarmWorkerStores, boolean atomicReconnect)
 			throws BlockStoreException, VerificationException {
-		// Set when the chosen winning branch fails reward verification: the
-		// caller quarantines it from fork choice so this reorg is not retried
-		// forever against an unconfirmable sibling (GhostService.rejectBlock).
+		// Set ONLY for an explicit deterministic consensus-invalid verdict on the
+		// winning block; the caller records a context-bound persistent proof.
 		Sha256Hash rejected = null;
+		String rejectionReason = null;
 		// checkState(lock.isHeldByCurrentThread());
 		// This chain has overtaken the one we currently believe is best.
 		// Reorganize is required.
@@ -1555,7 +1848,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (oldHashes.contains(marker)) {
 					continue; // the unwind below unconfirms it — stale rule applies
 				}
-				if (winning.getHash().toString().compareTo(marker.toString()) < 0) {
+				if (!siblingSupersedes(winning, marker, true, true, store)) {
 					logger.warn("Reorg deferred: winning beacon {} loses slot {} to confirmed marker {} "
 							+ "outside the unwind set; keeping current chain until the marker goes stale",
 							winning.getHash(), wsd.getSlot(), marker);
@@ -1595,7 +1888,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (oldHashes.contains(clMarker)) {
 					continue; // the unwind below unconfirms it — stale rule applies
 				}
-				if (winning.getHash().toString().compareTo(clMarker.toString()) < 0) {
+				if (!siblingSupersedes(winning, clMarker, true, false, store)) {
 					logger.warn("Reorg deferred: winning beacon {} loses chainlength {} to confirmed marker {} "
 							+ "outside the unwind set; keeping current chain until the marker goes stale",
 							winning.getHash(), wcl, clMarker);
@@ -1695,9 +1988,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// 50484 with winning beacon solid=1 while peers had solid=2). The
 		// queue wrapper keeps retryable winners queued and re-materializes
 		// them; quarantine is reserved for genuine consensus failures.
-		if (t instanceof VerificationException
-				&& !(t instanceof net.bigtai.exception.VerificationException.MissingDependencyException)) {
+		if (classifyFailure(t) == FailureVerdict.CONSENSUS_INVALID) {
 			rejected = cursor != null ? cursor.getHash() : newChainHead.getHash();
+			rejectionReason = t.getClass().getSimpleName() + ": " + t.getMessage();
 		}
 		} finally {
 			inReorgReconnect = false;
@@ -1718,7 +2011,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			afterCommit = deferredMempoolAction(store);
 		}
 		return new ReorgOutcome(rejected,
-				reconnectFailed ? ReorgStatus.RECONNECT_FAILED : ReorgStatus.ADOPTED, afterCommit);
+				reconnectFailed ? ReorgStatus.RECONNECT_FAILED : ReorgStatus.ADOPTED, afterCommit,
+				rejectionReason);
 	}
 
 	private java.util.Set<Long> unconfirmBlocks(BlockStoreInterface store,
@@ -1853,7 +2147,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * <p>Runs AFTER the accepted set is known, before any state is applied.
 	 */
 	private void enforceAcceptedReferenceReward(Block beacon, Set<Sha256Hash> accepted,
-			BlockStoreInterface store) throws BlockStoreException, net.bigtai.exception.VerificationException {
+			BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict)
+			throws BlockStoreException, net.bigtai.exception.VerificationException {
 		if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().size() <= 1) {
 			return; // carries no reward outputs
 		}
@@ -1867,18 +2162,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		java.math.BigInteger expected = java.math.BigInteger.ZERO;
 		for (Sha256Hash hash : accepted) {
-			Block referenced = store.get(hash);
-			if (referenced == null) {
-				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
-						"reward reference " + hash + " is not stored");
+			java.math.BigInteger fee = referenceVerdict == null ? null : referenceVerdict.feeSurplus(hash);
+			if (fee == null) {
+				Block referenced = store.get(hash);
+				if (referenced == null) {
+					throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+							"reward reference " + hash + " is not stored");
+				}
+				try {
+					fee = net.bigtai.server.service.SlotService.computeFeeSurplus(
+							referenced, store, networkParameters);
+				} catch (Exception e) {
+					throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+							"fee surplus of reward reference " + hash + " is not derivable: " + e.getMessage());
+				}
 			}
-			try {
-				expected = expected.add(net.bigtai.server.service.SlotService.computeFeeSurplus(
-						referenced, store, networkParameters));
-			} catch (Exception e) {
-				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
-						"fee surplus of reward reference " + hash + " is not derivable: " + e.getMessage());
-			}		}
+			expected = expected.add(fee);
+		}
 		java.math.BigInteger rewardTotal = java.math.BigInteger.ZERO;
 		for (int i = 1; i < beacon.getTransactions().size(); i++) {
 			for (net.bigtai.core.TransactionOutput out : beacon.getTransactions().get(i).getOutputs()) {

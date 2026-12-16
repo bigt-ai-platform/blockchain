@@ -70,6 +70,15 @@ public class ValidatorDutyTest extends AbstractIntegrationTest {
 		assertFalse(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
 				restarted, "reserveAttestation", vote, store)));
 		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 3 }));
+		// Same target epoch, different slot/head is slashable double-vote data
+		// (same-target-epoch rule), so the retained guard still refuses it.
+		assertFalse(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+				restarted, "reserveAttestation", vote, store)));
+		// Advancing the target epoch is a legal new vote and signs.
+		vote.setSlot(102);
+		vote.setSourceEpoch(3);
+		vote.setTargetEpoch(4);
+		vote.setTargetCheckpoint(Sha256Hash.of(new byte[] { 6 }));
 		assertTrue(Boolean.TRUE.equals(org.springframework.test.util.ReflectionTestUtils.invokeMethod(
 				restarted, "reserveAttestation", vote, store)));
 	}

@@ -2,23 +2,22 @@ package net.bigtai.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.lang.reflect.Field;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.HashSet;
+import java.util.List;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
@@ -26,12 +25,13 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.StakeService;
 
 /**
- * STK-3 (review 2026-12-05): two stores with the SAME finalized chain but
- * different locally-applied withdrawable epochs must release the same set. The
- * release epoch comes from the branch EXIT/SLASH ledger, not the local row.
+ * Two stores with the same branch facts but different local stake-row
+ * withdrawable epochs must release the same set and record the same branch
+ * tranche marker. Runs against scratch PostgreSQL databases.
  */
 public class WithdrawalBranchDeterminismDbTest {
 
@@ -43,14 +43,24 @@ public class WithdrawalBranchDeterminismDbTest {
 
     @Test
     public void differentLocalWithdrawableEpochsReleaseTheSameSet() throws Exception {
-        NetworkParameters params = TestParams.get();
+        NetworkParameters params = new TestParams();
+        params.setSlotsPerEpoch(8192L);
         long slots = params.getSlotsPerEpoch();
-        long releaseEpoch = 4 * slots + StakeService.withdrawalDelayEpochs(slots) + 10;
-        byte[] pubkey = new byte[33];
-        pubkey[0] = 42;
-
-        Released a = runStore("bigtangle_wd_det_a", params, pubkey, releaseEpoch, 100L);
-        Released b = runStore("bigtangle_wd_det_b", params, pubkey, releaseEpoch, 3L);
+        PQKey key = PQKey.createNew();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block stake = BranchFactTestSupport.stakeBlock(params, genesis, key, StakeService.MIN_STAKE, 1);
+        Block exit = BranchFactTestSupport.exitBlock(params, genesis, key.getPubKey(), 2);
+        long eventChainlength = 5L * slots;
+        Block eventBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(),
+                eventChainlength, List.of());
+        long releaseEpoch = 4L + StakeService.withdrawalDelayEpochs(slots) + 10L;
+        long tipChainlength = (releaseEpoch + 2L) * slots;
+        Block tip = BranchFactTestSupport.beacon(params, eventBeacon, eventBeacon.getHash(),
+                tipChainlength, List.of());
+        Released a = runStore("bigtangle_wd_det_a", params, key, releaseEpoch, 100L,
+                genesis, stake, exit, eventBeacon, tip);
+        Released b = runStore("bigtangle_wd_det_b", params, key, releaseEpoch, 3L,
+                genesis, stake, exit, eventBeacon, tip);
 
         assertEquals(a.released, b.released, "the release verdict must not depend on the local row");
         assertEquals(true, a.released, "the branch exit makes the deposit releasable");
@@ -63,8 +73,9 @@ public class WithdrawalBranchDeterminismDbTest {
         String marker;
     }
 
-    private Released runStore(String db, NetworkParameters params, byte[] pubkey, long releaseEpoch,
-            long localWithdrawableEpoch) throws Exception {
+    private Released runStore(String db, NetworkParameters params, PQKey key, long releaseEpoch,
+            long localWithdrawableEpoch, Block genesis, Block stake, Block exit,
+            Block eventBeacon, Block tip) throws Exception {
         Connection maintenance = openOrSkip();
         try (Statement s = maintenance.createStatement()) {
             s.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
@@ -78,33 +89,31 @@ public class WithdrawalBranchDeterminismDbTest {
             PostgreSQLFullBlockStore store = new PostgreSQLFullBlockStore(params, conn);
             store.create();
             try {
-                Block genesis = UtilGeneseBlock.createGenesis(params);
-                store.put(genesis);
-                Block anchor = Block.createBlock(params, genesis, genesis);
-                anchor.setBlockType(BlockType.BLOCKTYPE_BEACON);
-                Transaction rtx = new Transaction(params);
-                rtx.setData(new RewardInfo(genesis.getHash(), new HashSet<>(), 4 * slots(params))
-                        .toByteArray());
-                anchor.addTransaction(rtx);
-                store.put(anchor);
-                insertTxReward(conn, anchor.getHash(), 4 * slots(params));
+                putReward(store, conn, genesis, genesis.getHash(), 0L);
+                store.put(stake);
+                store.put(exit);
+                long eventChainlength = 5L * params.getSlotsPerEpoch();
+                putReward(store, conn, eventBeacon, genesis.getHash(), eventChainlength);
+                BranchFactTestSupport.recordConfirmed(eventBeacon, List.of(stake, exit), store);
+                long tipChainlength = (releaseEpoch + 2L) * params.getSlotsPerEpoch();
+                putReward(store, conn, tip, eventBeacon.getHash(), tipChainlength);
+                BranchFactTestSupport.recordConfirmed(tip, List.of(), store);
 
-                StakeRecord row = new StakeRecord(pubkey, StakeService.MIN_STAKE, null);
+                StakeRecord row = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
+                        key.getPubKeyHash());
+                row.setBlockHash(stake.getHash());
                 row.setActivatedEpoch(0);
                 row.setWithdrawableEpoch(localWithdrawableEpoch);
                 store.saveStakeDeposit(row);
-                // The branch exit was confirmed by the anchor itself.
-                store.savePosState(StakeService.EXIT_LEDGER_SERVICE,
-                        net.bigtai.core.Utils.HEX.encode(pubkey) + ":" + anchor.getHash(),
-                        ("0:" + StakeService.generationOf(row)).getBytes(StandardCharsets.UTF_8));
 
                 StakeService service = new StakeService();
                 set(service, "networkParameters", params);
-                service.processWithdrawals(releaseEpoch, anchor.getHash(), store);
+                service.processWithdrawalsForConfirmingBeacon(releaseEpoch, tip, store);
 
                 Released out = new Released();
-                out.released = store.getStakeDeposit(pubkey) == null;
-                byte[] marker = store.getPosState(StakeService.WITHDRAW_SERVICE, "rel_" + releaseEpoch);
+                out.released = store.getStakeDeposit(key.getPubKey()) == null;
+                byte[] marker = store.getPosState(StakeService.WITHDRAW_SERVICE,
+                        "relb_" + tip.getHash() + "_" + releaseEpoch);
                 out.marker = marker == null ? null : new String(marker, StandardCharsets.UTF_8);
                 return out;
             } finally {
@@ -113,19 +122,14 @@ public class WithdrawalBranchDeterminismDbTest {
         }
     }
 
-    private static long slots(NetworkParameters params) {
-        return params.getSlotsPerEpoch();
-    }
-
-    private static void insertTxReward(Connection conn, Sha256Hash hash, long chainlength) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO txreward (blockhash, confirmed, spent, prevblockhash, chainlength)"
-                        + " VALUES (?, TRUE, FALSE, ?, ?)")) {
-            ps.setBytes(1, hash.getBytes());
-            ps.setBytes(2, Sha256Hash.ZERO_HASH.getBytes());
-            ps.setLong(3, chainlength);
-            ps.executeUpdate();
-        }
+    private static void putReward(PostgreSQLFullBlockStore store, Connection conn, Block block,
+            Sha256Hash prevReward, long chainlength) throws Exception {
+        store.put(block);
+        store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
+        store.updateBlockEvaluationConfirmed(block.getHash(), true);
+        store.updateBlockEvaluationSolid(block.getHash(), 0);
+        store.insertReward(block.getHash(), prevReward, chainlength);
+        store.updateRewardConfirmed(block.getHash(), true);
     }
 
     private static Connection openOrSkip() {

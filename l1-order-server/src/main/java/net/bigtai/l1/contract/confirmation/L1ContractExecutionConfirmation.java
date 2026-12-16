@@ -101,7 +101,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     ContractBlockStore.of(store).updateContractEventBlockhash(ref, Sha256Hash.ZERO_HASH, true, true,
                             blockWrap.getBlockHash());
                     confirmContractEventTransaction(base, base.getBlock(ref, store), true,
-                            blockWrap.getBlockEvaluation().getChainlength(), store);
+                            blockWrap.getBlockEvaluation().getChainlength(), store, blockWrap.getBlockHash());
                 }
                 ContractBlockStore.of(store).updateContractEventPrevhash(result.getPrevblockhash(), true, true,
                         blockWrap.getBlockHash());
@@ -115,7 +115,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 ContractBlockStore.of(store).updateContractresultChainlength(blockWrap.getBlockHash(),
                         blockWrap.getBlockEvaluation().getChainlength());
                 ContractBlockStore.of(store).updateContractResultConfirmed(blockWrap.getBlockHash(), true);
-                base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
+                base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store, blockWrap.getBlockHash());
                 ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), blockWrap.getBlockHash(), true);
                 ContractBlockStore.of(store).updateContractEventCancelSpent(result.getCancelRecords(), blockWrap.getBlockHash(), true);
             }
@@ -171,14 +171,14 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (result == null) continue;
                 for (Sha256Hash ref : result.getReferencedBlocks()) {
                     Block refBlock = base.getBlock(ref, store);
-                    confirmContractEventTransaction(base, refBlock, true, chainlength, store);
+                    confirmContractEventTransaction(base, refBlock, true, chainlength, store, blockWrap.getBlockHash());
                 }
                 Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
                 ContractBlockStore.of(store).insertContractResult(result, resultKey);
                 ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
                 ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
                 if (!result.getOutputTx().getOutputs().isEmpty()) {
-                    base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store);
+                    base.confirmTransaction(blockWrap.getBlock(), true, result.getOutputTx(), store, blockWrap.getBlockHash());
                 }
                 ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
             }
@@ -339,14 +339,14 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                             // Never rewrite a historical confirmation height.
                             continue;
                         }
-                        confirmContractEventTransaction(base, refBlock, true, chainlength, store);
+                        confirmContractEventTransaction(base, refBlock, true, chainlength, store, blockWrap.getBlockHash());
                     }
                     Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
                     ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
                     ContractBlockStore.of(store).updateContractresultChainlength(resultKey, chainlength);
                     ContractBlockStore.of(store).updateContractResultConfirmed(resultKey, true);
                     if (!p.result.getOutputTx().getOutputs().isEmpty()) {
-                        base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store);
+                        base.confirmTransaction(blockWrap.getBlock(), true, p.result.getOutputTx(), store, blockWrap.getBlockHash());
                         base.connectVirtualUTXOs(blockWrap.getBlock(), List.of(p.result.getOutputTx()), store);
                     }
                     ContractBlockStore.of(store).updateContractResultSpent(p.result.getPrevblockhash(), resultKey, true);
@@ -476,7 +476,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
     }
 
     private void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
-            long chainlength, BlockStoreInterface store) throws BlockStoreException {
+            long chainlength, BlockStoreInterface store, Sha256Hash confirmingBeacon) throws BlockStoreException {
         BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
         if (existing != null && (existing.isConfirmed() || existing.getSolid() < 0)) {
             // Already confirmed: preserve the original height. Vetoed: never
@@ -491,7 +491,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
         }
         store.updateBlockEvaluationConfirmed(block.getHash(), confirm);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
-        base.confirmTransaction(block, confirm, store);
+        base.confirmTransaction(block, confirm, store, confirmingBeacon);
         base.evictTransactionsAndBlockEva(block, store);
     }
 

@@ -44,11 +44,11 @@ import net.bigtai.store.BlockStoreInterface;
  * reached ≥2/3 — two mutually exclusive "finalized" certificates, with the
  * 2/3 gate satisfied on each side by the same five validators.
  *
- * <p>K10 (2026-12-02) makes the same-target-epoch form slashable too, but the
- * slash only bites when its container confirms. These tests pin the separate,
- * immediate consensus guard: detect the conflict at receive time and in the
- * chain walk, persist it, and exclude the validator from EVERY
- * justification/finalization count — fail closed.
+ * <p>K10 (2026-12-02) makes the same-target-epoch form slashable too. The
+ * sequential first-valid-copy fold counts the first valid vote and treats a
+ * later conflicting target as slash evidence only; it never removes already
+ * counted first-vote weight. These tests pin that sequential rule and the
+ * retained conflict evidence.
  */
 public class EquivocationExclusionTest {
 
@@ -118,10 +118,10 @@ public class EquivocationExclusionTest {
         assertFalse(CasperService.isEquivocator(51, vkey, bs));
     }
 
-    // ---- counting: an equivocating supermajority never justifies, at any stake share
+    // ---- counting: later conflicts are slash evidence; first valid votes stay counted
 
     @Test
-    public void equivocatorsCannotJustifyCheckpoint() throws Exception {
+    public void laterConflictingTargetDoesNotRemoveCountedFirstValidVotes() throws Exception {
         // The exact production shape, visible ON THE CHAIN: all five validators
         // cast a clean vote in the same beacon window AND signed at least one
         // other target for the same epoch.
@@ -141,12 +141,12 @@ public class EquivocationExclusionTest {
 
         casper.finalizeCheckpoint(3L, bs);
 
-        assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                "an all-equivocating supermajority must not certify anything");
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "the first valid copy of every vote still certifies; later conflicts are slash evidence only");
     }
 
     @Test
-    public void partialEquivocationFallsBelowThreshold() throws Exception {
+    public void laterConflictingCopiesDoNotRemoveCountedFirstValidVotes() throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
         setUpJustifiableEpoch3OnChain("eqpart", validators);
         Sha256Hash source = cp2().getBlockHash();
@@ -156,7 +156,8 @@ public class EquivocationExclusionTest {
             atts.add(signedVote(validators.get(i), 3 * spe - 5 + i, 3, h(61),
                     targetBoundary3(), source));
         }
-        // Three of five equivocate ON-CHAIN: 2 clean × 10 = 20 < 33 (2/3 of 50).
+        // Three of five later embed a conflicting target; all five first valid
+        // votes already counted, so the epoch stays justified.
         for (int i = 0; i < 3; i++) {
             atts.add(signedVote(validators.get(i), 3 * spe - 10 + i, 3, h(62), h(800 + i), source));
         }
@@ -166,12 +167,12 @@ public class EquivocationExclusionTest {
 
         casper.finalizeCheckpoint(3L, bs);
 
-        assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                "equivocators' stake must not be counted, whatever their latest target says");
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "first valid copies stay counted; later conflicting targets are slash evidence only");
     }
 
     @Test
-    public void chainEvidenceMarkerLoadsFromStoreAndExcludesAfterRestart() throws Exception {
+    public void chainEvidenceMarkerIsSlashEvidenceNotACountingExclusionAfterRestart() throws Exception {
         List<PQKey> validators = embedCleanVotes("eqmark");
         // CHAIN-EVIDENCE markers persisted by a previous run (no in-memory
         // detection this time). Gossip (`eq_`) markers must not exclude here.
@@ -194,8 +195,8 @@ public class EquivocationExclusionTest {
 
         casper.finalizeCheckpoint(3L, bs);
 
-        assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                "store-loaded CHAIN exclusions must apply to counting after a restart");
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "store-loaded conflict evidence must not remove already counted first valid votes");
     }
 
     /**
@@ -271,7 +272,7 @@ public class EquivocationExclusionTest {
     }
 
     @Test
-    public void chainPathExcludesEquivocatorsFromJustification() throws Exception {
+    public void chainPathKeepsFirstValidVotesWhenLaterConflictingCopiesExist() throws Exception {
         List<PQKey> validators = withFiveValidatorStakes();
         setUpJustifiableEpoch3OnChain("ceq", validators);
         Sha256Hash source = cp2().getBlockHash();
@@ -293,8 +294,8 @@ public class EquivocationExclusionTest {
 
         casper.finalizeCheckpoint(3L, bs);
 
-        assertFalse(casper.ensureCheckpoint(3L, bs).justified,
-                "chain-read counting must exclude on-chain equivocators (2 clean × 10 < 33)");
+        assertTrue(casper.ensureCheckpoint(3L, bs).justified,
+                "chain-read counting treats later conflicting targets as slash evidence, not removal of counted weight");
     }
 
     @Test

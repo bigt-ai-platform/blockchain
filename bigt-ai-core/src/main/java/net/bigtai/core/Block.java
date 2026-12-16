@@ -237,12 +237,119 @@ public class Block extends Message {
 			proposerKeyBundle = readNullableBytes();
 			proposerSignatureBundle = readNullableBytes();
 		}
+		// Consensus canonical encoding: the header bytes on the wire must be
+		// exactly the canonical encoding of the decoded fields. A non-minimal
+		// VarInt or any other re-encoding variant is rejected before admission
+		// instead of becoming a second identity for the same decoded block.
+		verifyCanonicalHeaderEncoding(cursor);
+		final int headerEnd = cursor;
 
-		hash = Sha256Hash.wrapReversed(Sha256Hash.hashTwice(payload, offset, cursor - offset));
+		hash = blockType == BlockType.BLOCKTYPE_BEACON ? null
+				: Sha256Hash.wrapReversed(Sha256Hash.hashTwice(payload, offset, cursor - offset));
 		headerBytesValid = serializer.isParseRetainMode();
+		// The caller-supplied message length is authoritative when known: the
+		// parsed header+body must consume exactly those bytes. Assigning
+		// `length = cursor - offset` below must not silently discard trailing
+		// bytes (which would let a padded variant parse as the original block).
+		final int declaredLength = length;
 		// transactions
 		parseTransactions(cursor);
+		if (declaredLength != UNKNOWN_LENGTH
+				&& cursor != offset + declaredLength) {
+			throw new ProtocolException("block payload does not match its declared length: parsed "
+					+ (cursor - offset) + " of " + declaredLength + " bytes");
+		}
+		verifyCanonicalBodyEncoding(headerEnd, cursor);
+		if (blockType == BlockType.BLOCKTYPE_BEACON) {
+			// The declared header root must authenticate the body it was
+			// received with. Do not silently replace it with a recomputed root:
+			// a variant with a different header root is a different block (and
+			// an invalid one when it does not match its contents).
+			Sha256Hash declaredRoot = merkleRoot == null ? Sha256Hash.ZERO_HASH : merkleRoot;
+			if (!declaredRoot.equals(calculateMerkleRoot())) {
+				throw new ProtocolException("beacon header merkle root does not match its transactions");
+			}
+			// Reject a non-round-tripping SlotData BEFORE assigning an identity.
+			// The beacon identity is the canonical commitment, never a hash of
+			// the header's possibly separately-encoded wire bytes.
+			if (transactions != null) {
+				for (Transaction tx : transactions) {
+					if (tx != null && SlotDataCodec.isSlotData(tx.getDataClassName())
+							&& tx.getData() != null) {
+						try {
+							SlotDataCodec.requireCanonicalCompact(tx.getData());
+						} catch (IOException e) {
+							throw new ProtocolException("non-canonical beacon SlotData: " + e.getMessage());
+						}
+					}
+				}
+			}
+			hash = BeaconCommitment.computeIdentity(this);
+			if (hash == null) {
+				throw new ProtocolException("beacon has no canonical SlotData identity");
+			}
+		}
 		length = cursor - offset;
+	}
+
+	/**
+	 * Reject any non-canonical body framing (VarInt transaction count, nested
+	 * length prefixes, trailing/duplicate framing) before a block can be
+	 * admitted or assigned an identity. The original wire bytes must equal the
+	 * canonical re-encoding of the parsed fields.
+	 */
+	private void verifyCanonicalBodyEncoding(int bodyStart, int bodyEnd) throws ProtocolException {
+		if (bodyStart == bodyEnd) {
+			return; // header-only representation
+		}
+		try {
+			ByteArrayOutputStream body = new ByteArrayOutputStream(Math.max(0, bodyEnd - bodyStart));
+			int count = transactions == null ? 0 : transactions.size();
+			body.write(new VarInt(count).encode());
+			if (transactions != null) {
+				for (Transaction tx : transactions) {
+					if (tx == null) {
+						throw new ProtocolException("null transaction in block body");
+					}
+					tx.bitcoinSerializeToStream(body);
+				}
+			}
+			byte[] canonical = body.toByteArray();
+			if (canonical.length != bodyEnd - bodyStart) {
+				throw new ProtocolException("non-canonical block body encoding");
+			}
+			for (int i = 0; i < canonical.length; i++) {
+				if (canonical[i] != payload[bodyStart + i]) {
+					throw new ProtocolException("non-canonical block body encoding");
+				}
+			}
+		} catch (IOException e) {
+			throw new ProtocolException("block body could not be canonicalized", e);
+		}
+	}
+
+	/** Exact wire artifact key for validation caches (never the semantic identity). */
+	public Sha256Hash validationArtifactKey() {
+		return Sha256Hash.twiceOf(unsafeBitcoinSerialize());
+	}
+
+	private void verifyCanonicalHeaderEncoding(int headerEnd) throws ProtocolException {
+		try {
+			ByteArrayOutputStream bos = new ByteArrayOutputStream(NetworkParameters.HEADER_SIZE);
+			writeHeaderFields(bos, merkleRoot);
+			byte[] canonical = bos.toByteArray();
+			int wireLength = headerEnd - offset;
+			if (canonical.length != wireLength) {
+				throw new ProtocolException("non-canonical block header encoding");
+			}
+			for (int i = 0; i < canonical.length; i++) {
+				if (canonical[i] != payload[offset + i]) {
+					throw new ProtocolException("non-canonical block header encoding");
+				}
+			}
+		} catch (IOException e) {
+			throw new ProtocolException("block header could not be canonicalized", e);
+		}
 	}
 
 	private byte[] readNullableBytes() {
@@ -452,8 +559,19 @@ public class Block extends Message {
 	 */
 	@Override
 	public Sha256Hash getHash() {
-		if (hash == null)
-			hash = calculateHash();
+		if (hash == null) {
+			if (blockType == BlockType.BLOCKTYPE_BEACON) {
+				// Never fall back to the raw header hash for a beacon: two
+				// separately encoded headers must not create two identities.
+				Sha256Hash identity = BeaconCommitment.computeIdentity(this);
+				if (identity == null) {
+					throw new IllegalStateException("beacon has no canonical SlotData identity");
+				}
+				hash = identity;
+			} else {
+				hash = calculateHash();
+			}
+		}
 		return hash;
 	}
 
@@ -726,6 +844,16 @@ public class Block extends Message {
 			merkleRoot = calculateMerkleRoot();
 		}
 		return merkleRoot;
+	}
+
+	/** Declared header merkle root, or null before serialization computed it. */
+	public Sha256Hash declaredMerkleRoot() {
+		return merkleRoot;
+	}
+
+	/** Merkle root recomputed from the current transaction bodies (witness-inclusive). */
+	public Sha256Hash computedMerkleRoot() {
+		return calculateMerkleRoot();
 	}
 
 	/** Exists only for unit testing. */

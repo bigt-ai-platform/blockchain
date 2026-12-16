@@ -13,6 +13,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashSet;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -112,9 +113,26 @@ public class ReStakeGenerationDbTest {
         assertTrue(StakeService.isExitedOnAncestry(key.getPubKey(), anchor.getHash(), 200L, store),
                 "the first generation has exited");
 
-        // Withdraw it: the row is released and deleted.
-        store.updateStakeExit(key.getPubKey(), firstActivation);
-        stakeService.processWithdrawals(firstActivation + 1, store);
+        // Confirm an EXIT on a branch fact chain and let the deterministic
+        // release queue withdraw the first generation.
+        long spe = params.getSlotsPerEpoch();
+        Block exit = net.bigtai.server.service.BranchFactTestSupport.exitBlock(
+                params, confirming, key.getPubKey(), 3);
+        store.put(exit);
+        long eventChainlength = 5L * spe;
+        Block eventBeacon = net.bigtai.server.service.BranchFactTestSupport.beacon(
+                params, genesis, genesis.getHash(), eventChainlength, new HashSet<>());
+        put(eventBeacon, eventChainlength);
+        net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(eventBeacon,
+                List.of(first, exit), store);
+        long withdrawable = (eventChainlength - 1) / spe
+                + StakeService.withdrawalDelayEpochs(spe);
+        long tipChainlength = (withdrawable + 2L) * spe;
+        Block releaseTip = net.bigtai.server.service.BranchFactTestSupport.beacon(
+                params, eventBeacon, eventBeacon.getHash(), tipChainlength, new HashSet<>());
+        put(releaseTip, tipChainlength);
+        net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(releaseTip, List.of(), store);
+        stakeService.processWithdrawalsForConfirmingBeacon(withdrawable + 2L, releaseTip, store);
         assertNotNull(first, "fixture guard");
         org.junit.jupiter.api.Assertions.assertNull(store.getStakeDeposit(key.getPubKey()),
                 "precondition: the withdrawn generation is gone");
@@ -139,6 +157,14 @@ public class ReStakeGenerationDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            store.insertReward(block.getHash(), block.getHash(), 0L);
+            store.updateRewardConfirmed(block.getHash(), true);
+        } else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+            store.insertReward(block.getHash(), ri.getPrevRewardHash(), chainlength);
+            store.updateRewardConfirmed(block.getHash(), true);
+        }
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength) {

@@ -53,6 +53,28 @@ public interface BlockTypeHandler {
 	}
 
 	/**
+	 * Deterministic conflict key for reference evaluation. References with the
+	 * same non-null key are mutually exclusive inside one beacon and against
+	 * the confirming beacon's reward ancestry: the first accepted reference
+	 * wins and later copies are vetoed deterministically (never from a local
+	 * table). Default null means the block type has no such conflict domain.
+	 */
+	default String referenceConflictKey(Block block) {
+		return null;
+	}
+
+	/**
+	 * Deterministic ordering key for pre-confirm effects inside one beacon.
+	 * Handlers whose decision depends on another accepted reference (e.g. a
+	 * security action sequence or an action-before-claim dependency) return a
+	 * key whose lexicographic order is the dependency order. Empty means the
+	 * default (height, hash) order.
+	 */
+	default String preConfirmOrderKey(Block block) {
+		return "";
+	}
+
+	/**
 	 * Confirmation hook (mirrors
 	 * {@code ServiceBaseConfirmation.confirmBlockTransactionWithType}). Called
 	 * on both confirm and unconfirm passes ({@code ctx.confirmation}).

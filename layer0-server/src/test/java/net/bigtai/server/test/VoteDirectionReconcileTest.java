@@ -52,11 +52,13 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
     private StakeService stakeService;
 
     private List<PQKey> validators;
+    private long blockNonce;
 
     @Override
     @BeforeEach
     public void setUp() throws Exception {
         super.setUp();
+        blockNonce = 0;
         validators = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
             PQKey k = PQKey.createNew();
@@ -91,6 +93,10 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
             Transaction slotTx = slotDataTx(sd);
             b.addTransaction(slotTx);
         }
+        // Give every fixture block a distinct time so two sibling no-SlotData
+        // beacons built in the same wall-clock second cannot accidentally
+        // collide into one hash and hide the branch comparison below.
+        b.setTime(1_700_000_000L + blockNonce++);
         store.put(b);
         store.insertReward(b.getHash(), prevRewardHash, chainlength);
         // K3/C4: the canonical reward chain holds at most ONE confirmed row per
@@ -204,18 +210,15 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
     }
 
     /**
-     * The 2026-10-03 ORDER within-epoch deadlock: a sibling fork INSIDE an
-     * epoch. Every validator's vote names a head on one side, but the target
-     * checkpoint — the epoch boundary — is SHARED history below the split, so
-     * the vote commits to NEITHER branch. Head attribution still crowned each
-     * side locally (`candidate=0 current=4` on both), the lead (3 blocks) was
-     * far below {@code forkOrderLengthLead} (128), so neither side ever
-     * consulted the deterministic order and the mesh stayed split until a
-     * restart. Target attribution must leave the tallies at zero and let the
-     * length-first order adopt the longer branch — in BOTH directions.
+     * The 2026-12-23 item 16 rule: when every vote's target checkpoint is
+     * shared history at/below the fork split, target attribution alone leaves
+     * the tallies at zero. The vote's named HEAD decides the branch then (so a
+     * proposer cannot grind a same-target sibling inside the epoch by
+     * resampling its hash); the branch the heads name wins regardless of which
+     * branch embeds the copy or which branch is longer by one block.
      */
     @Test
-    public void sharedTargetVotesCannotCrownABranchLengthOrderDecides() throws Exception {
+    public void sharedTargetVotesAttributeToTheHeadTheyName() throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
         Block s = confirmedBeacon(genesis, genesis.getHash(), 1L, null, List.of());
 
@@ -232,9 +235,11 @@ public class VoteDirectionReconcileTest extends AbstractIntegrationTest {
         assertEquals(2L, store.getRewardChainLength(shortBranch.getHash()), "short tip at cl 2");
 
         long total = totalValidators();
-        assertFalse(ghostService.shouldAdoptBranch(store, longTip.getHash(), shortBranch.getHash(), total),
-                "short-branch heads must not roll the confirmed chain back (old head rule adopted it)");
-        assertTrue(ghostService.shouldAdoptBranch(store, shortBranch.getHash(), longTip.getHash(), total),
-                "the same shared-target votes must not pin the short branch: the length-first order adopts the long one");
+        // The votes sit on longTip but their heads name shortBranch; item 16
+        // attributes shared-target votes to that named head, in both directions.
+        assertTrue(ghostService.shouldAdoptBranch(store, longTip.getHash(), shortBranch.getHash(), total),
+                "shared-target votes whose heads name shortBranch support shortBranch as candidate");
+        assertFalse(ghostService.shouldAdoptBranch(store, shortBranch.getHash(), longTip.getHash(), total),
+                "antisymmetry: with shortBranch current the same votes keep it");
     }
 }

@@ -314,16 +314,16 @@ public class ValidatorDutyService {
     }
 
     /**
-     * Guard rule: within the SAME target epoch neither the target checkpoint
-     * nor the source epoch may change. A boundary reorg can make this node
-     * derive a different checkpoint for an epoch it already signed; that vote
-     * would be equivocation and must be refused/abstained.
+     * Guard rule: within the SAME target epoch the signed vote data may not
+     * change at all. A reorg, or two assigned slots landing on the same chain
+     * target epoch, must not produce a second different vote for that epoch:
+     * same target epoch with different vote data is now a slashable double
+     * vote, so the signer abstains until the target epoch advances.
      */
     static boolean sameEpochConflict(AttestationData previous, AttestationData att) {
         return previous != null && att != null
                 && att.getTargetEpoch() == previous.getTargetEpoch()
-                && (!java.util.Objects.equals(att.getTargetCheckpoint(), previous.getTargetCheckpoint())
-                    || att.getSourceEpoch() != previous.getSourceEpoch());
+                && !java.util.Objects.equals(att.getMessageHash(), previous.getMessageHash());
     }
 
     /**

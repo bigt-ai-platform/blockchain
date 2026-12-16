@@ -28,6 +28,7 @@ import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.server.service.RandaoService;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
@@ -918,26 +919,60 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     @Test
     public void bondReleaseRunsOnTheLiveConfirmPathAndRespectsTheFinalityBound() throws Exception {
         try {
-            List<Block> chain = buildConfirmedChain(2);
             long slots = networkParameters.getSlotsPerEpoch();
-            PQKey validator = PQKey.createNew();
-            Block stake = stakeBlock(chain.get(0), validator, StakeService.MIN_STAKE.longValue());
-            confirmStored(stake, 1);
-            stakeService.applyStakeBlock(stake, store);
-            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+            Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+            store.put(genesis);
+            store.insertReward(genesis.getHash(), genesis.getHash(), 0L);
+            store.updateRewardConfirmed(genesis.getHash(), true);
+            store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
+            store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
 
-            // A due withdrawal, but no finalized checkpoint is known: the bound
-            // refuses to release, because no unwind could restore it.
-            store.updateStakeExit(validator.getPubKey(), 0);
-            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService,
-                    new ArrayList<>(), 1, slots, -1L, null, store);
+            PQKey validator = PQKey.createNew();
+            Block stake = stakeBlock(genesis, validator, StakeService.MIN_STAKE.longValue());
+            store.put(stake);
+            Block exit = exitBlock(genesis, validator, 0L);
+            store.put(exit);
+
+            long eventChainlength = 5L * slots;
+            Block eventBeacon = beaconWithRefs(genesis, genesis.getHash(), eventChainlength,
+                    java.util.Set.of(stake.getHash(), exit.getHash()));
+            store.put(eventBeacon);
+            store.insertReward(eventBeacon.getHash(), genesis.getHash(), eventChainlength);
+            store.updateRewardConfirmed(eventBeacon.getHash(), true);
+            store.updateBlockEvaluationChainlength(eventBeacon.getHash(), eventChainlength);
+            store.updateBlockEvaluationConfirmed(eventBeacon.getHash(), true);
+            store.updateBlockEvaluationChainlength(stake.getHash(), eventChainlength);
+            store.updateBlockEvaluationConfirmed(stake.getHash(), true);
+            store.updateBlockEvaluationChainlength(exit.getHash(), eventChainlength);
+            store.updateBlockEvaluationConfirmed(exit.getHash(), true);
+            PosTransitionService.applyConfirmed(stakeService,
+                    List.of(blockService.getBlockWrap(stake.getHash(), store),
+                            blockService.getBlockWrap(exit.getHash(), store)),
+                    5L, slots, -1L, eventBeacon, store);
+
+            long withdrawable = (eventChainlength - 1) / slots
+                    + StakeService.withdrawalDelayEpochs(slots);
+            long tipChainlength = (withdrawable + 2L) * slots;
+            Block tip = beaconWithRefs(eventBeacon, eventBeacon.getHash(), tipChainlength,
+                    java.util.Set.of());
+            store.put(tip);
+            store.insertReward(tip.getHash(), eventBeacon.getHash(), tipChainlength);
+            store.updateRewardConfirmed(tip.getHash(), true);
+            store.updateBlockEvaluationChainlength(tip.getHash(), tipChainlength);
+            store.updateBlockEvaluationConfirmed(tip.getHash(), true);
+            PosTransitionService.applyConfirmed(stakeService, List.of(), withdrawable + 2L,
+                    slots, -1L, tip, store);
+            assertNotNull(store.getStakeDeposit(validator.getPubKey()));
+
+            // The bound is below the branch tranche: no release yet.
+            PosTransitionService.applyConfirmed(stakeService, List.of(), withdrawable + 2L,
+                    slots, withdrawable - 1L, tip, store);
             assertNotNull(store.getStakeDeposit(validator.getPubKey()),
-                    "no finalized epoch -> no release this batch");
-            assertEquals(1, store.getStakeBonds(validator.getPubKey()).size());
+                    "no finalized tranche -> no release this batch");
 
             // Finality has reached the withdrawable epoch: release on the live path.
-            net.bigtai.server.service.PosTransitionService.applyConfirmed(stakeService,
-                    new ArrayList<>(), 1, slots, 1L, null, store);
+            PosTransitionService.applyConfirmed(stakeService, List.of(), withdrawable + 2L,
+                    slots, withdrawable, tip, store);
             assertNull(store.getStakeDeposit(validator.getPubKey()),
                     "the bond is released on the live confirm path");
             assertEquals(0, store.getStakeBonds(validator.getPubKey()).size(),
@@ -947,6 +982,19 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
                     "a released bond is spendable again");
         } finally {
         }
+    }
+
+    private Block beaconWithRefs(Block parent, Sha256Hash prevReward, long chainlength,
+            java.util.Set<Sha256Hash> refs) {
+        Block block = Block.createBlock(networkParameters, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        block.setHeight(chainlength);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setData(new net.bigtai.core.RewardInfo(prevReward,
+                new java.util.HashSet<>(refs), chainlength).toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
     }
 
     /** Stores {@code block} and marks it confirmed at {@code height} (ordering key for bonds). */
@@ -969,11 +1017,8 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
      * confirmed promotes it; reverting that one too finally un-slashes.
      */
     @Test
-    public void duplicateSlashingContainersApplyOnceAndRevertExactly() throws Exception {
+    public void duplicateSlashingContainersApplyOnceAndAreNoops() throws Exception {
         try {
-            // STK-N4: a promoted container needs the reward-chain beacon that
-            // CONFIRMED it (chainlengths 5, 6 and 7 below), so the fixture must
-            // build a chain that reaches those positions.
             List<Block> chain = buildConfirmedChain(7);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
@@ -985,67 +1030,50 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             Block first = slashingBlock(chain.get(1), a1, a2);
             Block second = slashingBlock(chain.get(1), a2, a1);
             assertNotEquals(first.getHash(), second.getHash(), "precondition: two distinct containers");
+            Sha256Hash anchor = chain.get(1).getHash();
 
             confirmStored(first, 5);
-            stakeService.applySlashingBlock(first, store);
+            stakeService.applySlashingBlockDeferred(first, store, 5L, anchor);
+            stakeService.applySlashingConfirmed(first, 5L / networkParameters.getSlotsPerEpoch(),
+                    store, anchor, 5L);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(), "first container applies");
 
             long dupBefore = ConsensusFixMetrics.duplicateSlashSkipped();
             confirmStored(second, 6);
-            stakeService.applySlashingBlock(second, store);
+            stakeService.applySlashingBlockDeferred(second, store, 6L, anchor);
             assertEquals(dupBefore + 1, ConsensusFixMetrics.duplicateSlashSkipped(),
                     "the second container of the same evidence is a deterministic no-op");
+            stakeService.applySlashingConfirmed(second, 6L / networkParameters.getSlotsPerEpoch(),
+                    store, anchor, 6L);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
+                    "a duplicate no-op must not un-slash the validator");
+            String secondOutcome = new String(store.getPosState("slashout",
+                    net.bigtai.core.Utils.HEX.encode(anchor.getBytes()) + "|" + second.getHash()),
+                    StandardCharsets.UTF_8);
+            assertTrue(secondOutcome.startsWith("noop"), secondOutcome);
 
-            // A DIFFERENT offence against the already-slashed validator is also a
-            // no-op, and its evidence has no other container to promote — so if
-            // its revert undid anything, nothing would put the slash back.
+            // A DIFFERENT offence against the already-slashed validator is also
+            // a deterministic no-op on this branch.
             net.bigtai.core.AttestationData a3 = signedAttestation(validator, "head-c");
             Block otherOffence = slashingBlock(chain.get(1), a1, a3);
             confirmStored(otherOffence, 7);
-            stakeService.applySlashingBlock(otherOffence, store);
-            store.updateBlockEvaluationConfirmed(otherOffence.getHash(), false);
-            stakeService.revertSlashingBlock(otherOffence, store);
+            stakeService.applySlashingBlockDeferred(otherOffence, store, 7L, anchor);
+            stakeService.applySlashingConfirmed(otherOffence,
+                    7L / networkParameters.getSlotsPerEpoch(), store, anchor, 7L);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "reverting a container that applied nothing must not un-slash the validator");
-
-            // Revert the NO-OP container: nothing it applied, nothing to undo.
-            store.updateBlockEvaluationConfirmed(second.getHash(), false);
-            stakeService.revertSlashingBlock(second, store);
-            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "reverting a duplicate must not un-slash while the applying container is confirmed");
-
-            // Re-confirm the duplicate, then revert the APPLYING container: the
-            // still-confirmed duplicate takes over.
-            confirmStored(second, 6);
-            stakeService.applySlashingBlock(second, store);
-            store.updateBlockEvaluationConfirmed(first.getHash(), false);
-            stakeService.revertSlashingBlock(first, store);
-            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "the next confirmed container of the same evidence is promoted");
-
-            // Now the only container goes: the slash is gone.
-            store.updateBlockEvaluationConfirmed(second.getHash(), false);
-            stakeService.revertSlashingBlock(second, store);
-            assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "with no confirmed container left, the slash is reverted");
+                    "a different offence after the slash must stay a no-op");
         } finally {
         }
     }
 
     /**
-     * C5/C1b: reverting the applying container promotes a confirmed container
-     * carrying a DIFFERENT offence against the same validator.
-     *
-     * <p>
-     * The per-evidence index cannot find that container, so without the
-     * validator-keyed index the slash was lost on a reorg even though another
-     * confirmed block had already proven a slashable offence.
+     * A different offence against a validator already slashed on this branch is
+     * a deterministic no-op; corrections happen by replaying another branch,
+     * never by undoing individual slash effects.
      */
     @Test
-    public void revertingTheAppliedContainerPromotesAConfirmedDifferentOffence() throws Exception {
+    public void aDifferentOffenceAgainstAnAlreadySlashedValidatorIsANoop() throws Exception {
         try {
-            // STK-N4: promotion resolves the beacon at the container's confirming
-            // chainlength (5 and 6 below), so those positions must be confirmed.
             List<Block> chain = buildConfirmedChain(6);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
@@ -1057,28 +1085,23 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             net.bigtai.core.AttestationData a3 = signedAttestation(validator, "head-c");
             Block first = slashingBlock(chain.get(1), a1, a2);
             Block different = slashingBlock(chain.get(1), a1, a3);
+            Sha256Hash anchor = chain.get(1).getHash();
 
             confirmStored(first, 5);
-            stakeService.applySlashingBlock(first, store);
+            stakeService.applySlashingBlockDeferred(first, store, 5L, anchor);
+            stakeService.applySlashingConfirmed(first, 5L / networkParameters.getSlotsPerEpoch(),
+                    store, anchor, 5L);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed());
 
-            // Different offence: confirmed, but a no-op because the validator is
-            // already slashed. Its candidate is recorded per validator.
             confirmStored(different, 6);
-            stakeService.applySlashingBlock(different, store);
-
-            // Revert the applying container: the different (still confirmed)
-            // offence takes over, in (chainlength, hash) order.
-            store.updateBlockEvaluationConfirmed(first.getHash(), false);
-            stakeService.revertSlashingBlock(first, store);
-            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "a confirmed different offence must take over the reverted slash");
-
-            // It is now the applying container, so reverting it does un-slash.
-            store.updateBlockEvaluationConfirmed(different.getHash(), false);
-            stakeService.revertSlashingBlock(different, store);
-            assertFalse(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "with no confirmed offence left, the validator is un-slashed");
+            stakeService.applySlashingBlockDeferred(different, store, 6L, anchor);
+            stakeService.applySlashingConfirmed(different,
+                    6L / networkParameters.getSlotsPerEpoch(), store, anchor, 6L);
+            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed());
+            String outcome = new String(store.getPosState("slashout",
+                    net.bigtai.core.Utils.HEX.encode(anchor.getBytes()) + "|" + different.getHash()),
+                    StandardCharsets.UTF_8);
+            assertTrue(outcome.startsWith("noop"), outcome);
         } finally {
         }
     }
@@ -1138,8 +1161,6 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
     @Test
     public void aBetterEvidenceContainerTakesOverTheWorseOneAlreadyApplied() throws Exception {
         try {
-            // STK-N4: the promoted container is confirmed at chainlength 5 and
-            // its successor at 9, so the fixture chain must reach 9.
             List<Block> chain = buildConfirmedChain(9);
             PQKey validator = PQKey.createNew();
             store.saveStakeDeposit(new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
@@ -1148,35 +1169,27 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
 
             net.bigtai.core.AttestationData a1 = signedAttestation(validator, "head-a");
             net.bigtai.core.AttestationData a2 = signedAttestation(validator, "head-b");
-            Block better = slashingBlock(chain.get(1), a1, a2);   // lower chainlength
-            Block worse = slashingBlock(chain.get(1), a2, a1);    // same evidence, higher chainlength
-            net.bigtai.core.Sha256Hash evidence = StakeService.evidenceHashOfBlock(better, store);
-            assertNotNull(evidence);
+            Block better = slashingBlock(chain.get(1), a1, a2);
+            Block worse = slashingBlock(chain.get(1), a2, a1);
             assertNotEquals(better.getHash(), worse.getHash());
+            Sha256Hash anchor = chain.get(1).getHash();
 
-            // The node happens to see the WORSE container confirmed first.
             confirmStored(worse, 9);
-            stakeService.applySlashingBlock(worse, store);
+            stakeService.applySlashingBlockDeferred(worse, store, 9L, anchor);
+            stakeService.applySlashingConfirmed(worse, 9L / networkParameters.getSlotsPerEpoch(),
+                    store, anchor, 9L);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed());
-            assertArrayEquals(worse.getHash().getBytes(),
-                    store.getPosState("posslash_ev", "a_" + net.bigtai.core.Utils.HEX.encode(evidence.getBytes())),
-                    "precondition: the worse container applied first");
 
-            // The better one is confirmed later: it must take over.
             confirmStored(better, 5);
-            stakeService.applySlashingBlock(better, store);
-            assertArrayEquals(better.getHash().getBytes(),
-                    store.getPosState("posslash_ev", "a_" + net.bigtai.core.Utils.HEX.encode(evidence.getBytes())),
-                    "the best container by (chainlength, hash) must be the one that applied");
+            stakeService.applySlashingBlockDeferred(better, store, 5L, anchor);
+            stakeService.applySlashingConfirmed(better, 5L / networkParameters.getSlotsPerEpoch(),
+                    store, anchor, 5L);
             assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
                     "the validator stays slashed across the takeover");
-
-            // The worse container is retained as a candidate: reverting the
-            // winner promotes it again instead of losing the slash.
-            store.updateBlockEvaluationConfirmed(better.getHash(), false);
-            stakeService.revertSlashingBlock(better, store);
-            assertTrue(store.getStakeDeposit(validator.getPubKey()).isSlashed(),
-                    "the retained worse container is promoted on revert");
+            String betterOutcome = new String(store.getPosState("slashout",
+                    net.bigtai.core.Utils.HEX.encode(anchor.getBytes()) + "|" + better.getHash()),
+                    StandardCharsets.UTF_8);
+            assertTrue(betterOutcome.startsWith("applied"), betterOutcome);
         } finally {
         }
     }

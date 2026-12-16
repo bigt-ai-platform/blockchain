@@ -1,5 +1,6 @@
 package net.bigtai.server.layer0.handler;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,6 +26,8 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.AnchorRecord;
+import net.bigtai.server.service.base.ReferenceVerdicts;
+import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
 /**
@@ -115,6 +118,83 @@ public class AnchorCopyBranchTest {
         Block descendant = anchorBlock(a3);
         assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(descendant, List.of(recorded), store),
                 "a descendant of the confirming beacon is on the same branch");
+    }
+
+    @Test
+    public void referenceEvaluationResolvesAnchorCopiesOnBeaconsRewardAncestryNotLocalRows()
+            throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        Block a1 = beacon(genesis, 1L, java.util.Set.of());
+        store.put(a1);
+        Block b1 = beacon(genesis, 1L, java.util.Set.of());
+        store.put(b1);
+        Block anchorA = anchorBlock(a1);
+        store.put(anchorA);
+        Block refA = beacon(a1, 2L, java.util.Set.of(anchorA.getHash()));
+        store.put(refA);
+
+        Block copyOnB = anchorBlock(b1);
+        store.put(copyOnB);
+        // Node-local anchor row from branch A must not decide branch B's copy.
+        store.saveAnchor(new AnchorRecord("L1", Sha256Hash.of("head".getBytes()), HEIGHT,
+                Sha256Hash.of("root".getBytes()), "sig", anchorA.getHash(), true));
+
+        ServiceVerifyReward verifier = new ServiceVerifyReward(null, params, null, null);
+        verifier.handlerRegistry().register(BlockType.BLOCKTYPE_CROSSTANGLE,
+                new L0AnchorHandler(null, null));
+        // Every confirmed beacon materializes its branch summary. Record the
+        // explicit positions this fixture's beacons represent.
+        ReferenceVerdicts.Result emptySummary = ReferenceVerdicts.evaluate(0L, List.of(), store,
+                verifier, genesis.getHash(), genesis.getHash());
+        ReferenceVerdicts.recordOutcomes(store, a1.getHash(), emptySummary);
+        ReferenceVerdicts.recordOutcomes(store, b1.getHash(), emptySummary);
+        ReferenceVerdicts.recordOutcomes(store, refA.getHash(),
+                ReferenceVerdicts.evaluate(1L, List.of(anchorA.getHash()), store, verifier,
+                        genesis.getHash(), genesis.getHash()));
+
+        ReferenceVerdicts.Result sibling = ReferenceVerdicts.evaluate(2L,
+                java.util.List.of(copyOnB.getHash()), store, verifier, b1.getHash(), b1.getHash());
+        assertTrue(sibling.isAccepted(copyOnB.getHash()),
+                "a local row from branch A must not veto the copy on branch B");
+        assertFalse(sibling.isVetoed(copyOnB.getHash()));
+
+        Block copyOnA = anchorBlock(a1);
+        store.put(copyOnA);
+        ReferenceVerdicts.Result sameBranch = ReferenceVerdicts.evaluate(3L,
+                java.util.List.of(copyOnA.getHash()), store, verifier, refA.getHash(), refA.getHash());
+        assertTrue(sameBranch.isVetoed(copyOnA.getHash()),
+                "a copy named after an ancestor beacon on the same reward ancestry is vetoed");
+        assertFalse(sameBranch.isAccepted(copyOnA.getHash()));
+
+        Block copy1 = anchorBlock(a1);
+        Block copy2 = anchorBlock(a1);
+        store.put(copy1);
+        store.put(copy2);
+        ReferenceVerdicts.Result twoInOne = ReferenceVerdicts.evaluate(3L,
+                java.util.List.of(copy1.getHash(), copy2.getHash()), store, verifier,
+                a1.getHash(), a1.getHash());
+        assertEquals(1, twoInOne.accepted().size(), "exactly one copy per (chain, height) is accepted");
+        assertEquals(1, twoInOne.vetoed().size(), "the later copy is vetoed deterministically");
+    }
+
+    @Test
+    public void nonBeaconAnchorAncestryIsAnInvalidVerdictNotADeferral() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        Block nonBeacon = Block.setBlock7(params, genesis.getHash(), genesis.getHash(),
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0);
+        nonBeacon.setTime(nonBeacon.getTimeSeconds() + 5);
+        store.put(nonBeacon);
+        Block anchor = anchorBlock(genesis);
+        store.put(anchor);
+        ServiceVerifyReward verifier = new ServiceVerifyReward(null, params, null, null);
+        verifier.handlerRegistry().register(BlockType.BLOCKTYPE_CROSSTANGLE,
+                new L0AnchorHandler(null, null));
+        org.junit.jupiter.api.Assertions.assertThrows(net.bigtai.exception.VerificationException.class,
+                () -> ReferenceVerdicts.evaluate(2L, List.of(anchor.getHash()), store, verifier,
+                        nonBeacon.getHash(), nonBeacon.getHash()),
+                "a reward ancestry reaching a non-beacon block is Invalid, not a transient deferral");
     }
 
     private long beaconNonce;

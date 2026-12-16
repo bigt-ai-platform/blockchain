@@ -1,0 +1,98 @@
+[2026-12-16T16:28:19Z] jar=/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar
+[2026-12-16T16:28:20Z] sha256=484af14f257516648ba04ff90d9289dc906696d1e88075a8427903b5154d9866
+[2026-12-16T16:28:20Z] run_dir=/home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-20261216T162819Z
+[2026-12-16T16:28:20Z] docker socket check: absent
+[2026-12-16T16:28:20Z] resetting PostgreSQL databases l0_verify_20261216_1 l0_verify_20261216_2 l0_verify_20261216_3 l0_verify_20261216_4 l0_verify_20261216_5
+[2026-12-16T16:28:23Z] === stage 1: fresh 5-node mesh ===
+[2026-12-16T16:28:23Z] starting node-1 port=28081 db=l0_verify_20261216_1 gossip=29093 phase=stage1-start
+[2026-12-16T16:28:23Z] starting node-2 port=28082 db=l0_verify_20261216_2 gossip=29094 phase=stage1-start
+[2026-12-16T16:28:23Z] starting node-3 port=28083 db=l0_verify_20261216_3 gossip=29095 phase=stage1-start
+[2026-12-16T16:28:23Z] starting node-4 port=28084 db=l0_verify_20261216_4 gossip=29096 phase=stage1-start
+[2026-12-16T16:28:23Z] starting node-5 port=28085 db=l0_verify_20261216_5 gossip=29097 phase=stage1-start
+[2026-12-16T16:28:47Z] node-1 API ready
+[2026-12-16T16:28:47Z] node-2 API ready
+[2026-12-16T16:28:47Z] node-3 API ready
+[2026-12-16T16:28:48Z] node-4 API ready
+[2026-12-16T16:28:48Z] node-5 API ready
+[2026-12-16T16:28:48Z] waiting for finalized epoch >= 1: n1=cl-1/ep-1 n2=cl-1/ep-1 n3=cl0/ep0 n4=cl-1/ep-1 n5=cl0/ep0
+[2026-12-16T16:29:50Z] waiting for finalized epoch >= 1: n1=cl6/ep0 n2=cl6/ep0 n3=cl6/ep0 n4=cl6/ep0 n5=cl6/ep0
+[2026-12-16T16:30:52Z] waiting for finalized epoch >= 1: n1=cl11/ep0 n2=cl11/ep0 n3=cl11/ep0 n4=cl11/ep0 n5=cl11/ep0
+[2026-12-16T16:31:54Z] waiting for finalized epoch >= 1: n1=cl16/ep0 n2=cl17/ep0 n3=cl17/ep0 n4=cl17/ep0 n5=cl17/ep0
+[2026-12-16T16:32:56Z] waiting for finalized epoch >= 1: n1=cl22/ep0 n2=cl22/ep0 n3=cl22/ep0 n4=cl22/ep0 n5=cl22/ep0
+[2026-12-16T16:33:58Z] waiting for finalized epoch >= 1: n1=cl27/ep0 n2=cl27/ep0 n3=cl27/ep0 n4=cl27/ep0 n5=cl27/ep0
+[2026-12-16T16:35:00Z] waiting for finalized epoch >= 1: n1=cl32/ep0 n2=cl32/ep0 n3=cl32/ep0 n4=cl32/ep0 n5=cl32/ep0
+[2026-12-16T16:36:02Z] waiting for finalized epoch >= 1: n1=cl37/ep0 n2=cl37/ep0 n3=cl37/ep0 n4=cl37/ep0 n5=cl37/ep0
+[2026-12-16T16:37:05Z] waiting for finalized epoch >= 1: n1=cl42/ep0 n2=cl42/ep0 n3=cl42/ep0 n4=cl42/ep0 n5=cl42/ep0
+[2026-12-16T16:38:07Z] waiting for finalized epoch >= 1: n1=cl47/ep0 n2=cl47/ep0 n3=cl48/ep0 n4=cl47/ep0 n5=cl47/ep0
+[2026-12-16T16:39:09Z] waiting for finalized epoch >= 1: n1=cl53/ep0 n2=cl53/ep0 n3=cl53/ep0 n4=cl53/ep0 n5=cl53/ep0
+[2026-12-16T16:40:12Z] waiting for finalized epoch >= 1: n1=cl58/ep0 n2=cl58/ep0 n3=cl58/ep0 n4=cl58/ep0 n5=cl58/ep0
+[2026-12-16T16:41:14Z] waiting for finalized epoch >= 1: n1=cl63/ep0 n2=cl63/ep0 n3=cl63/ep0 n4=cl63/ep0 n5=cl63/ep0
+[2026-12-16T16:42:17Z] waiting for finalized epoch >= 1: n1=cl68/ep0 n2=cl68/ep0 n3=cl68/ep0 n4=cl68/ep0 n5=cl68/ep0
+[2026-12-16T16:43:20Z] waiting for finalized epoch >= 1: n1=cl73/ep0 n2=cl73/ep0 n3=cl74/ep0 n4=cl74/ep0 n5=cl74/ep0
+[2026-12-16T16:44:24Z] waiting for finalized epoch >= 1: n1=cl79/ep0 n2=cl79/ep0 n3=cl79/ep0 n4=cl79/ep0 n5=cl79/ep0
+[2026-12-16T16:45:27Z] waiting for finalized epoch >= 1: n1=cl84/ep0 n2=cl84/ep0 n3=cl84/ep0 n4=cl84/ep0 n5=cl84/ep0
+[2026-12-16T16:46:20Z] all 5 nodes reached finalized epoch >= 1: n1=cl88/ep8 n2=cl88/ep8 n3=cl88/ep8 n4=cl88/ep8 n5=cl88/ep8
+[2026-12-16T16:46:20Z] snapshot stage1-fresh-finality
+[2026-12-16T16:46:24Z] === stage 2: kill -9 node-3 and restart ===
+[2026-12-16T16:46:24Z] killing node-3 (pid 11290)
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 55: 11290 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+[2026-12-16T16:46:29Z] starting node-3 port=28083 db=l0_verify_20261216_3 gossip=29095 phase=stage2-restart
+[2026-12-16T16:46:29Z] node-1 API ready
+[2026-12-16T16:46:29Z] node-2 API ready
+[2026-12-16T16:46:38Z] node-3 API ready
+[2026-12-16T16:46:38Z] node-4 API ready
+[2026-12-16T16:46:38Z] node-5 API ready
+[2026-12-16T16:46:38Z] waiting for convergence: n1=ep8/3cd2b4903411/fc7e6e39 n2=ep8/3cd2b4903411/fc7e6e39 n3=ep-1// n4=ep8/3cd2b4903411/fc7e6e39 n5=ep8/3cd2b4903411/fc7e6e39
+[2026-12-16T16:46:44Z] all 5 nodes converged at finalized epoch >= 1, finalized=3cd2b49034116ed1862bf2ddd546553c7e4fb211affc62d6f99cb7c5f2a05fd5, head=fc7e6e392f4d0483bba64741451a4918e899502c3e8f7b111f2e945fb02a7c6a: n1=ep8/3cd2b4903411/fc7e6e39 n2=ep8/3cd2b4903411/fc7e6e39 n3=ep8/3cd2b4903411/fc7e6e39 n4=ep8/3cd2b4903411/fc7e6e39 n5=ep8/3cd2b4903411/fc7e6e39
+[2026-12-16T16:46:44Z] snapshot stage2-restart
+[2026-12-16T16:46:50Z] === stage 3: 2/5 outage ===
+[2026-12-16T16:46:50Z] pre-outage node-1: cl=91 finalizedEpoch=8 finalizedHash=3cd2b49034116ed1862bf2ddd546553c7e4fb211affc62d6f99cb7c5f2a05fd5
+[2026-12-16T16:46:50Z] killing node-2 (pid 11278)
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 55: 11278 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+[2026-12-16T16:46:51Z] killing node-3 (pid 82511)
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 55: 82511 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+[2026-12-16T16:47:11Z] live nodes advanced to chainlength >= 93: :28081=cl93 :28084=cl93 :28085=cl93
+[2026-12-16T16:47:12Z] live finalized checkpoint stayed 3cd2b49034116ed1862bf2ddd546553c7e4fb211affc62d6f99cb7c5f2a05fd5 during 2/5 outage
+[2026-12-16T16:47:12Z] snapshot stage3-outage
+[2026-12-16T16:47:14Z] === stage 4: restart nodes 2 and 3 ===
+[2026-12-16T16:47:14Z] starting node-2 port=28082 db=l0_verify_20261216_2 gossip=29094 phase=stage4-restart
+[2026-12-16T16:47:14Z] starting node-3 port=28083 db=l0_verify_20261216_3 gossip=29095 phase=stage4-restart
+[2026-12-16T16:47:14Z] node-1 API ready
+[2026-12-16T16:47:26Z] node-2 API ready
+[2026-12-16T16:47:26Z] node-3 API ready
+[2026-12-16T16:47:26Z] node-4 API ready
+[2026-12-16T16:47:26Z] node-5 API ready
+[2026-12-16T16:47:27Z] waiting for convergence: n1=ep8/3cd2b4903411/5383a7ed n2=ep-1// n3=ep-1// n4=ep8/3cd2b4903411/5383a7ed n5=ep8/3cd2b4903411/5383a7ed
+[2026-12-16T16:48:27Z] waiting for convergence: n1=ep8/3cd2b4903411/4fb68c3a n2=ep8/3cd2b4903411/4fb68c3a n3=ep8/3cd2b4903411/4fb68c3a n4=ep8/3cd2b4903411/4fb68c3a n5=ep8/3cd2b4903411/4fb68c3a
+[2026-12-16T16:49:31Z] waiting for convergence: n1=ep8/3cd2b4903411/2ec73a46 n2=ep8/3cd2b4903411/2ec73a46 n3=ep8/3cd2b4903411/2ec73a46 n4=ep8/3cd2b4903411/2ec73a46 n5=ep8/3cd2b4903411/2ec73a46
+[2026-12-16T16:50:35Z] waiting for convergence: n1=ep8/3cd2b4903411/e3fef5aa n2=ep8/3cd2b4903411/e3fef5aa n3=ep8/3cd2b4903411/e3fef5aa n4=ep8/3cd2b4903411/e3fef5aa n5=ep8/3cd2b4903411/e3fef5aa
+[2026-12-16T16:51:39Z] waiting for convergence: n1=ep8/3cd2b4903411/7127646d n2=ep8/3cd2b4903411/7127646d n3=ep8/3cd2b4903411/7127646d n4=ep8/3cd2b4903411/7127646d n5=ep8/3cd2b4903411/7127646d
+[2026-12-16T16:52:39Z] waiting for convergence: n1=ep8/3cd2b4903411/49a9d202 n2=ep8/3cd2b4903411/49a9d202 n3=ep8/3cd2b4903411/49a9d202 n4=ep8/3cd2b4903411/49a9d202 n5=ep8/3cd2b4903411/49a9d202
+[2026-12-16T16:53:44Z] waiting for convergence: n1=ep8/3cd2b4903411/cc7310f5 n2=ep8/3cd2b4903411/cc7310f5 n3=ep8/3cd2b4903411/cc7310f5 n4=ep8/3cd2b4903411/cc7310f5 n5=ep8/3cd2b4903411/cc7310f5
+[2026-12-16T16:54:44Z] waiting for convergence: n1=ep8/3cd2b4903411/89136486 n2=ep8/3cd2b4903411/89136486 n3=ep8/3cd2b4903411/89136486 n4=ep8/3cd2b4903411/89136486 n5=ep8/3cd2b4903411/89136486
+[2026-12-16T16:55:48Z] waiting for convergence: n1=ep8/3cd2b4903411/267c1661 n2=ep8/3cd2b4903411/79a28f7d n3=ep8/3cd2b4903411/79a28f7d n4=ep8/3cd2b4903411/267c1661 n5=ep8/3cd2b4903411/267c1661
+[2026-12-16T16:56:48Z] waiting for convergence: n1=ep8/3cd2b4903411/1728ff21 n2=ep8/3cd2b4903411/1728ff21 n3=ep8/3cd2b4903411/1728ff21 n4=ep8/3cd2b4903411/1728ff21 n5=ep8/3cd2b4903411/1728ff21
+[2026-12-16T16:57:41Z] all 5 nodes converged at finalized epoch >= 9, finalized=be9a09984831aac8c26ffc651c18fb1d89fcbabb8da4573aa5e53caaddf5f26c, head=471da42d9728a8b368b9de0ef70c927c91a2cb5f29218880fe62f96cae78e563: n1=ep16/be9a09984831/471da42d n2=ep16/be9a09984831/471da42d n3=ep16/be9a09984831/471da42d n4=ep16/be9a09984831/471da42d n5=ep16/be9a09984831/471da42d
+[2026-12-16T16:57:41Z] snapshot stage4-rejoin-converged
+[2026-12-16T16:57:48Z] === stage 5: fresh replay of node-5 from empty database ===
+[2026-12-16T16:57:48Z] killing node-5 (pid 11316)
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 55: 11316 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+[2026-12-16T16:57:50Z] starting node-5 port=28085 db=l0_verify_20261216_5 gossip=29097 phase=stage5-fresh-replay
+[2026-12-16T16:57:51Z] node-1 API ready
+[2026-12-16T16:57:51Z] node-2 API ready
+[2026-12-16T16:57:51Z] node-3 API ready
+[2026-12-16T16:57:51Z] node-4 API ready
+[2026-12-16T16:58:01Z] node-5 API ready
+[2026-12-16T16:58:01Z] waiting for convergence: n1=ep16/be9a09984831/171c2dcb n2=ep16/be9a09984831/171c2dcb n3=ep16/be9a09984831/171c2dcb n4=ep16/be9a09984831/171c2dcb n5=ep-1//
+[2026-12-16T16:59:05Z] waiting for convergence: n1=ep16/be9a09984831/5538b5b7 n2=ep16/be9a09984831/5538b5b7 n3=ep16/be9a09984831/5538b5b7 n4=ep16/be9a09984831/5538b5b7 n5=ep-1//
+[2026-12-16T17:00:07Z] waiting for convergence: n1=ep16/be9a09984831/ec1d52a7 n2=ep16/be9a09984831/ec1d52a7 n3=ep16/be9a09984831/ec1d52a7 n4=ep16/be9a09984831/ec1d52a7 n5=ep-1//
+[2026-12-16T17:00:50Z] all 5 nodes converged at finalized epoch >= 9, finalized=be9a09984831aac8c26ffc651c18fb1d89fcbabb8da4573aa5e53caaddf5f26c, head=e0de2e0e25858b08c057ee40fe9b210b7e166f24fcb721bf63d644d166c3f5bd: n1=ep16/be9a09984831/e0de2e0e n2=ep16/be9a09984831/e0de2e0e n3=ep16/be9a09984831/e0de2e0e n4=ep16/be9a09984831/e0de2e0e n5=ep16/be9a09984831/e0de2e0e
+[2026-12-16T17:00:50Z] snapshot stage5-fresh-replay
+[2026-12-16T17:01:04Z] === stage 6: equal-length competing branches ===
+[2026-12-16T17:01:04Z] common pre-fork finalizedEpoch=16
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 158: 11273 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 158: 11298 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 158: 85162 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 158: 85167 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh: line 158: 128563 Killed                  ( cd "${work}"; export POS_VALIDATOR_KEY; export L0_GENESIS_VALIDATORS; exec java -Xmx1g -Dpos.warmupSlots=1 -jar "${JAR}" --server.port="${port}" --server.address=127.0.0.1 --server.net=Mainnet --server.requester="${req}" --server.createtable=true --server.runKafkaStream=false --db.hostname=localhost --db.port=5432 --db.dbName="${db}" --db.username=root --db.password=test1234 --service.schedule.chainlength=true --service.schedule.blockbatch=true --service.schedule.microbatch=true --service.schedule.initsync=true --service.schedule.syncrate=2000 --service.schedule.upchainrate=1000 --service.schedule.blockbatchrate=1000 --gossip.port="${GOSSIP_PORTS[$i]}" --gossip.peers="${gossip_peers}" --peer.udpPort="$((39307 + i * 2))" --peer.tcpPort="$((39308 + i * 2))" --pos.dutyEnabled=true --pos.gossipPeers="${peers}" ) > "${console}" 2>&1
+[2026-12-16T17:01:10Z] ERROR databases did not stop at one common base: node-4 cl=160 hash=e0de2e0e25858b08c057ee40fe9b210b7e166f24fcb721bf63d644d166c3f5bd expected cl=161 hash=a58f19ee8f94d4a28e4acd1ef3dc3ce3b2274443d2cbc1797892b45c0efc658f

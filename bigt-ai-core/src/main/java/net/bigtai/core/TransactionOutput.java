@@ -220,10 +220,14 @@ public class TransactionOutput extends ChildMessage {
             int vlen = (int) readVarInt();
             byte[] v = readBytes(vlen);
         tokenLen = (int) readVarInt();
-        // For Bitcoin transaction values, treat as unsigned
-        // The MSB being set does not indicate a negative number in Bitcoin context
-        BigInteger unsignedValue = new BigInteger(1, v); // Signum=1 means positive, treats bytes as unsigned magnitude
-        value = new Coin(unsignedValue, readBytes(tokenLen));
+        // Serialization writes BigInteger.toByteArray(), which is a signed
+        // two's-complement minimal encoding (a positive value with the MSB set
+        // carries a leading 0x00). Parsing it as unsigned broke round-trip
+        // canonicality for the negative sentinel and let a non-canonical
+        // magnitude decode to a different value. Decode with the same signed
+        // contract so Transaction.verify rejects negatives explicitly.
+        BigInteger signedValue = new BigInteger(v);
+        value = new Coin(signedValue, readBytes(tokenLen));
         
         scriptLen = (int) readVarInt();
         scriptBytes = readBytes(scriptLen);

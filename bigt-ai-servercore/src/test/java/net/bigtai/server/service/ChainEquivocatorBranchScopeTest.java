@@ -58,18 +58,18 @@ class ChainEquivocatorBranchScopeTest {
     void aCleanChainViewProposesNothing() throws Exception {
         Fixture f = new Fixture();
         byte[] pubkey = new byte[] { 6, 6, 6 };
-        Map<String, AttestationData> single = new HashMap<>();
-        single.put("only", vote(pubkey, 8L, "only-target"));
+        CasperService.IncludedVotes single = new CasperService.IncludedVotes();
+        single.record(vote(pubkey, 8L, "only-target"), 1L);
 
         f.casper.slashChainVisibleConflicts(single, f.store);
 
         verify(f.stake, times(0)).submitSlashing(any(), any(), any());
     }
 
-    private static Map<String, AttestationData> pair(byte[] pubkey, long epoch, String h1, String h2) {
-        Map<String, AttestationData> m = new HashMap<>();
-        m.put(h1, vote(pubkey, epoch, h1));
-        m.put(h2, vote(pubkey, epoch, h2));
+    private static CasperService.IncludedVotes pair(byte[] pubkey, long epoch, String h1, String h2) {
+        CasperService.IncludedVotes m = new CasperService.IncludedVotes();
+        m.record(vote(pubkey, epoch, h1), 1L);
+        m.record(vote(pubkey, epoch, h2), 1L);
         return m;
     }
 

@@ -259,14 +259,25 @@ public class BlockStoreService {
 	public static final class ReorgAbortedException extends VerificationException {
 		private static final long serialVersionUID = 1L;
 		private final Sha256Hash rejected;
+		private final String rejectionReason;
 
 		public ReorgAbortedException(Sha256Hash rejected) {
-			super("reorg reconnect failed after unwinding the old branch");
+			this(rejected, null);
+		}
+
+		public ReorgAbortedException(Sha256Hash rejected, String rejectionReason) {
+			super("reorg reconnect failed after unwinding the old branch"
+					+ (rejectionReason == null ? "" : ": " + rejectionReason));
 			this.rejected = rejected;
+			this.rejectionReason = rejectionReason;
 		}
 
 		public Sha256Hash rejected() {
 			return rejected;
+		}
+
+		public String rejectionReason() {
+			return rejectionReason;
 		}
 	}
 
@@ -300,7 +311,8 @@ public class BlockStoreService {
 				runInOwnedBatch(store, () -> {
 					outcome[0] = verifier.handleNewBestChainAttempt(candidate, store, prewarmWorkerStores, true);
 					if (outcome[0] != null && outcome[0].reconnectFailed()) {
-						throw new ReorgAbortedException(outcome[0].rejected());
+						throw new ReorgAbortedException(outcome[0].rejected(),
+								outcome[0].rejectionReason());
 					}
 				});
 			}
@@ -1166,8 +1178,276 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	}
 
+	/**
+	 * Durable definitive-failure cache (survives restart).
+	 *
+	 * <p>The key is the exact encoded wire bytes, never the semantic beacon
+	 * identity. The beacon identity deliberately excludes the proposer
+	 * signature, so a copy with a corrupted/missing signature must not poison
+	 * the valid copy of the same semantic beacon for the life of the node.
+	 */
+	public static final String REJECT_SERVICE = "reject";
+	/**
+	 * Durable consensus-invalid verdicts bound to the exact block + chain context
+	 * and wire artifact (reason + proof), never an unconditional in-memory hash.
+	 */
+	public static final String CONSENSUS_INVALID_SERVICE = "consensusinvalid";
+
+	private static String rejectionKey(byte[] wireBytes) {
+		return Sha256Hash.twiceOf(wireBytes).toString();
+	}
+
+	/**
+	 * Exact chain context for a verdict: the block's semantic identity, its
+	 * reward parent (or DAG parents for non-beacons) and reward chainlength.
+	 */
+	private static String consensusInvalidKey(Block block) {
+		try {
+			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					&& block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+				RewardInfo ri = new RewardInfo().parseChecked(
+						block.getTransactions().get(0).getData());
+				if (ri != null) {
+					return block.getHash() + "|" + ri.getPrevRewardHash() + "|" + ri.getChainlength();
+				}
+			}
+		} catch (Exception ignore) {
+			// fall through to the DAG/height context
+		}
+		return block.getHash() + "|" + block.getPrevBlockHash() + "|"
+				+ block.getPrevBranchBlockHash() + "|" + block.getHeight();
+	}
+
+	/** Durable verdict value carrying the reason and exact wire proof. */
+	private static byte[] consensusInvalidValue(Block block, String reason) {
+		String safe = reason == null ? "invalid" : reason.replace('\n', ' ').replace('\r', ' ');
+		if (safe.length() > 1024) {
+			safe = safe.substring(0, 1024);
+		}
+		return ("wire=" + block.validationArtifactKey() + ";reason=" + safe)
+				.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+	}
+
+	/** Record a deterministic, context-bound consensus-invalid verdict. */
+	public static void markConsensusInvalid(Block block, BlockStoreInterface store, String reason) {
+		if (block == null || store == null) {
+			return;
+		}
+		try {
+			store.savePosState(CONSENSUS_INVALID_SERVICE, consensusInvalidKey(block),
+					consensusInvalidValue(block, reason));
+		} catch (Exception e) {
+			log.debug("could not persist consensus-invalid verdict for {}: {}",
+					block.getHash(), e.getMessage());
+		}
+		// Keep the exact-wire admission cache in sync (survives restart and
+		// never poisons a different wire encoding of the same semantic beacon).
+		markRejected(block, store, reason);
+	}
+
+	/** Record a deterministic verdict for a block already stored locally. */
+	public static void markConsensusInvalid(Sha256Hash hash, BlockStoreInterface store, String reason) {
+		if (hash == null || store == null) {
+			return;
+		}
+		try {
+			Block block = store.get(hash);
+			if (block != null) {
+				markConsensusInvalid(block, store, reason);
+				return;
+			}
+			// The block bytes may not be readable yet; keep only the legacy
+			// hashless key out of fork choice rather than fabricating context.
+			log.debug("not recording context-bound verdict: block {} is unreadable", hash);
+		} catch (Exception e) {
+			log.debug("could not load block {} for consensus-invalid verdict: {}",
+					hash, e.getMessage());
+		}
+	}
+
+	/** True only for the same block, chain context and exact wire proof. */
+	public static boolean isConsensusInvalid(Block block, BlockStoreInterface store) {
+		if (block == null || store == null) {
+			return false;
+		}
+		byte[] raw;
+		try {
+			raw = store.getPosState(CONSENSUS_INVALID_SERVICE, consensusInvalidKey(block));
+		} catch (UnsupportedOperationException notSupported) {
+			return false;
+		} catch (Exception e) {
+			// A store read failure is missing data, not "no proof": GHOST must
+			// defer instead of silently treating the block as valid.
+			throw new net.bigtai.server.data.TransientCheckException(
+					"could not read consensus-invalid verdict for " + block.getHash(), e);
+		}
+		if (raw == null || raw.length == 0) {
+			return false;
+		}
+		String stored = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+		return stored.contains("wire=" + block.validationArtifactKey() + ";");
+	}
+
+	/** True when the stored block has a context-bound consensus-invalid proof. */
+	public static boolean isConsensusInvalid(Sha256Hash hash, BlockStoreInterface store) {
+		if (hash == null || store == null) {
+			return false;
+		}
+		Block block;
+		try {
+			block = store.get(hash);
+		} catch (UnsupportedOperationException notSupported) {
+			return false;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"could not read block for consensus-invalid verdict " + hash, e);
+		}
+		return block != null && isConsensusInvalid(block, store);
+	}
+
+	public static boolean isRejected(Block block, BlockStoreInterface store) {
+		if (block == null || store == null) {
+			return false;
+		}
+		try {
+			return isRejected(block.unsafeBitcoinSerialize(), store);
+		} catch (RuntimeException e) {
+			return false;
+		}
+	}
+
+	public static boolean isRejected(byte[] wireBytes, BlockStoreInterface store) {
+		if (wireBytes == null || wireBytes.length == 0 || store == null) {
+			return false;
+		}
+		try {
+			return store.getPosState(REJECT_SERVICE, rejectionKey(wireBytes)) != null;
+		} catch (UnsupportedOperationException notSupported) {
+			return false;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	public static void markRejected(Block block, BlockStoreInterface store, String reason) {
+		if (block == null || store == null) {
+			return;
+		}
+		try {
+			markRejected(block.unsafeBitcoinSerialize(), store, reason);
+		} catch (RuntimeException e) {
+			log.debug("could not serialize rejected block: {}", e.getMessage());
+		}
+	}
+
+	public static void markRejected(byte[] wireBytes, BlockStoreInterface store, String reason) {
+		if (wireBytes == null || wireBytes.length == 0 || store == null) {
+			return;
+		}
+		String key = rejectionKey(wireBytes);
+		try {
+			store.savePosState(REJECT_SERVICE, key,
+					(reason == null ? "invalid" : reason).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		} catch (Exception e) {
+			log.debug("could not persist rejection for {}: {}", key, e.getMessage());
+		}
+	}
+
+	/**
+	 * Local queue classification for a beacon. Priority 0 is ONLY an actually
+	 * elected proposer (chain-derived selection set + seed + signature); an
+	 * active key that is not elected is demoted to priority 3 instead of being
+	 * treated as validator-derived. Unknown signatures stay priority 1/2 so the
+	 * connect window can reserve capacity for them.
+	 */
+	private static final class QueueProposer {
+		final byte[] pubkey;
+		final boolean elected;
+
+		QueueProposer(byte[] pubkey, boolean elected) {
+			this.pubkey = pubkey;
+			this.elected = elected;
+		}
+	}
+
+	private QueueProposer classifyQueueProposer(Block block, BlockStoreInterface store) {
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON
+				|| block.getTransactions() == null) {
+			return null;
+		}
+		try {
+			net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (sd == null || sd.getProposerSignature() == null || sd.getProposerSignature().length == 0) {
+				return null;
+			}
+			Sha256Hash parentHash = rewardParentOf(block);
+			Block parent = parentHash == null ? null : store.get(parentHash);
+			List<StakeRecord> active = new java.util.ArrayList<>();
+			if (parent != null) {
+				active = net.bigtai.server.service.SlotService.selectionValidators(sd.getSlot(), parent, store,
+						networkParameters.getSlotsPerEpoch());
+				if (active == null) {
+					active = new java.util.ArrayList<>();
+				}
+			}
+			if (active.isEmpty()) {
+				try {
+					active = store.getActiveStakeDeposits();
+				} catch (Exception ignore) {
+					active = new java.util.ArrayList<>();
+				}
+			}
+			if (active == null || active.isEmpty()) {
+				return null;
+			}
+			net.bigtai.core.Sha256Hash commitment = net.bigtai.core.BeaconCommitment.compute(block, sd);
+			// Actual election validity: the signed proposer must be the expected
+			// proposer for this slot/parent, not merely any locally-active key.
+			if (parent != null) {
+				try {
+					byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(parent,
+							sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+					long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
+							sd.getSlot(), active, mix);
+					if (expectedIdx >= 0 && expectedIdx < active.size()) {
+						byte[] expected = active.get((int) expectedIdx).getPubkey();
+						if (expected != null && net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(expected,
+								sd.getProposerSignature(), commitment)) {
+							return new QueueProposer(expected, true);
+						}
+					}
+				} catch (Exception ignore) {
+					// Missing election inputs: fall through to active-signer check.
+				}
+			}
+			for (StakeRecord r : active) {
+				byte[] pub = r == null ? null : r.getPubkey();
+				if (pub != null && net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(pub,
+						sd.getProposerSignature(), commitment)) {
+					return new QueueProposer(pub, false);
+				}
+			}
+		} catch (Exception ignore) {
+			// Priority is best-effort local hardening only.
+		}
+		return null;
+	}
+
+	/**
+	 * Reserved source bucket for a proposer this node cannot validate against a
+	 * chain-registered key. Never derive a source from attacker-chosen
+	 * signature bytes: all unverified candidates share this bounded bucket so
+	 * distinct signatures/missing signatures cannot fill a chainlength bucket.
+	 */
+	private static final byte[] UNVERIFIED_PROPOSER_SOURCE =
+			Sha256Hash.of("unverified-proposer-queue-source".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+					.getBytes();
+
 	private void saveChainBlockQueue(Block block, BlockStoreInterface store, boolean orphan)
 			throws BlockStoreException {
+		if (isRejected(block, store)) {
+			return;
+		}
 		// save the block
 		try {
 			store.beginDatabaseBatchWrite();
@@ -1177,6 +1457,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			ChainBlockQueue chainBlockQueue = new ChainBlockQueue(block.getHash().getBytes(),
 					block.unsafeBitcoinSerialize(), block.getLastMiningRewardBlock(), orphan,
 					System.currentTimeMillis() / 1000L);
+			Sha256Hash parent = rewardParentOf(block);
+			QueueProposer proposer = classifyQueueProposer(block, store);
+			boolean parentKnown = parent != null && store.get(parent) != null;
+			byte[] source = proposer != null ? proposer.pubkey : UNVERIFIED_PROPOSER_SOURCE;
+			chainBlockQueue.setParent(parent != null ? parent.getBytes() : null);
+			chainBlockQueue.setSource(source);
+			int priority;
+			if (proposer == null) {
+				priority = parentKnown ? 1 : 2;
+			} else if (proposer.elected) {
+				priority = 0;
+			} else {
+				// An active key that is NOT the elected proposer for this slot is
+				// a self-signed junk candidate: deprioritise, never reserve the
+				// validator bucket for it.
+				priority = 3;
+			}
+			chainBlockQueue.setPriority(priority);
 			store.insertChainBlockQueue(chainBlockQueue);
 			store.commitDatabaseBatchWrite();
 		} catch (Exception e) {
@@ -1237,8 +1535,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// the whole above-tip window forever. Fetch a wider window and put rows
 		// whose parent is ALREADY stored first, with a deterministic tie-break,
 		// so a connectable honest beacon is always in the first page.
+		// 2026-12-23 review item 7: prioritisation happens BEFORE the LIMIT in
+		// the store query; no larger unprioritised page can be flooded.
 		List<ChainBlockQueue> above = new ArrayList<>(
-				store.selectChainblockqueueUnrewarded(false, aboveLimit * 2, tip, true));
+				store.selectChainblockqueueUnrewardedPrioritized(false, aboveLimit, tip, true));
 		prioritizeConnectable(above, store);
 		cbs.addAll(above.subList(0, Math.min(aboveLimit, above.size())));
 		if (!cbs.isEmpty()) {
@@ -1384,6 +1684,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 								e.getMessage());
 					}
 				} catch (net.bigtai.server.data.TransientCheckException e) {
+					// A wrapped lease loss is still loss of ownership: abort
+					// the pass before any later row can be archived/deleted.
+					ChainLockLostException wrappedLockLoss = chainLockLossOf(e);
+					if (wrappedLockLoss != null) {
+						log.warn("chain-connect aborted: {} (all queued rows retained)",
+								wrappedLockLoss.getMessage());
+						throw wrappedLockLoss;
+					}
 					// Medium/K6: a transient store read is NOT a bad block. Keep
 					// the row queued so the next pass retries it; dropping it
 					// archived the bytes and lost the winner.
@@ -1411,7 +1719,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// serialization failure / statement timeout says nothing about
 					// the block. Keep it queued and retry; only a genuine
 					// verification failure may be archived below.
-					if (connectFailureDisposition(e) == ConnectFailureDisposition.DEFER) {
+					ConnectFailureDisposition disposition = connectFailureDisposition(e);
+					if (disposition == ConnectFailureDisposition.ABORT_PASS) {
+						// A wrapped lease loss (e.g. through a transaction wrapper)
+						// is still a loss of ownership, not a verdict on this block
+						// or any later row. Stop the pass and keep every entry.
+						ChainLockLostException lockLoss = chainLockLossOf(e);
+						log.warn("chain-connect aborted: {} (all queued rows retained)",
+								lockLoss != null ? lockLoss.getMessage() : e.getMessage());
+						throw lockLoss != null ? lockLoss
+								: new BlockStoreException("chain-connect aborted", e);
+					}
+					if (disposition == ConnectFailureDisposition.DEFER) {
 						if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
 							evictedStale++;
 							continue;
@@ -1432,6 +1751,27 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					// both 0.6.9 and, once the bad entry existed, 0.6.6). The
 					// batch was aborted inside saveChainConnected; archive the
 					// bytes so they are never lost, drop the row, and continue.
+					// 2026-12-23 review item 7: a definitive verification
+					// rejection is cached by exact wire bytes + context and the
+					// queue row is dropped WITHOUT archiving, so redelivery and
+					// restart cannot resurrect it.
+					try {
+						Block rejectedBlock = networkParameters.getDefaultSerializer()
+								.makeBlock(chainBlockQueue.getBlock());
+						if (rejectedBlock != null
+								&& rejectedBlock.getHash() != null
+								&& net.bigtai.server.service.base.ServiceVerifyReward
+										.classifyFailure(e)
+										.isConsensusInvalid()) {
+							markConsensusInvalid(rejectedBlock, store, e.getMessage());
+							deleteChainQueue(chainBlockQueue, store);
+							log.info("rejected invalid {} {} (context-bound verdict + wire bytes, not archived)",
+									rejectedBlock.getBlockType(), rejectedBlock.getHash());
+							continue;
+						}
+					} catch (Exception ignore) {
+						// fall through to legacy handling
+					}
 					if (alreadyStored) {
 						// 2026-12-09 review: the bytes are already stored but the
 						// block never entered the reward chain. Archiving and
@@ -1495,7 +1835,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		DEFER,
 		/** Stop the whole pass; every remaining row stays queued. */
 		ABORT_PASS,
-		/** A genuine verdict: archive the bytes, then drop the row. */
+		/** An explicit consensus-invalid verdict: record rejection and drop the row. */
 		ARCHIVE
 	}
 
@@ -1504,14 +1844,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// outer wrapper. A wrapped lock-loss must abort the pass, and a wrapped
 		// transient read must keep the row queued. Test lock-loss FIRST so a
 		// wrapper carrying both is not archived as a bad block.
-		Throwable current = failure;
-		for (int depth = 0; current != null && depth < 8; depth++) {
-			if (current instanceof ChainLockLostException) {
-				return ConnectFailureDisposition.ABORT_PASS;
-			}
-			current = current.getCause();
+		if (chainLockLossOf(failure) != null) {
+			return ConnectFailureDisposition.ABORT_PASS;
 		}
-		current = failure;
+		Throwable current = failure;
 		for (int depth = 0; current != null && depth < 8; depth++) {
 			if (current instanceof net.bigtai.server.data.TransientCheckException) {
 				return ConnectFailureDisposition.DEFER;
@@ -1521,22 +1857,33 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (isRetryableStoreFailure(failure)) {
 			return ConnectFailureDisposition.DEFER;
 		}
-		// FC-N13 (2026-12-13 review): a plain RuntimeException is an unexpected
-		// read/programming failure, not a verdict on the block. Archiving it
-		// deleted the only queue copy and left a stored beacon without its reward
-		// row forever. Keep it queued; a genuine VerificationException remains
-		// the verdict that may be archived.
-		Throwable verdictProbe = failure;
-		for (int depth = 0; verdictProbe != null && depth < 8; depth++) {
-			if (verdictProbe instanceof net.bigtai.exception.VerificationException) {
-				return ConnectFailureDisposition.ARCHIVE;
+		// FC-N13/2026-12-23 review: only an explicit deterministic consensus
+		// verdict may archive/delete the row. A fork-choice loss tied to a
+		// currently confirmed marker, a missing dependency, a transient failure,
+		// or a generic VerificationException wrapper stays queued for retry.
+		ServiceVerifyReward.FailureVerdict verdict = ServiceVerifyReward.classifyFailure(failure);
+		if (verdict == ServiceVerifyReward.FailureVerdict.CONSENSUS_INVALID) {
+			return ConnectFailureDisposition.ARCHIVE;
+		}
+		// Checked retryable failures (IOException, TimeoutException,
+		// InterruptedException, plain BlockStoreException) and all other
+		// unsubstantiated failures must stay queued just like runtime ones.
+		return ConnectFailureDisposition.DEFER;
+	}
+
+	/** The first lease-loss cause in the wrapper chain, or null. */
+	static ChainLockLostException chainLockLossOf(Throwable failure) {
+		Throwable current = failure;
+		for (int depth = 0; current != null && depth < 16; depth++) {
+			if (current instanceof ChainLockLostException lockLoss) {
+				return lockLoss;
 			}
-			verdictProbe = verdictProbe.getCause();
+			if (current.getCause() == current) {
+				break;
+			}
+			current = current.getCause();
 		}
-		if (failure instanceof RuntimeException) {
-			return ConnectFailureDisposition.DEFER;
-		}
-		return ConnectFailureDisposition.ARCHIVE;
+		return null;
 	}
 
 	private void saveChainConnected(Block block, BlockStoreInterface store)
@@ -1632,6 +1979,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					throw new net.bigtai.server.data.TransientCheckException(
 							"could not read the stored block while rejecting it: " + block.getHash(), e);
 				}
+				if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+					// A definitive rejection is context-bound + exact-wire keyed
+					// and never archived/resurrected after restart.
+					markConsensusInvalid(block, store, "invalid chain solidity");
+				}
 				log.warn("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -1653,6 +2005,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (solidityState.isFailState() || solidityState.getState() == State.MissingPredecessor) {
 				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 				store.abortDatabaseBatchWrite();
+				if (solidityState.isFailState() && block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+					markConsensusInvalid(block, store, "invalid full solidity");
+				}
 				log.debug("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -1693,6 +2048,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			store.abortDatabaseBatchWrite();
 			cacheBlockService.evictBlock(block, store);
 			evictChainCachesAfterWrite(true);
+			if (e.rejected() != null) {
+				markConsensusInvalid(e.rejected(), store, e.rejectionReason());
+			}
 			throw reorgFailureForConnect(e, ghostServiceProvider.getIfAvailable());
 		} catch (Error e) {
 			// R1 (2026-12-17 review): an OutOfMemory/StackOverflow during the
@@ -1794,6 +2152,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			throws BlockStoreException {
 		try {
 			Sha256Hash h = Sha256Hash.wrap(chainBlockQueue.getHash());
+			if (isRejected(chainBlockQueue.getBlock(), store)) {
+				deleteChainQueue(chainBlockQueue, store);
+				return;
+			}
 			if (!store.existBlock(h)) {
 				store.put(networkParameters.getDefaultSerializer().makeBlock(chainBlockQueue.getBlock()));
 				log.info("archived queue-only block {} before delete", h);
@@ -1863,9 +2225,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// occupies the main work window, but connectingOrphans retries it
 				// when the missing parent finally arrives.
 				try {
-					store.insertChainBlockQueue(new ChainBlockQueue(chainBlockQueue.getHash(),
-							chainBlockQueue.getBlock(), chainBlockQueue.getChainlength(), true,
-							chainBlockQueue.getInserttime()));
+					if (!isRejected(chainBlockQueue.getBlock(), store)) {
+						store.insertChainBlockQueue(new ChainBlockQueue(chainBlockQueue.getHash(),
+								chainBlockQueue.getBlock(), chainBlockQueue.getChainlength(), true,
+								chainBlockQueue.getInserttime()));
+					}
 				} catch (Exception e) {
 					// The bytes are already archived; losing the retry marker is
 					// not data loss.
@@ -1888,6 +2252,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	private void archiveQueueBytes(ChainBlockQueue chainBlockQueue, BlockStoreInterface store) {
 		try {
 			Sha256Hash h = Sha256Hash.wrap(chainBlockQueue.getHash());
+			if (isRejected(chainBlockQueue.getBlock(), store)) {
+				return;
+			}
 			if (!store.existBlock(h)) {
 				store.put(networkParameters.getDefaultSerializer().makeBlock(chainBlockQueue.getBlock()));
 				log.info("archived queue-only block {} after failed connect", h);
@@ -1937,6 +2304,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// ingestion path (gossip, sync, batch, local save) reaches this method,
 		// so the allow-set gate is enforced on all of them.
 		checkAllowedBlockType(block);
+		if (isRejected(block, blockStore)) {
+			// A durable exact-wire consensus-invalid verdict must survive
+			// redelivery and restart through every ingest path, including the
+			// sync path that bypasses BlockService's admission check.
+			return false;
+		}
 		if (alreadyPruned(block, blockStore)) {
 			return false;
 		}
@@ -2023,7 +2396,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// fully validated. An Invalid block must also stay unmarked so rejected
 		// outputs are never connected.
 		if (SolidityState.State.Success.equals(solidityState.getState())) {
-			cacheBlockService.markTxValidated(block.getHash());
+			cacheBlockService.markTxValidated(block);
 		}
 
 		return true;
@@ -2344,13 +2717,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							networkParameters, serviceVerifyReward, block, prewarmStores);
 					Sha256Hash rejectedBlock = adoptionOutcome == null ? null : adoptionOutcome.rejected();
 					if (rejectedBlock != null) {
-						// The chosen winner failed reward verification and can never
-						// connect. Quarantine it so GHOST stops selecting it and a
-						// valid sibling can be adopted instead of looping forever.
+						// The chosen winner failed reward verification with a
+						// deterministic consensus-invalid verdict. Persist the
+						// context-bound proof so fork choice ignores it across
+						// restarts and on every node that validates it.
+						markConsensusInvalid(rejectedBlock, store,
+								adoptionOutcome.rejectionReason());
 						net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
 						if (ghost != null) {
 							ghost.rejectBlock(rejectedBlock);
-							log.warn("fork choice: quarantined invalid block {} (reward reconnect failed); "
+							log.warn("fork choice: recorded invalid block {} (reward reconnect failed); "
 									+ "falling back to a valid sibling", rejectedBlock);
 						}
 					}
@@ -2411,7 +2787,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 										cleanup.run();
 									};
 							adoptionOutcome = new ServiceVerifyReward.ReorgOutcome(
-									adoptionOutcome.rejected(), adoptionOutcome.status(), combined);
+									adoptionOutcome.rejected(), adoptionOutcome.status(), combined,
+									adoptionOutcome.rejectionReason());
 						}
 					}
 				}
@@ -2451,7 +2828,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					repair.run();
 				};
 				adoptionOutcome = new ServiceVerifyReward.ReorgOutcome(adoptionOutcome.rejected(),
-						adoptionOutcome.status(), combined);
+						adoptionOutcome.status(), combined, adoptionOutcome.rejectionReason());
 			}
 			return adoptionOutcome;
 		}
@@ -2629,7 +3006,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				if (casper.descendsFrom(head.getHash(), candidate, store)) {
 					continue;
 				}
-				if (ghost.isRejected(candidate)) {
+				// Only a durable context-bound proof of consensus invalidity may
+				// skip a candidate; a local reconnect hint never decides fork choice.
+				if (isConsensusInvalid(candidate, store)) {
 					continue;
 				}
 				Block candidateBlock = store.get(candidate);
@@ -2772,6 +3151,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						// The helper throws on a reconnect failure; this covers
 						// any future non-throwing reject path.
 						if (outcome.rejected() != null) {
+							markConsensusInvalid(outcome.rejected(), store,
+									outcome.rejectionReason());
 							ghost.rejectBlock(outcome.rejected());
 						}
 						log.warn("reconcile: reconnect failed for {}; keeping the current head", candidate);
@@ -2779,8 +3160,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					}
 					Sha256Hash rejectedBlock = outcome.rejected();
 					if (rejectedBlock != null) {
+						markConsensusInvalid(rejectedBlock, store,
+								outcome.rejectionReason());
 						ghost.rejectBlock(rejectedBlock);
-						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed); "
+						log.warn("reconcile: recorded invalid block {} (reward reconnect failed); "
 								+ "trying next seed", rejectedBlock);
 						continue;
 					}
@@ -2796,8 +3179,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					}
 					reconcileSeedOffset = (seedBegin + seedIdx + 1) % seedCount;
 					if (e.rejected() != null) {
+						markConsensusInvalid(e.rejected(), store, e.rejectionReason());
 						ghost.rejectBlock(e.rejected());
-						log.warn("reconcile: quarantined invalid block {} (reward reconnect failed)",
+						log.warn("reconcile: recorded invalid block {} (reward reconnect failed)",
 								e.rejected());
 					} else {
 						log.info("reconcile: retryable abort for {}; backing off and advancing the seed",
@@ -2884,9 +3268,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	/**
-	 * Follow the highest-hash non-rejected reward-chain child from
-	 * {@code start} up to {@link #RECONCILE_BRANCH_TIP_MAX} steps; returns
-	 * {@code start} when it is already a tip.
+	 * Follow the highest-hash reward-chain child from {@code start} up to
+	 * {@link #RECONCILE_BRANCH_TIP_MAX} steps, skipping only children with a
+	 * durable context-bound consensus-invalid proof; returns {@code start} when
+	 * it is already a tip.
 	 */
 	private Sha256Hash walkBranchTip(Sha256Hash start, BlockStoreInterface store,
 			net.bigtai.server.service.GhostService ghost) throws BlockStoreException {
@@ -2895,7 +3280,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// getRewardChainChildren is ORDER BY blockhash DESC: first match wins.
 			Sha256Hash best = null;
 			for (Sha256Hash c : store.getRewardChainChildren(cur)) {
-				if (ghost.isRejected(c)) {
+				if (isConsensusInvalid(c, store)) {
 					continue;
 				}
 				// H1 (2026-12-04 review): a reward row already proves the
@@ -3500,8 +3885,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				if (!beacons.isEmpty()) {
 					long batchChainEpoch = (Long) beacons.get(beacons.size() - 1)[0]
 							/ networkParameters.getSlotsPerEpoch();
+					Block lastBeacon = ((BlockWrap) beacons.get(beacons.size() - 1)[1]).getBlock();
 					try {
-						stakeService.processWithdrawals(batchChainEpoch, blockStore);
+						stakeService.processWithdrawalsForConfirmingBeacon(batchChainEpoch, lastBeacon, blockStore);
 					} catch (Exception e) {
 						// Idempotent — re-executed by the next confirm batch.
 						log.warn("Withdrawal processing failed at chain epoch {}: {}",
@@ -3698,12 +4084,18 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// withdrawable; the confirm-time overwrite heals any genuinely stale
 			// value on re-confirmation, and a deep referencing beacon beyond the
 			// scan bound can never wrongly strand a confirmed block.
-			Long stillConfirmedEpoch = findConfirmingEpochFromStore(referenced, blockStore);
-			if (stillConfirmedEpoch != null) {
+			Block stillConfirmedBeacon = findConfirmingBeaconFromStore(referenced, blockStore);
+			if (stillConfirmedBeacon != null) {
+				long chainlength = net.bigtai.server.service.StakeService.chainPositionOf(
+						stillConfirmedBeacon, blockStore);
+				long position = chainlength > 0 ? chainlength - 1 : 0L;
+				long stillConfirmedEpoch = position / networkParameters.getSlotsPerEpoch();
 				if (refBlock.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
-					stakeService.applySlashingConfirmed(refBlock, stillConfirmedEpoch, blockStore);
+					stakeService.applySlashingConfirmed(refBlock, stillConfirmedEpoch, blockStore,
+							stillConfirmedBeacon.getHash(), position);
 				} else {
-					stakeService.applyExitConfirmed(refBlock, stillConfirmedEpoch, blockStore);
+					stakeService.applyExitConfirmed(refBlock, stillConfirmedEpoch,
+							stillConfirmedBeacon, position, blockStore);
 				}
 			} else {
 				net.bigtai.core.BlockEvaluation eval = blockStore.getBlockEvaluationsByhashs(referenced);
@@ -3722,7 +4114,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * still-confirmed referencing beacon within the window" — callers must not
 	 * treat it as proof of staleness (see resetReferencedWithdrawables).
 	 */
-	private Long findConfirmingEpochFromStore(Sha256Hash target, BlockStoreInterface blockStore) {
+	private Block findConfirmingBeaconFromStore(Sha256Hash target, BlockStoreInterface blockStore) {
 		try {
 			TXReward tip = blockStore.getMaxConfirmedReward();
 			if (tip == null) {
@@ -3746,11 +4138,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
 						.parseChecked(beacon.getTransactions().get(0).getData());
 				if (ri != null && ri.getBlocks() != null && ri.getBlocks().contains(target)) {
-					// STK-N15: the effective position is the confirming beacon's
-					// PARENT, so the recomputed withdrawable epoch is derived the
-					// same way as the confirm-time write.
-					long position = ri.getChainlength() > 0 ? ri.getChainlength() - 1 : 0L;
-					return position / networkParameters.getSlotsPerEpoch();
+					return beacon;
 				}
 				cursor = ri != null ? ri.getPrevRewardHash() : null;
 			}

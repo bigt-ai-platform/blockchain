@@ -422,12 +422,21 @@ public class SlashingService {
             return true;
         }
         // Form (b): same target epoch, two different real target checkpoints.
+        // Form (c): same target epoch and same real target checkpoint, but
+        // different signed vote data (e.g. a different source or head). A
+        // null/ZERO target remains a transient placeholder, never evidence.
         if (a.getTargetEpoch() >= 0 && a.getTargetEpoch() == b.getTargetEpoch()) {
             Sha256Hash ta = a.getTargetCheckpoint();
             Sha256Hash tb = b.getTargetCheckpoint();
-            return ta != null && tb != null
-                    && !Sha256Hash.ZERO_HASH.equals(ta) && !Sha256Hash.ZERO_HASH.equals(tb)
-                    && !ta.equals(tb);
+            if (ta == null || tb == null
+                    || Sha256Hash.ZERO_HASH.equals(ta) || Sha256Hash.ZERO_HASH.equals(tb)) {
+                return false;
+            }
+            if (!ta.equals(tb)) {
+                return true;
+            }
+            return a.getMessageHash() != null && b.getMessageHash() != null
+                    && !a.getMessageHash().equals(b.getMessageHash());
         }
         return false;
     }

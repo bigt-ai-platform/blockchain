@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -23,19 +24,25 @@ class SlashingHistoryEvidenceTest {
         AttestationData first = vote(10L, "head-1", 10L, "target-10", 9L);
         assertNull(slashing.checkDoubleVote(first));
 
+        // 2026-12-23 review item 4: same target epoch/checkpoint with
+        // different signed data is a double vote even at a different slot.
         AttestationData laterSlot = vote(11L, "head-2", 10L, "target-10", 9L);
-        assertNull(slashing.checkDoubleVote(laterSlot), "a different slot is not a double vote by itself");
+        assertNotNull(slashing.checkDoubleVote(laterSlot));
 
         AttestationData sameSlotDifferentHead = vote(11L, "head-3", 10L, "target-10", 9L);
         AttestationData evidence = slashing.checkDoubleVote(sameSlotDifferentHead);
         assertNotNull(evidence, "the same-slot/different-head predecessor must still be in the history");
-        assertEquals(laterSlot.getBeaconBlockHash(), evidence.getBeaconBlockHash());
+        assertTrue(evidence.getBeaconBlockHash().equals(first.getBeaconBlockHash())
+                        || evidence.getBeaconBlockHash().equals(laterSlot.getBeaconBlockHash()),
+                "the evidence must name a prior vote for the same target");
     }
 
     @Test
     void aLaterVoteForTheSameTargetStaysForSurroundEvidence() {
         SlashingService slashing = new SlashingService();
-        AttestationData decoy = vote(1L, "decoy", 10L, "target-10", 9L);
+        // A different target epoch, so this is not a double vote; the later
+        // outer vote stays available for the surround check.
+        AttestationData decoy = vote(1L, "decoy", 9L, "target-9", 9L);
         assertNull(slashing.checkDoubleVote(decoy));
         AttestationData surroundOuter = vote(2L, "outer", 10L, "target-10", 1L);
         assertNull(slashing.checkDoubleVote(surroundOuter));

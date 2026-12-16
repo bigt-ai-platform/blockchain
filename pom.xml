@@ -48,10 +48,8 @@
 		<module>bigt-ai-core</module>
 		<module>bigt-ai-servercore</module>
 		<module>bigt-ai-bridge</module>
-		<module>bigt-ai-evm</module>
 		<module>layer0-server</module>
 		<module>l1-order-server</module>
-		<module>l1-contract-server</module>
 		<module>l1-payment-server</module>
 		<module>l1-social-server</module>
 	</modules>
@@ -266,4 +264,15 @@
 			<url>https://maven.pkg.github.com/bigtangle/server</url>
 		</repository>
 	</distributionManagement>
+	<profiles>
+		<!-- EVM/contract modules are disabled in the default reactor. Enable
+		     them explicitly with `mvn -Pcontract ...`. -->
+		<profile>
+			<id>contract</id>
+			<modules>
+				<module>bigt-ai-evm</module>
+				<module>l1-contract-server</module>
+			</modules>
+		</profile>
+	</profiles>
 </project>

@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.layer0.handler.AnchorConfirmQuarantineTest
+-------------------------------------------------------------------------------
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.373 s -- in net.bigtai.server.layer0.handler.AnchorConfirmQuarantineTest

@@ -117,6 +117,10 @@ public final class SignatureBundle {
             if (!seen.add(entry.algorithm)) {
                 throw new IllegalArgumentException("duplicate signature algorithm " + entry.algorithm);
             }
+            if (entry.algorithm != PQConstants.ALG_ML_DSA_87
+                    && entry.algorithm != PQConstants.ALG_SLH_DSA_SHA2_256S) {
+                throw new IllegalArgumentException("unknown signature algorithm " + entry.algorithm);
+            }
         }
         SignatureBundle bundle = new SignatureBundle(version, entries);
         if (!java.util.Arrays.equals(bundle.serialize(), bytes)) {

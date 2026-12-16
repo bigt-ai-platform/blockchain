@@ -209,7 +209,7 @@ if [[ "$CLEANUP" = true ]]; then
         CLEAN_MODULES=("$MODULE")
     else
         CLEAN_MODULES=(layer0-server l1-order-server l1-payment-server
-            l1-contract-server l1-social-server)
+            l1-social-server)
     fi
     CREG="${REGISTRY:-ghcr.io}"
     COWN="${OWNER:-bigt-ai-platform}"

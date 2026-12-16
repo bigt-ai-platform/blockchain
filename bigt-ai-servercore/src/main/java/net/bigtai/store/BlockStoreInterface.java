@@ -166,6 +166,15 @@ public interface BlockStoreInterface {
 	}
 
 	/**
+	 * Removes a synthetic output row that a replayed branch no longer mints
+	 * (for example a slashing refund that became zero under the winning
+	 * branch's recomputed penalty). Non-DB fixtures keep the default no-op.
+	 */
+	default void deleteTransactionOutput(Sha256Hash blockHash, Sha256Hash txHash, long index)
+			throws BlockStoreException {
+	}
+
+	/**
 	 * <p>
 	 * Begins/Commits/Aborts a database transaction.
 	 * </p>
@@ -742,6 +751,16 @@ public interface BlockStoreInterface {
 	 */
 	List<ChainBlockQueue> selectChainblockqueueUnrewarded(boolean orphan, int limit, long tipChainlength,
 			boolean aboveTip) throws BlockStoreException;
+
+	/**
+	 * 2026-12-23 review item 7: prioritise validator-derived and parent-known
+	 * candidates in the SAME statement that applies the LIMIT. The default is
+	 * the legacy query for stores that do not track queue priority.
+	 */
+	default List<ChainBlockQueue> selectChainblockqueueUnrewardedPrioritized(boolean orphan, int limit,
+			long tipChainlength, boolean aboveTip) throws BlockStoreException {
+		return selectChainblockqueueUnrewarded(orphan, limit, tipChainlength, aboveTip);
+	}
 
 	/**
 	 * Queued chain blocks already present in the reward chain — dead weight that

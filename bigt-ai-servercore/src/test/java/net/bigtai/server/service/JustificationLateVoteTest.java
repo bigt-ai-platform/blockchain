@@ -77,7 +77,7 @@ class JustificationLateVoteTest {
         // votes, so it persists jstate_1_<boundary>.
         Block earlyTip = store.blockAt(12L * spe);
         Set<Long> early = CasperService.justifiedOnAncestry(earlyTip.getHash(),
-                store.chainlength(earlyTip), new HashMap<>(), earlyTip.getHash(), spe, bs);
+                store.chainlength(earlyTip), new CasperService.IncludedVotes(), earlyTip.getHash(), spe, bs);
         assertFalse(early.contains(1L));
         assertTrue(store.posState.keySet().stream().anyMatch(k -> k.startsWith("casper/jstate_1_")),
                 "the early view must have persisted a frozen seed");
@@ -91,7 +91,7 @@ class JustificationLateVoteTest {
         store.embed(carrier, target, vote);
 
         Set<Long> late = CasperService.justifiedOnAncestry(carrier.getHash(),
-                store.chainlength(carrier), new HashMap<>(), carrier.getHash(), spe, bs);
+                store.chainlength(carrier), new CasperService.IncludedVotes(), carrier.getHash(), spe, bs);
         assertTrue(late.contains(1L),
                 "a vote embedded inside the inclusion window must still justify the epoch");
     }

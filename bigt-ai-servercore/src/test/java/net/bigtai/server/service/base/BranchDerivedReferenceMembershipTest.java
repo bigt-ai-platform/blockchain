@@ -43,11 +43,15 @@ class BranchDerivedReferenceMembershipTest {
         CacheBlockService cache = mock(CacheBlockService.class);
         when(cache.getMaxConfirmedReward(any())).thenReturn(
                 new TXReward(prev, true, false, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, 5L));
-        when(cache.isTxValidated(any())).thenReturn(true);
+        when(cache.isTxValidated(any(Sha256Hash.class))).thenReturn(true);
+        when(cache.isTxValidated(any(net.bigtai.core.Block.class))).thenReturn(true);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getRewardChainLength(any())).thenReturn(5L);
         when(store.getRewardConfirmed(any())).thenReturn(false);
         when(store.getPosState(any(), any())).thenReturn(null);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq("refout"),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(prev.getBytes()))))
+                .thenReturn(new byte[0]);
 
         Transaction rewardTx = new Transaction(params);
         rewardTx.setDataClassName("RewardInfo");
@@ -99,7 +103,8 @@ class BranchDerivedReferenceMembershipTest {
             }
 
             @Override
-            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s) {
+            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s,
+                    Sha256Hash branchAnchor) {
                 // This test isolates accepted-set membership; the synthetic
                 // reference has no fee-paying transaction. VX-1 validation is
                 // covered by its own test.

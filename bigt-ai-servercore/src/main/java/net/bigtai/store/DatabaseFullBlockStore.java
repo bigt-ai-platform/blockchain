@@ -2412,25 +2412,189 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 
 	}
 
+	/** 2026-12-23 review item 7: local resource limits, not validator admission. */
+	private static final int MAX_QUEUE_PER_CHAINLENGTH =
+			Integer.getInteger("pos.maxQueuePerChainlength", 128);
+	private static final int MAX_QUEUE_PER_SOURCE =
+			Integer.getInteger("pos.maxQueuePerSource", 64);
+
+	/**
+	 * Resource caps are not validator admission: elected/priority-0 and
+	 * suspicious non-elected rows cannot consume the capacity reserved for
+	 * unknown/parent-known candidates. This keeps a one-key flood from
+	 * excluding an unknown honest validator.
+	 */
+	private static int effectiveQueueCap(int cap, int priority) {
+		if (cap <= 1) {
+			return 1;
+		}
+		if (priority == 0) {
+			return Math.max(1, cap - Math.max(1, cap / 4));
+		}
+		// Unverified candidates (priority 1/2) and validated non-elected
+		// self-signed candidates (priority >= 3) each get a bounded half-cap
+		// bucket. A flood in one class cannot consume the other's capacity.
+		return Math.max(1, cap / 2);
+	}
+
+	/** Quota decision: null when rejected; empty when admitted without eviction. */
+	private byte[] beginQuotaCheck(String where, Object[] bindValues, int priority, long inserttime, int cap)
+			throws SQLException {
+		// Eligible (0), unverified (1/2) and validated non-elected (>=3)
+		// candidates each have their own quota bucket. A flood in one class can
+		// neither consume nor evict another class's capacity.
+		String bucket = priority == 0 ? " and qpriority = 0"
+				: (priority <= 2 ? " and qpriority in (1, 2)" : " and qpriority >= 3");
+		where = where + bucket;
+		String countSql = "select count(*) from chainblockqueue where " + where;
+		try (PreparedStatement count = getConnection().prepareStatement(countSql)) {
+			bind(count, 1, bindValues);
+			try (ResultSet rs = count.executeQuery()) {
+				if (!rs.next() || rs.getLong(1) < cap) {
+					return new byte[0];
+				}
+			}
+		}
+		String worstSql = "select hash, qpriority, inserttime from chainblockqueue where " + where
+				+ " order by qpriority desc, inserttime asc, hash asc limit 1";
+		try (PreparedStatement worst = getConnection().prepareStatement(worstSql)) {
+			bind(worst, 1, bindValues);
+			try (ResultSet rs = worst.executeQuery()) {
+				if (!rs.next()) {
+					return new byte[0];
+				}
+				int worstPriority = rs.getInt("qpriority");
+				long worstTime = rs.getLong("inserttime");
+				// Higher priority always evicts. Within the bounded unverified
+				// bucket an equal-priority newer arrival rotates the oldest
+				// anonymous row, so a flood of distinct unknown signatures
+				// cannot permanently reject the next honest unclassified beacon.
+				// Validated buckets stay strict (an equal-priority flood must not
+				// displace an existing validated candidate).
+				boolean better = priority < worstPriority;
+				boolean rotateUnverified = priority == worstPriority && priority <= 2
+						&& inserttime >= worstTime;
+				if (!better && !rotateUnverified) {
+					return null;
+				}
+				return rs.getBytes("hash");
+			}
+		}
+	}
+
+	private static void bind(PreparedStatement ps, int start, Object[] values) throws SQLException {
+		for (int i = 0; i < values.length; i++) {
+			Object v = values[i];
+			if (v instanceof byte[]) {
+				ps.setBytes(start + i, (byte[]) v);
+			} else if (v instanceof Boolean) {
+				ps.setBoolean(start + i, (Boolean) v);
+			} else if (v instanceof Long) {
+				ps.setLong(start + i, (Long) v);
+			} else {
+				ps.setObject(start + i, v);
+			}
+		}
+	}
+
+	private static boolean isRejectedQuota(byte[] result) {
+		return result == null;
+	}
+
+	private void evictQueueHashes(java.util.Set<Sha256Hash> hashes) throws SQLException {
+		if (hashes.isEmpty()) {
+			return;
+		}
+		try (PreparedStatement del = getConnection()
+				.prepareStatement("delete from chainblockqueue where hash = ?")) {
+			for (Sha256Hash hash : hashes) {
+				del.setBytes(1, hash.getBytes());
+				del.executeUpdate();
+			}
+		}
+	}
+
 	@Override
 	public void insertChainBlockQueue(ChainBlockQueue chainBlockQueue) throws BlockStoreException {
-
-		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CHAINBLOCKQUEUE)) {
-			preparedStatement.setBytes(1, chainBlockQueue.getHash());
-			preparedStatement.setBytes(2, chainBlockQueue.getBlock());
-			preparedStatement.setLong(3, chainBlockQueue.getChainlength());
-			preparedStatement.setBoolean(4, chainBlockQueue.isOrphan());
-			preparedStatement.setLong(5, chainBlockQueue.getInserttime());
-			preparedStatement.executeUpdate();
-
+		try {
+			// Duplicate insertion is a no-op; do not let it evict another row.
+			try (PreparedStatement exists = getConnection()
+					.prepareStatement("select 1 from chainblockqueue where hash = ?")) {
+				exists.setBytes(1, chainBlockQueue.getHash());
+				try (ResultSet rs = exists.executeQuery()) {
+					if (rs.next()) {
+						return;
+					}
+				}
+			}
+			int chainCap = effectiveQueueCap(MAX_QUEUE_PER_CHAINLENGTH, chainBlockQueue.getPriority());
+			int sourceCap = effectiveQueueCap(MAX_QUEUE_PER_SOURCE, chainBlockQueue.getPriority());
+			byte[] chainEvict = beginQuotaCheck("chainlength = ? and orphan = ?",
+					new Object[] { chainBlockQueue.getChainlength(), chainBlockQueue.isOrphan() },
+					chainBlockQueue.getPriority(), chainBlockQueue.getInserttime(),
+					chainCap);
+			if (isRejectedQuota(chainEvict)) {
+				return;
+			}
+			byte[] sourceEvict = new byte[0];
+			if (chainBlockQueue.getSource() != null && chainBlockQueue.getSource().length > 0) {
+				sourceEvict = beginQuotaCheck("source = ? and orphan = ?",
+						new Object[] { chainBlockQueue.getSource(), chainBlockQueue.isOrphan() },
+						chainBlockQueue.getPriority(), chainBlockQueue.getInserttime(),
+						sourceCap);
+				if (isRejectedQuota(sourceEvict)) {
+					return; // all quota checks pass before any eviction
+				}
+			}
+			// All quota checks passed. Evict the union of the selected worst rows,
+			// then insert; no partial eviction on a rejected admission.
+			java.util.Set<Sha256Hash> evict = new java.util.HashSet<>();
+			if (chainEvict.length == 32) {
+				evict.add(Sha256Hash.wrap(chainEvict));
+			}
+			if (sourceEvict.length == 32) {
+				evict.add(Sha256Hash.wrap(sourceEvict));
+			}
+			evictQueueHashes(evict);
+			try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CHAINBLOCKQUEUE)) {
+				preparedStatement.setBytes(1, chainBlockQueue.getHash());
+				preparedStatement.setBytes(2, chainBlockQueue.getBlock());
+				preparedStatement.setLong(3, chainBlockQueue.getChainlength());
+				preparedStatement.setBoolean(4, chainBlockQueue.isOrphan());
+				preparedStatement.setLong(5, chainBlockQueue.getInserttime());
+				preparedStatement.setBytes(6, chainBlockQueue.getParent());
+				preparedStatement.setBytes(7, chainBlockQueue.getSource());
+				preparedStatement.setInt(8, chainBlockQueue.getPriority());
+				preparedStatement.executeUpdate();
+			}
 		} catch (SQLException e) {
-			// It is possible we try to add a duplicate Block if we
-			// upgraded
 			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
 				throw new BlockStoreException(e);
-
 		}
+	}
 
+	@Override
+	public List<ChainBlockQueue> selectChainblockqueueUnrewardedPrioritized(boolean orphan, int limit,
+			long tipChainlength, boolean aboveTip) throws BlockStoreException {
+		String rewardFilter = " and not exists (select 1 from txreward t where t.blockhash = chainblockqueue.hash) ";
+		String chainlengthFilter = (aboveTip ? " and chainlength > " : " and chainlength <= ") + tipChainlength;
+		String sql = SELECT_CHAINBLOCKQUEUE + " where orphan = ? " + rewardFilter + chainlengthFilter
+				+ " order by case when qpriority = 0 then 0"
+				+ " when parent is not null and exists (select 1 from blocks b where b.hash = chainblockqueue.parent)"
+				+ " then 1 else 2 end asc,"
+				+ " qpriority asc, chainlength asc, inserttime asc, hash asc limit " + limit;
+		List<ChainBlockQueue> list = new ArrayList<>();
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setBoolean(1, orphan);
+			try (ResultSet resultSet = s.executeQuery()) {
+				while (resultSet.next()) {
+					list.add(setChainBlockQueue(resultSet));
+				}
+			}
+			return list;
+		} catch (Exception ex) {
+			throw new BlockStoreException(ex);
+		}
 	}
 
 	@Override
@@ -2526,8 +2690,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	}
 
 	private ChainBlockQueue setChainBlockQueue(ResultSet resultSet) throws SQLException {
-		return new ChainBlockQueue(resultSet.getBytes("hash"), resultSet.getBytes("block"),
+		ChainBlockQueue q = new ChainBlockQueue(resultSet.getBytes("hash"), resultSet.getBytes("block"),
 				resultSet.getLong("chainlength"), resultSet.getBoolean("orphan"), resultSet.getLong("inserttime"));
+		q.setParent(resultSet.getBytes("parent"));
+		q.setSource(resultSet.getBytes("source"));
+		q.setPriority(resultSet.getInt("qpriority"));
+		return q;
 	}
 
 	@Override

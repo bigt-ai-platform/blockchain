@@ -202,11 +202,17 @@ public class ValN2AcceptedSetTwoStoreDbTest {
             store.insertReward(block.getHash(), block.getPrevBlockHash(), rewardChainlength);
             store.updateRewardConfirmed(block.getHash(), confirmed);
         }
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            // Explicit empty branch summary at this fixture beacon.
+            store.savePosState("refout",
+                    "sum|" + Utils.HEX.encode(block.getHash().getBytes()), new byte[0]);
+        }
     }
 
     private Set<Sha256Hash> confirmOn(PostgreSQLFullBlockStore store, Block beacon) throws Exception {
         CacheBlockService cache = mock(CacheBlockService.class);
-        when(cache.isTxValidated(any())).thenReturn(false);
+        when(cache.isTxValidated(any(Sha256Hash.class))).thenReturn(false);
+        when(cache.isTxValidated(any(net.bigtai.core.Block.class))).thenReturn(false);
         when(cache.getMaxConfirmedReward(any())).thenReturn(store.getMaxConfirmedReward());
 
         Set<Sha256Hash> confirmed = new HashSet<>();
@@ -242,7 +248,8 @@ public class ValN2AcceptedSetTwoStoreDbTest {
             }
 
             @Override
-            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s) {
+            protected SolidityState checkReferencedSolidity(Block b, BlockStoreInterface s,
+                    Sha256Hash branchAnchor) {
                 // These tests isolate accepted-set membership (VAL-N2). VX-1
                 // content validation has its own coverage; the synthetic
                 // transfers here have no fee-paying transaction.

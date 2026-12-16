@@ -45,7 +45,7 @@ class ProcessWithdrawalFinalityTest {
         controller.handleLayerSpecific(ReqCmd.processWithdrawal, new byte[0],
                 mock(HttpServletResponse.class), Stopwatch.createStarted(), store, "processWithdrawal");
 
-        verify(stake, never()).processWithdrawals(anyLong(), any());
+        verify(stake, never()).processWithdrawalsForConfirmingBeacon(anyLong(), any(), any());
         verify(stake, never()).processWithdrawalsThrough(anyLong(), any(), any(), any());
         assertEquals(410, ((ErrorResponse) response.get()).getErrorcode(),
                 "a removed admin release must be answered with 410 Gone");

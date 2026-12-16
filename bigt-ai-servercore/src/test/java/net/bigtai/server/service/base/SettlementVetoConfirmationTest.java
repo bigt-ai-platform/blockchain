@@ -129,11 +129,9 @@ class SettlementVetoConfirmationTest {
                 .thenAnswer(invocation -> pos.get(invocation.getArgument(0) + "/" + invocation.getArgument(1)));
 
         service.recordSettlementReferences(beacon, Set.of(vetoed, keep), store);
-        service.beginSettlement(beacon);
         BlockWrap wrap = new BlockWrap(block,
                 BlockEvaluation.build(vetoed, 0, -1, 0, 0, 0, false), params);
-        service.confirmBlocksSorted(store, 10, Set.of(wrap), new HashSet<>());
-        service.endSettlement();
+        service.confirmBlocksSorted(store, 10, beacon, Set.of(wrap), new HashSet<>());
         service.clearSettlementReferences(beacon);
 
         assertNull(service.settlementReferences(beacon), "in-memory context is gone");

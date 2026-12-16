@@ -198,8 +198,8 @@ public class TransitionRetryDurabilityTest {
         }
 
         @Override
-        public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride)
-                throws Exception {
+        public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride,
+                Block confirmingBeacon) throws Exception {
             throw new IllegalStateException("simulated PoS transition failure");
         }
     }
@@ -215,12 +215,6 @@ public class TransitionRetryDurabilityTest {
         public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition,
                 net.bigtai.core.Sha256Hash confirmingAnchor) {
             // no bond fixture needed for this epoch-carry test
-        }
-
-        @Override
-        public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store)
-                throws Exception {
-            throw new IllegalStateException("simulated slash confirmation failure");
         }
 
         @Override
@@ -242,11 +236,6 @@ public class TransitionRetryDurabilityTest {
         public void applySlashingBlock(Block block, BlockStoreInterface store, long burnPosition,
                 net.bigtai.core.Sha256Hash confirmingAnchor) {
             // no-op
-        }
-
-        @Override
-        public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store) {
-            confirmingEpoch = chainEpoch;
         }
 
         @Override

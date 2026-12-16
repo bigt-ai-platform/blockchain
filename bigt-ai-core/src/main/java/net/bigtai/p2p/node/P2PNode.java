@@ -450,7 +450,9 @@ public final class P2PNode {
                 config.userAgent(), config.genesisHash(), addrRecv, ourListen)
                 .withChainState(config.startHeight(), prunedBelow, finalizedEpoch,
                         finalizedHash)
-                .withServices(services);
+                .withServices(services)
+                .withConsensusParameters(config.consensusDigest(),
+                        config.consensusGroupDigests());
         VersionMessage remote = P2PHandshake.perform(connectionCodec,
                 socket.getInputStream(), socket.getOutputStream(), ours, config.genesisHash());
         socket.setSoTimeout(0);

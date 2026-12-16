@@ -142,11 +142,15 @@ class ChainLockCrashRecoveryTest {
                 BlockStoreService.connectFailureDisposition(new net.bigtai.exception.BlockStoreException(
                         new java.sql.SQLException("connection lost", "08006"))),
                 "a dropped connection keeps the row queued");
-        assertEquals(BlockStoreService.ConnectFailureDisposition.ARCHIVE,
+        assertEquals(BlockStoreService.ConnectFailureDisposition.DEFER,
                 BlockStoreService.connectFailureDisposition(
                         new net.bigtai.exception.BlockStoreException(
                                 new java.sql.SQLException("constraint", "23514"))),
-                "only a genuine verdict may archive the row");
+                "a plain checked store failure must keep the row queued");
+        assertEquals(BlockStoreService.ConnectFailureDisposition.ARCHIVE,
+                BlockStoreService.connectFailureDisposition(
+                        new net.bigtai.exception.BlockInvalidException("invalid block")),
+                "only an explicit deterministic verdict may archive the row");
         // H-7: the disposition must inspect the cause chain, not only the
         // wrapper. A wrapped lock-loss aborts; a wrapped transient defers.
         assertEquals(BlockStoreService.ConnectFailureDisposition.ABORT_PASS,

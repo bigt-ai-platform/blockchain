@@ -218,24 +218,37 @@ final class BootstrapWindowTestSupport {
      * @param revealOverrides keyed by {@code hexPubkey:revealEpoch}; a present
      *        key with a {@code null} value omits the reveal
      */
+    private static final class RandaoVoteSpec {
+        final PQKey validator;
+        final long epoch;
+        final long embedAt;
+        final long slot;
+        final byte[] commitment;
+        final byte[] reveal;
+
+        RandaoVoteSpec(PQKey validator, long epoch, long embedAt, long slot,
+                byte[] commitment, byte[] reveal) {
+            this.validator = validator;
+            this.epoch = epoch;
+            this.embedAt = embedAt;
+            this.slot = slot;
+            this.commitment = commitment;
+            this.reveal = reveal;
+        }
+    }
+
     Block chainWithRandao(int lastEpoch, Map<String, byte[]> commitmentOverrides,
             Map<String, byte[]> revealOverrides, PQKey... validators) throws Exception {
         return chainWithRandao(lastEpoch, commitmentOverrides, revealOverrides,
                 java.util.Set.of(), validators);
     }
 
-    /**
-     * As {@link #chainWithRandao(int, Map, Map, PQKey...)}, but drops the
-     * attestation for {@code hexPubkey:epoch} entirely. Used to model a
-     * CENSORED boundary vote: the commitment from the previous epoch is still
-     * on chain, but the validator has no included boundary attestation.
-     */
     Block chainWithRandao(int lastEpoch, Map<String, byte[]> commitmentOverrides,
             Map<String, byte[]> revealOverrides, java.util.Set<String> omittedVotes,
             PQKey... validators) throws Exception {
         long lastSlot = lastEpoch * spe + spe - 1;
         deterministicTimes = true;
-        Map<Long, List<AttestationData>> votesBySlot = new HashMap<>();
+        Map<Long, List<RandaoVoteSpec>> votesByEmbed = new HashMap<>();
         for (PQKey validator : validators) {
             ValidatorPubkeyIndex.register(validator.getPubKey());
             byte[] seedMaterial = net.bigtai.server.service.RandaoService
@@ -268,38 +281,49 @@ final class BootstrapWindowTestSupport {
                     reveal = net.bigtai.server.service.RandaoService
                             .randaoSecret(seedMaterial, epoch);
                 }
-                AttestationData att = new AttestationData();
                 // H1: the attestation's slot/epoch are SLOT-domain (production:
                 // wall clock). Its targetEpoch is the CHAIN epoch. The assigned
                 // slot must be recomputed for the shifted epoch: its in-epoch
                 // offset is a function of the epoch value, so adding
                 // offset*spe to the unshifted slot would not verify.
-                att.setSlot(AttestationData.assignedSlot(validator.getPubKey(),
-                        epoch + slotEpochOffset, spe));
-                att.setEpoch(epoch + slotEpochOffset);
-                att.setSourceEpoch(epoch - 1);
-                att.setTargetEpoch(epoch);
-                att.setSourceCheckpoint(genesis.getHash());
-                att.setTargetCheckpoint(genesis.getHash());
-                att.setValidatorPubkey(validator.getPubKey());
-                att.setRandaoCommitment(commitment);
-                att.setRandaoReveal(reveal);
-                net.bigtai.server.service.CasperService.useAttestationPolicy(params);
-                net.bigtai.server.service.AttestationSigner.sign(att, validator, params);
-                votesBySlot.computeIfAbsent(embedAt, s -> new ArrayList<>()).add(att);
+                long attSlot = AttestationData.assignedSlot(validator.getPubKey(),
+                        epoch + slotEpochOffset, spe);
+                votesByEmbed.computeIfAbsent(embedAt, s -> new ArrayList<>())
+                        .add(new RandaoVoteSpec(validator, epoch, embedAt, attSlot,
+                                commitment, reveal));
             }
         }
+        Map<Long, Block> byChainlength = new HashMap<>();
+        byChainlength.put(0L, genesis);
         Block prev = genesis;
         Block last = genesis;
-        long chainlength = 0;
         for (long epoch = 1; epoch <= lastEpoch; epoch++) {
             for (long i = 0; i < spe; i++) {
                 long baseSlot = epoch * spe + i;
                 // H1: slots are wall-clock-domain (offset), chainlength local.
                 long slot = baseSlot + slotEpochOffset * spe;
-                chainlength = baseSlot;
-                List<AttestationData> votes = votesBySlot.getOrDefault(baseSlot, Collections.emptyList());
-                last = beacon(prev, slot, chainlength, (int) (slot * 31 + 7), votes);
+                List<AttestationData> votes = new ArrayList<>();
+                for (RandaoVoteSpec spec : votesByEmbed.getOrDefault(baseSlot,
+                        Collections.emptyList())) {
+                    AttestationData att = new AttestationData();
+                    att.setSlot(spec.slot);
+                    att.setEpoch(spec.epoch + slotEpochOffset);
+                    att.setSourceEpoch(spec.epoch - 1);
+                    att.setTargetEpoch(spec.epoch);
+                    Sha256Hash sourceBoundary = spec.epoch == 1
+                            ? genesis.getHash() : byChainlength.get((spec.epoch - 1) * spe).getHash();
+                    Sha256Hash targetBoundary = byChainlength.get(spec.epoch * spe).getHash();
+                    att.setSourceCheckpoint(sourceBoundary);
+                    att.setTargetCheckpoint(targetBoundary);
+                    att.setValidatorPubkey(spec.validator.getPubKey());
+                    att.setRandaoCommitment(spec.commitment);
+                    att.setRandaoReveal(spec.reveal);
+                    net.bigtai.server.service.CasperService.useAttestationPolicy(params);
+                    net.bigtai.server.service.AttestationSigner.sign(att, spec.validator, params);
+                    votes.add(att);
+                }
+                last = beacon(prev, slot, baseSlot, (int) (slot * 31 + 7), votes);
+                byChainlength.put(baseSlot, last);
                 prev = last;
             }
         }

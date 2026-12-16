@@ -40,7 +40,7 @@ import net.bigtai.store.BlockStoreInterface;
  */
 class RandaoLateCommitmentIgnoredTest {
 
-    private static final long BOUNDARY_EPOCH = 4L;
+    private static final long BOUNDARY_EPOCH = 2L;
 
     private long S;
     private TestParams params;
@@ -59,7 +59,7 @@ class RandaoLateCommitmentIgnoredTest {
 
     @Test
     void aCommitmentEmbeddedAtTheCutoffIsIgnored() throws Exception {
-        Chain chain = chain(4 * S, commitment("late"), -1, null);
+        Chain chain = chain(2 * S, commitment("late"), -1, null);
         RandaoService.CommitRevealVotes votes = RandaoService.collectCommitRevealVotes(
                 chain.tip, BOUNDARY_EPOCH, S, store(chain.blocks));
 
@@ -70,7 +70,7 @@ class RandaoLateCommitmentIgnoredTest {
     @Test
     void aCommitmentEmbeddedBeforeTheCutoffIsAccepted() throws Exception {
         byte[] early = commitment("early");
-        Chain chain = chain(4 * S - 1, early, -1, null);
+        Chain chain = chain(2 * S - 1, early, -1, null);
         RandaoService.CommitRevealVotes votes = RandaoService.collectCommitRevealVotes(
                 chain.tip, BOUNDARY_EPOCH, S, store(chain.blocks));
 
@@ -82,7 +82,7 @@ class RandaoLateCommitmentIgnoredTest {
     void theFirstAcceptedCommitmentWins() throws Exception {
         byte[] first = commitment("first");
         byte[] second = commitment("second");
-        Chain chain = chain(4 * S - 2, first, 4 * S - 1, second);
+        Chain chain = chain(2 * S - 2, first, 2 * S - 1, second);
         RandaoService.CommitRevealVotes votes = RandaoService.collectCommitRevealVotes(
                 chain.tip, BOUNDARY_EPOCH, S, store(chain.blocks));
 
@@ -93,15 +93,20 @@ class RandaoLateCommitmentIgnoredTest {
     private Chain chain(long firstEmbed, byte[] firstCommitment, long secondEmbed,
             byte[] secondCommitment) throws Exception {
         Map<Sha256Hash, Block> blocks = new HashMap<>();
+        Map<Long, Block> byChainlength = new HashMap<>();
         blocks.put(genesis.getHash(), genesis);
+        byChainlength.put(0L, genesis);
         Block prev = genesis;
-        for (long chainlength = 1; chainlength <= 5 * S - 1; chainlength++) {
+        for (long chainlength = 1; chainlength <= 3 * S - 1; chainlength++) {
             List<AttestationData> votes = new ArrayList<>();
-            if (chainlength == firstEmbed) {
-                votes.add(vote(firstCommitment, 3 * S + 1));
-            }
-            if (chainlength == secondEmbed) {
-                votes.add(vote(secondCommitment, 3 * S + 2));
+            if (chainlength == firstEmbed || chainlength == secondEmbed) {
+                Sha256Hash targetBoundary = byChainlength.get(S).getHash();
+                if (chainlength == firstEmbed) {
+                    votes.add(vote(firstCommitment, targetBoundary));
+                }
+                if (chainlength == secondEmbed) {
+                    votes.add(vote(secondCommitment, targetBoundary));
+                }
             }
             Block b = Block.createBlock(params, prev, prev);
             b.setBlockType(BlockType.BLOCKTYPE_BEACON);
@@ -118,6 +123,7 @@ class RandaoLateCommitmentIgnoredTest {
             sd.setAttestationRoot(CasperService.computeAttestationRoot(votes));
             b.addTransaction(SlotDataCodec.toTransaction(params, sd));
             blocks.put(b.getHash(), b);
+            byChainlength.put(chainlength, b);
             prev = b;
         }
         return new Chain(blocks, prev);
@@ -132,15 +138,15 @@ class RandaoLateCommitmentIgnoredTest {
         return store;
     }
 
-    private AttestationData vote(byte[] commitment, long slot) {
+    private AttestationData vote(byte[] commitment, Sha256Hash targetBoundary) {
         AttestationData att = new AttestationData();
-        long assigned = AttestationData.assignedSlot(validator.getPubKey(), slot / S, S);
+        long assigned = AttestationData.assignedSlot(validator.getPubKey(), 1, S);
         att.setSlot(assigned);
-        att.setEpoch(assigned / S);
-        att.setSourceEpoch(2);
-        att.setTargetEpoch(3);
+        att.setEpoch(1);
+        att.setSourceEpoch(0);
+        att.setTargetEpoch(1);
         att.setSourceCheckpoint(genesis.getHash());
-        att.setTargetCheckpoint(genesis.getHash());
+        att.setTargetCheckpoint(targetBoundary);
         att.setValidatorPubkey(validator.getPubKey());
         att.setRandaoCommitment(commitment);
         AttestationSigner.sign(att, validator, params);

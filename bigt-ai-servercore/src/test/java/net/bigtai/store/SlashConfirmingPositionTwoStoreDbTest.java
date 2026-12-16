@@ -133,16 +133,17 @@ public class SlashConfirmingPositionTwoStoreDbTest {
             // The container's parent is genesis: its own position is 0, so a
             // save-time mint would use the wrong (earliest possible) position.
             slashing[i] = slashingBlock(store, genesis, validator, reporter);
-            // Save half: confiscate + mark, mint deferred.
-            stakeService.applySlashingBlockDeferred(slashing[i], store);
             // STK-N15: the confirming beacon is at CONFIRMING_CHAINLENGTH; the
             // slash takes effect at its PARENT position (one less).
             confirming[i] = beaconReferencing(store, head, CONFIRMING_CHAINLENGTH, slashing[i]);
             long effectivePosition = CONFIRMING_CHAINLENGTH - 1;
+            // Save half: confiscate + mark, mint deferred, scoped to the branch.
+            stakeService.applySlashingBlockDeferred(slashing[i], store, effectivePosition,
+                    confirming[i].getHash());
             stakeService.applySlashingConfirmed(slashing[i],
                     effectivePosition / params.getSlotsPerEpoch(), store,
                     confirming[i].getHash(), effectivePosition);
-            payload[i] = progress(store, slashing[i]);
+            payload[i] = progress(store, confirming[i], slashing[i]);
         }
 
         assertEquals(payload[0], payload[1],
@@ -297,9 +298,11 @@ public class SlashConfirmingPositionTwoStoreDbTest {
         return a;
     }
 
-    private String progress(PostgreSQLFullBlockStore store, Block slashing) throws Exception {
-        byte[] raw = store.getPosState("slashprogress", slashing.getHash().toString());
-        assertNotNull(raw, "the slash progress record must exist");
+    private String progress(PostgreSQLFullBlockStore store, Block confirming, Block slashing) throws Exception {
+        String key = net.bigtai.core.Utils.HEX.encode(confirming.getHash().getBytes())
+                + "|" + slashing.getHash();
+        byte[] raw = store.getPosState("slashprogress", key);
+        assertNotNull(raw, "the branch-scoped slash progress record must exist");
         return new String(raw, StandardCharsets.UTF_8);
     }
 

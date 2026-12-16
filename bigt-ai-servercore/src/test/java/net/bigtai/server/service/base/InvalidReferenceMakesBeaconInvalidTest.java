@@ -50,7 +50,8 @@ class InvalidReferenceMakesBeaconInvalidTest {
         CacheBlockService cache = mock(CacheBlockService.class);
         when(cache.getMaxConfirmedReward(any())).thenReturn(
                 new TXReward(prev, true, false, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, 5L));
-        when(cache.isTxValidated(any())).thenReturn(true);
+        when(cache.isTxValidated(any(Sha256Hash.class))).thenReturn(true);
+        when(cache.isTxValidated(any(Block.class))).thenReturn(true);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getRewardChainLength(any())).thenReturn(5L);
         when(store.getRewardConfirmed(any())).thenReturn(false);

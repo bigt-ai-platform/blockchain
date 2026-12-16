@@ -6,18 +6,18 @@ import jakarta.annotation.PostConstruct;
 import net.bigtai.l1.contract.executor.ContractExecutorRegistry;
 
 /**
- * Registers the Layer-1 {@link ContractEngine} (default) and the
- * {@link EVMContractEngine} (for the EVM contract classname) with the
- * {@link ContractExecutorRegistry} so {@code bigt-ai-servercore} can invoke
- * contract execution without a compile-time dependency on this module. Picked
- * up automatically by {@code ServerStart}'s {@code @ComponentScan("net.bigtai")}.
+ * Registers the Layer-1 {@link EVMContractEngine} (for the EVM contract
+ * classname) with the {@link ContractExecutorRegistry} so
+ * {@code bigt-ai-servercore} can invoke contract execution without a
+ * compile-time dependency on this module. The default lottery executor is
+ * owned by l1-order-server ({@code LotteryContractRegistrar}). Picked up
+ * automatically by {@code ServerStart}'s {@code @ComponentScan("net.bigtai")}.
  */
 @Component
 public class ContractEngineRegistrar {
 
 	@PostConstruct
 	public void register() {
-		ContractExecutorRegistry.register(new ContractEngine());
 		ContractExecutorRegistry.register(EVMContractEngine.CLASSNAME, new EVMContractEngine());
 	}
 }

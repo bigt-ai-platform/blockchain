@@ -76,11 +76,13 @@ class RewardVoterSetAnchoredOnParentTest {
 
         // The parent beacon carries A's attestation for the rewarded epoch.
         Block parent = beacon(params, genesis, parentChainlength, 6 * spe, 1,
-                vote(joinedOnParent, rewardedEpoch, 6 * spe - 1, Sha256Hash.of("parent-a".getBytes())));
+                vote(joinedOnParent, rewardedEpoch, 6 * spe - 1, genesis.getHash(),
+                        Sha256Hash.of("parent-a".getBytes())));
         // A later confirmed beacon on top of the parent carries B's attestation.
         // B therefore "joins" the voter set only ABOVE the parent.
         Block tip = beacon(params, parent, parentChainlength + 1, 6 * spe + 1, 2,
-                vote(joinedAfterParent, rewardedEpoch, 6 * spe, Sha256Hash.of("tip-b".getBytes())));
+                vote(joinedAfterParent, rewardedEpoch, 6 * spe, genesis.getHash(),
+                        Sha256Hash.of("tip-b".getBytes())));
         // The beacon under evaluation extends the parent (not the tip).
         Block evaluated = beacon(params, parent, parentChainlength + 1, 6 * spe + 1, 3,
                 (AttestationData) null);
@@ -117,9 +119,11 @@ class RewardVoterSetAnchoredOnParentTest {
         long rewardedEpoch = parentChainlength / spe - 2;
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block parent = beacon(params, genesis, parentChainlength, 6 * spe, 1,
-                vote(joinedOnParent, rewardedEpoch, 6 * spe - 1, Sha256Hash.of("p2-a".getBytes())));
+                vote(joinedOnParent, rewardedEpoch, 6 * spe - 1, genesis.getHash(),
+                        Sha256Hash.of("p2-a".getBytes())));
         Block tip = beacon(params, parent, parentChainlength + 1, 6 * spe + 1, 2,
-                vote(joinedAfterParent, rewardedEpoch, 6 * spe, Sha256Hash.of("t2-b".getBytes())));
+                vote(joinedAfterParent, rewardedEpoch, 6 * spe, genesis.getHash(),
+                        Sha256Hash.of("t2-b".getBytes())));
         Block evaluated = beacon(params, parent, parentChainlength + 1, 6 * spe + 1, 3,
                 (AttestationData) null);
 
@@ -142,15 +146,16 @@ class RewardVoterSetAnchoredOnParentTest {
 
     // ---- fixture -------------------------------------------------------------
 
-    private AttestationData vote(PQKey key, long targetEpoch, long slot, Sha256Hash head) {
+    private AttestationData vote(PQKey key, long targetEpoch, long slot, Sha256Hash canonicalCheckpoint,
+            Sha256Hash head) {
         AttestationData a = new AttestationData();
         a.setSlot(slot);
         a.setEpoch(slot / Math.max(1, spe));
-        a.setSourceEpoch(Math.max(0, targetEpoch - 1));
+        a.setSourceEpoch(0);
         a.setTargetEpoch(targetEpoch);
         a.setBeaconBlockHash(head);
-        a.setTargetCheckpoint(head);
-        a.setSourceCheckpoint(Sha256Hash.of("source".getBytes()));
+        a.setTargetCheckpoint(canonicalCheckpoint);
+        a.setSourceCheckpoint(canonicalCheckpoint);
         a.setValidatorPubkey(key.getPubKey());
         net.bigtai.core.ValidatorPubkeyIndex.register(key.getPubKey());
         // Consensus counts only authentic votes: at the validator's assigned slot.
@@ -224,7 +229,7 @@ class RewardVoterSetAnchoredOnParentTest {
                     return null;
                 case "getPosStateByServicePrefix":
                 case "getPosStateKeysByServicePrefix":
-                    return new HashMap<String, byte[]>();
+                    return new HashSet<String>();
                 case "deletePosStateByServiceKeyRange":
                     return null;
                 case "toString":

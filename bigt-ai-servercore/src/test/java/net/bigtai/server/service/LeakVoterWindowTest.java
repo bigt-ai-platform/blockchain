@@ -1,5 +1,6 @@
 package net.bigtai.server.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -71,6 +72,27 @@ class LeakVoterWindowTest {
 
         assertFalse(voters.contains(Utils.HEX.encode(coalition.getPubKey())),
                 "an embedded vote with a wrong target checkpoint is not proof of being online");
+    }
+
+    @Test
+    void aPrunedBeaconInTheWindowReadsBranchFactsAndKeepsTheSameVoterSet() throws Exception {
+        LeakBondFixture fixture = new LeakBondFixture();
+        PQKey online = PQKey.createNew();
+        fixture.buildChain(online, List.of(online));
+        fixture.deposit(online, StakeService.MIN_STAKE);
+        Set<String> full = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
+                fixture.boundary, fixture.proxy(), fixture.slots, null);
+        String onlineHex = Utils.HEX.encode(online.getPubKey());
+        assertTrue(full.contains(onlineHex));
+
+        fixture.recordFacts();
+        // Block 5 carries epoch 4's finality votes. Pruning it must not stop
+        // the window walk before the justified source checkpoint is derived.
+        fixture.prune(fixture.blockAt(LeakBondFixture.FINALIZED_EPOCH + 1L));
+        Set<String> pruned = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
+                fixture.boundary, fixture.proxy(), fixture.slots, null);
+        assertEquals(full, pruned,
+                "physical pruning must not change the inactivity-leak online voter set");
     }
 
     @Test

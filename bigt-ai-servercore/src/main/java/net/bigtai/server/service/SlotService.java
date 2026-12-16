@@ -1612,7 +1612,8 @@ public class SlotService {
             long allUnconfirmedMs = 0;
             if (refElapsedMs < deadlineMs) {
                 long allStart = System.currentTimeMillis();
-                serviceBase.addAllUnconfirmedBlocks(blocks, cutoffheight, ordertypes, true, store, lastBeaconRefs);
+                serviceBase.addAllUnconfirmedBlocks(blocks, cutoffheight, ordertypes, true, store,
+                        lastBeaconRefs, rewardInfo.getChainlength());
                 allUnconfirmedMs = System.currentTimeMillis() - allStart;
             } else {
                 log.warn(
@@ -1666,6 +1667,25 @@ public class SlotService {
                         .map(Sha256Hash::wrap).collect(java.util.stream.Collectors.toList());
             }
             selectedRefs = resolvableReferences(selectedRefs, store);
+            // 2026-12-23 review item 4/8: the proposal's reference set consumes
+            // the SAME verdict the verifier will derive, at this beacon's own
+            // chainlength. A reference that would be vetoed is not proposed at
+            // all (and therefore contributes no fee pool).
+            try {
+                net.bigtai.server.service.base.ReferenceVerdicts.Result proposalVerdict =
+                        net.bigtai.server.service.base.ReferenceVerdicts.evaluate(
+                                rewardInfo.getChainlength(), selectedRefs, store, serviceBase,
+                                rewardInfo.getPrevRewardHash(), rewardInfo.getPrevRewardHash());
+                selectedRefs = new java.util.ArrayList<>(proposalVerdict.accepted());
+            } catch (net.bigtai.server.data.TransientCheckException transientRead) {
+                // Missing state for a verdict: propose no unproven reference
+                // rather than a beacon every peer would defer.
+                selectedRefs = java.util.List.of();
+            } catch (BlockStoreException readFailure) {
+                selectedRefs = java.util.List.of();
+            } catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
+                selectedRefs = java.util.List.of();
+            }
             rewardInfo.setBlocks(new java.util.HashSet<>(selectedRefs));
             lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
         } catch (Exception e) {

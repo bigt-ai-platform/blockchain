@@ -57,6 +57,7 @@ import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.exception.VerificationException.ConflictPossibleException;
@@ -174,7 +175,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						.block(referenced).store(store).blockHash(referenced.getHash())
 						.height(referenced.getHeight())
 						.chainlength(evaluation == null ? -1L : evaluation.getChainlength())
-						.confirmation(false).base(this).build();
+						.confirmation(false).branchAnchor(referenceSlashAnchor)
+						.base(this).build();
 		try {
 			return handler.get().checkPreConfirm(ctx);
 		} catch (BlockStoreException e) {
@@ -199,8 +201,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	private static boolean isTransientFailure(Throwable t) {
+		// An explicit deterministic block-invalid verdict wins over any
+		// wrapper in the cause chain, including a checked store wrapper.
 		for (Throwable c = t; c != null; c = c.getCause()) {
-			if (c instanceof TransientCheckException || c instanceof BlockStoreException
+			if (c instanceof BlockInvalidException) {
+				return false;
+			}
+			if (c.getCause() == c) {
+				break;
+			}
+		}
+		for (Throwable c = t; c != null; c = c.getCause()) {
+			if (c instanceof TransientCheckException
+					|| c instanceof BlockStoreException
 					|| c instanceof net.bigtai.core.PubkeyLookupException) {
 				return true;
 			}
@@ -320,7 +333,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 					continue;
 				}
-				if (PROPOSER_SIG_CACHE.containsKey(b.getHash()) && SLOTDATA_CACHE.containsKey(b.getHash())) {
+				if (PROPOSER_SIG_CACHE.containsKey(b.validationArtifactKey())
+						&& SLOTDATA_CACHE.containsKey(b.validationArtifactKey())) {
 					continue;
 				}
 				futures.add(CRYPTO_PREWARM_POOL.submit(() -> {
@@ -341,14 +355,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						if (net.bigtai.server.service.SlotService.storedRewardParent(b, s) == null) {
 							return;
 						}
-						cachedCheck(PROPOSER_SIG_CACHE, b.getHash(), () -> {
+						cachedCheck(PROPOSER_SIG_CACHE, b.validationArtifactKey(), () -> {
 							try {
 								return verifyProposerSignature(b, s);
 							} catch (Exception e) {
 								return false;
 							}
 						}, () -> electionDecidable(b, s));
-						cachedCheck(SLOTDATA_CACHE, b.getHash(), () -> {
+						cachedCheck(SLOTDATA_CACHE, b.validationArtifactKey(), () -> {
 							try {
 								return verifyBeaconSlotData(b, s);
 							} catch (Exception e) {
@@ -464,7 +478,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(), inIndex, store,
 							networkParameters.getSlotsPerEpoch(),
 							net.bigtai.server.service.StakeService.evaluationEpoch(block, store,
-									networkParameters.getSlotsPerEpoch()))) {
+									networkParameters.getSlotsPerEpoch()), block)) {
 						throw new InvalidTransactionException(
 								"Cannot spend a bonded stake output: " + bondKey + ":" + inIndex);
 					}
@@ -849,7 +863,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (handlerFor(block.getBlockType()).isPresent()) {
 			SolidityContext ctx = SolidityContext.builder().block(block).store(store).height(height)
 					.chainlength(authoritativeChainlength(block, store))
-					.throwExceptions(throwExceptions).base(this).build();
+					.throwExceptions(throwExceptions).branchAnchor(referenceSlashAnchor)
+					.base(this).build();
 			return handlerFor(block.getBlockType()).get().checkFull(ctx);
 		}
 		switch (block.getBlockType()) {
@@ -925,14 +940,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			throws BlockStoreException {
 		if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
 			if (throwExceptions)
-				throw new BlockStoreException("EXIT block has no transactions");
+				throw new BlockInvalidException("EXIT block has no transactions");
 			return SolidityState.getFailState();
 		}
 		Transaction tx = block.getTransactions().get(0);
 		if (!net.bigtai.server.service.StakeService.EXIT_DATA_CLASS.equals(tx.getDataClassName())
 				|| tx.getData() == null) {
 			if (throwExceptions)
-				throw new BlockStoreException("EXIT block transaction is not an ExitRequest");
+				throw new BlockInvalidException("EXIT block transaction is not an ExitRequest");
 			return SolidityState.getFailState();
 		}
 		try {
@@ -943,21 +958,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Long nonce = data.get("nonce") != null
 					? Long.parseLong(data.get("nonce").toString()) : null;
 			if (pubkeyHex == null || signature == null || signature.length == 0 || nonce == null) {
-				throw new BlockStoreException("EXIT request is missing pubkey, signature or nonce");
+				throw new BlockInvalidException("EXIT request is missing pubkey, signature or nonce");
 			}
 			// 2026-12-21 review item 33: a signed exit is unique. Without this a
 			// replay inside the +/-1 nonce window was valid again; the ledger row
 			// is written when the first exit applies and cleared on its revert.
 			if (store != null && net.bigtai.server.service.StakeService.exitNonceAlreadyUsed(
 					store, pubkeyHex, nonce, block.getHash())) {
-				throw new BlockStoreException("EXIT request nonce was already used");
+				throw new BlockInvalidException("EXIT request nonce was already used");
 			}
 			byte[] pubkey = net.bigtai.core.Utils.HEX.decode(pubkeyHex);
 			PQKey signer = PQKey.fromPublicOnly(pubkey);
 			Sha256Hash msg = Sha256Hash.of(
 					net.bigtai.server.service.StakeService.buildExitMessage(pubkey, nonce, networkParameters));
 			if (!PQScriptUtils.verifyPQ(signer.getPublicKeyBytes(), signature, msg)) {
-				throw new BlockStoreException("EXIT request signature is invalid");
+				throw new BlockInvalidException("EXIT request signature is invalid");
 			}
 			// The nonce is bound to the block's own chain position: the parent
 			// beacon's chainlength. This is fixed for the block (deterministic
@@ -978,7 +993,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// the nonce window.
 				if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON
 						&& parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
-					throw new BlockStoreException("EXIT block parent is not a beacon");
+					throw new BlockInvalidException("EXIT block parent is not a beacon");
 				}
 				long evalChainlength = net.bigtai.server.service.StakeService.evaluationChainlength(block,
 						store);
@@ -997,12 +1012,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 				if (!hasDeposit) {
-					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
+					throw new BlockInvalidException("EXIT request has no active, exit-eligible deposit");
 				}
 				// C9: evaluate "slashed" at the block's PARENT, not now.
 				if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(pubkey,
 						parent.getHash(), evalChainlength, store)) {
-					throw new BlockStoreException("EXIT request has no active, exit-eligible deposit");
+					throw new BlockInvalidException("EXIT request has no active, exit-eligible deposit");
 				}
 				long expectedNonce = 0;
 				if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
@@ -1014,7 +1029,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 				if (Math.abs(nonce - expectedNonce) > 1) {
-					throw new BlockStoreException("EXIT request nonce is stale");
+					throw new BlockInvalidException("EXIT request nonce is stale");
 				}
 			}
 		} catch (BlockStoreException e) {
@@ -1029,10 +1044,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 			}
 			if (throwExceptions)
-				throw new BlockStoreException("EXIT request data is malformed", e);
+				throw new BlockInvalidException("EXIT request data is malformed", e);
 			return SolidityState.getFailState();
 		}
 		return SolidityState.getSuccessState();
+	}
+
+	/**
+	 * Confirming-beacon branch anchor scoped to this validation instance. It
+	 * is never shared through a thread-local: each verification call creates
+	 * its own checker instance with the branch fixed explicitly.
+	 */
+	private Sha256Hash referenceSlashAnchor;
+
+	public ServiceBaseCheck withReferenceSlashAnchor(Sha256Hash anchor) {
+		this.referenceSlashAnchor = anchor;
+		return this;
 	}
 
 	/**
@@ -1050,14 +1077,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			throws BlockStoreException {
 		if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
 			if (throwExceptions)
-				throw new BlockStoreException("SLASHING block has no transactions");
+				throw new BlockInvalidException("SLASHING block has no transactions");
 			return SolidityState.getFailState();
 		}
 		Transaction tx = block.getTransactions().get(0);
 		if (!net.bigtai.server.service.StakeService.SLASHING_DATA_CLASS.equals(tx.getDataClassName())
 				|| tx.getData() == null) {
 			if (throwExceptions)
-				throw new BlockStoreException("SLASHING block transaction is not a SlashingProof");
+				throw new BlockInvalidException("SLASHING block transaction is not a SlashingProof");
 			return SolidityState.getFailState();
 		}
 		try {
@@ -1075,7 +1102,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				net.bigtai.core.SlotData sd1 = net.bigtai.server.service.StakeService.slotDataOfBeacon(b1);
 				net.bigtai.core.SlotData sd2 = net.bigtai.server.service.StakeService.slotDataOfBeacon(b2);
 				if (sd1 == null || sd2 == null || sd1.getSlot() != sd2.getSlot()) {
-					throw new BlockStoreException("SLASHING proposal proof malformed");
+					throw new BlockInvalidException("SLASHING proposal proof malformed");
 				}
 				if (store != null) {
 					// C9 (SLASHING): the elected proposer is read from the chain's
@@ -1091,7 +1118,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 									networkParameters.getSlotsPerEpoch());
 					if (proposer == null || !net.bigtai.server.service.StakeService
 							.isProposalEquivocation(b1, b2, proposer)) {
-						throw new BlockStoreException("SLASHING proposal proof is not an authenticated equivocation");
+						throw new BlockInvalidException("SLASHING proposal proof is not an authenticated equivocation");
 					}
 				}
 			} else {
@@ -1099,13 +1126,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			AttestationData att2 = Json.jsonmapper().convertValue(data.get("attestation2"), AttestationData.class);
 			if (att1 == null || att2 == null || att1.getValidatorPubkey() == null
 					|| !java.util.Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())) {
-				throw new BlockStoreException("SLASHING proof must contain two attestations from the same validator");
+				throw new BlockInvalidException("SLASHING proof must contain two attestations from the same validator");
 			}
 			// Both attestations must be AUTHENTICATED, otherwise anyone could
 			// forge two unsigned attestations with a victim's pubkey and slash
 			// the victim on every node.
 			if (!att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
-				throw new BlockStoreException("SLASHING proof attestations are not authenticated");
+				throw new BlockInvalidException("SLASHING proof attestations are not authenticated");
 			}
 			// K1 (2026-12-04 review): strict epoch containment is NOT a safe
 			// slashable pattern here. A validator's source is the justified
@@ -1116,7 +1143,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// (K3/C3), only a same-slot/same-target double vote and a proven
 			// missing reveal are slashable.
 			if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
-				throw new BlockStoreException("SLASHING proof does not form a double or missing-reveal vote");
+				throw new BlockInvalidException("SLASHING proof does not form a double or missing-reveal vote");
 			}
 			// Item 12 (2026-12-19 review): an authenticated pair is not enough;
 			// the offence must APPLY to a validator that was active at the
@@ -1139,9 +1166,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 				try {
+					Sha256Hash slashAnchor = referenceSlashAnchor;
+					if (slashAnchor == null) {
+						slashAnchor = block.getPrevBlockHash();
+					}
 					if (!slashAppliesToActiveValidator(store,
-							block.getPrevBlockHash(), att1.getValidatorPubkey(), offenceTarget)) {
-						throw new BlockStoreException(
+							slashAnchor, att1.getValidatorPubkey(), offenceTarget)) {
+						throw new BlockInvalidException(
 								"SLASHING proof does not apply to an active validator at that epoch");
 					}
 				} catch (net.bigtai.server.data.TransientCheckException e) {
@@ -1150,13 +1181,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			}
+		} catch (TransientCheckException e) {
+			// C9/snapshot reads are missing chain state, not a verdict: defer
+			// and retry rather than wrapping the failure as BlockInvalidException
+			// (which classifyFailure would record as consensus-invalid).
+			return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 		} catch (BlockStoreException e) {
 			if (throwExceptions)
 				throw e;
 			return SolidityState.getFailState();
 		} catch (Exception e) {
+			if (isTransientFailure(e)) {
+				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+			}
 			if (throwExceptions)
-				throw new BlockStoreException("SLASHING proof data is malformed", e);
+				throw new BlockInvalidException("SLASHING proof data is malformed", e);
 			return SolidityState.getFailState();
 		}
 		// The parent MUST be a beacon (or genesis) so the block is structurally
@@ -1171,7 +1210,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON
 					&& parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
-				throw new BlockStoreException("SLASHING block parent is not a beacon");
+				throw new BlockInvalidException("SLASHING block parent is not a beacon");
 			}
 		}
 		return SolidityState.getSuccessState();
@@ -1469,13 +1508,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// Selection seed. C2/H11: the seed comes from the beacon's OWN
-			// ancestry (the boundary at or below epoch slot/SPE - 2, then the
-			// commit–reveal epoch mix, else the documented boundary-hash
-			// fallback), so a node whose finalized tip differs still elects the
-			// same proposer. A proposer cannot grind the seed by varying the
-			// boundary block hash/contents.
-			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+			// Selection seed. C2/H11 + 2026-12-23 item 5: resolve the seed
+			// from the beacon's PARENT (fixed before this block is chosen), never
+			// from the candidate block itself. The proposer uses the same parent.
+			Block seedParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+			if (seedParent == null) {
+				return false;
+			}
+			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(seedParent, sd.getSlot(),
 					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
@@ -1666,10 +1706,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				return ok;
 			}
-			// C2: the seed comes from the beacon's OWN ancestry (the last beacon
-			// at or below epoch slot/32 - 2), so a node whose finalized tip
-			// differs still elects the same proposer.
-			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(block, sd.getSlot(),
+			// C2 + 2026-12-23 item 5: seed from the beacon's fixed parent.
+			Block seedParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+			if (seedParent == null) {
+				return false;
+			}
+			byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(seedParent, sd.getSlot(),
 					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
@@ -1732,7 +1774,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// embedding chainlength or the reward-parent membership set, so a
 		// message-hash key let a second beacon reuse the first one's verdict.
 		// A block hash names exactly one beacon and one reward header.
-		return cachedCheck(EMBEDDED_ATT_CACHE, block.getHash(), () -> {
+		return cachedCheck(EMBEDDED_ATT_CACHE, block.validationArtifactKey(), () -> {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = -1L;
 			// The inclusion-age rule is a function of the EMBEDDING block's
@@ -2446,7 +2488,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			BlockStoreInterface store) throws BlockStoreException {
 		if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE block has no transactions");
+				throw new BlockInvalidException("STAKE block has no transactions");
 			return SolidityState.getFailState();
 		}
 		// K4 (2026-12-07 review): a STAKE deposit is only well-defined against a
@@ -2471,7 +2513,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON
 					&& parent.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
 				if (throwExceptions)
-					throw new BlockStoreException("STAKE block parent is not a beacon");
+					throw new BlockInvalidException("STAKE block parent is not a beacon");
 				return SolidityState.getFailState();
 			}
 		}
@@ -2479,7 +2521,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!net.bigtai.server.service.StakeService.STAKE_DATA_CLASS.equals(tx.getDataClassName())
 				|| tx.getData() == null) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE block transaction is not a StakeDeposit");
+				throw new BlockInvalidException("STAKE block transaction is not a StakeDeposit");
 			return SolidityState.getFailState();
 		}
 		byte[][] depositParts;
@@ -2487,7 +2529,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			depositParts = net.bigtai.server.service.StakeService.parseStakeDepositData(tx.getData());
 		} catch (Exception e) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE block deposit data is malformed", e);
+				throw new BlockInvalidException("STAKE block deposit data is malformed", e);
 			return SolidityState.getFailState();
 		}
 		byte[] declaredPubkey = depositParts[0];
@@ -2500,7 +2542,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		byte[] proof = depositParts.length > 2 ? depositParts[2] : null;
 		if (proof == null || proof.length == 0 || tx.getInputs().isEmpty()) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE deposit carries no proof of possession");
+				throw new BlockInvalidException("STAKE deposit carries no proof of possession");
 			return SolidityState.getFailState();
 		}
 		try {
@@ -2511,12 +2553,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (!PQScriptUtils.verifyPQ(PQKey.fromPublicOnly(declaredPubkey).getPublicKeyBytes(), proof,
 					proofHash)) {
 				if (throwExceptions)
-					throw new BlockStoreException("STAKE proof of possession does not verify");
+					throw new BlockInvalidException("STAKE proof of possession does not verify");
 				return SolidityState.getFailState();
 			}
+		} catch (BlockInvalidException e) {
+			if (throwExceptions)
+				throw e;
+			return SolidityState.getFailState();
 		} catch (Exception e) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE proof of possession is malformed", e);
+				throw new BlockInvalidException("STAKE proof of possession is malformed", e);
 			return SolidityState.getFailState();
 		}
 		if (store != null) {
@@ -2526,7 +2572,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			net.bigtai.core.StakeRecord existing = store.getStakeDeposit(declaredPubkey);
 			if (stakeLifecycleRejects(existing, depositParts[1])) {
 				if (throwExceptions)
-					throw new BlockStoreException(
+					throw new BlockInvalidException(
 							"STAKE deposit is for a retired key or changes its withdrawal credentials");
 				return SolidityState.getFailState();
 			}
@@ -2545,13 +2591,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				byte[] outHash = out.getScriptPubKey().getPubKeyHash();
 				if (!java.util.Arrays.equals(outHash, declaredHash)) {
 					if (throwExceptions)
-						throw new BlockStoreException(
+						throw new BlockInvalidException(
 								"STAKE bonded output does not pay the declared validator pubkey");
 					return SolidityState.getFailState();
 				}
+			} catch (BlockInvalidException e) {
+				if (throwExceptions)
+					throw e;
+				return SolidityState.getFailState();
 			} catch (Exception e) {
 				if (throwExceptions)
-					throw new BlockStoreException("STAKE bonded output script is not P2PKH", e);
+					throw new BlockInvalidException("STAKE bonded output script is not P2PKH", e);
 				return SolidityState.getFailState();
 			}
 			foundBondedOutput = true;
@@ -2559,7 +2609,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		if (!foundBondedOutput) {
 			if (throwExceptions)
-				throw new BlockStoreException("STAKE block has no bonded BIG output of minimum stake");
+				throw new BlockInvalidException("STAKE block has no bonded BIG output of minimum stake");
 			return SolidityState.getFailState();
 		}
 		return SolidityState.getSuccessState();
@@ -2586,6 +2636,89 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return !net.bigtai.server.service.StakeService.isGenesisSeed(existing)
 				&& !net.bigtai.server.service.StakeService.sameCredentials(
 						existing.getWithdrawalCredentials(), credentials);
+	}
+
+	/** Result of recomputing the accepted-reference fee total. */
+	static final class ReferenceFeeCheck {
+		final java.math.BigInteger total;
+		final Sha256Hash missing;
+
+		ReferenceFeeCheck(java.math.BigInteger total, Sha256Hash missing) {
+			this.total = total == null ? java.math.BigInteger.ZERO : total;
+			this.missing = missing;
+		}
+	}
+
+	/**
+	 * Recomputes the fee total over the accepted reference verdict. A vetoed
+	 * reference contributes nothing and needs no block bytes; an accepted
+	 * branch-recorded reference uses its recorded fee and evaluation height.
+	 * Only an unrecorded accepted reference needs the body.
+	 */
+	static ReferenceFeeCheck computeReferenceFees(Block block, RewardInfo ri,
+			ReferenceVerdicts.Result refVerdict, long cutoffHeight,
+			java.util.Set<Sha256Hash> prevRewarded, BlockStoreInterface store,
+			NetworkParameters networkParameters) throws Exception {
+		java.math.BigInteger expected = java.math.BigInteger.ZERO;
+		for (Sha256Hash h : ri.getBlocks()) {
+			// 2026-12-23 review item 4/8: consume the ONE reference verdict
+			// evaluated at the beacon's chainlength. A vetoed reference
+			// contributes no fee and no reward, and its recorded branch verdict
+			// must be usable on a pruned node without loading old block bytes.
+			if (!refVerdict.isAccepted(h)) {
+				continue;
+			}
+			// H9 (2026-12-03 review): do NOT require the referenced block to be
+			// confirmed already — THIS beacon is what confirms it. A missing
+			// evaluation row is still a missing dependency.
+			net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(h);
+			if (be == null) {
+				return new ReferenceFeeCheck(expected, h);
+			}
+			java.math.BigInteger fee = refVerdict.feeSurplus(h);
+			Block referenced = null;
+			long referencedHeight;
+			if (fee != null) {
+				// A branch-recorded accepted reference carries its fee; the
+				// evaluation row carries its height. Neither requires the
+				// pruned body bytes.
+				referencedHeight = be.getHeight();
+			} else {
+				referenced = store.get(h);
+				if (referenced == null) {
+					return new ReferenceFeeCheck(expected, h);
+				}
+				referencedHeight = referenced.getHeight();
+			}
+			if (prevRewarded.contains(h)) {
+				throw new InvalidTransactionException(
+						"Epoch reward beacon re-rewards a previously rewarded block");
+			}
+			if (cutoffHeight > 0 && referencedHeight <= cutoffHeight) {
+				throw new InvalidTransactionException(
+						"Epoch reward beacon references a block outside the epoch window");
+			}
+			// Ancestry: a rewarded block must be BELOW the beacon's own height
+			// (a strict predecessor in the DAG), so the height cutoff is a sound
+			// lower bound on what may be rewarded.
+			if (referencedHeight >= block.getHeight()) {
+				throw new InvalidTransactionException(
+						"Epoch reward beacon references a block at or above its own height");
+			}
+			if (fee == null) {
+				try {
+					fee = net.bigtai.server.service.SlotService.computeFeeSurplus(
+							referenced, store, networkParameters);
+				} catch (BlockInvalidException e) {
+					throw e;
+				} catch (BlockStoreException e) {
+					// Missing input UTXO — the node is behind; defer.
+					return new ReferenceFeeCheck(expected, h);
+				}
+			}
+			expected = expected.add(fee);
+		}
+		return new ReferenceFeeCheck(expected, null);
 	}
 
 	public SolidityState checkFullRewardSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
@@ -2682,7 +2815,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// DAG tip than its reward parent.
 		if (block.getHeight() < 0) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon height is negative");
+				throw new BlockInvalidException("Beacon height is negative");
 			return SolidityState.getFailState();
 		}
 		if (storedPrev != null && storedPrevBranch != null) {
@@ -2697,7 +2830,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 			if (!heightFollowsParent(block.getHeight(), __parentHeight)) {
 				if (throwExceptions)
-					throw new BlockStoreException("Beacon height " + block.getHeight()
+					throw new BlockInvalidException("Beacon height " + block.getHeight()
 							+ " does not follow its parents (" + (__parentHeight + 1) + ")");
 				return SolidityState.getFailState();
 			}
@@ -2731,7 +2864,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// considered.
 		if (!beaconSlotSequenceValid(block, store)) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon does not advance the slot sequence");
+				throw new BlockInvalidException("Beacon does not advance the slot sequence");
 			return SolidityState.getFailState();
 		}
 
@@ -2742,7 +2875,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			net.bigtai.core.SlotData __bind = net.bigtai.core.SlotDataCodec.of(block);
 			if (__bind != null && !beaconSlotBindingValid(block, __bind, store)) {
 				if (throwExceptions)
-					throw new BlockStoreException("Beacon SlotData does not match its parent or slot window");
+					throw new BlockInvalidException("Beacon SlotData does not match its parent or slot window");
 				return SolidityState.getFailState();
 			}
 		} catch (TransientCheckException e) {
@@ -2764,7 +2897,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		long __rsStart = System.currentTimeMillis();
 		boolean __psok;
 		try {
-			__psok = cachedCheck(PROPOSER_SIG_CACHE, block.getHash(),
+			__psok = cachedCheck(PROPOSER_SIG_CACHE, block.validationArtifactKey(),
 					() -> verifyProposerSignature(block, store),
 					() -> electionDecidable(block, store));
 		} catch (TransientCheckException e) {
@@ -2778,7 +2911,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		__sigMs = System.currentTimeMillis() - __rsStart;
 		if (!__psok) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon is not signed by a valid proposer");
+				throw new BlockInvalidException("Beacon is not signed by a valid proposer");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
 				// The strict expected proposer (validator snapshot + ancestry
 				// selection seed) disagrees with this node's election state, yet
@@ -2801,7 +2934,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		final BlockStoreInterface __st = store;
 		boolean __rok;
 		try {
-			__rok = cachedCheck(SLOTDATA_CACHE, block.getHash(),
+			__rok = cachedCheck(SLOTDATA_CACHE, block.validationArtifactKey(),
 					() -> verifyBeaconSlotData(__blk, __st),
 					() -> electionDecidable(block, store));
 		} catch (TransientCheckException e) {
@@ -2812,7 +2945,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		__slotDataMs = System.currentTimeMillis() - __rdStart;
 		if (!__rok) {
 			if (throwExceptions)
-				throw new BlockStoreException("Beacon has invalid SlotData");
+				throw new BlockInvalidException("Beacon has invalid SlotData");
 			if (beaconAuthenticUnderLocalDeposit(block, store)) {
 				// C-8: same rule as the proposer signature above — authentic
 				// authorship does not authorize a reorg to adopt a beacon that
@@ -3037,51 +3170,30 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					return SolidityState.fromPrevReward(ri.getPrevRewardHash(), true);
 				}
 					java.math.BigInteger expectedFromBlocks = java.math.BigInteger.ZERO;
-					for (Sha256Hash h : ri.getBlocks()) {
-						Block referenced = store.get(h);
-						if (referenced == null) {
-							return SolidityState.fromReferenced(h, true);
-						}
-						// H9 (2026-12-03 review): do NOT require the referenced
-						// block to be confirmed already — THIS beacon is what
-						// confirms it. The old check waited on the very blocks
-						// the epoch-start beacon was meant to confirm, so such a
-						// beacon could defer forever. A missing evaluation row is
-						// still a missing dependency.
-						net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(h);
-						if (be == null) {
-							return SolidityState.fromReferenced(h, true);
-						}
-						if (prevRewarded.contains(h)) {
-							throw new InvalidTransactionException(
-									"Epoch reward beacon re-rewards a previously rewarded block");
-						}
-						if (cutoffHeight > 0 && referenced.getHeight() <= cutoffHeight) {
-							throw new InvalidTransactionException(
-									"Epoch reward beacon references a block outside the epoch window");
-						}
-						// Ancestry: a rewarded block must be BELOW the beacon's own
-						// height (a strict predecessor in the DAG), so the height
-						// cutoff is a sound lower bound on what may be rewarded.
-						if (referenced.getHeight() >= block.getHeight()) {
-							throw new InvalidTransactionException(
-									"Epoch reward beacon references a block at or above its own height");
-						}
-					// 2026-12-22 review item 6: a block its type handler VETOES
-					// at pre-confirm must not contribute fee to the epoch pool.
-					// The mint used to count it while the later veto left its
-					// inputs unspent.
-					if (!preConfirmAllows(referenced, be, store)) {
-						continue;
-					}
+					ReferenceVerdicts.Result refVerdict;
 					try {
-						expectedFromBlocks = expectedFromBlocks.add(
-								net.bigtai.server.service.SlotService.computeFeeSurplus(referenced, store, networkParameters));
-					} catch (BlockStoreException e) {
-						// Missing input UTXO — the node is behind; defer.
-						return SolidityState.fromReferenced(h, true);
+						refVerdict = ReferenceVerdicts.evaluate(ri.getChainlength(), ri.getBlocks(), store,
+								this, ri.getPrevRewardHash(), ri.getPrevRewardHash());
+					} catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
+						// Never probe every reference body here: a pruned
+						// recorded reference is not a missing dependency, and
+						// the reward check only needs a retryable missing state.
+						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
+					} catch (TransientCheckException transientFailure) {
+						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
+					} catch (BlockInvalidException invalid) {
+						if (throwExceptions)
+							throw invalid;
+						return SolidityState.getFailState();
+					} catch (BlockStoreException readFailure) {
+						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
 					}
-				}
+					ReferenceFeeCheck feeCheck = computeReferenceFees(block, ri, refVerdict,
+							cutoffHeight, prevRewarded, store, networkParameters);
+					if (feeCheck.missing != null) {
+						return SolidityState.fromReferenced(feeCheck.missing, true);
+					}
+					expectedFromBlocks = expectedFromBlocks.add(feeCheck.total);
 				if (rewardTotal.compareTo(expectedFromBlocks) != 0) {
 					if (throwExceptions)
 						throw new InvalidTransactionException(
@@ -3153,6 +3265,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new InvalidTransactionException("Epoch reward exceeds the total active stake");
 				return SolidityState.getFailState();
 			}
+		} catch (BlockInvalidException e) {
+			if (throwExceptions)
+				throw e;
+			return SolidityState.getFailState();
 		} catch (TransientCheckException e) {
 			if (throwExceptions)
 				throw new MissingDependencyException("Epoch reward mint check could not read chain state");
@@ -3692,7 +3808,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			throws BlockStoreException {
 
 		// Check the chain block formally valid
-		checkFormalBlockSolidity(block, true, store);
+		SolidityState formalState = checkFormalBlockSolidity(block, true, store);
+		if (formalState.isFailState()) {
+			if (throwExceptions)
+				throw new VerificationException("Block is not formally solid: " + block.getHashAsString());
+			return formalState;
+		}
+		if (formalState.notSuccessState()) {
+			// A transient store/snapshot failure was converted to a deferral by
+			// the formal check; keep the block queued instead of continuing as
+			// if the type-specific check had succeeded.
+			if (throwExceptions)
+				throw new MissingDependencyException(
+						"Block formal solidity is not available yet: " + block.getHashAsString());
+			return formalState;
+		}
 		ServiceBaseConnect servicebase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
 		BlockWrap prevTrunkBlock = servicebase.getBlockWrap(block.getPrevBlockHash(), store);
@@ -3853,6 +3983,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return true;
 	}
 
+	public SolidityState checkReferencedBlockSolidity(Block block, BlockStoreInterface store,
+			Sha256Hash slashingBranchAnchor) {
+		this.referenceSlashAnchor = slashingBranchAnchor;
+		return checkReferencedBlockSolidity(block, store);
+	}
+
 	public SolidityState checkReferencedBlockSolidity(Block block, BlockStoreInterface store) {
 		// VX-1/VX-2 (2026-12-17 review): a block named by a confirming beacon
 		// must pass the SAME full validation the connect path runs — formal,
@@ -3881,12 +4017,27 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	public SolidityState checkSolidity(Block block, boolean throwExceptions, BlockStoreInterface store,
 			boolean allowMissingPredecessor, boolean batch) throws BlockStoreException {
+		return checkSolidity(block, throwExceptions, store, allowMissingPredecessor, batch, null);
+	}
+
+	/**
+	 * Full solidity check with an explicit set of required hashes supplied by
+	 * branch facts (for example references already recorded as accepted or
+	 * vetoed on this branch). Those hashes need no body load and no repeated
+	 * predecessor check.
+	 */
+	public SolidityState checkSolidity(Block block, boolean throwExceptions, BlockStoreInterface store,
+			boolean allowMissingPredecessor, boolean batch, Set<Sha256Hash> ignoredRequired)
+			throws BlockStoreException {
 		try {
 			// Check formal correctness of the block
 			SolidityState formalSolidityResult = checkFormalBlockSolidity(block, throwExceptions, store);
 			if (formalSolidityResult.isFailState())
 				return formalSolidityResult;
 			final Set<Sha256Hash> allReuiredBlockHashes = getAllRequiredBlockHashes(block);
+			if (ignoredRequired != null && !ignoredRequired.isEmpty()) {
+				allReuiredBlockHashes.removeAll(ignoredRequired);
+			}
 			List<BlockWrap> allRequirements = getAllBlocksFromHash(allReuiredBlockHashes, store);
 
 			// Required must exist and be ok
@@ -3976,7 +4127,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (handlerFor(block.getBlockType()).isPresent()) {
 			SolidityContext ctx = SolidityContext.builder().block(block).store(store)
 					.chainlength(authoritativeChainlength(block, store))
-					.throwExceptions(throwExceptions).base(this).build();
+					.throwExceptions(throwExceptions).branchAnchor(referenceSlashAnchor)
+					.base(this).build();
 			return handlerFor(block.getBlockType()).get().checkFormal(ctx);
 		}
 		switch (block.getBlockType()) {
@@ -4018,7 +4170,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			break;
 		}
 		case BLOCKTYPE_SLASHING: {
-			SolidityState slashState = checkSlashingSolidity(block, throwExceptions);
+			SolidityState slashState = checkSlashingSolidity(block, throwExceptions, store);
 			if (!(slashState.getState() == State.Success)) {
 				return slashState;
 			}
@@ -4154,7 +4306,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Transaction tx1 = issuanceTxs.get(txIndex);
 			if (txIndex > 0 && tx1.isCoinBase()) {
 				if (throwExceptions)
-					throw new BlockStoreException("TOKEN_CREATION: only tx 0 may be a coinbase");
+					throw new BlockInvalidException("TOKEN_CREATION: only tx 0 may be a coinbase");
 				return SolidityState.getFailState();
 			}
 			for (TransactionOutput out : tx1.getOutputs()) {
@@ -4255,6 +4407,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// an exit before the epoch boundary still excludes it.
 		long slots = store.getParams() != null ? store.getParams().getSlotsPerEpoch() : 0L;
 		long offencePositionBound = slots > 0 ? Math.max(0L, targetEpoch * slots - 1L) : -1L;
+		// Branch-first: derive the bond's confirmed generation from the
+		// ancestry itself. A branch that carries lifecycle facts is authoritative
+		// and a local stake row must never turn a non-applicable proof valid.
+		if (net.bigtai.server.service.StakeService.validatorActiveAtOffenceFromBlocks(
+				store, anchor, pubkey, offencePositionBound)) {
+			return true;
+		}
+		if (net.bigtai.server.service.StakeService.branchHasLifecycleEvents(store, anchor)) {
+			return false;
+		}
+		// Legacy fixture fallback when the branch has no stake/exit/slashing
+		// lifecycle blocks at all (unit tests seeding stake rows directly).
 		for (net.bigtai.core.StakeRecord record
 				: store.getActiveStakeDepositsOnAncestryAtPosition(targetEpoch, anchor,
 						offencePositionBound)) {
@@ -4398,6 +4562,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getSuccessState();
 		} catch (VerificationException e) {
 			throw e;
+		} catch (BlockInvalidException e) {
+			if (throwExceptions)
+				throw new VerificationException(e.getMessage(), e);
+			return SolidityState.getFailState();
 		} catch (Exception e) {
 			logger.error("Unhandled exception in checkSolidity: ", e);
 			// H4 (2026-12-03 review): a NON-verification failure (a temporary
@@ -4601,6 +4769,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// VAL-N6 (2026-12-15 review): an unreadable EXIT/STAKE chain fact is
 			// a deferral, not an Invalid verdict.
 			throw e;
+		} catch (BlockInvalidException e) {
+			if (throwExceptions)
+				throw new VerificationException(e.getMessage(), e);
+			return SolidityState.getFailState();
 		} catch (Exception e) {
 			logger.error("Unhandled exception in checkSolidity: ", e);
 			if (throwExceptions)
@@ -4802,7 +4974,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.fromPrevReward(prevRewardHash, true);
 			}
 
+			ReferenceVerdicts.BranchRecorded recorded;
+			try {
+				recorded = ReferenceVerdicts.recordedOnBranch(store, prevRewardHash);
+			} catch (MissingDependencyException missing) {
+				recorded = null;
+			}
 			for (Sha256Hash hash : rewardInfo.getBlocks()) {
+				if (recorded != null && recorded.isRecorded(hash)) {
+					continue; // decided on this branch; no body load on a pruned node
+				}
 				BlockWrap block = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService,
 						jsonmapper).getBlockWrap(hash, store);
 				if (block == null)

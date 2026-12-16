@@ -166,6 +166,13 @@ public final class PQScriptUtils {
         try {
             KeyBundle keyBundle = extractKeyBundle(prefixedPubkey);
             SignatureBundle sigBundle = SignatureBundle.deserialize(sigBytes);
+            // A signature bundle may not carry entries for algorithms the key
+            // bundle does not carry: those entries are unauthenticated padding
+            // and would otherwise let one semantic signature have many wire
+            // encodings.
+            if (!signatureEntriesBelongToKey(keyBundle, sigBundle)) {
+                return false;
+            }
 
             PQSignatureProvider p = provider();
 
@@ -201,6 +208,16 @@ public final class PQScriptUtils {
         }
     }
 
+    /** Every signature entry must correspond to an algorithm in the key bundle. */
+    private static boolean signatureEntriesBelongToKey(KeyBundle keyBundle, SignatureBundle sigBundle) {
+        for (SignatureBundle.Entry entry : sigBundle.entries()) {
+            if (keyBundle.getEntry(entry.algorithm()) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Verify a block proposer's PQ signatures (suite-gated).
      *
@@ -219,6 +236,9 @@ public final class PQScriptUtils {
     public static boolean verifyProposerSignature(KeyBundle keyBundle, SignatureBundle sigBundle, byte[] signingHash,
             boolean requireSlhDsa) {
         try {
+            if (!signatureEntriesBelongToKey(keyBundle, sigBundle)) {
+                return false;
+            }
             PQSignatureProvider p = provider();
 
             byte[] mlMsg = domainSeparatedHash(signingHash, PQConstants.MLDSA_SIG_DOMAIN);

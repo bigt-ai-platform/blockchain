@@ -55,6 +55,7 @@ public final class P2PHandshake {
                 && !java.util.Arrays.equals(expectedGenesisHash, peer.genesisHash())) {
             throw new P2PProtocolException("genesis hash mismatch");
         }
+        enforceConsensusParameters(ours, peer);
 
         codec.write(out, P2PMessage.verack());
         for (int i = 0; i < MAX_HANDSHAKE_FRAMES; i++) {
@@ -72,6 +73,75 @@ public final class P2PHandshake {
             }
         }
         throw new P2PProtocolException("no verack after " + MAX_HANDSHAKE_FRAMES + " frames");
+    }
+
+    /**
+     * Reject a peer whose consensus-critical parameter digest differs before
+     * any verack/header/block exchange. Legacy peers with an absent (all-zero)
+     * local expectation are left to the existing protocol/genesis checks.
+     */
+    private static void enforceConsensusParameters(VersionMessage ours, VersionMessage peer)
+            throws P2PProtocolException {
+        byte[] expected = ours.consensusDigest();
+        if (VersionMessage.isZero(expected)) {
+            return;
+        }
+        byte[] actual = peer.consensusDigest();
+        if (!java.security.MessageDigest.isEqual(expected, actual)) {
+            String groups = differingGroupNames(ours.consensusGroupDigests(),
+                    peer.consensusGroupDigests());
+            throw new P2PProtocolException("consensus parameter mismatch (group="
+                    + (groups.isEmpty() ? "consensus-parameters" : groups) + ")");
+        }
+        // Belt-and-braces: if both sides publish group digests, a mismatch in
+        // a group is also rejected with that group's name.
+        java.util.Map<String, byte[]> ourGroups = ours.consensusGroupDigests();
+        java.util.Map<String, byte[]> peerGroups = peer.consensusGroupDigests();
+        if (!ourGroups.isEmpty() && !peerGroups.isEmpty()) {
+            String groups = differingGroupNames(ourGroups, peerGroups);
+            if (!groups.isEmpty()) {
+                throw new P2PProtocolException(
+                        "consensus parameter mismatch (group=" + groups + ")");
+            }
+        }
+    }
+
+    private static String differingGroupNames(java.util.Map<String, byte[]> expected,
+            java.util.Map<String, byte[]> actual) {
+        if (expected == null || expected.isEmpty() || actual == null || actual.isEmpty()) {
+            return "";
+        }
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        for (java.util.Map.Entry<String, byte[]> entry : expected.entrySet()) {
+            byte[] other = actual.get(entry.getKey());
+            if (other == null
+                    || !java.security.MessageDigest.isEqual(entry.getValue(), other)) {
+                names.add(entry.getKey());
+            }
+        }
+        if (names.size() < 8) {
+            for (String key : actual.keySet()) {
+                if (!expected.containsKey(key)) {
+                    names.add(key);
+                }
+            }
+        }
+        if (names.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        int shown = 0;
+        for (String name : names) {
+            if (shown++ > 0) {
+                out.append("; ");
+            }
+            if (shown > 4) {
+                out.append("+").append(names.size() - 4).append(" more");
+                break;
+            }
+            out.append(name);
+        }
+        return out.toString();
     }
 
     private static VersionMessage awaitVersion(P2PCodec codec, InputStream in, OutputStream out)

@@ -11,9 +11,13 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -26,12 +30,23 @@ import net.bigtai.store.BlockStoreInterface;
  */
 class SlashingApplicabilityTest {
 
-    private final Sha256Hash anchor = Sha256Hash.of("anchor".getBytes());
+    private final NetworkParameters params = TestParams.get();
+    private final Block genesis = UtilGeneseBlock.createGenesis(params);
+    private final Sha256Hash anchor = genesis.getHash();
+
+    private BlockStoreInterface emptyBranchStore() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getParams()).thenReturn(params);
+        when(store.get(anchor)).thenReturn(genesis);
+        when(store.getRewardChainLength(anchor)).thenReturn(0L);
+        when(store.getRewardConfirmed(anchor)).thenReturn(true);
+        return store;
+    }
 
     @Test
     void aKeyActiveAtTheOffenceEpochApplies() throws Exception {
         PQKey validator = PQKey.createNew();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = emptyBranchStore();
         StakeRecord record = new StakeRecord(validator.getPubKey(), java.math.BigInteger.TEN,
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0L);
@@ -44,7 +59,7 @@ class SlashingApplicabilityTest {
     @Test
     void aRowSlashedAtTheTipIsStillApplicableForTheEarlierEpoch() throws Exception {
         PQKey validator = PQKey.createNew();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = emptyBranchStore();
         StakeRecord record = new StakeRecord(validator.getPubKey(), java.math.BigInteger.TEN,
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0L);
@@ -59,7 +74,7 @@ class SlashingApplicabilityTest {
     @Test
     void aRowExitingAtTheTipIsStillApplicableForTheEarlierEpoch() throws Exception {
         PQKey validator = PQKey.createNew();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = emptyBranchStore();
         StakeRecord record = new StakeRecord(validator.getPubKey(), java.math.BigInteger.TEN,
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0L);
@@ -76,7 +91,7 @@ class SlashingApplicabilityTest {
     void aKeyThatIsNotActiveThereDoesNotApply() throws Exception {
         PQKey validator = PQKey.createNew();
         PQKey stranger = PQKey.createNew();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = emptyBranchStore();
         StakeRecord record = new StakeRecord(stranger.getPubKey(), java.math.BigInteger.TEN,
                 stranger.getPubKeyHash());
         record.setActivatedEpoch(0L);
@@ -89,7 +104,7 @@ class SlashingApplicabilityTest {
     @Test
     void anEmptyActiveSetDoesNotApply() throws Exception {
         PQKey validator = PQKey.createNew();
-        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        BlockStoreInterface store = emptyBranchStore();
         when(store.getActiveStakeDepositsOnAncestryAtPosition(anyLong(), any(), anyLong()))
                 .thenReturn(List.of());
         assertFalse(ServiceBaseCheck.slashAppliesToActiveValidator(store, anchor,

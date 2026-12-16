@@ -114,7 +114,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                             store, slotsPerEpoch);
                     if (net.bigtai.server.service.StakeService.isGuardedBondOutputAtPosition(
                             in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-                            in.getOutpoint().getIndex(), store, slotsPerEpoch, spendEpoch)) {
+                            in.getOutpoint().getIndex(), store, slotsPerEpoch, spendEpoch, block)) {
                         throw new BlockStoreException(
                                 "CROSSTANGLE cannot spend a bonded stake output: " + in.getOutpoint());
                     }
@@ -168,18 +168,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
             if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
                 LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
                 anchorService.validateAnchor(anchor);
-                // 2026-12-20 item 24 / 2026-12-21 item 1: anchor records are
-                // keyed by the containing block, so a copied anchor is a second
-                // fee-exempt shape. Reject a copy only when the recorded anchor
-                // lives on the SAME branch; a node that confirmed X1 on branch A
-                // must still accept X2 on branch B during a reorg. The old local
-                // (chain, height) read rejected the honest branch-B beacon.
-                if (anchorCopyOnSameBranch(block, store.getAnchorsByChainId(
-                        anchor.getChainId(), anchor.getL1Height(), 64), store)) {
-                    throw new BlockStoreException("CROSSTANGLE block copies anchor "
-                            + anchor.getChainId() + ":" + anchor.getL1Height()
-                            + " already recorded on this branch");
-                }
+                // 2026-12-23 review item 10: the copy/conflict verdict is NOT
+                // decided here from this node's local anchor table. It is a
+                // reference-order conflict resolved in ReferenceVerdicts
+                // against the confirming beacon's reward ancestry, so every
+                // node reaches the same verdict with different local rows.
             }
         }
     }
@@ -261,6 +254,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
             if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                 return false;
             }
+            if (b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                // A deterministic non-beacon parent is a rejection, not a
+                // retryable deferral that could wedge the node forever.
+                return true;
+            }
             net.bigtai.core.RewardInfo ri;
             try {
                 ri = new net.bigtai.core.RewardInfo().parseChecked(b.getTransactions().get(0).getData());
@@ -276,6 +274,39 @@ public class L0AnchorHandler implements BlockTypeHandler {
         return false;
     }
 
+    /**
+     * (chainId, L1 height) is the anchor conflict point. Used by the shared
+     * reference evaluator: first accepted anchor for a pair wins, later copies
+     * in the same beacon or on the confirming beacon's reward ancestry are
+     * vetoed. Parsing is best-effort; checkFull/validateAnchor decides a
+     * malformed payload.
+     */
+    @Override
+    public String referenceConflictKey(Block block) {
+        return anchorConflictKey(block);
+    }
+
+    public static String anchorConflictKey(Block block) {
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                || block.getTransactions() == null) {
+            return null;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                try {
+                    LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
+                    if (anchor.getChainId() != null && anchor.getChainId().length() > 0
+                            && anchor.getL1Height() >= 0) {
+                        return "anchor:" + anchor.getChainId() + ":" + anchor.getL1Height();
+                    }
+                } catch (Exception ignore) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
     @Override
     public void confirm(SolidityContext ctx) throws BlockStoreException {
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
@@ -285,6 +316,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 anchorService.processReceivedAnchor(ctx.block(), ctx.store());
             }
             anchorService.confirmAnchor(ctx.block(), ctx.confirmation(), ctx.store());
+            ANCHOR_CONFIRM_FAILURES.remove(ctx.blockHash());
             if (ctx.confirmation()) {
                 // Settle the peg-out ONLY on actual chain confirmation — not at
                 // save time — so a reorged (unconfirmed) anchor can never release

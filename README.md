@@ -32,8 +32,11 @@ Full design: [blockchain.md](blockchain.md)
 | `bigt-ai-bridge` | — | Cross-layer anchors + peg logic |
 | `layer0-server` | 8081 | L0 full node |
 | `l1-order-server` | 8083 | L1 base node + order-match |
-| `l1-contract-server` | 8085 | L1 smart contracts (built on `l1-order-server`) |
+| `l1-contract-server` | 8085 | L1 smart contracts (opt-in: build with `mvn -Pcontract ...`) |
 | `l1-payment-server` | 8091 | L1 transfer-only chain |
+
+`bigt-ai-evm` and `l1-contract-server` are excluded from the default Maven
+reactor; enable them explicitly with the `contract` profile (`-Pcontract`).
 
 ## Quick Start
 

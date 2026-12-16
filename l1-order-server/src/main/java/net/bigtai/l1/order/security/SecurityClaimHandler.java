@@ -64,6 +64,16 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         return validate(ctx, true).getState() == SolidityState.State.Success;
     }
 
+
+    @Override
+    public String preConfirmOrderKey(Block block) {
+        SecurityClaimInfo claim = SecurityActionSupport.parseClaim(block);
+        if (claim == null || claim.getActionId() == null) {
+            return "";
+        }
+        return "1|" + claim.getActionId() + "|" + String.valueOf(claim.computeNullifier());
+    }
+
     private SolidityState validate(SolidityContext ctx, boolean withStore) throws BlockStoreException {
         if (withStore && ctx.base() != null
                 && !SecurityActivation.isActive(ctx.base().getNetworkParameters(), ctx.chainlength())) {

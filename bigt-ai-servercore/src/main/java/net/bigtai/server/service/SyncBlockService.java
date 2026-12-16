@@ -109,8 +109,33 @@ public class SyncBlockService {
 	// pulling its blocks pollutes the store and the proposal sweep then
 	// references them, wedging the node behind blocks that can never solidify
 	// (observed: the L1 order chain claiming 589/647 blocks from L0's chain).
+	// Only SAME and DIFFERENT are cached; an UNKNOWN (timeout/5xx/garbage) is
+	// never recorded as same-chain.
 	private final Map<String, long[]> chainIdentityCache = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final long CHAIN_IDENTITY_TTL_MS = 60_000L;
+
+	/** Tri-state result of probing a peer's genesis. */
+	public enum ChainIdentity {
+		/** Peer served and validated OUR genesis block. */
+		SAME,
+		/** Peer served a different/absent genesis (explicit 404 or another chain). */
+		DIFFERENT,
+		/** Probe failed or the answer was malformed: no conclusion. */
+		UNKNOWN
+	}
+
+	/** A peer answer that cannot be the requested block. Never treated as "not found". */
+	public static final class BadPeerResponseException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		public BadPeerResponseException(String message) {
+			super(message);
+		}
+
+		public BadPeerResponseException(String message, Throwable cause) {
+			super(message, cause);
+		}
+	}
 
 	@Autowired
 	private ScheduleConfiguration scheduleConfiguration;
@@ -420,6 +445,40 @@ public class SyncBlockService {
 		return System.currentTimeMillis() / 1000 - days * 60 * 24 * 60L;
 	}
 
+	/**
+	 * Parse one peer-supplied block and admit it ONLY when it is one of the
+	 * requested blocks AND its header verifies. Shared by the direct hash fetch,
+	 * the batch fetch and the legacy per-hash fallback so all three paths enforce
+	 * the same identity/header gate before anything reaches the store.
+	 */
+	Block validateFetchedBlock(byte[] data, Set<Sha256Hash> requested, String peer) {
+		if (data == null || data.length == 0) {
+			throw new BadPeerResponseException("empty block response from " + peer);
+		}
+		Block block;
+		try {
+			block = networkParameters.getDefaultSerializer().makeBlock(data);
+		} catch (Exception e) {
+			throw new BadPeerResponseException("unparseable block response from " + peer, e);
+		}
+		if (block == null) {
+			throw new BadPeerResponseException("unparseable block response from " + peer);
+		}
+		// Identity first: a valid block for another hash is a bad response, never
+		// a substitute for the block we asked for.
+		if (!wasRequested(requested, block)) {
+			throw new BadPeerResponseException("bad peer response from " + peer + ": block "
+					+ block.getHashAsString() + " was not requested");
+		}
+		try {
+			block.verifyHeader();
+		} catch (Exception e) {
+			throw new BadPeerResponseException("invalid block header from " + peer + " for "
+					+ block.getHashAsString() + ": " + e.getMessage(), e);
+		}
+		return block;
+	}
+
 	public byte[] requestBlock(Sha256Hash hash, BlockStoreInterface store) {
 		// block from network peers
 		// log.debug("requestBlock" + hash.toString());
@@ -430,29 +489,84 @@ public class SyncBlockService {
 		// serverurl. Do NOT use the port as identity: every node in the prod
 		// mesh listens on :8082, so a port-only check skipped every peer and
 		// a forked/lagging node could never fetch a missing beacon by hash.
+		if (hash == null) {
+			return null;
+		}
 		List<String> re = requesterSeedDiscovery.getRequesters();
 		List<String> badserver = new ArrayList<>();
-		byte[] data = null;
+		BadPeerResponseException lastBadResponse = null;
+		Set<Sha256Hash> requested = Set.of(hash);
 		for (String s : re) {
 			s = s == null ? null : s.trim();
-			if (s != null && !s.isEmpty() && !isSelfRequester(s) && !badserver(badserver, s)) {
-				HashMap<String, String> requestParam = new HashMap<String, String>();
-				requestParam.put("hashHex", Utils.HEX.encode(hash.getBytes()));
-				try {
-					data = OkHttp3Util.postAndGetBlock(s.trim() + "/" + ReqCmd.getBlockByHash,
-							Json.jsonmapper().writeValueAsString(requestParam));
-					Block block = networkParameters.getDefaultSerializer().makeBlock(data);
-					log.info("   requestBlock {} ", block.getHashAsString());
-					blockgraph.addFromSync(block, true, store);
-					break;
-				} catch (Exception e) {
-					log.debug(hash + s, e);
-
-					badserver.add(s);
+			if (s == null || s.isEmpty() || isSelfRequester(s) || badserver(badserver, s)) {
+				continue;
+			}
+			HashMap<String, String> requestParam = new HashMap<String, String>();
+			requestParam.put("hashHex", Utils.HEX.encode(hash.getBytes()));
+			byte[] data;
+			try {
+				data = OkHttp3Util.postAndGetBlock(s + "/" + ReqCmd.getBlockByHash,
+						Json.jsonmapper().writeValueAsString(requestParam));
+			} catch (Exception e) {
+				badserver.add(s);
+				if (isExplicitNotFound(e)) {
+					log.debug("peer {} does not hold block {}: {}", s, hash, e.getMessage());
+					continue;
 				}
+				log.warn("bad peer response from {} fetching {}: {}", s, hash, e.getMessage());
+				lastBadResponse = new BadPeerResponseException(
+						"bad peer response from " + s + " fetching " + hash + ": " + e.getMessage(), e);
+				continue;
+			}
+			if (data == null || data.length == 0) {
+				// A successful transport response with no block bytes is a
+				// malformed peer response, never "block not found".
+				BadPeerResponseException failure = new BadPeerResponseException(
+						"empty block response from " + s + " fetching " + hash);
+				log.warn("{}", failure.getMessage());
+				badserver.add(s);
+				lastBadResponse = failure;
+				continue;
+			}
+			try {
+				Block block = validateFetchedBlock(data, requested, s);
+				log.info("   requestBlock {} ", block.getHashAsString());
+				blockgraph.addFromSync(block, true, store);
+				return data;
+			} catch (BadPeerResponseException e) {
+				log.warn("{}", e.getMessage());
+				badserver.add(s);
+				lastBadResponse = e;
+			} catch (Exception e) {
+				badserver.add(s);
+				log.warn("peer {} returned block {} that failed admission: {}",
+						s, hash, e.getMessage());
+				lastBadResponse = new BadPeerResponseException(
+						"peer " + s + " returned block " + hash + " that failed admission: "
+								+ e.getMessage(), e);
 			}
 		}
-		return data;
+		if (lastBadResponse != null) {
+			throw lastBadResponse;
+		}
+		return null;
+	}
+
+	/** Explicit "this peer does not have that block", never a transport/proxy failure. */
+	private static boolean isExplicitNotFound(Throwable error) {
+		for (Throwable c = error; c != null; c = c.getCause()) {
+			if (c instanceof NoBlockException) {
+				return true;
+			}
+			if (c instanceof net.bigtai.exception.ServerErrorException serverError
+					&& serverError.getCode() == 404) {
+				return true;
+			}
+			if (c.getCause() == c) {
+				break;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -1357,26 +1471,26 @@ public class SyncBlockService {
 					}
 					for (byte[] data : blocklist.getBlockbytelist()) {
 						try {
-							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
-							// R7 (2026-12-04 review): a peer may return blocks
-							// that were not asked for. Storing them lets one
-							// remote push arbitrary bytes into this node's
-							// block graph (and, for an INITIAL block, mark it
-							// solid+confirmed). Accept only what this request
-							// actually asked for.
-							if (!wasRequested(pending, block)) {
-								log.warn("Ignoring unrequested block {} returned by {}", block.getHashAsString(), s);
-								continue;
-							}
+							// Same identity + header validation as the direct
+							// hash fetch. A mismatched/unrequested/invalid block
+							// is reported as a bad peer response and never stored.
+							Block block = validateFetchedBlock(data, pending, s);
 							blockgraph.addFromSync(block, true, store);
 							fetched.put(block.getHash(), block);
 							pending.remove(block.getHash());
+						} catch (BadPeerResponseException e) {
+							log.warn("{}", e.getMessage());
+							syncPeerFailures.recordFailure(s, System.currentTimeMillis());
 						} catch (Exception e) {
-							log.debug("batch fetch parse {}: {}", s, e.getMessage());
+							log.warn("bad peer response from {} in batch fetch: {}", s, e.getMessage());
 						}
 					}
 				} catch (Exception e) {
-					log.debug("batch fetch from {}: {}", s, e.getMessage());
+					if (isExplicitNotFound(e)) {
+						log.debug("batch endpoint absent on {}: {}", s, e.getMessage());
+					} else {
+						log.warn("bad peer response from {} in batch fetch: {}", s, e.getMessage());
+					}
 				}
 			}
 			if (!served) {
@@ -1386,9 +1500,11 @@ public class SyncBlockService {
 					try {
 						byte[] data = requestBlock(h, store);
 						if (data != null) {
-							Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+							Block block = validateFetchedBlock(data, Set.of(h), "legacy peer");
 							fetched.put(block.getHash(), block);
 						}
+					} catch (BadPeerResponseException e) {
+						log.warn("{}", e.getMessage());
 					} catch (Exception e) {
 						log.debug("legacy fetch {}: {}", h, e.getMessage());
 					}
@@ -1582,10 +1698,17 @@ public class SyncBlockService {
 						skippedPruned++;
 						continue;
 					}
-					if (!remoteOnOurChain(requester)) {
-						// Different chain (own genesis): never reward-sync it.
-						// Non-chain blocks (cross-layer transfers) still arrive
-						// via syncNonChained, and the bridge reads L0 over HTTP.
+					ChainIdentity identity = remoteChainIdentity(requester);
+					if (identity != ChainIdentity.SAME) {
+						// DIFFERENT (own genesis) or UNKNOWN (timeout/5xx/garbage):
+						// never treat an unproven peer as same-chain. Non-chain
+						// blocks (cross-layer transfers) still arrive via
+						// syncNonChained, and the bridge reads L0 over HTTP.
+						if (identity == ChainIdentity.DIFFERENT) {
+							log.debug("skip sync from {}: different chain", requester);
+						} else {
+							log.debug("skip sync from {}: chain identity unknown", requester);
+						}
 						continue;
 					}
 					if (finalityConflicts(requester, aTXRewardResponse, store)) {
@@ -1774,60 +1897,85 @@ public class SyncBlockService {
 	}
 
 	/**
-	 * True when {@code server} serves OUR genesis block, i.e. it is a node on the
-	 * SAME chain. Every same-chain node shares the identical genesis (cl 0,
-	 * immutable), so a peer that cannot serve it is provably on a different chain
-	 * and must never be reward-synced — its blocks can never connect here
-	 * (connectRewardBlock refuses non-descendant history) and importing them
-	 * pollutes the store. This is distinct from a lagging same-chain peer (which
-	 * DOES serve our genesis). Result cached per peer; a network error is treated
-	 * as "unknown → assume same chain" so a transiently-unreachable healthy peer
-	 * is not skipped.
+	 * Tri-state chain-identity probe: SAME only when the peer serves a block that
+	 * hashes to OUR genesis and whose header verifies. An explicit 404 or a valid
+	 * wrong genesis is DIFFERENT; a timeout, non-404 HTTP/proxy error, or
+	 * malformed answer is UNKNOWN. Only SAME/DIFFERENT are cached (never cache an
+	 * error as same-chain).
 	 */
-	private boolean remoteOnOurChain(String server) {
-		if (server == null || server.isEmpty()) {
-			return false;
+	ChainIdentity remoteChainIdentity(String server) {
+		if (server == null || server.trim().isEmpty()) {
+			return ChainIdentity.DIFFERENT;
 		}
 		String key = server.trim();
 		long now = System.currentTimeMillis();
 		long[] cached = chainIdentityCache.get(key);
 		if (cached != null && (now - cached[0]) < CHAIN_IDENTITY_TTL_MS) {
-			return cached[1] == 1L;
+			return cached[1] == 1L ? ChainIdentity.SAME : ChainIdentity.DIFFERENT;
 		}
-		boolean same;
 		Sha256Hash ourGenesis = genesisIdentity();
+		byte[] data;
 		try {
 			HashMap<String, String> requestParam = new HashMap<>();
 			requestParam.put("hashHex", Utils.HEX.encode(ourGenesis.getBytes()));
-			byte[] data = OkHttp3Util.postAndGetBlock(key + "/" + ReqCmd.getBlockByHash,
+			data = OkHttp3Util.postAndGetBlock(key + "/" + ReqCmd.getBlockByHash,
 					Json.jsonmapper().writeValueAsString(requestParam));
-			// No dataHex ⇒ the peer answered but does not hold our genesis.
-			same = data != null && data.length > 0;
-			if (!same) {
-				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
-			}
 		} catch (RuntimeException e) {
-			// A 404 from getBlockByHash (the peer does not hold our genesis) is
-			// raised by checkResponse as a RuntimeException "Server Error: 404".
-			// Any other status is an opaque server error: stay conservative.
-			String m = String.valueOf(e.getMessage());
-			if (m.contains("404")) {
-				same = false;
-				log.warn("skip sync from {}: does not serve our genesis {} — different chain", key, ourGenesis);
-			} else {
-				log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, m);
-				return true;
+			if (isExplicitNotFound(e)) {
+				chainIdentityCache.put(key, new long[] { now, 0L });
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain",
+						key, ourGenesis);
+				return ChainIdentity.DIFFERENT;
 			}
+			log.debug("chain-identity probe of {} failed (unknown): {}", key, e.getMessage());
+			return ChainIdentity.UNKNOWN;
 		} catch (Exception e) {
-			// Unreachable / transient error: do not misclassify a same-chain peer.
-			log.debug("chain-identity probe of {} failed (assuming same chain): {}", key, e.getMessage());
-			return true;
+			log.debug("chain-identity probe of {} failed (unknown): {}", key, e.getMessage());
+			return ChainIdentity.UNKNOWN;
 		}
-		chainIdentityCache.put(key, new long[] { now, same ? 1L : 0L });
-		return same;
+		if (data == null || data.length == 0) {
+			// Missing/malformed answer is not proof of same-chain.
+			log.debug("chain-identity probe of {} returned no genesis bytes (unknown)", key);
+			return ChainIdentity.UNKNOWN;
+		}
+		try {
+			Block served = validateFetchedBlock(data, Set.of(ourGenesis), key);
+			if (served.getHash().equals(ourGenesis)) {
+				chainIdentityCache.put(key, new long[] { now, 1L });
+				return ChainIdentity.SAME;
+			}
+			// validateFetchedBlock already rejects a different hash, kept as a
+			// defensive branch.
+			chainIdentityCache.put(key, new long[] { now, 0L });
+			log.warn("skip sync from {}: serves different genesis {} (ours {})",
+					key, served.getHash(), ourGenesis);
+			return ChainIdentity.DIFFERENT;
+		} catch (BadPeerResponseException e) {
+			if (e.getCause() == null && e.getMessage() != null
+					&& e.getMessage().contains("was not requested")) {
+				// A valid block for another genesis: definitively a different chain.
+				chainIdentityCache.put(key, new long[] { now, 0L });
+				log.warn("skip sync from {}: does not serve our genesis {} — different chain",
+						key, ourGenesis);
+				return ChainIdentity.DIFFERENT;
+			}
+			// Malformed/invalid header: cannot conclude, never cache as same.
+			log.debug("chain-identity probe of {} returned malformed genesis (unknown): {}",
+					key, e.getMessage());
+			return ChainIdentity.UNKNOWN;
+		} catch (Exception e) {
+			log.debug("chain-identity probe of {} returned malformed genesis (unknown): {}",
+					key, e.getMessage());
+			return ChainIdentity.UNKNOWN;
+		}
 	}
 
-	private boolean finalityConflicts(String server, GetTXRewardResponse remote, BlockStoreInterface store) {		String remoteFinalizedHex = remote.getFinalizedBlockHash();
+	private boolean remoteOnOurChain(String server) {
+		return remoteChainIdentity(server) == ChainIdentity.SAME;
+	}
+
+	private boolean finalityConflicts(String server, GetTXRewardResponse remote, BlockStoreInterface store) {
+		String remoteFinalizedHex = remote.getFinalizedBlockHash();
 		if (remoteFinalizedHex == null || remoteFinalizedHex.isEmpty()) {
 			return false;
 		}
@@ -1882,11 +2030,20 @@ public class SyncBlockService {
 		// needed. Only a true SIBLING fork (neither checkpoints on the other's
 		// branch) is a real finality conflict.
 		try {
-			if (finalityOnSameBranch(remoteFinalized, finalized.getBlockHash(), store)) {
+			Boolean sameBranch = finalityOnSameBranch(remoteFinalized, finalized.getBlockHash(), store);
+			if (Boolean.TRUE.equals(sameBranch)) {
+				return false;
+			}
+			if (sameBranch == null) {
+				// Missing intermediate history means the relationship is unknown,
+				// not a proven sibling fork. Never wedge a fresh/lagging node here;
+				// the connect-time finalized guard still enforces the real rule.
+				log.debug("finality ancestry incomplete for {}: allowing sync until chain history arrives", server);
 				return false;
 			}
 		} catch (Exception e) {
 			log.debug("finality ancestry walk failed for {}: {}", server, e.getMessage());
+			return false;
 		}
 		// M4 (2026-12-03 review): NEVER invalidate a local finalized checkpoint
 		// on a peer's chainlength claim. A remote can lie about its head; the
@@ -2016,31 +2173,58 @@ public class SyncBlockService {
 	/** Max reward-chain steps to prove a finalized checkpoint is on our branch. */
 	private static final int FINALITY_ANCESTRY_WALK_LIMIT = 8192;
 
+	private enum RewardAncestry { YES, NO, UNKNOWN }
+
 	/**
-	 * True when {@code a} is an ancestor-or-self of {@code b} on the reward
-	 * chain (walking {@code b}'s reward-parent links reaches {@code a}).
+	 * Whether {@code ancestor} is an ancestor-or-self of {@code descendant} on
+	 * the reward chain. Missing local history yields UNKNOWN rather than NO: a
+	 * fresh or lagging node must not mistake an unreadable chain for a sibling
+	 * fork.
 	 */
-	private boolean isRewardAncestor(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
-		Sha256Hash cur = b;
+	private RewardAncestry rewardAncestry(Sha256Hash ancestor, Sha256Hash descendant,
+			BlockStoreInterface store) throws Exception {
+		if (ancestor == null || descendant == null) {
+			return RewardAncestry.UNKNOWN;
+		}
+		Sha256Hash cur = descendant;
 		for (int i = 0; i < FINALITY_ANCESTRY_WALK_LIMIT; i++) {
 			if (cur == null) {
-				return false;
+				return RewardAncestry.NO;
 			}
-			if (cur.equals(a)) {
-				return true;
+			if (cur.equals(ancestor)) {
+				return RewardAncestry.YES;
 			}
 			Block next = blockService.getBlock(cur, store);
 			if (next == null) {
-				return false;
+				return RewardAncestry.UNKNOWN;
+			}
+			if (next.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				return next.getHash().equals(ancestor) ? RewardAncestry.YES : RewardAncestry.NO;
 			}
 			cur = rewardParent(next, store);
 		}
-		return false;
+		// The walk cap is not proof of a sibling fork.
+		return RewardAncestry.UNKNOWN;
 	}
 
-	/** True when the two finalized checkpoints lie on the same reward chain. */
-	private boolean finalityOnSameBranch(Sha256Hash a, Sha256Hash b, BlockStoreInterface store) throws Exception {
-		return isRewardAncestor(a, b, store) || isRewardAncestor(b, a, store);
+	/**
+	 * True/false when the finalized checkpoints are provably on the same/different
+	 * reward branch; null when missing local history leaves the relation unknown.
+	 */
+	private Boolean finalityOnSameBranch(Sha256Hash a, Sha256Hash b, BlockStoreInterface store)
+			throws Exception {
+		RewardAncestry forward = rewardAncestry(a, b, store);
+		if (forward == RewardAncestry.YES) {
+			return Boolean.TRUE;
+		}
+		RewardAncestry backward = rewardAncestry(b, a, store);
+		if (backward == RewardAncestry.YES) {
+			return Boolean.TRUE;
+		}
+		if (forward == RewardAncestry.UNKNOWN || backward == RewardAncestry.UNKNOWN) {
+			return null;
+		}
+		return Boolean.FALSE;
 	}
 
 	/*

@@ -312,31 +312,36 @@ class LeakTopUpSlashTest {
     }
 
     @Test
-    void aTargetEquivocatorIsNotCountedOnlineAndThereforeLeaks() {
+    void aLaterTargetConflictDoesNotTakeTheFirstValidVoteOffline() {
         long epoch = 10;
         String hex = net.bigtai.core.Utils.HEX.encode(pubkey);
 
         AttestationData first = new AttestationData();
         first.setValidatorPubkey(pubkey);
+        first.setSourceEpoch(0);
         first.setTargetEpoch(epoch);
+        first.setSourceCheckpoint(Sha256Hash.of("source".getBytes()));
         first.setTargetCheckpoint(Sha256Hash.of("target-a".getBytes()));
         AttestationData second = new AttestationData();
         second.setValidatorPubkey(pubkey);
+        second.setSourceEpoch(0);
         second.setTargetEpoch(epoch);
+        second.setSourceCheckpoint(Sha256Hash.of("source".getBytes()));
         second.setTargetCheckpoint(Sha256Hash.of("target-b".getBytes()));
 
-        Map<String, AttestationData> included = new HashMap<>();
-        included.put(hex + ":" + epoch + ":a", first);
-        included.put(hex + ":" + epoch + ":b", second);
+        CasperService.IncludedVotes included = new CasperService.IncludedVotes();
+        included.record(first, 1L);
+        included.record(second, 1L);
 
-        // Without the exclusion the validator is counted as "online" (the old
-        // bug) and pays no penalty even though finality refuses its votes.
-        assertTrue(CasperService.votersForEpoch(epoch, included).contains(hex));
+        // The first valid vote keeps the validator online for the leak; a
+        // later conflicting target is slash evidence, not retroactive removal.
+        assertTrue(CasperService.votersForEpoch(epoch, included).contains(hex),
+                "the first valid vote remains online participation");
         Set<String> excluded = CasperService.chainEquivocators(included).get(epoch);
-        assertNotNull(excluded, "two distinct targets for one epoch are chain-visible equivocation");
+        assertNotNull(excluded, "two distinct targets for one epoch remain slash evidence");
         assertTrue(excluded.contains(hex));
-        assertFalse(CasperService.votersForEpoch(epoch, included, excluded).contains(hex),
-                "the leak must exclude a target equivocator so it is drained, like finality does");
+        assertFalse(CasperService.votersForEpoch(epoch, included, Set.of(hex)).contains(hex),
+                "an explicit caller exclusion is still honored");
     }
 
     /**

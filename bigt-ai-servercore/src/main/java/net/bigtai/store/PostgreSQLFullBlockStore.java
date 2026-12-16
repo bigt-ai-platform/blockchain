@@ -428,6 +428,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    chainlength bigint NOT NULL,\n " 
             + "    orphan boolean,\n " 
             + "    inserttime bigint NOT NULL,\n"
+            + "    parent BYTEA,\n"
+            + "    source BYTEA,\n"
+            + "    qpriority integer DEFAULT 1,\n"
             + "    CONSTRAINT chainblockqueue_pk PRIMARY KEY (hash)  \n" + ") \n";
     private static final String CREATE_LOCKOBJECT_TABLE = "CREATE TABLE lockobject (\n" 
             + "    lockobjectid varchar(255) NOT NULL,\n"  
@@ -723,6 +726,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // idempotent re-reference (keep the earliest position) from a reorg
         // re-confirmation on the winning branch (take the new position).
         ensureColumn("blocks", "confirmingbeacon", "bytea");
+        ensureColumn("chainblockqueue", "parent", "bytea");
+        ensureColumn("chainblockqueue", "source", "bytea");
+        ensureColumn("chainblockqueue", "qpriority", "integer DEFAULT 1");
     }
 
     /**

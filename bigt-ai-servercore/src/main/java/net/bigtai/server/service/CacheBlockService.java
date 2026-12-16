@@ -77,8 +77,20 @@ public class CacheBlockService {
 		txValidatedBlocks.add(blockHash);
 	}
 
+	/** Validation cache key is the exact artifact, never the semantic identity. */
+	public void markTxValidated(net.bigtai.core.Block block) {
+		if (block == null) {
+			return;
+		}
+		markTxValidated(block.validationArtifactKey());
+	}
+
 	public boolean isTxValidated(Sha256Hash blockHash) {
 		return txValidatedBlocks.contains(blockHash);
+	}
+
+	public boolean isTxValidated(net.bigtai.core.Block block) {
+		return block != null && isTxValidated(block.validationArtifactKey());
 	}
 
 	/** Clears the local tx-verified bookkeeping. Test isolation only. */

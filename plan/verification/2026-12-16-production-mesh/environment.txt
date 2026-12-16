@@ -1,0 +1,35 @@
+date_utc=2026-12-15T23:05:31Z
+host=jcui-ideacentre-Y900-34ISZ
+uname=Linux jcui-ideacentre-Y900-34ISZ 6.17.0-40-generic #40~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Jun 23 16:48:12 UTC 2 x86_64 x86_64 x86_64 GNU/Linux
+java:
+openjdk version "25.0.5.1" 2026-11-17
+OpenJDK Runtime Environment (build 25.0.5.1+2-1-24.04.1-Ubuntu)
+OpenJDK 64-Bit Server VM (build 25.0.5.1+2-1-24.04.1-Ubuntu, mixed mode, sharing)
+mvn:
+[1mApache Maven 3.8.7[m
+Maven home: /usr/share/maven
+Java version: 25.0.5.1, vendor: Ubuntu, runtime: /usr/lib/jvm/java-25-openjdk-amd64
+docker_socket:
+ls: cannot access '/var/run/docker.sock': No such file or directory
+docker_info:
+Client: Docker Engine - Community
+ Version:    29.10.1
+ Context:    default
+ Debug Mode: false
+ Plugins:
+  buildx: Docker Buildx (Docker Inc.)
+    Version:  v0.39.1
+    Path:     /usr/libexec/docker/cli-plugins/docker-buildx
+  compose: Docker Compose (Docker Inc.)
+    Version:  v5.8.1
+    Path:     /usr/libexec/docker/cli-plugins/docker-compose
+
+Server:
+failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory
+newuidmap:
+absent
+absent
+rootlesskit_probe:
+[rootlesskit:parent] error: failed to setup UID/GID map: newuidmap 2472 [0 1000 1 1 100000 65536] failed: : exec: "newuidmap": executable file not found in $PATH
+postgres_tcp:
+reachable

@@ -1,0 +1,12 @@
+{
+  "duration" : 18,
+  "headBlockHash" : "568935a30001a1614328e2ea0d9ae56b896864691dd140e0a56e51e23b0f4fff",
+  "chainLength" : 97,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 11,
+  "justifiedBlockHash" : "f2eddcbc1aec604ca41e0822944dbdd16857947869561b06ea3b973f22032cd4",
+  "finalizedEpoch" : 9,
+  "finalizedBlockHash" : "4f8aebe4845509af7bea6b58d03219d97005bcd4bbad9cc18a1a8317a07c3d32"
+}

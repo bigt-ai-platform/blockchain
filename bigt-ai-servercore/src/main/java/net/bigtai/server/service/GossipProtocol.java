@@ -99,24 +99,102 @@ public class GossipProtocol implements DisposableBean {
         log.info("GossipProtocol started on port {}", gossipPort);
     }
 
+    /** 2026-12-23 review item 14: connection caps and a frame deadline. */
+    private static final int GOSSIP_MAX_CONNECTIONS =
+            Integer.getInteger("gossip.maxConnections", 256);
+    private static final int GOSSIP_MAX_CONNECTIONS_PER_IP =
+            Integer.getInteger("gossip.maxConnectionsPerIp", 16);
+    private static final long GOSSIP_FRAME_DEADLINE_MS =
+            Long.getLong("gossip.frameDeadlineMs", 5_000L);
+    private final java.util.concurrent.atomic.AtomicInteger activeConnections =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>
+            connectionsPerIp = new java.util.concurrent.ConcurrentHashMap<>();
+
     private void listenLoop() {
-        try (ServerSocket server = new ServerSocket(gossipPort)) {
-            while (running) {
-                Socket sock = server.accept();
-                // Unique key per CONNECTION (ip:ephemeralPort): bare IPs
-                // collide when several peers share one address (e.g. four
-                // nodes on 127.0.0.1), and each collision used to orphan the
-                // previous connection's reader AND sender threads.
-                String addr = sock.getInetAddress().getHostAddress() + ":" + sock.getPort();
-                registerPeer(addr, sock);
-                listenerPool.submit(() -> handleConnection(sock));
+        while (running) {
+            try (ServerSocket server = new ServerSocket(gossipPort)) {
+                while (running) {
+                    Socket sock;
+                    try {
+                        sock = server.accept();
+                    } catch (Exception acceptError) {
+                        if (!running) {
+                            break;
+                        }
+                        // 2026-12-23 review item 14: one accept error used to
+                        // end the listener for the life of the process.
+                        log.warn("Gossip accept error: {}; continuing", acceptError.getMessage());
+                        if (server.isClosed()) {
+                            break;
+                        }
+                        try {
+                            Thread.sleep(100L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                        continue;
+                    }
+                    String ip = sock.getInetAddress() != null
+                            ? sock.getInetAddress().getHostAddress() : "?";
+                    if (!tryAcquireConnection(ip)) {
+                        log.warn("Gossip connection cap reached for {} (total={})", ip,
+                                activeConnections.get());
+                        try {
+                            sock.close();
+                        } catch (Exception ignore) {
+                        }
+                        continue;
+                    }
+                    // Unique key per CONNECTION (ip:ephemeralPort): bare IPs
+                    // collide when several peers share one address (e.g. four
+                    // nodes on 127.0.0.1), and each collision used to orphan the
+                    // previous connection's reader AND sender threads.
+                    String addr = ip + ":" + sock.getPort();
+                    registerPeer(addr, sock);
+                    listenerPool.submit(() -> handleConnection(sock, ip));
+                }
+            } catch (Exception e) {
+                if (!running) {
+                    return;
+                }
+                log.warn("Gossip listen error: {}; restarting listener", e.getMessage());
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
             }
-        } catch (Exception e) {
-            if (running) log.warn("Gossip listen error: {}", e.getMessage());
         }
     }
 
+    private boolean tryAcquireConnection(String ip) {
+        if (activeConnections.incrementAndGet() > GOSSIP_MAX_CONNECTIONS) {
+            activeConnections.decrementAndGet();
+            return false;
+        }
+        java.util.concurrent.atomic.AtomicInteger perIp =
+                connectionsPerIp.computeIfAbsent(ip, k -> new java.util.concurrent.atomic.AtomicInteger());
+        if (perIp.incrementAndGet() > GOSSIP_MAX_CONNECTIONS_PER_IP) {
+            perIp.decrementAndGet();
+            activeConnections.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseConnection(String ip) {
+        activeConnections.decrementAndGet();
+        connectionsPerIp.computeIfPresent(ip, (k, v) -> v.decrementAndGet() <= 0 ? null : v);
+    }
+
     private void handleConnection(Socket sock) {
+        handleConnection(sock, null);
+    }
+
+    private void handleConnection(Socket sock, String countedIp) {
         try (DataInputStream in = new DataInputStream(sock.getInputStream())) {
             sock.setSoTimeout(GOSSIP_READ_TIMEOUT_MS);
             while (running && !sock.isClosed()) {
@@ -132,12 +210,37 @@ public class GossipProtocol implements DisposableBean {
                     return;
                 }
                 byte[] data = new byte[len];
-                in.readFully(data);
+                if (!readFrameWithinDeadline(in, data)) {
+                    log.warn("Gossip frame body missed the deadline from {}",
+                            sock.getRemoteSocketAddress());
+                    return;
+                }
                 dispatch(type, data);
             }
         } catch (Exception e) {
             // connection closed
+        } finally {
+            if (countedIp != null) {
+                releaseConnection(countedIp);
+            }
         }
+    }
+
+    /** Reads exactly {@code data.length} bytes, dropping a slow-drip frame. */
+    private boolean readFrameWithinDeadline(DataInputStream in, byte[] data) throws java.io.IOException {
+        int offset = 0;
+        long deadline = System.currentTimeMillis() + GOSSIP_FRAME_DEADLINE_MS;
+        while (offset < data.length) {
+            if (System.currentTimeMillis() > deadline) {
+                return false;
+            }
+            int read = in.read(data, offset, Math.min(data.length - offset, 8192));
+            if (read < 0) {
+                return false;
+            }
+            offset += read;
+        }
+        return true;
     }
 
     private void dispatch(int type, byte[] data) {

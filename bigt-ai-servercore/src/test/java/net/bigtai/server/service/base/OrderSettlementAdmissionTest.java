@@ -249,10 +249,8 @@ class OrderSettlementAdmissionTest {
         when(store.getPosState(any(), any()))
                 .thenAnswer(invocation -> pos.get(invocation.getArgument(0) + "/" + invocation.getArgument(1)));
 
-        service.beginSettlement(beacon);
         service.recordSettlementReferences(beacon, Set.of(keep, remove), store);
-        service.settlementReferenceVetoed(remove, store);
-        service.endSettlement();
+        service.settlementReferenceVetoed(beacon, remove, store);
         service.clearSettlementReferences(beacon);
 
         assertEquals(Set.of(keep), service.settlementReferences(beacon, store),

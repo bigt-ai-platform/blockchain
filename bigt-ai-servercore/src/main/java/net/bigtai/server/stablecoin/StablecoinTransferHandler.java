@@ -94,12 +94,24 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                         // ZERO is not a real source.
                         continue;
                     }
-                    net.bigtai.core.BlockEvaluation source = store
-                            .getBlockEvaluationsByhashs(sourceHash);
-                    if (source != null && source.getSolid() < 0) {
+                    if (ctx.rejectedReferences() != null
+                            && ctx.rejectedReferences().contains(sourceHash)) {
                         log.debug("funding pre-confirm veto: transfer {} spends vetoed {}",
                                 ctx.blockHash(), sourceHash);
                         return false;
+                    }
+                    // In the shared verdict path ctx.store() is the ordered
+                    // effects overlay: vetoed references (including funding
+                    // sources not named explicitly in this beacon) carry
+                    // solid < 0 and node-local parking is normalized away.
+                    if (ctx.rejectedReferences() == null) {
+                        net.bigtai.core.BlockEvaluation source = store
+                                .getBlockEvaluationsByhashs(sourceHash);
+                        if (source != null && source.getSolid() < 0) {
+                            log.debug("funding pre-confirm veto: transfer {} spends vetoed {}",
+                                    ctx.blockHash(), sourceHash);
+                            return false;
+                        }
                     }
                 }
             }

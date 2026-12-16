@@ -27,7 +27,9 @@ public class PosConsensusHardeningTest {
         DutyStore store = new DutyStore();
         ValidatorDutyService duty = new ValidatorDutyService();
         assertTrue(duty.reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()));
-        assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+        // Same target epoch with different slot/head is now a slashable double
+        // vote (2026-12-23 review item 4), so the guard refuses it.
+        assertFalse(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
         assertFalse(duty.reserveAttestation(signingVote(102, 2, 3, 8), store.proxy()));
         ValidatorDutyService restarted = new ValidatorDutyService();
         assertFalse(restarted.reserveAttestation(signingVote(103, 2, 3, 8), store.proxy()));
@@ -166,8 +168,11 @@ public class PosConsensusHardeningTest {
     @Test
     public void sameEpochConflictDetectsChangedTargetOrSource() {
         AttestationData previous = signingVote(100, 2, 3, 7); // sourceCheckpoint = h(2)
-        // Identical link content: no conflict.
-        assertFalse(ValidatorDutyService.sameEpochConflict(previous, signingVote(101, 2, 3, 7)));
+        // Byte-identical vote for the same target epoch: no conflict.
+        assertFalse(ValidatorDutyService.sameEpochConflict(previous, signingVote(100, 2, 3, 7)));
+        // Same target epoch, different slot/head: slashable under the 2026-12-23
+        // same-target-epoch double-vote rule, so the signer must refuse it.
+        assertTrue(ValidatorDutyService.sameEpochConflict(previous, signingVote(101, 2, 3, 7)));
         // Same target epoch, different target checkpoint: conflict (boundary reorg).
         assertTrue(ValidatorDutyService.sameEpochConflict(previous, signingVote(102, 2, 3, 8)));
         // Same target epoch, source advanced within the epoch: conflict.
@@ -195,8 +200,9 @@ public class PosConsensusHardeningTest {
     public void guardPredicateCoversRegressionsAndWithinEpochChanges() {
         AttestationData previous = signingVote(100, 2, 3, 7); // slot 100, 2->3, target h(7)
 
-        // Forward progression is accepted.
-        assertFalse(ValidatorDutyService.guardWouldRefuse(previous, signingVote(101, 2, 3, 7)));
+        // Forward target-epoch progression is accepted; a different vote for
+        // the SAME target epoch is refused as a double vote.
+        assertTrue(ValidatorDutyService.guardWouldRefuse(previous, signingVote(101, 2, 3, 7)));
         assertFalse(ValidatorDutyService.guardWouldRefuse(previous, signingVote(102, 3, 4, 9)));
         // Target epoch regression (post-reorg chain rollback) — the class that
         // spammed refusals live during the 0.6.68 catch-up: must be pre-screened.
@@ -295,10 +301,12 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void sameTargetEpochSameTargetRootIsNotDoubleVote() {
+    public void sameTargetEpochWithDifferentVoteDataIsADoubleVote() {
+        // 2026-12-23 review item 4: two different signed votes for the same
+        // target epoch/checkpoint are equivocation even at different slots.
         AttestationData a = att(33, 0, 1, h(1), h(1));
         AttestationData b = att(40, 0, 1, h(1), h(1));
-        assertFalse(SlashingService.isDoubleVote(a, b));
+        assertTrue(SlashingService.isDoubleVote(a, b));
     }
 
     @Test

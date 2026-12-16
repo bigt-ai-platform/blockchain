@@ -55,6 +55,141 @@ public final class SlotDataCodec {
         return null;
     }
 
+
+    /**
+     * Canonical transaction hash of a compact SlotData payload with the
+     * proposer signature replaced by an empty byte array. This is the identity
+     * input used when a relayed beacon is hashed before its attester keys are
+     * indexed locally: it parses and re-encodes the canonical frame WITHOUT
+     * resolving any validator pubkey, rejects non-round-tripping bytes, and
+     * never preserves raw encoding details in the identity.
+     */
+    public static Sha256Hash transactionHashWithZeroProposerSignature(
+            NetworkParameters params, byte[] data) {
+        if (params == null || data == null) {
+            return null;
+        }
+        try {
+            byte[] zeroed = canonicalizeWithZeroProposerSignature(data);
+            Transaction tx = new Transaction(params);
+            tx.setDataClassName(CLASS_COMPACT);
+            tx.setData(zeroed);
+            return tx.getHash();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Reject a compact SlotData that does not round-trip through its canonical encoding. */
+    public static void requireCanonicalCompact(byte[] data) throws IOException {
+        canonicalizeWithZeroProposerSignature(data);
+    }
+
+    /**
+     * Parse the compact frame structurally (no pubkey lookup) and return the
+     * canonical encoding with an empty proposer signature. Throws IOException
+     * when the input is malformed or is not its own canonical encoding.
+     */
+    private static byte[] canonicalizeWithZeroProposerSignature(byte[] data) throws IOException {
+        if (data == null) {
+            throw new IOException("missing compact SlotData");
+        }
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
+        ByteArrayOutputStream canonicalOut = new ByteArrayOutputStream(data.length);
+        ByteArrayOutputStream zeroedOut = new ByteArrayOutputStream(data.length);
+        DataOutputStream canonical = new DataOutputStream(canonicalOut);
+        DataOutputStream zeroed = new DataOutputStream(zeroedOut);
+        int version = in.readUnsignedByte();
+        if (version != VERSION) {
+            throw new IOException("unsupported compact SlotData version " + version);
+        }
+        canonical.writeByte(version);
+        zeroed.writeByte(version);
+        copyLong(in, canonical, zeroed); // slot
+        copyLong(in, canonical, zeroed); // epoch
+        copyLong(in, canonical, zeroed); // proposerIndex
+        copyLong(in, canonical, zeroed); // feePool
+        copyHash(in, canonical, zeroed);
+        copyHash(in, canonical, zeroed);
+        copyHash(in, canonical, zeroed);
+        int nRoots = in.readInt();
+        if (nRoots < -1 || nRoots > 4096) {
+            throw new IOException("compact SlotData root count is not canonical: " + nRoots);
+        }
+        canonical.writeInt(nRoots);
+        zeroed.writeInt(nRoots);
+        for (int i = 0; i < nRoots; i++) {
+            copyHash(in, canonical, zeroed);
+        }
+        byte[] proposerSignature = readBytesStrict(in);
+        writeBytes(canonical, proposerSignature);
+        // The identity always zeroes the proposer signature to an EMPTY array
+        // (length 0), matching SlotData.copyWithoutProposerSignature().
+        writeBytes(zeroed, new byte[0]);
+        int nAtts = in.readInt();
+        if (nAtts < -1 || nAtts > 4096) {
+            throw new IOException("compact SlotData attestation count is not canonical: " + nAtts);
+        }
+        canonical.writeInt(nAtts);
+        zeroed.writeInt(nAtts);
+        for (int i = 0; i < nAtts; i++) {
+            copyLong(in, canonical, zeroed); // slot
+            copyLong(in, canonical, zeroed); // epoch
+            copyLong(in, canonical, zeroed); // sourceEpoch
+            copyLong(in, canonical, zeroed); // targetEpoch
+            copyHash(in, canonical, zeroed); // beaconBlockHash
+            copyHash(in, canonical, zeroed); // sourceCheckpoint
+            copyHash(in, canonical, zeroed); // targetCheckpoint
+            copyBytes(in, canonical, zeroed); // validator key hash
+            copyBytes(in, canonical, zeroed); // signature
+            copyBytes(in, canonical, zeroed); // randao commitment
+            copyBytes(in, canonical, zeroed); // randao reveal
+        }
+        if (in.available() != 0) {
+            throw new IOException("trailing bytes in compact SlotData");
+        }
+        canonical.flush();
+        zeroed.flush();
+        byte[] canonicalBytes = canonicalOut.toByteArray();
+        if (!java.util.Arrays.equals(canonicalBytes, data)) {
+            throw new IOException("non-canonical compact SlotData encoding");
+        }
+        return zeroedOut.toByteArray();
+    }
+
+    private static void copyLong(DataInputStream in, DataOutputStream canonical, DataOutputStream zeroed)
+            throws IOException {
+        long value = in.readLong();
+        canonical.writeLong(value);
+        zeroed.writeLong(value);
+    }
+
+    private static void copyHash(DataInputStream in, DataOutputStream canonical, DataOutputStream zeroed)
+            throws IOException {
+        int flag = in.readUnsignedByte();
+        if (flag == 0) {
+            canonical.writeByte(0);
+            zeroed.writeByte(0);
+            return;
+        }
+        if (flag != 1) {
+            throw new IOException("non-canonical SlotData hash flag " + flag);
+        }
+        byte[] b = new byte[32];
+        in.readFully(b);
+        canonical.writeByte(1);
+        canonical.write(b);
+        zeroed.writeByte(1);
+        zeroed.write(b);
+    }
+
+    private static void copyBytes(DataInputStream in, DataOutputStream canonical, DataOutputStream zeroed)
+            throws IOException {
+        byte[] value = readBytesStrict(in);
+        writeBytes(canonical, value);
+        writeBytes(zeroed, value);
+    }
+
     public static byte[] encodeCompact(SlotData sd) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
@@ -112,6 +247,9 @@ public final class SlotDataCodec {
         sd.setDagStateRoot(readHash(in));
         sd.setAttestationRoot(readHash(in));
         int nRoots = in.readInt();
+        if (nRoots < -1) {
+            throw new IOException("non-canonical compact SlotData root count: " + nRoots);
+        }
         if (nRoots >= 0) {
             Sha256Hash[] roots = new Sha256Hash[checkCount(nRoots)];
             for (int i = 0; i < nRoots; i++) {
@@ -121,6 +259,9 @@ public final class SlotDataCodec {
         }
         sd.setProposerSignature(readBytes(in));
         int nAtts = in.readInt();
+        if (nAtts < -1) {
+            throw new IOException("non-canonical compact SlotData attestation count: " + nAtts);
+        }
         if (nAtts >= 0) {
             List<AttestationData> atts = new ArrayList<>(checkCount(nAtts));
             for (int i = 0; i < nAtts; i++) {
@@ -161,8 +302,8 @@ public final class SlotDataCodec {
     }
 
     private static int checkCount(int n) throws IOException {
-        if (n > 4096) {
-            throw new IOException("compact SlotData count too large: " + n);
+        if (n < 0 || n > 4096) {
+            throw new IOException("compact SlotData count out of range: " + n);
         }
         return n;
     }
@@ -176,8 +317,11 @@ public final class SlotDataCodec {
 
     private static byte[] readBytes(DataInputStream in) throws IOException {
         int len = in.readInt();
-        if (len < 0) {
+        if (len == -1) {
             return null;
+        }
+        if (len < 0) {
+            throw new IOException("non-canonical compact SlotData length: " + len);
         }
         if (len > NetworkParameters.MAX_DEFAULT_BLOCK_SIZE) {
             throw new IOException("compact SlotData field too large: " + len);
@@ -185,6 +329,10 @@ public final class SlotDataCodec {
         byte[] b = new byte[len];
         in.readFully(b);
         return b;
+    }
+
+    private static byte[] readBytesStrict(DataInputStream in) throws IOException {
+        return readBytes(in);
     }
 
     private static void writeHash(DataOutputStream out, Sha256Hash h) throws IOException {

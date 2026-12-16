@@ -46,6 +46,16 @@ public final class OrderFundingSupport {
      */
     public static boolean spendsVetoedFunding(Block orderBlock, BlockStoreInterface store)
             throws BlockStoreException {
+        return spendsVetoedFunding(orderBlock, store, null);
+    }
+
+    /**
+     * Branch-verdict variant: when {@code branchVetoed} is non-null, only the
+     * current beacon's deterministic reference verdict decides what is vetoed;
+     * node-local {@code solid < 0} parking is not consulted.
+     */
+    public static boolean spendsVetoedFunding(Block orderBlock, BlockStoreInterface store,
+            Set<Sha256Hash> branchVetoed) throws BlockStoreException {
         if (orderBlock == null || store == null || orderBlock.getTransactions() == null) {
             return false;
         }
@@ -67,13 +77,22 @@ public final class OrderFundingSupport {
                     if (fundingHash == null || Sha256Hash.ZERO_HASH.equals(fundingHash)) {
                         continue;
                     }
+                    if (branchVetoed != null && branchVetoed.contains(fundingHash)) {
+                        return true;
+                    }
                     BlockEvaluation funding = store.getBlockEvaluationsByhashs(fundingHash);
                     if (funding == null) {
                         // Missing history is a general dependency problem, not a
                         // funding veto.
                         continue;
                     }
-                    if (funding.getSolid() < 0) {
+                    // In the shared branch-verdict path ctx.store() is the
+                    // ordered effects overlay: a vetoed reference (or a block
+                    // reached through an unconfirmed funding source not listed
+                    // explicitly in the beacon) carries solid < 0, while a
+                    // node-local parking flag is normalized away. In legacy
+                    // direct calls this remains the store-derived predicate.
+                    if (branchVetoed == null && funding.getSolid() < 0) {
                         return true;
                     }
                     if (funding.isConfirmed() || !visited.add(fundingHash)) {

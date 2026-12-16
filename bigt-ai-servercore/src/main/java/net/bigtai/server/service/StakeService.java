@@ -39,6 +39,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class StakeService {
@@ -681,7 +682,7 @@ public class StakeService {
      * Idempotent (re-save of the same block is a no-op).
      */
     public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
-        applyStakeBlock(block, store, -1L);
+        applyStakeBlock(block, store, -1L, null);
     }
 
     /**
@@ -691,8 +692,23 @@ public class StakeService {
      * otherwise deferral would be cosmetic and the validator would activate
      * immediately.
      */
+    /**
+     * Branch-scoped STAKE application: the confirming beacon fixes the branch
+     * position whose finalized-release predicate decides whether a re-stake is
+     * accepted. The branch is an explicit parameter, never thread-local state.
+     */
+    public void applyStakeBlockOnBranch(Block block, BlockStoreInterface store, long activationEpochOverride,
+            Block confirmingBeacon) throws Exception {
+        applyStakeBlock(block, store, activationEpochOverride, confirmingBeacon);
+    }
+
     public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride)
             throws Exception {
+        applyStakeBlock(block, store, activationEpochOverride, null);
+    }
+
+    public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride,
+            Block confirmingBeacon) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE || block.getTransactions().isEmpty()) {
             return;
         }
@@ -732,16 +748,48 @@ public class StakeService {
         // attacker-chosen creds could be followed by the victim's own top-up
         // while every leak mint and slash refund still paid the attacker.
         StakeRecord existingForCreds = store.getStakeDeposit(pubkey);
-        // H6 (2026-12-09 review): a slashed or exited key is retired. Re-staking
-        // it would add a bond that the existing slash/withdrawal state never
-        // clears (the bond stays locked), and the old evidence could be replayed
-        // against the new bond with a different reporter.
-        // R-12 (2026-12-15 review): a slashed/exited seed is retired too. The
-        // old seed exemption let it re-stake, activate at epoch 0 and escape the
-        // slash state forever.
-        if (existingForCreds != null && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
-            log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
-            return;
+        Block branchBeacon = confirmingBeacon;
+        Boolean branchAccepted = null;
+        if (branchBeacon != null) {
+            branchAccepted = stakeAcceptedOnBranch(block, branchBeacon, store);
+            if (!branchAccepted) {
+                log.info("STAKE {} rejected: not an accepted generation on branch {}",
+                        block.getHashAsString(), branchBeacon.getHashAsString());
+                return;
+            }
+            // A branch-accepted re-stake replaces the previous (retired)
+            // generation even when this node still holds its old local row.
+            if (existingForCreds != null && !isGenesisSeed(existingForCreds)
+                    && existingForCreds.getBlockHash() != null
+                    && !existingForCreds.getBlockHash().equals(block.getHash())
+                    && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
+                long releaseAt = existingForCreds.getWithdrawableEpoch() >= 0 && networkParameters != null
+                        ? existingForCreds.getWithdrawableEpoch() * networkParameters.getSlotsPerEpoch()
+                        : -1L;
+                List<net.bigtai.core.StakeBond> oldBonds = store.getStakeBonds(pubkey);
+                if (oldBonds != null) {
+                    for (net.bigtai.core.StakeBond oldBond : oldBonds) {
+                        if (oldBond != null && oldBond.getBlockHash() != null && oldBond.getTxHash() != null) {
+                            store.markStakeBondBurned(oldBond.getBlockHash(), oldBond.getTxHash(),
+                                    oldBond.getOutputIndex(), releaseAt, Sha256Hash.ZERO_HASH);
+                        }
+                    }
+                }
+                store.deleteStakeDeposit(pubkey);
+                existingForCreds = null;
+            }
+        } else {
+            // H6 (2026-12-09 review): a slashed or exited key is retired. Re-staking
+            // it would add a bond that the existing slash/withdrawal state never
+            // clears (the bond stays locked), and the old evidence could be replayed
+            // against the new bond with a different reporter.
+            // R-12 (2026-12-15 review): a slashed/exited seed is retired too. The
+            // old seed exemption let it re-stake, activate at epoch 0 and escape the
+            // slash state forever.
+            if (existingForCreds != null && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
+                log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
+                return;
+            }
         }
         if (existingForCreds != null && !isGenesisSeed(existingForCreds)
                 && !sameCredentials(existingForCreds.getWithdrawalCredentials(), creds)) {
@@ -1022,6 +1070,40 @@ public class StakeService {
         }
     }
 
+    /** Branch-indexed activation effect; falls back to the legacy row only when no branch facts exist. */
+    public static long stakeActivationOf(Sha256Hash stakeBlockHash, Sha256Hash confirmingBeacon,
+            BlockStoreInterface store) {
+        if (stakeBlockHash == null || store == null) {
+            return -1L;
+        }
+        try {
+            if (confirmingBeacon != null) {
+                byte[] branch = store.getPosState(STAKE_ACTIVATION_SERVICE,
+                        stakeBlockHash + ":" + confirmingBeacon);
+                if (branch != null) {
+                    return parsePosition(branch);
+                }
+                // Branch-keyed facts exist for another confirming beacon: this
+                // branch must not fall back to the sibling's legacy value.
+                try {
+                    java.util.Set<String> branchKeys = store.getPosStateKeysByServicePrefix(
+                            STAKE_ACTIVATION_SERVICE, stakeBlockHash + ":");
+                    if (branchKeys != null && !branchKeys.isEmpty()) {
+                        return -1L;
+                    }
+                } catch (UnsupportedOperationException ignore) {
+                    // fixture store: fall through to legacy
+                }
+            }
+            return stakeActivationOf(stakeBlockHash, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake activation fact is not readable for " + stakeBlockHash, e);
+        }
+    }
+
     /**
      * Record the confirming reward chainlength of {@code stakeBlock} (earliest
      * wins) together with the beacon that confirmed it.
@@ -1072,9 +1154,11 @@ public class StakeService {
                     long activation = AncestryFold.activationFromWindow(stakeBlock.getHash(),
                             confirmingBeacon, store, store.getParams());
                     if (activation >= 0) {
-                        store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(),
-                                Long.toString(activation)
-                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        byte[] encoded = Long.toString(activation)
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(), encoded);
+                        store.savePosState(STAKE_ACTIVATION_SERVICE,
+                                stakeBlock.getHash().toString() + ":" + confirmingBeacon.getHash(), encoded);
                     }
                 } catch (net.bigtai.server.data.TransientCheckException e) {
                     throw e;
@@ -1142,6 +1226,7 @@ public class StakeService {
                     // every confirming beacon of the same STAKE block. Drop it
                     // only when no other branch confirmation still applies it.
                     if (stakeHash != null && !stakeBlockStillConfirmed(stakeHash, store)) {
+                        store.deletePosState(STAKE_ACTIVATION_SERVICE, stakeHash + ":" + beaconHash);
                         store.deletePosState(STAKE_ACTIVATION_SERVICE, stakeHash);
                     }
                 }
@@ -1872,6 +1957,27 @@ public class StakeService {
     public static boolean isGuardedBondOutputAtPosition(Sha256Hash blockHash, Sha256Hash txHash, long index,
             BlockStoreInterface store, long slotsPerEpoch, long spendingChainEpoch)
             throws net.bigtai.exception.BlockStoreException {
+        return isGuardedBondOutputAtPosition(blockHash, txHash, index, store, slotsPerEpoch,
+                spendingChainEpoch, null);
+    }
+
+    /**
+     * Chain-derived bond release query shared by verification, confirmation and
+     * state queries. Release is a fact of the spending block's reward branch:
+     * the bond generation's deterministic release tranche reached finality on
+     * that ancestry and the spending epoch is at/after the tranche. A local
+     * release marker is only a legacy fallback for fixtures with no lifecycle
+     * ancestry; it never overrides the chain fact and can never make two nodes
+     * disagree after an orphaned releasing beacon is unwound.
+     */
+    public static boolean isGuardedBondOutputAtPosition(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store, long slotsPerEpoch, long spendingChainEpoch, Block spendingBlock)
+            throws net.bigtai.exception.BlockStoreException {
+        Boolean chainReleased = chainBondReleasedForSpend(blockHash, txHash, index, store, slotsPerEpoch,
+                spendingChainEpoch, spendingBlock);
+        if (chainReleased != null) {
+            return !chainReleased;
+        }
         long releaseEpoch = bondReleaseEpoch(blockHash, txHash, index, store);
         if (releaseEpoch >= 0 && spendingChainEpoch >= 0) {
             return spendingChainEpoch < releaseEpoch;
@@ -1887,6 +1993,185 @@ public class StakeService {
             }
         }
         return isGuardedBondOutput(blockHash, txHash, index, store, slotsPerEpoch);
+    }
+
+    /**
+     * Returns TRUE/FALSE when the bond's generation and release/finality are
+     * derivable from the spending branch's reward ancestry, or null when the
+     * branch carries no lifecycle evidence for this bond (legacy fixture, then
+     * the caller uses the old marker/row path). Missing ancestry is a transient
+     * deferral, never "not released".
+     */
+    private static Boolean chainBondReleasedForSpend(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store, long slotsPerEpoch, long spendingChainEpoch, Block spendingBlock)
+            throws net.bigtai.exception.BlockStoreException {
+        if (store == null || slotsPerEpoch <= 0) {
+            return null;
+        }
+        net.bigtai.core.StakeBond bond = store.getStakeBondByOutput(blockHash, txHash, index);
+        byte[] bondPubkey = bond == null ? null : bond.getPubkey();
+        Sha256Hash bondOrigin = bond == null ? null : bond.getBlockHash();
+        if (bondPubkey == null) {
+            // A node that never applied the STAKE has no local bond row; the
+            // chain still names the generation. Derive it from the STAKE block
+            // or the owner row so the verdict never depends on local state.
+            StakeRecord owner = bondOwner(blockHash, txHash, index, store);
+            if (owner != null && owner.getPubkey() != null) {
+                bondPubkey = owner.getPubkey();
+                bondOrigin = owner.getBlockHash() != null ? owner.getBlockHash() : blockHash;
+            } else {
+                Block stakeBlock = store.get(blockHash);
+                if (stakeBlock == null || stakeBlock.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                        || stakeBlock.getTransactions() == null || stakeBlock.getTransactions().isEmpty()) {
+                    return null;
+                }
+                Transaction stakeTx = stakeBlock.getTransactions().get(0);
+                if (stakeTx == null || stakeTx.getData() == null) {
+                    return null;
+                }
+                try {
+                    byte[][] parts = parseStakeDepositData(stakeTx.getData());
+                    bondPubkey = parts.length > 0 ? parts[0] : null;
+                } catch (Exception e) {
+                    return null;
+                }
+                bondOrigin = blockHash;
+            }
+        }
+        if (bondPubkey == null) {
+            return null;
+        }
+        Block anchor = null;
+        try {
+            if (spendingBlock != null) {
+                anchor = spendRewardAnchor(spendingBlock, store);
+                if (anchor == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "spending block reward anchor is not available for " + spendingBlock.getHash());
+                }
+            } else {
+                net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+                if (tip != null && tip.getBlockHash() != null) {
+                    anchor = store.get(tip.getBlockHash());
+                }
+            }
+            if (anchor == null) {
+                return null;
+            }
+            if (anchor.getBlockType() != BlockType.BLOCKTYPE_BEACON
+                    && anchor.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
+                // A reward branch whose parent is not a beacon/genesis is a
+                // deterministic invalid branch, not a legacy fallback.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "spending reward anchor is a non-beacon block: " + anchor.getHash());
+            }
+            AncestryFold fold = branchFold(anchor, store);
+            String pubHex = Utils.HEX.encode(bondPubkey);
+            List<AncestryFold.BranchGeneration> generations = fold.generations(store);
+            AncestryFold.BranchGeneration match = null;
+            int matchesForPubkey = 0;
+            for (AncestryFold.BranchGeneration g : generations) {
+                if (!pubHex.equals(g.pubkeyHex())) {
+                    continue;
+                }
+                matchesForPubkey++;
+                if (bondOrigin != null && bondOrigin.equals(g.originStakeBlock())) {
+                    match = g;
+                }
+            }
+            if (match == null && matchesForPubkey == 1) {
+                for (AncestryFold.BranchGeneration g : generations) {
+                    if (pubHex.equals(g.pubkeyHex())) {
+                        match = g;
+                        break;
+                    }
+                }
+            }
+            if (match == null) {
+                return null; // no lifecycle generation on this branch: legacy path
+            }
+            if (match.releaseEpoch() < 0) {
+                return Boolean.FALSE;
+            }
+            long anchorChainlength;
+            try {
+                anchorChainlength = store.getRewardChainLength(anchor.getHash());
+                if (anchorChainlength < 0 && anchor.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                    net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(anchor.getTransactions().get(0).getData());
+                    anchorChainlength = ri == null ? -1L : ri.getChainlength();
+                }
+                if (anchorChainlength < 0 && anchor.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    anchorChainlength = 0L;
+                }
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bond release anchor position is not readable", e);
+            }
+            if (anchorChainlength < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bond release anchor position is not derivable for " + anchor.getHash());
+            }
+            long anchorEpoch = anchorChainlength / slotsPerEpoch;
+            if (match.releaseEpoch() > anchorEpoch) {
+                return Boolean.FALSE;
+            }
+            if (spendingChainEpoch >= 0 && spendingChainEpoch < match.releaseEpoch()) {
+                return Boolean.FALSE;
+            }
+            CasperService.AncestryFinality finality = CasperService.finalityOnAncestry(
+                    anchor, store, slotsPerEpoch, anchorEpoch);
+            if (finality == null || !finality.complete) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bond release finality ancestry is incomplete at " + anchor.getHash());
+            }
+            return finality.highestFinalizedEpoch >= match.releaseEpoch();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release ancestry is not derivable for " + blockHash + ":" + txHash, e);
+        }
+    }
+
+    /** The nearest beacon (or genesis) DAG ancestor of a spending block. */
+    private static Block spendRewardAnchor(Block block, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        if (block == null) {
+            return null;
+        }
+        java.util.ArrayDeque<Sha256Hash> queue = new java.util.ArrayDeque<>();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        if (block.getPrevBlockHash() != null) {
+            queue.addLast(block.getPrevBlockHash());
+        }
+        if (block.getPrevBranchBlockHash() != null) {
+            queue.addLast(block.getPrevBranchBlockHash());
+        }
+        int budget = 2 * NetworkParameters.CHAINLENGTH_CUTOFF;
+        while (!queue.isEmpty() && budget-- > 0) {
+            Sha256Hash hash = queue.removeFirst();
+            if (hash == null || !seen.add(hash)) {
+                continue;
+            }
+            Block parent = store.get(hash);
+            if (parent == null) {
+                continue; // missing dependency: caller defers
+            }
+            if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    || parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return parent;
+            }
+            if (parent.getPrevBlockHash() != null) {
+                queue.addLast(parent.getPrevBlockHash());
+            }
+            if (parent.getPrevBranchBlockHash() != null) {
+                queue.addLast(parent.getPrevBranchBlockHash());
+            }
+        }
+        return null;
     }
 
     public static boolean isGuardedBondOutput(Sha256Hash blockHash, Sha256Hash txHash, long index,
@@ -2243,7 +2528,12 @@ public class StakeService {
 
     public static void recordSlashConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
             BlockStoreInterface store) {
-        Sha256Hash generation = currentGeneration(pubkey, store);
+        recordSlashConfirmedAt(pubkey, chainlength, confirmingBeaconHash, currentGeneration(pubkey, store), store);
+    }
+
+    /** Confirmation records the generation carried by the branch outcome, never a local row lookup. */
+    public static void recordSlashConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
+            Sha256Hash generation, BlockStoreInterface store) {
         if (generation == null) {
             // N6(c): a confirmed container while the key has no live deposit has
             // no generation to scope to. Never write a bare record.
@@ -2304,6 +2594,452 @@ public class StakeService {
             return row.getBlockHash();
         }
         return Sha256Hash.of(row.getPubkey());
+    }
+
+    /** Branch release fact prefix: brel_<pubkeyHex>:<generationHex>:<anchorHash>. */
+    private static final String BRANCH_RELEASE_PREFIX = "brel_";
+    /**
+     * Per-confirming-beacon withdrawal release outcome. It is a branch fact
+     * (which pubkeys this beacon released), not a pre-release snapshot: on a
+     * reorg the state is recomputed from the remaining branch's fold.
+     */
+    private static final String WITHDRAW_RELEASE_PREFIX = "wrel_";
+
+    private static String withdrawalReleaseKey(Block confirmingBeacon, byte[] pubkey) {
+        return WITHDRAW_RELEASE_PREFIX + Utils.HEX.encode(confirmingBeacon.getHash().getBytes())
+                + "_" + Utils.HEX.encode(pubkey);
+    }
+
+    /** Legacy epoch marker prefix retained only for cleanup of old rows. */
+    private static final String WITHDRAW_EPOCH_PREFIX = "wep_";
+
+    private static String recordBranchRelease(StakeRecord stake, long epoch, Sha256Hash anchorHash,
+            BlockStoreInterface store) {
+        if (stake == null || stake.getPubkey() == null || store == null) {
+            return null;
+        }
+        Sha256Hash anchor = anchorHash;
+        if (anchor == null) {
+            try {
+                net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+                anchor = tip == null ? null : tip.getBlockHash();
+            } catch (Exception ignore) {
+                anchor = null;
+            }
+        }
+        if (anchor == null) {
+            return null;
+        }
+        Sha256Hash generation = generationOf(stake);
+        if (generation == null) {
+            return null;
+        }
+        String key = BRANCH_RELEASE_PREFIX + Utils.HEX.encode(stake.getPubkey()) + ":"
+                + generation + ":" + anchor;
+        try {
+            store.savePosState(WITHDRAW_SERVICE, key,
+                    Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return key;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch bond-release fact could not be recorded for pubkey="
+                            + Utils.HEX.encode(stake.getPubkey()), e);
+        }
+    }
+
+    private static AncestryFold branchFold(Block anchor, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        return branchFold(anchor.getHash(), store, anchor.getParams());
+    }
+
+    /** Body-free branch fold: only the anchor hash + persisted branch facts are required. */
+    private static AncestryFold branchFold(Sha256Hash anchorHash, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        return branchFold(anchorHash, store, null);
+    }
+
+    private static AncestryFold branchFold(Sha256Hash anchorHash, BlockStoreInterface store,
+            NetworkParameters anchorParams) throws net.bigtai.exception.BlockStoreException {
+        long anchorChainlength = store.getRewardChainLength(anchorHash);
+        if (anchorChainlength < 0) {
+            BranchFacts.BeaconFact fact = BranchFacts.read(anchorHash, store);
+            if (fact != null) {
+                anchorChainlength = fact.chainlength();
+            }
+        }
+        if (anchorChainlength < 0) {
+            try {
+                Block anchor = store.get(anchorHash);
+                if (anchor != null && anchor.getTransactions() != null
+                        && !anchor.getTransactions().isEmpty()
+                        && anchor.getTransactions().get(0).getData() != null) {
+                    net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(anchor.getTransactions().get(0).getData());
+                    anchorChainlength = ri == null ? -1L : ri.getChainlength();
+                }
+            } catch (Exception ignore) {
+                anchorChainlength = -1L;
+            }
+        }
+        NetworkParameters params = anchorParams != null ? anchorParams : store.getParams();
+        return AncestryFold.walk(anchorHash, anchorChainlength, store, params);
+    }
+
+    /**
+     * True when {@code stakeBlock} belongs to an accepted bond generation on
+     * the branch containing {@code confirmingBeacon}. Uses the SAME
+     * finalized-release re-stake predicate as the ancestry fold, never local
+     * stake-row flags.
+     */
+    public static boolean stakeAcceptedOnBranch(Block stakeBlock, Block confirmingBeacon,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (stakeBlock == null || confirmingBeacon == null || store == null) {
+            return false;
+        }
+        AncestryFold fold = branchFold(confirmingBeacon, store);
+        AncestryFold.Derived derived = fold.derive(store);
+        if (derived.acceptedStakeBlocks().contains(stakeBlock.getHash())) {
+            return true;
+        }
+        String pubHex = null;
+        try {
+            if (stakeBlock.getTransactions() != null && !stakeBlock.getTransactions().isEmpty()) {
+                byte[][] parts = parseStakeDepositData(stakeBlock.getTransactions().get(0).getData());
+                if (parts.length > 0 && parts[0] != null) {
+                    pubHex = Utils.HEX.encode(parts[0]);
+                }
+            }
+        } catch (Exception ignore) {
+            pubHex = null;
+        }
+        if (pubHex != null) {
+            for (AncestryFold.BranchGeneration g : derived.generations()) {
+                if (pubHex.equals(g.pubkeyHex())) {
+                    // A prior generation exists on this branch, but this block
+                    // was not accepted by the fold: reject the re-stake.
+                    return false;
+                }
+            }
+        }
+        // No branch generation for this key (manual/legacy fixture or an
+        // unreferenced confirming batch): keep the local path's decision.
+        return true;
+    }
+
+    /** The branch generation covering {@code offencePositionBound}, or null. */
+    public static AncestryFold.BranchGeneration branchGenerationAtOffence(byte[] pubkey,
+            long offencePositionBound, Sha256Hash branchAnchor, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        if (pubkey == null || branchAnchor == null || store == null) {
+            return null;
+        }
+        AncestryFold fold = branchFold(branchAnchor, store);
+        String pubHex = Utils.HEX.encode(pubkey);
+        NetworkParameters params = store.getParams();
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+        long offenceEpoch = slots > 0 ? Math.max(0L, (offencePositionBound + 1) / slots) : -1L;
+        AncestryFold.BranchGeneration match = null;
+        for (AncestryFold.BranchGeneration g : fold.generations(store)) {
+            if (!pubHex.equals(g.pubkeyHex())) {
+                continue;
+            }
+            if (g.startPosition() > offencePositionBound + 1L) {
+                continue;
+            }
+            match = g; // generations are in ascending accepted order
+        }
+        if (match == null) {
+            return null;
+        }
+        if (match.activationEpoch() >= 0 && offenceEpoch >= 0
+                && match.activationEpoch() > offenceEpoch) {
+            return null;
+        }
+        if (match.exitPosition() >= 0 && match.exitPosition() <= offencePositionBound) {
+            return null;
+        }
+        if (match.slashPosition() >= 0 && match.slashPosition() <= offencePositionBound) {
+            return null;
+        }
+        return match;
+    }
+
+    /** True when {@code generation}'s withdrawal release is a fact of this branch before evidence. */
+    public static boolean branchGenerationReleasedBefore(AncestryFold.BranchGeneration generation,
+            Sha256Hash evidenceAnchor, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        if (generation == null || evidenceAnchor == null || store == null || generation.releaseEpoch() < 0) {
+            return false;
+        }
+        BranchFacts.BeaconFact anchorFact = BranchFacts.read(evidenceAnchor, store);
+        Block anchor = null;
+        long anchorChainlength = store.getRewardChainLength(evidenceAnchor);
+        if (anchorFact == null) {
+            anchor = store.get(evidenceAnchor);
+            if (anchor == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing evidence anchor block is unavailable: " + evidenceAnchor);
+            }
+            if (anchor.getBlockType() != BlockType.BLOCKTYPE_BEACON
+                    && anchor.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
+                throw new net.bigtai.exception.VerificationException(
+                        "slashing evidence anchor is a non-beacon block: " + evidenceAnchor);
+            }
+        }
+        NetworkParameters params = anchor != null && anchor.getParams() != null
+                ? anchor.getParams() : store.getParams();
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+        if (slots <= 0) {
+            return false;
+        }
+        try {
+            if (anchorChainlength < 0 && anchor != null
+                    && anchor.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                anchorChainlength = 0L;
+            }
+            if (anchorChainlength < 0 && anchor != null && anchor.getTransactions() != null
+                    && !anchor.getTransactions().isEmpty()
+                    && anchor.getTransactions().get(0).getData() != null) {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(anchor.getTransactions().get(0).getData());
+                anchorChainlength = ri == null ? -1L : ri.getChainlength();
+            }
+            if (anchorChainlength < 0 && anchorFact != null) {
+                anchorChainlength = anchorFact.chainlength();
+            }
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing evidence anchor position is not derivable", e);
+        }
+        if (anchorChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing evidence anchor position is not derivable for " + evidenceAnchor);
+        }
+        long anchorEpoch = anchorChainlength / slots;
+        if (generation.releaseEpoch() > anchorEpoch) {
+            return false;
+        }
+        // The release tranche is processed once the branch has finalized that
+        // epoch. Finality is itself derived from the branch's embedded votes,
+        // never from local rows/markers or an apply-written ledger marker.
+        AncestryFold fold = branchFold(evidenceAnchor, store);
+        List<AncestryFold.BranchGeneration> generations;
+        try {
+            generations = fold.generations(store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch active set for bond release is not derivable", e);
+        }
+        BlockStoreInterface branchStore = AncestryFold.branchDerivedActiveStore(store, generations, slots);
+        CasperService.AncestryFinality finality = CasperService.finalityOnAncestry(
+                evidenceAnchor, anchorChainlength, branchStore, slots, anchorEpoch);
+        if (finality == null || !finality.complete) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release finality ancestry is incomplete at " + evidenceAnchor);
+        }
+        return finality.highestFinalizedEpoch >= generation.releaseEpoch();
+    }
+
+    /**
+     * 2026-12-23 review item 1/decision 6: whether the validator's bond
+     * generation was released on the branch ending at {@code evidenceAnchor}
+     * BEFORE this evidence. The answer is reconstructed from the branch's
+     * STAKE/EXIT/SLASHING facts, deterministic churn tranche and finality; it
+     * never depends on whether a local stake row still exists.
+     */
+    public static boolean bondReleasedOnAncestry(byte[] pubkey, Sha256Hash generation,
+            Sha256Hash evidenceAnchor, BlockStoreInterface store) {
+        if (pubkey == null || evidenceAnchor == null || store == null) {
+            return false;
+        }
+        try {
+            AncestryFold fold = branchFold(evidenceAnchor, store);
+            String pubHex = Utils.HEX.encode(pubkey);
+            AncestryFold.BranchGeneration match = null;
+            for (AncestryFold.BranchGeneration g : fold.generations(store)) {
+                if (!pubHex.equals(g.pubkeyHex())) {
+                    continue;
+                }
+                if (generation != null && !generation.equals(g.originStakeBlock())) {
+                    continue;
+                }
+                match = g;
+            }
+            return match != null && branchGenerationReleasedBefore(match, evidenceAnchor, store);
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release ancestry is not readable for " + Utils.HEX.encode(pubkey), e);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Best-effort derivation of a STAKE record from blocks on the ancestry. */
+    public static StakeRecord findStakeRecordOnAncestry(byte[] pubkey, Sha256Hash anchorHash,
+            BlockStoreInterface store) {
+        if (pubkey == null || anchorHash == null || store == null) {
+            return null;
+        }
+        try {
+            AncestryFold fold = branchFold(anchorHash, store);
+            String pubHex = Utils.HEX.encode(pubkey);
+            AncestryFold.BranchGeneration match = null;
+            for (AncestryFold.BranchGeneration g : fold.generations(store)) {
+                if (pubHex.equals(g.pubkeyHex())) {
+                    match = g;
+                }
+            }
+            return match == null ? null : stakeRecordFromGeneration(match, store);
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    private static StakeRecord stakeRecordFromGeneration(AncestryFold.BranchGeneration generation,
+            BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (generation == null || generation.pubkey() == null) {
+            return null;
+        }
+        StakeRecord record = new StakeRecord(generation.pubkey(), generation.amount(),
+                generation.withdrawalCredentials());
+        record.setBlockHash(generation.originStakeBlock());
+        record.setTxHash(generation.txHash());
+        record.setActivatedEpoch(generation.activationEpoch());
+        return record;
+    }
+
+    /** True when a confirmed live generation for {@code pubkey} existed at the offence position. */
+    public static boolean validatorActiveAtOffenceFromBlocks(BlockStoreInterface store,
+            Sha256Hash anchorHash, byte[] pubkey, long offencePositionBound) {
+        if (store == null || anchorHash == null || pubkey == null) {
+            return false;
+        }
+        try {
+            return branchGenerationAtOffence(pubkey, offencePositionBound, anchorHash, store) != null;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "offence ancestry is not readable for " + Utils.HEX.encode(pubkey), e);
+        }
+    }
+
+    /**
+     * True when the branch ending at {@code anchorHash} has any confirmed
+     * STAKE/EXIT/SLASHING lifecycle fact. When it does, the branch is
+     * authoritative and a local stake row must never override it; only the
+     * legacy fixture case (no lifecycle blocks at all) may consult local rows.
+     */
+    public static boolean branchHasLifecycleEvents(BlockStoreInterface store, Sha256Hash anchorHash) {
+        if (store == null || anchorHash == null) {
+            return false;
+        }
+        try {
+            AncestryFold fold = branchFold(anchorHash, store);
+            AncestryFold.Derived derived = fold.derive(store);
+            return !derived.generations().isEmpty()
+                    || !derived.slashed().isEmpty()
+                    || !derived.exited().isEmpty();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch lifecycle ancestry is not readable at " + anchorHash, e);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Consuming slashing verification on the confirming branch: a live bond
+     * existed at the offence (even if it was released before this evidence),
+     * reconstructed purely from ancestry. A released bond still returns true
+     * here because its transition is a deterministic consumed no-op.
+     */
+    public static boolean slashingAppliesOnBranch(Block slashingBlock, Sha256Hash branchAnchor,
+            BlockStoreInterface store) {
+        if (slashingBlock == null || branchAnchor == null || store == null
+                || slashingBlock.getTransactions() == null || slashingBlock.getTransactions().isEmpty()) {
+            return false;
+        }
+        try {
+            Transaction tx = slashingBlock.getTransactions().get(0);
+            if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                return false;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            NetworkParameters params = slashingBlock.getParams() != null
+                    ? slashingBlock.getParams() : store.getParams();
+            long slotsPerEpoch = Math.max(1L, params != null ? params.getSlotsPerEpoch() : 1L);
+            byte[] pubkey;
+            long offencePositionBound;
+            if (Boolean.TRUE.equals(data.get("proposal"))) {
+                Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
+                Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
+                net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+                if (sd1 == null) {
+                    return false;
+                }
+                pubkey = expectedProposerPubkeyForEvidence(slashingBlock, sd1.getSlot(), store, slotsPerEpoch);
+                long offencePosition = Math.min(evidenceChainlength(b1), evidenceChainlength(b2));
+                offencePositionBound = offencePosition >= 0 ? offencePosition
+                        : Math.max(0L, chainPositionOf(slashingBlock, store));
+            } else {
+                AttestationData att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
+                        AttestationData.class);
+                AttestationData att2 = Json.jsonmapper().convertValue(data.get("attestation2"),
+                        AttestationData.class);
+                if (att1 == null || att2 == null || att1.getValidatorPubkey() == null) {
+                    return false;
+                }
+                pubkey = att1.getValidatorPubkey();
+                long offenceEpoch = Math.min(effectsEpochForSlot(att1.getSlot(), params),
+                        effectsEpochForSlot(att2.getSlot(), params));
+                offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+            }
+            if (pubkey == null) {
+                return false;
+            }
+            if (branchGenerationAtOffence(pubkey, offencePositionBound, branchAnchor, store) != null) {
+                return true;
+            }
+            return !branchHasLifecycleEvents(store, branchAnchor)
+                    && validatorActiveAtOffenceLegacyRow(store, branchAnchor, pubkey,
+                            offencePositionBound, slotsPerEpoch);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            if (e instanceof net.bigtai.exception.BlockStoreException
+                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing branch applicability is not readable", e);
+            }
+            return false;
+        }
+    }
+
+    private static long effectsEpochForSlot(long slot, NetworkParameters params) {
+        return params != null ? params.getEpochForSlot(slot) : 0L;
+    }
+
+    private static boolean validatorActiveAtOffenceLegacyRow(BlockStoreInterface store,
+            Sha256Hash branchAnchor, byte[] pubkey, long offencePositionBound, long slotsPerEpoch) {
+        try {
+            long offenceEpoch = Math.max(0L, offencePositionBound / Math.max(1L, slotsPerEpoch));
+            for (StakeRecord record : store.getActiveStakeDepositsOnAncestryAtPosition(
+                    offenceEpoch, branchAnchor, offencePositionBound)) {
+                if (record != null && record.getPubkey() != null
+                        && Arrays.equals(record.getPubkey(), pubkey)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignore) {
+            // Mock/fixture stores may not implement the ancestry reader.
+        }
+        return false;
     }
 
     /** Overwrites a legacy per-pubkey ledger with the confirmed position. */
@@ -2465,6 +3201,70 @@ public class StakeService {
                 throw new net.bigtai.server.data.TransientCheckException(
                         "branch ledger delete failed for " + service, e);
             }
+        }
+    }
+
+    /**
+     * Drop the immutable branch-position facts anchored at an unconfirmed
+     * reward beacon. Facts of surviving ancestors (and of a newly selected
+     * sibling) stay untouched; replaying the surviving branch therefore yields
+     * exactly the state of a node that never confirmed the orphaned beacon.
+     */
+    public static void clearBranchEffectFactsForBeacon(Sha256Hash beaconHash, BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return;
+        }
+        String beaconHex = Utils.HEX.encode(beaconHash.getBytes());
+        try {
+            store.deletePosState(BranchFacts.SERVICE, BranchFacts.key(beaconHash));
+        } catch (UnsupportedOperationException ignore) {
+            // minimal fixture store
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch beacon fact could not be cleared for " + beaconHash, e);
+        }
+        try {
+            for (String service : new String[] { WITHDRAW_SERVICE, SLASH_OUTCOME_SERVICE,
+                    SLASH_PROGRESS_SERVICE }) {
+                String prefix = service.equals(WITHDRAW_SERVICE) ? null : beaconHex + "|";
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(service,
+                        prefix == null ? "" : prefix);
+                if (rows == null) {
+                    continue;
+                }
+                for (String key : rows.keySet()) {
+                    if (key == null) {
+                        continue;
+                    }
+                    boolean remove;
+                    if (service.equals(WITHDRAW_SERVICE)) {
+                        remove = key.startsWith("relb_" + beaconHex + "_")
+                                || key.startsWith("wrel_" + beaconHex + "_")
+                                || key.endsWith(":" + beaconHex);
+                    } else {
+                        remove = key.startsWith(prefix);
+                    }
+                    if (remove) {
+                        store.deletePosState(service, key);
+                    }
+                }
+            }
+            // Applied evidence markers anchored to this confirming beacon.
+            String evidencePrefix = EVIDENCE_APPLIED_PREFIX + "b_" + beaconHex + "_";
+            Map<String, byte[]> evidenceRows = store.getPosStateByServicePrefix(
+                    SLASH_EVIDENCE_SERVICE, evidencePrefix);
+            if (evidenceRows != null) {
+                for (String key : evidenceRows.keySet()) {
+                    if (key != null && key.startsWith(evidencePrefix)) {
+                        store.deletePosState(SLASH_EVIDENCE_SERVICE, key);
+                    }
+                }
+            }
+        } catch (UnsupportedOperationException ignore) {
+            // minimal fixture store
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch effect facts could not be cleared for " + beaconHash, e);
         }
     }
 
@@ -2971,8 +3771,29 @@ public class StakeService {
             return false;
         }
         try {
+            String evidenceHex = Utils.HEX.encode(evidence.getBytes());
             byte[] container = store.getPosState(SLASH_EVIDENCE_SERVICE,
-                    EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()));
+                    EVIDENCE_APPLIED_PREFIX + evidenceHex);
+            if (container == null || container.length == 0) {
+                // Branch-scoped markers: a confirmed container on any branch
+                // still proves this offence was consumed; a rejected copy only
+                // carries its branch outcome and never blocks proposal here.
+                try {
+                    Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                            SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + "b_");
+                    if (rows != null) {
+                        for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                            if (row.getKey() != null && row.getKey().endsWith("_" + evidenceHex)
+                                    && row.getValue() != null && row.getValue().length > 0) {
+                                container = row.getValue();
+                                break;
+                            }
+                        }
+                    }
+                } catch (Exception ignore) {
+                    container = null;
+                }
+            }
             if (container == null || container.length == 0) {
                 return false;
             }
@@ -3338,6 +4159,204 @@ public class StakeService {
         applySlashing(block, store, burnPosition, null, true);
     }
 
+    /** Confirming-beacon aware deferred apply: release applicability uses the confirming branch. */
+    public void applySlashingBlockDeferred(Block block, BlockStoreInterface store, long burnPosition,
+            Sha256Hash confirmingAnchor) throws Exception {
+        applySlashing(block, store, burnPosition, confirmingAnchor, true);
+    }
+
+    /** Per-confirming-block terminal outcome: applied effect or deterministic no-op. */
+    private static final String SLASH_OUTCOME_SERVICE = "slashout";
+
+    private static String slashOutcomeKey(Sha256Hash confirmingAnchor, Block block) {
+        return slashOutcomeKey(confirmingAnchor, block == null ? null : block.getHash());
+    }
+
+    private static String slashOutcomeKey(Sha256Hash confirmingAnchor, Sha256Hash blockHash) {
+        if (confirmingAnchor == null) {
+            return blockHash == null ? null : blockHash.toString();
+        }
+        return Utils.HEX.encode(confirmingAnchor.getBytes()) + "|" + blockHash;
+    }
+
+    /**
+     * The recorded applied/no-op outcome of {@code slashingBlock} at this
+     * confirming branch position, or null when no outcome has been recorded.
+     */
+    static Boolean slashAppliedOnBranch(Sha256Hash confirmingAnchor, Sha256Hash slashingBlock,
+            BlockStoreInterface store) {
+        if (confirmingAnchor == null || slashingBlock == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(SLASH_OUTCOME_SERVICE,
+                    slashOutcomeKey(confirmingAnchor, slashingBlock));
+            if (raw == null) {
+                return null;
+            }
+            String outcome = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+            if (outcome.isEmpty()) {
+                return null;
+            }
+            return !outcome.startsWith("noop");
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome is unreadable for " + slashingBlock, e);
+        }
+    }
+
+    private static void recordSlashOutcome(Block block, String outcome, StakeRecord stake,
+            BlockStoreInterface store, Sha256Hash confirmingAnchor) {
+        recordSlashOutcome(block, outcome, stake == null ? null : stake.getPubkey(), stake,
+                store, confirmingAnchor, null, -1L, -1L, -1L);
+    }
+
+    /**
+     * Records the ONE terminal outcome of {@code block} at this confirming
+     * branch position. The record carries the complete applying generation,
+     * stake fields, penalty/mint facts and positions so confirmation can apply
+     * that recorded outcome directly without consulting any local stake row.
+     */
+    private static void recordSlashOutcome(Block block, String outcome, byte[] pubkey, StakeRecord stake,
+            BlockStoreInterface store, Sha256Hash confirmingAnchor, SlashProgress progress,
+            long burnPosition, long confirmingPosition, long withdrawableEpoch) {
+        if (block == null || block.getHash() == null || store == null) {
+            return;
+        }
+        byte[] effectivePubkey = pubkey != null ? pubkey : (stake == null ? null : stake.getPubkey());
+        StringBuilder value = new StringBuilder();
+        value.append(outcome);
+        value.append('|').append(effectivePubkey == null ? "-" : Utils.HEX.encode(effectivePubkey));
+        value.append('|').append(stake == null || stake.getBlockHash() == null ? "-"
+                : Utils.HEX.encode(stake.getBlockHash().getBytes()));
+        if (stake != null) {
+            value.append('|').append(stake.getAmount() == null ? "0" : stake.getAmount().toString());
+            value.append('|').append(stake.getWithdrawalCredentials() == null ? "-"
+                    : Utils.HEX.encode(stake.getWithdrawalCredentials()));
+            value.append('|').append(stake.getActivatedEpoch());
+            value.append('|').append(stake.getWithdrawableEpoch());
+            value.append('|').append(stake.isExiting());
+            value.append('|').append(stake.isSlashed());
+            value.append('|').append(stake.getTxHash() == null ? "-"
+                    : Utils.HEX.encode(stake.getTxHash().getBytes()));
+        } else {
+            value.append("|0|-|-1|-1|false|false|-");
+        }
+        BigInteger seized = progress == null ? BigInteger.ZERO : progress.seized();
+        BigInteger penalty = progress == null ? BigInteger.ZERO : progress.penalty();
+        boolean minted = progress != null && progress.minted();
+        value.append('|').append(seized);
+        value.append('|').append(penalty);
+        value.append('|').append(minted);
+        value.append('|').append(burnPosition);
+        value.append('|').append(confirmingPosition);
+        value.append('|').append(withdrawableEpoch);
+        value.append('|').append(seized.subtract(penalty).max(BigInteger.ZERO));
+        value.append('|').append(penalty.divide(BigInteger.valueOf(WHISTLEBLOWER_REWARD_DIVISOR)));
+        Sha256Hash mintTxHash = slashMintTxHashOf(block, store);
+        value.append('|').append(mintTxHash == null ? "-" : Utils.HEX.encode(mintTxHash.getBytes()));
+        value.append('|').append(block.getHash() == null ? "-" : block.getHash().toString());
+        try {
+            store.savePosState(SLASH_OUTCOME_SERVICE, slashOutcomeKey(confirmingAnchor, block),
+                    value.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            if (confirmingAnchor != null && block.getHash() != null) {
+                BranchFacts.updateSlashOutcome(confirmingAnchor, block.getHash(),
+                        !outcome.startsWith("noop"), store);
+            }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome could not be recorded for " + block.getHashAsString(), e);
+        }
+    }
+
+    private static void recordSlashOutcome(Block block, String outcome, byte[] pubkey, StakeRecord stake,
+            BlockStoreInterface store, Sha256Hash confirmingAnchor) {
+        recordSlashOutcome(block, outcome, pubkey, stake, store, confirmingAnchor, null, -1L, -1L, -1L);
+    }
+
+    private static long slashOutcomeWithdrawable(BlockStoreInterface store, NetworkParameters params,
+            long burnPosition) {
+        if (burnPosition < 0 || params == null || params.getSlotsPerEpoch() <= 0) {
+            return -1L;
+        }
+        return burnPosition / params.getSlotsPerEpoch()
+                + withdrawalDelayEpochs(params.getSlotsPerEpoch());
+    }
+
+    private static Sha256Hash slashMintTxHashOf(Block block, BlockStoreInterface store) {
+        if (block == null || block.getHash() == null || store == null) {
+            return null;
+        }
+        try {
+            Sha256Hash evidence = evidenceHashOfBlock(block, store);
+            if (evidence != null) {
+                return Sha256Hash.of(concat(
+                        "slash-mint".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                        evidence.getBytes()));
+            }
+            if (block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                return block.getTransactions().get(0).getHash();
+            }
+        } catch (Exception ignore) {
+            // fall through
+        }
+        return null;
+    }
+
+    private static String readSlashOutcome(Block block, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor) {
+        try {
+            byte[] raw = store.getPosState(SLASH_OUTCOME_SERVICE,
+                    slashOutcomeKey(confirmingAnchor, block));
+            return raw == null ? null : new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome is unreadable for " + block.getHashAsString(), e);
+        }
+    }
+
+    private void consumeSlashNoOp(Block block, Sha256Hash evidence, byte[] pubkey, String reason,
+            BlockStoreInterface store, Sha256Hash confirmingAnchor) throws Exception {
+        recordSlashOutcome(block, "noop", pubkey, null, store, confirmingAnchor);
+        try {
+            saveSlashProgress(block, BigInteger.ZERO, BigInteger.ZERO, true, store, confirmingAnchor);
+        } catch (Exception ignore) {
+            // the branch-scoped outcome is authoritative
+        }
+        clearSlashingMintOutputs(block, store);
+        log.info("SLASHING evidence for {} is a consumed no-op ({})",
+                Utils.HEX.encode(pubkey), reason);
+    }
+
+    /**
+     * Branch position before the confirming beacon: the beacon's reward parent.
+     * Slashing applicability/release must be judged at the parent state so the
+     * candidate beacon's own references (e.g. a new STAKE in the same beacon)
+     * cannot change the verdict.
+     */
+    private static Sha256Hash branchAnchorBefore(Sha256Hash confirmingBeacon, BlockStoreInterface store) {
+        if (confirmingBeacon == null) {
+            return null;
+        }
+        try {
+            Block b = store.get(confirmingBeacon);
+            if (b != null && b.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    && b.getTransactions() != null && !b.getTransactions().isEmpty()
+                    && b.getTransactions().get(0).getData() != null) {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(b.getTransactions().get(0).getData());
+                if (ri != null && ri.getPrevRewardHash() != null) {
+                    return ri.getPrevRewardHash();
+                }
+            }
+        } catch (Exception ignore) {
+            // fall through to the supplied anchor
+        }
+        return confirmingBeacon;
+    }
+
     private void applySlashing(Block block, BlockStoreInterface store, long burnPosition,
             Sha256Hash confirmingAnchor, boolean deferMints) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
@@ -3371,25 +4390,47 @@ public class StakeService {
                                 + block.getHash().toString(),
                         block.getHash().getBytes());
             }
-            byte[] appliedBytes = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
-            if (appliedBytes != null && betterContainer(block, appliedBytes, store)) {
-                // The applied container is WORSE by the decision's ordering
-                // (chainlength, then blockHash). A node that received the worse
-                // one first would otherwise keep a different winner than a node
-                // that received the better one first — "first received" leaking
-                // back in. Take over: undo the worse container's effects (its
-                // candidate entry stays, so it can be re-promoted) and let this
-                // one apply below.
-                Block previous = store.get(Sha256Hash.wrap(appliedBytes));
-                if (previous != null) {
-                    log.info("Better SLASHING container {} takes over {} for evidence {}",
-                            block.getHashAsString(), previous.getHashAsString(), evidenceHex);
-                    undoAppliedContainer(previous, store, false);
-                }
-                appliedBytes = null;
-            }
+            byte[] appliedBytes = store.getPosState(SLASH_EVIDENCE_SERVICE,
+                    markupEvidenceKey(confirmingAnchor, evidence));
             if (appliedBytes != null) {
+                if (betterContainer(block, appliedBytes, store)) {
+                    // The better container owns the branch fact by the
+                    // deterministic (chainlength, hash) ordering. Do NOT undo
+                    // the worse container's shared state/mints/ledger rows —
+                    // that reversal could erase a sibling branch's confirmed
+                    // slash. Record this container's outcome from the already
+                    // materialized branch facts and move the evidence owner.
+                    Block previous;
+                    try {
+                        previous = store.get(Sha256Hash.wrap(appliedBytes));
+                    } catch (Exception e) {
+                        previous = null;
+                    }
+                    String previousOutcome = previous == null ? null
+                            : readSlashOutcome(previous, store, confirmingAnchor);
+                    SlashOutcomeRecord prev = parseSlashOutcome(previousOutcome);
+                    store.savePosState(SLASH_EVIDENCE_SERVICE,
+                            markupEvidenceKey(confirmingAnchor, evidence), block.getHash().getBytes());
+                    if (prev != null && "applied".equals(prev.status()) && prev.stake() != null) {
+                        recordSlashOutcome(block, "applied", prev.pubkey(), prev.stake(), store,
+                                confirmingAnchor,
+                                new SlashProgress(prev.seized(), prev.penalty(), prev.minted()),
+                                prev.burnPosition(), prev.confirmingPosition(), prev.withdrawableEpoch());
+                    } else {
+                        recordSlashOutcome(block, "noop", candidateValidator, null, store, confirmingAnchor);
+                        clearSlashingMintOutputs(block, store);
+                    }
+                    log.info("Better SLASHING container {} owns evidence {} (no in-place undo)",
+                            block.getHashAsString(), evidenceHex);
+                    return;
+                }
+                // Another (better or equal) container owns this evidence on
+                // this branch position. An event has ONE outcome on a branch; a
+                // later arrival must never undo/reverse shared state written by
+                // the applying container.
                 net.bigtai.server.service.base.ConsensusFixMetrics.noteDuplicateSlashSkipped();
+                recordSlashOutcome(block, "noop", candidateValidator, null, store, confirmingAnchor);
+                clearSlashingMintOutputs(block, store);
                 log.info("SLASHING block {} carries evidence {} already applied — deterministic no-op",
                         block.getHashAsString(), evidenceHex);
                 return;
@@ -3419,22 +4460,61 @@ public class StakeService {
             if (!isProposalEquivocation(b1, b2, proposer)) {
                 return; // forged / unauthenticated proposal proof — ignore
             }
-            StakeRecord stake = store.getStakeDeposit(proposer);
+            StakeRecord stake = null;
             // STK-N31 (2026-12-16 review): a proposal slot is wall-clock, while
             // the deposit position is a chain position. Use the evidence
             // beacons' own reward chainlength.
             long offencePosition = Math.min(evidenceChainlength(b1), evidenceChainlength(b2));
+            long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+            long offenceBound = offencePosition >= 0 ? offencePosition
+                    : Math.max(0L, chainPositionOf(block, store));
+            Sha256Hash evidenceAnchor = confirmingAnchor != null
+                    ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
+            AncestryFold.BranchGeneration branchGen = branchGenerationAtOffence(proposer, offenceBound,
+                    evidenceAnchor, store);
+            boolean branchHasHistory = branchHasLifecycleEvents(store, evidenceAnchor);
+            if (branchGen != null) {
+                if (branchGenerationReleasedBefore(branchGen, evidenceAnchor, store)) {
+                    consumeSlashNoOp(block, evidence, proposer, "bond released before evidence", store, confirmingAnchor);
+                    return;
+                }
+                // Derive the active generation from ancestry on every node; a
+                // local stake row is never the source of the application fact.
+                stake = stakeRecordFromGeneration(branchGen, store);
+                if (stake != null && store.getStakeDeposit(proposer) == null) {
+                    store.saveStakeDeposit(stake);
+                }
+            } else if (branchHasHistory) {
+                consumeSlashNoOp(block, evidence, proposer, "no live bond on branch", store, confirmingAnchor);
+                return;
+            } else {
+                // Legacy fixture path: no confirmed lifecycle blocks exist on
+                // this branch at all.
+                stake = store.getStakeDeposit(proposer);
+            }
+            if (stake == null) {
+                consumeSlashNoOp(block, evidence, proposer, "no live bond on branch", store, confirmingAnchor);
+                return;
+            }
             if (offencePredatesGeneration(block, stake, offencePosition, store)) {
+                consumeSlashNoOp(block, evidence, proposer, "offence predates generation", store, confirmingAnchor);
                 return; // N6(a): old evidence cannot seize a new generation
             }
-            SlashProgress progress = readSlashProgress(block, store);
+            SlashProgress progress = readSlashProgress(block, store, confirmingAnchor);
             // H-10: the penalty is bounded by the value actually seized. A
             // genesis/config seed has no bonded UTXO, so nothing is taken and
             // no penalty/refund/reporter value may be minted.
-            finishSlash(block, proposer, stake, progress, data, evidence, burnPosition,
+            boolean slashApplied = finishSlash(block, proposer, stake, progress, data, evidence, burnPosition,
                     confirmingAnchor, deferMints, store);
-            log.info("Validator slashed for proposal equivocation via consensus block {}: slot={}",
-                    block.getHashAsString(), sd1.getSlot());
+            SlashProgress slashAfter = readSlashProgress(block, store, confirmingAnchor);
+            recordSlashOutcome(block, slashApplied ? "applied" : "noop", proposer,
+                    slashApplied ? stake : null, store, confirmingAnchor, slashAfter, burnPosition,
+                    burnPosition, slashOutcomeWithdrawable(store, networkParameters, burnPosition));
+            if (!slashApplied) {
+                clearSlashingMintOutputs(block, store);
+            }
+            log.info("Validator slashed for proposal equivocation via consensus block {}: slot={} applied={}",
+                    block.getHashAsString(), sd1.getSlot(), slashApplied);
             return;
         }
         AttestationData att1 = Json.jsonmapper().convertValue(data.get("attestation1"), AttestationData.class);
@@ -3460,49 +4540,54 @@ public class StakeService {
         }
 
         byte[] pubkey = att1.getValidatorPubkey();
-        StakeRecord stake = store.getStakeDeposit(pubkey);
-        if (stake == null) {
-            // 2026-12-22 review item 1: a validator that exited and withdrew
-            // after the offence has no row, but the bond generation is already
-            // released on the confirming ancestry. The slash is then a
-            // deterministic no-op WITH an applied marker; throwing here halted
-            // every node forever. Keep the transient only when no release can be
-            // derived.
-            long anchorChainlength = -1L;
-            if (confirmingAnchor != null) {
-                try {
-                    anchorChainlength = store.getRewardChainLength(confirmingAnchor);
-                } catch (Exception e) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "slashing anchor position is not readable", e);
-                }
-            }
-            boolean released = confirmingAnchor != null
-                    && isExitedOnAncestry(pubkey, confirmingAnchor, anchorChainlength, store);
-            if (released) {
-                if (evidence != null) {
-                    store.savePosState(SLASH_EVIDENCE_SERVICE,
-                            EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()),
-                            block.getHash().getBytes());
-                }
-                log.info("SLASHING evidence for already-withdrawn validator {} is a no-op",
-                        Utils.HEX.encode(pubkey));
-                return;
-            }
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "stake row for slashing evidence is not available: " + Utils.HEX.encode(pubkey));
-        }
         long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
         long offenceEpoch = Math.min(networkParameters.getEpochForSlot(att1.getSlot()),
                 networkParameters.getEpochForSlot(att2.getSlot()));
+        long offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+        Sha256Hash evidenceAnchor = confirmingAnchor != null
+                ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
+        AncestryFold.BranchGeneration branchGen = branchGenerationAtOffence(pubkey,
+                offencePositionBound, evidenceAnchor, store);
+        boolean branchHasHistory = branchHasLifecycleEvents(store, evidenceAnchor);
+        StakeRecord stake;
+        if (branchGen != null) {
+            if (branchGenerationReleasedBefore(branchGen, evidenceAnchor, store)) {
+                consumeSlashNoOp(block, evidence, pubkey, "bond released before evidence", store, confirmingAnchor);
+                return;
+            }
+            // Ancestry is authoritative: derive the generation on every node,
+            // including nodes that never recorded the local stake row.
+            stake = stakeRecordFromGeneration(branchGen, store);
+            if (stake != null && store.getStakeDeposit(pubkey) == null) {
+                store.saveStakeDeposit(stake);
+            }
+        } else if (branchHasHistory) {
+            consumeSlashNoOp(block, evidence, pubkey, "no live bond on branch", store, confirmingAnchor);
+            return;
+        } else {
+            // Legacy fixture path: no confirmed lifecycle blocks on this branch.
+            stake = store.getStakeDeposit(pubkey);
+        }
+        if (stake == null) {
+            consumeSlashNoOp(block, evidence, pubkey, "no live bond on branch", store, confirmingAnchor);
+            return;
+        }
         if (offencePredatesGeneration(block, stake, offenceEpoch * slotsPerEpoch, store)) {
+            consumeSlashNoOp(block, evidence, pubkey, "offence predates generation", store, confirmingAnchor);
             return; // N6(a): old evidence cannot seize a new generation
         }
-        SlashProgress progress = readSlashProgress(block, store);
-        finishSlash(block, pubkey, stake, progress, data, evidence, burnPosition,
+        SlashProgress progress = readSlashProgress(block, store, confirmingAnchor);
+        boolean slashApplied = finishSlash(block, pubkey, stake, progress, data, evidence, burnPosition,
                 confirmingAnchor, deferMints, store);
-        log.info("Validator slashed via consensus block {}: pubkey={} (withdrawable set at confirmation)",
-                block.getHashAsString(), Utils.HEX.encode(pubkey));
+        SlashProgress slashAfter = readSlashProgress(block, store, confirmingAnchor);
+        recordSlashOutcome(block, slashApplied ? "applied" : "noop", pubkey,
+                slashApplied ? stake : null, store, confirmingAnchor, slashAfter, burnPosition,
+                burnPosition, slashOutcomeWithdrawable(store, networkParameters, burnPosition));
+        if (!slashApplied) {
+            clearSlashingMintOutputs(block, store);
+        }
+        log.info("Validator slashed via consensus block {}: pubkey={} applied={}",
+                block.getHashAsString(), Utils.HEX.encode(pubkey), slashApplied);
     }
 
     /**
@@ -3512,21 +4597,30 @@ public class StakeService {
      * A direct caller with {@code deferMints=false} keeps the legacy immediate
      * mint.
      */
-    private void finishSlash(Block block, byte[] pubkey, StakeRecord stake, SlashProgress progress,
+    private boolean finishSlash(Block block, byte[] pubkey, StakeRecord stake, SlashProgress progress,
             Map<String, Object> data, Sha256Hash evidence, long burnPosition,
             Sha256Hash confirmingAnchor, boolean deferMints, BlockStoreInterface store)
             throws Exception {
         if (progress == null) {
             if (stake == null || stake.isSlashed()) {
-                return;
+                return false;
             }
             BigInteger seized = confiscateBond(pubkey, stake, block, burnPosition, store);
             if (deferMints) {
-                // STK-N2: the penalty (and therefore the mint value) is only
-                // known once the confirming position is known.
-                SlashProgress created = saveSlashProgress(block, seized, BigInteger.ZERO, false, store);
-                completeSlash(block, pubkey, stake, created, data, evidence, store, false);
-                return;
+                // STK-N2: the penalty is decided at the confirming position;
+                // when that position is unknown at save time, confirmation (or
+                // the recorded outcome it consumes) decides it once. The mints
+                // themselves are always applied by the confirmation half.
+                BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
+                        : (confirmingAnchor != null
+                                ? slashingPenaltyAt(stake, block, store, confirmingAnchor, burnPosition)
+                                : BigInteger.ZERO);
+                if (penalty.compareTo(seized) > 0) {
+                    penalty = seized;
+                }
+                SlashProgress created = saveSlashProgress(block, seized, penalty, false, store, confirmingAnchor);
+                completeSlash(block, pubkey, stake, created, data, evidence, store, false, confirmingAnchor);
+                return true;
             }
             BigInteger penalty = seized.signum() <= 0 ? BigInteger.ZERO
                     : (confirmingAnchor != null
@@ -3535,9 +4629,9 @@ public class StakeService {
             if (penalty.compareTo(seized) > 0) {
                 penalty = seized;
             }
-            SlashProgress created = saveSlashProgress(block, seized, penalty, true, store);
-            completeSlash(block, pubkey, stake, created, data, evidence, store, true);
-            return;
+            SlashProgress created = saveSlashProgress(block, seized, penalty, true, store, confirmingAnchor);
+            completeSlash(block, pubkey, stake, created, data, evidence, store, true, confirmingAnchor);
+            return true;
         }
         if (!progress.minted() && confirmingAnchor != null) {
             BigInteger penalty = stake == null ? BigInteger.ZERO
@@ -3545,12 +4639,13 @@ public class StakeService {
             if (penalty.compareTo(progress.seized()) > 0) {
                 penalty = progress.seized();
             }
-            SlashProgress finalized = saveSlashProgress(block, progress.seized(), penalty, true, store);
-            completeSlash(block, pubkey, stake, finalized, data, evidence, store, true);
-            return;
+            SlashProgress finalized = saveSlashProgress(block, progress.seized(), penalty, true, store, confirmingAnchor);
+            completeSlash(block, pubkey, stake, finalized, data, evidence, store, true, confirmingAnchor);
+            return true;
         }
         // Retry / already-minted / still-deferred: re-assert state, never mint twice.
-        completeSlash(block, pubkey, stake, progress, data, evidence, store, false);
+        completeSlash(block, pubkey, stake, progress, data, evidence, store, false, confirmingAnchor);
+        return true;
     }
 
     /**
@@ -3564,9 +4659,22 @@ public class StakeService {
     private record SlashProgress(BigInteger seized, BigInteger penalty, boolean minted) {
     }
 
+    private static String slashProgressKey(Sha256Hash confirmingAnchor, Block block) {
+        if (confirmingAnchor == null) {
+            return block.getHash().toString();
+        }
+        return Utils.HEX.encode(confirmingAnchor.getBytes()) + "|" + block.getHash();
+    }
+
     private static SlashProgress readSlashProgress(Block block, BlockStoreInterface store) {
+        return readSlashProgress(block, store, null);
+    }
+
+    private static SlashProgress readSlashProgress(Block block, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor) {
         try {
-            byte[] raw = store.getPosState(SLASH_PROGRESS_SERVICE, block.getHash().toString());
+            byte[] raw = store.getPosState(SLASH_PROGRESS_SERVICE,
+                    slashProgressKey(confirmingAnchor, block));
             if (raw == null) {
                 return null;
             }
@@ -3587,14 +4695,19 @@ public class StakeService {
 
     private static SlashProgress saveSlashProgress(Block block, BigInteger seized, BigInteger penalty,
             boolean minted, BlockStoreInterface store) {
+        return saveSlashProgress(block, seized, penalty, minted, store, null);
+    }
+
+    private static SlashProgress saveSlashProgress(Block block, BigInteger seized, BigInteger penalty,
+            boolean minted, BlockStoreInterface store, Sha256Hash confirmingAnchor) {
         SlashProgress progress = new SlashProgress(
                 seized == null ? BigInteger.ZERO : seized,
                 penalty == null ? BigInteger.ZERO : penalty,
                 minted);
         try {
-            store.savePosState(SLASH_PROGRESS_SERVICE, block.getHash().toString(),
-                    (progress.seized + "|" + progress.penalty + "|" + progress.minted)
-                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] encoded = (progress.seized + "|" + progress.penalty + "|" + progress.minted)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            store.savePosState(SLASH_PROGRESS_SERVICE, slashProgressKey(confirmingAnchor, block), encoded);
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "slash progress could not be persisted for " + block.getHashAsString(), e);
@@ -3603,19 +4716,24 @@ public class StakeService {
     }
 
     private void completeSlash(Block block, byte[] pubkey, StakeRecord stake, SlashProgress progress,
-            Map<String, Object> data, Sha256Hash evidence, BlockStoreInterface store, boolean mint)
-            throws Exception {
+            Map<String, Object> data, Sha256Hash evidence, BlockStoreInterface store, boolean mint,
+            Sha256Hash confirmingAnchor) throws Exception {
         if (stake == null) {
             return;
         }
-        recordLifecyclePreimage(block, stake, store);
+        if (confirmingAnchor == null) {
+            // Legacy direct save-half callers may use the pre-image undo path;
+            // a branch-scoped slash is replayed from its immutable effects and
+            // never stores a lifecycle snapshot.
+            recordLifecyclePreimage(block, stake, store);
+        }
         store.updateStakeSlashing(pubkey, -1L);
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
         if (mint) {
             mintSlashingRefund(block, pubkey, stake, progress.seized(), progress.penalty(), store);
             mintWhistleblowerReward(block, data, progress.penalty(), store);
         }
-        markEvidenceApplied(block, evidence, store);
+        markEvidenceApplied(block, evidence, store, confirmingAnchor);
     }
 
     /** Position written to the slash ledger: the slashing block's real chain position. */
@@ -3626,119 +4744,6 @@ public class StakeService {
     @SuppressWarnings("unchecked")
     private static Map<String, Object> slashingData(Block block) throws Exception {
         return Json.jsonmapper().readValue(block.getTransactions().get(0).getData(), Map.class);
-    }
-
-    /**
-     * Undoes everything the applying container did, without promoting anything.
-     *
-     * <p>
-     * Shared by the reorg revert and by C5 takeover (a better container arriving
-     * after a worse one applied). Returns false when {@code block} is not the
-     * applying container: a duplicate or a second offence changed nothing, so
-     * nothing may be undone.
-     *
-     * @param dropCandidates true on revert (the container leaves the ledger);
-     *                       false on takeover (it stays a promotable candidate)
-     */
-    private boolean undoAppliedContainer(Block block, BlockStoreInterface store, boolean dropCandidates)
-            throws Exception {
-        if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
-            return false;
-        }
-        Map<String, Object> data = slashingData(block);
-        byte[] pubkey = slashingEvidencePubkey(data, block, store);
-        if (pubkey == null) {
-            return false;
-        }
-        boolean bondModel = stateTransitionActive(block, store);
-        Sha256Hash evidence = bondModel ? evidenceHashOf(data, block.getParams()) : null;
-        String evidenceHex = evidence == null ? null : Utils.HEX.encode(evidence.getBytes());
-        if (evidence != null) {
-            if (dropCandidates) {
-                store.deletePosState(SLASH_EVIDENCE_SERVICE,
-                        EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_" + block.getHash().toString());
-                store.deletePosState(SLASH_EVIDENCE_SERVICE,
-                        EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(pubkey) + "_" + block.getHash().toString());
-            }
-            byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
-            if (applied == null || !java.util.Arrays.equals(applied, block.getHash().getBytes())) {
-                return false;
-            }
-        }
-        // Restore the confiscated bond(s): every bonded output was burned, so
-        // every one comes back.
-        // STK-N1 (2026-12-11 review): read the bonds REGARDLESS of whether the
-        // stake row still exists. A validator that withdrew after the slash has
-        // no live stake row, but its burned bond rows are still in the table;
-        // gating the restore on getStakeDeposit left those bonds burned on this
-        // node (spendable on peers) and forked the chain.
-        StakeRecord stake = store.getStakeDeposit(pubkey);
-        List<net.bigtai.core.StakeBond> bonds = bondModel
-                ? store.getStakeBondsIncludingBurned(pubkey) : List.of();
-        if (!bonds.isEmpty()) {
-            for (net.bigtai.core.StakeBond bond : bonds) {
-                // Only a burn this container owns is undone; a leak or
-                // withdrawal burn on another branch must stay. Ownership is
-                // read from the branch-keyed burn rows, so a stale
-                // burned_by value cannot revert another branch's burn.
-                boolean ownedByThisSlash = burnOwnedByContainer(bond, block.getHash(), store);
-                if (!ownedByThisSlash) {
-                    continue;
-                }
-                // C-6: only un-spend what the slash itself spent (ZERO_HASH);
-                // a genuinely spent output must stay spent. C2: the BURN
-                // marker is cleared for every row this container owns even if
-                // the output row is already gone — otherwise the bond never
-                // returns to the live set and the validator is deactivated.
-                net.bigtai.core.UTXO spent = store.getTransactionOutput(bond.getBlockHash(),
-                        bond.getTxHash(), bond.getOutputIndex());
-                if (spent != null && spent.getSpenderBlockHash() != null
-                        && net.bigtai.core.Sha256Hash.ZERO_HASH.equals(spent.getSpenderBlockHash())) {
-                    store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
-                            bond.getOutputIndex(), false, null);
-                }
-                if (bond.getBurnedAt() >= 0) {
-                    // C2: remove only THIS container's burn; a burn recorded
-                    // for the same bond on another branch must stay visible.
-                    store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
-                            bond.getOutputIndex(), block.getHash());
-                }
-            }
-        } else if (stake != null && stake.getBlockHash() != null) {
-            Sha256Hash txHash = stake.getTxHash();
-            if (txHash == null) {
-                Block stakeBlock = store.get(stake.getBlockHash());
-                if (stakeBlock != null && !stakeBlock.getTransactions().isEmpty()) {
-                    txHash = stakeBlock.getTransactions().get(0).getHash();
-                }
-            }
-            if (txHash != null) {
-                store.updateTransactionOutputSpent(stake.getBlockHash(), txHash, 0, false, null);
-            }
-        }
-        store.clearStakeSlashing(pubkey);
-        // H-6: restore the pre-container lifecycle (a prior EXIT's exiting /
-        // withdrawable state included). A promotion re-applies any other
-        // still-confirmed slash immediately after this.
-        restoreLifecyclePreimage(block, pubkey, store);
-        if (evidence != null) {
-            store.deletePosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
-            // The ledger position goes with the slash, or a later EXIT would be
-            // evaluated against a slash that no longer exists on this branch.
-            store.deletePosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
-        }
-        // The refund/reporter mints are cancelled and the refund lock dropped, so
-        // they cannot be claimed for a slash that no longer applies.
-        cancelSlashingMints(block, store);
-        deleteRefundLock(block, store);
-        try {
-            store.deletePosState(SLASH_PROGRESS_SERVICE, block.getHash().toString());
-        } catch (Exception e) {
-            log.debug("Could not clear slash progress for {}: {}", block.getHashAsString(), e.getMessage());
-        }
-        log.info("Un-applied SLASHING container {} for pubkey={}", block.getHashAsString(),
-                Utils.HEX.encode(pubkey));
-        return true;
     }
 
     /**
@@ -3778,175 +4783,104 @@ public class StakeService {
         }
     }
 
+    private static String markupEvidenceKey(Sha256Hash confirmingAnchor, Sha256Hash evidence) {
+        String evidenceHex = Utils.HEX.encode(evidence.getBytes());
+        if (confirmingAnchor == null) {
+            return EVIDENCE_APPLIED_PREFIX + evidenceHex;
+        }
+        return EVIDENCE_APPLIED_PREFIX + "b_" + Utils.HEX.encode(confirmingAnchor.getBytes())
+                + "_" + evidenceHex;
+    }
+
     /** True when {@code block} is the container that applied its evidence (C5). */
-    private boolean isAppliedContainer(Block block, Map<String, Object> data, BlockStoreInterface store)
-            throws Exception {
+    private boolean isAppliedContainer(Block block, Map<String, Object> data, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor) throws Exception {
         Sha256Hash evidence = evidenceHashOf(data, block.getParams());
         if (evidence == null) {
             return true; // no identity: legacy semantics, the container owns its own apply
         }
         byte[] applied = store.getPosState(SLASH_EVIDENCE_SERVICE,
-                EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()));
+                markupEvidenceKey(confirmingAnchor, evidence));
         return applied != null && java.util.Arrays.equals(applied, block.getHash().getBytes());
     }
 
-    /** Records that {@code evidence} applied in {@code block} (C5 ordering). */
-    private static void markEvidenceApplied(Block block, Sha256Hash evidence, BlockStoreInterface store)
-            throws Exception {
+    /** Records that {@code evidence} applied in {@code block} on this branch (C5 ordering). */
+    private static void markEvidenceApplied(Block block, Sha256Hash evidence, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor) throws Exception {
         if (evidence == null) {
             return;
         }
         store.savePosState(SLASH_EVIDENCE_SERVICE,
-                EVIDENCE_APPLIED_PREFIX + Utils.HEX.encode(evidence.getBytes()), block.getHash().getBytes());
+                markupEvidenceKey(confirmingAnchor, evidence), block.getHash().getBytes());
     }
 
-    /**
-     * C5: after the applied container of an evidence hash is reverted, the next
-     * container in {@code (chainlength, blockHash)} order becomes the one that
-     * applies. This keeps "first confirmed wins" true across a reorg instead of
-     * losing the slash entirely until someone re-broadcasts the evidence.
-     */
-    private void promoteNextEvidenceContainer(Sha256Hash evidence, Block excluded, BlockStoreInterface store)
+    private static boolean ownsEvidenceMarker(Block block, Sha256Hash evidence, BlockStoreInterface store)
             throws Exception {
-        if (evidence == null) {
-            return;
-        }
         String evidenceHex = Utils.HEX.encode(evidence.getBytes());
-        Object[] best = bestConfirmedCandidate(
-                EVIDENCE_CANDIDATE_PREFIX + evidenceHex + "_", excluded == null ? null : excluded.getHash(), store);
-        if (best != null) {
-            log.info("Promoting competing SLASHING container {} for evidence {}",
-                    ((Block) best[0]).getHashAsString(), evidenceHex);
-            applyCandidate((Block) best[0], (Long) best[1], store);
+        byte[] legacy = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
+        if (legacy != null && java.util.Arrays.equals(legacy, block.getHash().getBytes())) {
+            return true;
         }
-    }
-
-    /**
-     * C5: a confirmed container carrying a DIFFERENT offence against the same
-     * validator takes over when the applying container is reverted.
-     *
-     * <p>
-     * Without this, reverting the one applied container lost the slash entirely
-     * even though another confirmed container had already proven a slashable
-     * offence against the same validator — the per-evidence index cannot find
-     * those.
-     */
-    private void promoteNextSlashForValidator(byte[] validator, Block excluded, BlockStoreInterface store)
-            throws Exception {
-        if (validator == null) {
-            return;
-        }
-        String prefix = EVIDENCE_VALIDATOR_PREFIX + Utils.HEX.encode(validator) + "_";
-        while (true) {
-            Object[] best = bestConfirmedCandidate(prefix, excluded == null ? null : excluded.getHash(), store);
-            if (best == null) {
-                return;
-            }
-            Block candidate = (Block) best[0];
-            long chainlength = (Long) best[1];
-            applyCandidate(candidate, chainlength, store);
-            StakeRecord after = store.getStakeDeposit(validator);
-            if (after != null && after.isSlashed()) {
-                return; // promoted successfully
-            }
-            // That container was itself a no-op (its evidence already applied
-            // elsewhere, or its proof did not apply). Drop it and try the next.
-            store.deletePosState(SLASH_EVIDENCE_SERVICE, prefix + candidate.getHash().toString());
-            excluded = candidate;
-        }
-    }
-
-    /** Lowest {@code (chainlength, blockHash)} CONFIRMED candidate under a prefix, or null. */
-    private Object[] bestConfirmedCandidate(String prefix, Sha256Hash excluded, BlockStoreInterface store)
-            throws Exception {
-        Map<String, byte[]> candidates = store.getPosStateByServicePrefix(SLASH_EVIDENCE_SERVICE, prefix);
-        Block best = null;
-        long bestChainlength = Long.MAX_VALUE;
-        String bestHash = null;
-        for (String key : candidates.keySet()) {
-            String hashHex = key.substring(prefix.length());
-            if (excluded != null && hashHex.equals(excluded.toString())) {
-                continue;
-            }
-            Block candidate;
-            try {
-                candidate = store.get(Sha256Hash.wrap(hashHex));
-            } catch (Exception e) {
-                continue;
-            }
-            if (candidate == null) {
-                continue;
-            }
-            long chainlength;
-            try {
-                net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(candidate.getHash());
-                // Only a CONFIRMED container may take over; one on the branch
-                // being unwound must not be promoted.
-                if (be == null || !be.isConfirmed() || be.getChainlength() < 0) {
-                    continue;
+        try {
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + "b_");
+            if (rows != null) {
+                for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                    if (row.getKey() != null && row.getKey().endsWith("_" + evidenceHex)
+                            && row.getValue() != null
+                            && java.util.Arrays.equals(row.getValue(), block.getHash().getBytes())) {
+                        return true;
+                    }
                 }
-                chainlength = be.getChainlength();
-            } catch (Exception e) {
-                continue;
             }
-            int cmp = Long.compare(chainlength, bestChainlength);
-            if (cmp < 0 || (cmp == 0 && (bestHash == null || hashHex.compareTo(bestHash) < 0))) {
-                best = candidate;
-                bestChainlength = chainlength;
-                bestHash = hashHex;
-            }
+        } catch (Exception ignore) {
+            // unreadable branch markers: legacy check above still governs
         }
-        return best == null ? null : new Object[] { best, bestChainlength };
+        return false;
     }
 
-    /** Applies a promoted container and, if it took effect, its confirm-time half. */
-    private void applyCandidate(Block candidate, long chainlength, BlockStoreInterface store) throws Exception {
-        // STK-N2 (2026-12-12 review): a promoted container is a per-node timing
-        // event (it happens when THIS node unwinds the previous winner), so it
-        // must not mint from a penalty computed at the container's own parent.
-        // Reuse the production save/confirm lifecycle: create deferred progress,
-        // then decide the penalty at the position that CONFIRMED this container.
-        // The container is already confirmed at `chainlength`; the reward row at
-        // that position is the beacon whose RewardInfo referenced it.
-        Block confirmingBeacon = confirmedBeaconAt(chainlength, store);
-        if (confirmingBeacon == null) {
-            // No local confirmation row yet: this is a missing chain fact, not
-            // "mint nothing". Retry the batch rather than leave the refund
-            // unminted.
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "confirming beacon at chainlength " + chainlength + " is not available for "
-                            + candidate.getHashAsString());
+    private static boolean markerBeaconStillConfirmed(String key, String prefix,
+            BlockStoreInterface store) throws Exception {
+        if (key == null || !key.startsWith(prefix)) {
+            return false;
         }
-        // STK-N15/N16: the promoted container takes effect at the confirming
-        // beacon's PARENT position, the same rule as the live confirm path —
-        // including the burn position written by the save half.
-        long parentPosition = chainlength > 0 ? chainlength - 1 : -1L;
-        if (parentPosition < 0) {
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "confirming beacon parent position is not derivable for "
-                            + candidate.getHashAsString());
+        String rest = key.substring(prefix.length());
+        if (rest.length() < 64) {
+            return false;
         }
-        applySlashingBlockDeferred(candidate, store, parentPosition);
-        if (isAppliedContainer(candidate, slashingData(candidate), store)) {
-            applySlashingConfirmed(candidate, parentPosition / networkParameters.getSlotsPerEpoch(), store,
-                    confirmingBeacon.getHash(), parentPosition);
+        try {
+            Sha256Hash beacon = Sha256Hash.wrap(rest.substring(0, 64));
+            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(beacon);
+            return eval != null && eval.isConfirmed();
+        } catch (Exception e) {
+            return false;
         }
     }
 
-    /** The reward-chain beacon at {@code chainlength}, or null when not stored. */
-    private Block confirmedBeaconAt(long chainlength, BlockStoreInterface store) throws Exception {
-        if (chainlength < 0) {
-            return null;
+    private static void deleteEvidenceMarkersOwnedBy(Block block, Sha256Hash evidence,
+            BlockStoreInterface store) throws Exception {
+        String evidenceHex = Utils.HEX.encode(evidence.getBytes());
+        byte[] legacy = store.getPosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
+        if (legacy != null && java.util.Arrays.equals(legacy, block.getHash().getBytes())) {
+            store.deletePosState(SLASH_EVIDENCE_SERVICE, EVIDENCE_APPLIED_PREFIX + evidenceHex);
         }
-        TXReward reward = store.getRewardConfirmedAtHeight(chainlength);
-        if (reward == null || reward.getBlockHash() == null) {
-            return null;
+        try {
+            String branchPrefix = EVIDENCE_APPLIED_PREFIX + "b_";
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    SLASH_EVIDENCE_SERVICE, branchPrefix);
+            if (rows != null) {
+                for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                    if (row.getKey() != null && row.getKey().endsWith("_" + evidenceHex)
+                            && row.getValue() != null
+                            && java.util.Arrays.equals(row.getValue(), block.getHash().getBytes())
+                            && !markerBeaconStillConfirmed(row.getKey(), branchPrefix, store)) {
+                        store.deletePosState(SLASH_EVIDENCE_SERVICE, row.getKey());
+                    }
+                }
+            }
+        } catch (Exception ignore) {
+            // best effort: stale branch marker is overwritten by the next apply
         }
-        Block beacon = store.get(reward.getBlockHash());
-        if (beacon == null || beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-            return null;
-        }
-        return beacon;
     }
 
     /**
@@ -3984,26 +4918,22 @@ public class StakeService {
     }
 
     /**
-     * Confirm-time variant: sets the withdrawable epoch from the CONFIRMING
-     * beacon's chain epoch (passed in), which is fixed once confirmed, current,
-     * and not chosen by the submitter. Called by confirmDo alongside the
-     * save-time flag application. Always overwrites so the value mirrors the
-     * currently-confirmed referencing beacon; a stale value from an unconfirmed
-     * beacon is corrected on the next confirmation instead of becoming permanent.
-     */
-    public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
-        applySlashingConfirmed(block, chainEpoch, store, null, -1L);
-    }
-
-    /**
      * STK-N2 confirm-time half with the confirming beacon's ancestry/position.
-     * If the save path deferred the penalty, this is where it is decided and the
-     * refund/reporter mints are created at that position.
+     * The branch-scoped outcome recorded by the save/apply half is mandatory:
+     * confirmation applies that ONE outcome (applied effect or deterministic
+     * no-op) verbatim. It never reloads the local stake row or recomputes the
+     * penalty from local state.
      */
     public void applySlashingConfirmed(Block block, long chainEpoch, BlockStoreInterface store,
             Sha256Hash confirmingAnchor, long confirmingPosition) throws Exception {
-        if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_SLASHING
+                || block.getTransactions().isEmpty()) {
             return;
+        }
+        if (confirmingAnchor == null || confirmingPosition < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing confirmation requires a confirming beacon branch context for "
+                            + block.getHashAsString());
         }
         Transaction tx = block.getTransactions().get(0);
         if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
@@ -4011,55 +4941,184 @@ public class StakeService {
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-        byte[] pubkey = slashingEvidencePubkey(data, block, store);
+        String outcome = readSlashOutcome(block, store, confirmingAnchor);
+        SlashOutcomeRecord recorded = parseSlashOutcome(outcome);
+        if (recorded == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome is not recorded on this branch for "
+                            + block.getHashAsString());
+        }
+        if ("noop".equals(recorded.status())) {
+            // A deterministic consumed no-op stays a no-op forever on this
+            // branch. It must never inspect or mutate whatever stake row a
+            // later generation / sibling branch happened to leave behind, and
+            // stale synthetic refund/reporter rows from an abandoned branch
+            // must be removed exactly as a fresh replay never created them.
+            clearSlashingMintOutputs(block, store);
+            return;
+        }
+        byte[] pubkey = recorded.pubkey();
         if (pubkey == null) {
-            return;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "applied slash outcome is missing its validator for "
+                            + block.getHashAsString());
         }
-        // C5: only the container that APPLIED the evidence owns the withdrawal
-        // schedule. A later duplicate must not move the slash's or the refund
-        // lock's withdrawable epoch to its own (later) beacon.
-        if (stateTransitionActive(block, store) && !isAppliedContainer(block, data, store)) {
-            return;
+        if (!"applied".equals(recorded.status()) || !recorded.rich()
+                || recorded.stake() == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome is not a complete recorded branch effect for "
+                            + block.getHashAsString());
         }
-        StakeRecord stake = store.getStakeDeposit(pubkey);
-        // The record is ALREADY slashed (set at save time). The withdrawable
-        // epoch is ALWAYS (re)derived from the confirming beacon: a value left
-        // by an unconfirmed beacon must be overwritten on the next confirmation,
-        // never frozen by a keep-first guard. Idempotency is the beacon-derived
-        // value, not a stored flag.
-        if (stake == null) {
-            return;
+        applyRecordedSlashOutcome(block, data, pubkey, recorded, chainEpoch, store,
+                confirmingAnchor, confirmingPosition);
+    }
+
+    /**
+     * Confirmation applies the ONE recorded branch outcome verbatim: the
+     * applying generation/stake fields, recorded penalty/seized/mint values,
+     * positions and lifecycle. It never reloads whichever local stake row
+     * happens to exist or recomputes the penalty from local state.
+     */
+    private void applyRecordedSlashOutcome(Block block, Map<String, Object> data, byte[] pubkey,
+            SlashOutcomeRecord recorded, long chainEpoch, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor, long confirmingPosition) throws Exception {
+        long delay = withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch());
+        long withdrawable = recorded.withdrawableEpoch() >= 0
+                ? recorded.withdrawableEpoch() : chainEpoch + delay;
+        StakeRecord s = recorded.stake();
+        StakeRecord materialized = new StakeRecord(pubkey, s.getAmount(), s.getWithdrawalCredentials());
+        materialized.setBlockHash(recorded.generation() != null ? recorded.generation() : s.getBlockHash());
+        materialized.setTxHash(s.getTxHash());
+        materialized.setActivatedEpoch(s.getActivatedEpoch());
+        materialized.setExiting(s.isExiting());
+        materialized.setSlashed(true);
+        materialized.setWithdrawableEpoch(withdrawable);
+
+        // Materialize the recorded generation, replacing any row left by a
+        // sibling branch or a later local replay. Never read its fields to
+        // decide this outcome.
+        StakeRecord local = store.getStakeDeposit(pubkey);
+        if (local != null && !local.isRefundLock()) {
+            store.deleteStakeDeposit(pubkey);
         }
-        // STK-N2: the save path may have confiscated the bond but deferred the
-        // penalty/mint to this confirmation. Decide it at the confirming
-        // position (never the container's parent) and mint once.
-        SlashProgress progress = readSlashProgress(block, store);
-        if (progress != null && !progress.minted() && confirmingAnchor != null) {
+        if (local == null || !local.isRefundLock()) {
+            store.saveStakeDeposit(materialized);
+        }
+
+        SlashProgress progress = readSlashProgress(block, store, confirmingAnchor);
+        BigInteger seized = recorded.seized() != null ? recorded.seized()
+                : (progress != null ? progress.seized() : BigInteger.ZERO);
+        BigInteger penalty = recorded.penalty() != null ? recorded.penalty()
+                : (progress != null ? progress.penalty() : BigInteger.ZERO);
+        boolean alreadyMinted = (progress != null && progress.minted()) || recorded.minted();
+        if (!alreadyMinted) {
+            saveSlashProgress(block, seized, penalty, true, store, confirmingAnchor);
+            mintSlashingRefund(block, pubkey, materialized, seized, penalty, store);
+            mintWhistleblowerReward(block, data, penalty, store);
             Sha256Hash evidence = stateTransitionActive(block, store)
                     ? evidenceHashOf(data, block.getParams()) : null;
-            BigInteger penalty = slashingPenaltyAt(stake, block, store, confirmingAnchor, confirmingPosition);
-            if (penalty.compareTo(progress.seized()) > 0) {
-                penalty = progress.seized();
-            }
-            SlashProgress finalized = saveSlashProgress(block, progress.seized(), penalty, true, store);
-            completeSlash(block, pubkey, stake, finalized, data, evidence, store, true);
+            markEvidenceApplied(block, evidence, store, confirmingAnchor);
         }
-        recordLifecyclePreimage(block, stake, store);
-        // STK-N15: the confirmation path owns the slash position. A container may
-        // have named its own parent at save time; overwrite the ledger with the
-        // confirming beacon's PARENT position, the same value the penalty used.
+        store.updateStakeSlashing(pubkey, withdrawable);
         if (confirmingAnchor != null && confirmingPosition >= 0) {
-            recordSlashConfirmedAt(pubkey, confirmingPosition, confirmingAnchor, store);
+            recordSlashConfirmedAt(pubkey, confirmingPosition, confirmingAnchor,
+                    recorded.generation(), store);
         }
-        store.updateStakeSlashing(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
-        // The slashing block confirmed: its refund/reporter mints ride the
-        // normal confirm lifecycle (restored even after a prior revert), and
-        // the refund lock now gets its authoritative withdrawable epoch.
-        releaseRefundLockAt(block, chainEpoch, store);
+        releaseRefundLockAt(block, recorded.withdrawableEpoch() >= 0 ? recorded.withdrawableEpoch()
+                : chainEpoch + delay, store);
         confirmSlashingMints(block, store);
-        log.info("Slash withdrawable set at confirmation: pubkey={}, withdrawable at epoch={}",
-                Utils.HEX.encode(pubkey), chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+        log.info("Recorded slash outcome confirmed: pubkey={}, generation={}, penalty={}, withdrawable={}",
+                Utils.HEX.encode(pubkey), recorded.generation(), penalty, withdrawable);
     }
+
+    private static boolean isBeaconBlock(Sha256Hash hash, BlockStoreInterface store) {
+        try {
+            Block b = store.get(hash);
+            return b != null && b.getBlockType() == BlockType.BLOCKTYPE_BEACON;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirming block is not readable: " + hash, e);
+        }
+    }
+
+    private static AncestryFold.BranchGeneration latestBranchGeneration(byte[] pubkey,
+            Sha256Hash anchorHash, BlockStoreInterface store) throws net.bigtai.exception.BlockStoreException {
+        if (pubkey == null || anchorHash == null || store == null) {
+            return null;
+        }
+        AncestryFold fold = branchFold(anchorHash, store);
+        String pubHex = Utils.HEX.encode(pubkey);
+        AncestryFold.BranchGeneration match = null;
+        for (AncestryFold.BranchGeneration g : fold.generations(store)) {
+            if (pubHex.equals(g.pubkeyHex())) {
+                match = g;
+            }
+        }
+        return match;
+    }
+
+    private record SlashOutcomeRecord(String status, byte[] pubkey, StakeRecord stake,
+            Sha256Hash generation, BigInteger seized, BigInteger penalty, boolean minted,
+            long burnPosition, long confirmingPosition, long withdrawableEpoch, boolean rich,
+            Sha256Hash mintTxHash, Sha256Hash slashBlockHash) {
+    }
+
+    private static SlashOutcomeRecord parseSlashOutcome(String outcome) {
+        if (outcome == null || outcome.isEmpty()) {
+            return null;
+        }
+        String[] p = outcome.split("\\|", -1);
+        if (p.length < 2) {
+            return null;
+        }
+        String status = p[0];
+        if (status.startsWith("noop")) {
+            byte[] pub = "-".equals(p[1]) || p[1].isEmpty() ? null : Utils.HEX.decode(p[1]);
+            return new SlashOutcomeRecord("noop", pub, null, null, BigInteger.ZERO,
+                    BigInteger.ZERO, true, -1L, -1L, -1L, false, null, null);
+        }
+        try {
+            byte[] pubkey = p.length > 1 && !"-".equals(p[1]) && !p[1].isEmpty()
+                    ? Utils.HEX.decode(p[1]) : null;
+            Sha256Hash generation = p.length > 2 && !"-".equals(p[2]) && !p[2].isEmpty()
+                    ? Sha256Hash.wrap(p[2]) : null;
+            StakeRecord stake = null;
+            if (p.length >= 10 && pubkey != null) {
+                stake = new StakeRecord(pubkey, new BigInteger(p[3]),
+                        "-".equals(p[4]) || p[4].isEmpty() ? null : Utils.HEX.decode(p[4]));
+                stake.setActivatedEpoch(Long.parseLong(p[5]));
+                stake.setWithdrawableEpoch(Long.parseLong(p[6]));
+                stake.setExiting(Boolean.parseBoolean(p[7]));
+                stake.setSlashed(Boolean.parseBoolean(p[8]));
+                if (generation != null) {
+                    stake.setBlockHash(generation);
+                }
+                if (!"-".equals(p[9]) && !p[9].isEmpty()) {
+                    stake.setTxHash(Sha256Hash.wrap(p[9]));
+                }
+            }
+            boolean rich = p.length >= 18;
+            BigInteger seized = rich ? new BigInteger(p[10]) : null;
+            BigInteger penalty = rich ? new BigInteger(p[11]) : null;
+            boolean minted = rich && Boolean.parseBoolean(p[12]);
+            long burnPosition = rich ? Long.parseLong(p[13]) : -1L;
+            long confirmingPosition = rich ? Long.parseLong(p[14]) : -1L;
+            long withdrawable = rich ? Long.parseLong(p[15]) : -1L;
+            Sha256Hash mintTxHash = p.length > 18 && !"-".equals(p[18]) && !p[18].isEmpty()
+                    ? Sha256Hash.wrap(p[18]) : null;
+            Sha256Hash slashBlockHash = p.length > 19 && !"-".equals(p[19]) && !p[19].isEmpty()
+                    ? Sha256Hash.wrap(p[19]) : null;
+            return new SlashOutcomeRecord(status, pubkey, stake, generation, seized, penalty,
+                    minted, burnPosition, confirmingPosition, withdrawable, rich,
+                    mintTxHash, slashBlockHash);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash outcome is malformed", e);
+        }
+    }
+
+
+
 
     /**
      * Reverts a STAKE block on reorg: deactivates the deposit(s) it created so
@@ -4158,39 +5217,18 @@ public class StakeService {
     }
 
     /**
-     * Reverts a SLASHING block on reorg: clears the slashed flag so a
-     * reorged-out slash does not permanently disable the validator.
+     * Reverts a SLASHING block on reorg by replaying the surviving branch's
+     * immutable facts. There is no local-state undo: the surviving fold decides
+     * the validator generation, bonds, slashing state, mints and release
+     * markers for this node. The block must carry a branch-position outcome.
      */
     public void revertSlashingBlock(Block block, BlockStoreInterface store) throws Exception {
-        if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
+        if (block == null || block.getHash() == null
+                || block.getBlockType() != BlockType.BLOCKTYPE_SLASHING
+                || block.getTransactions().isEmpty()) {
             return;
         }
-        Transaction tx = block.getTransactions().get(0);
-        if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
-            return;
-        }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-        byte[] evidencePubkey = slashingEvidencePubkey(data, block, store);
-        if (evidencePubkey == null) {
-            return;
-        }
-        boolean bondModel = stateTransitionActive(block, store);
-        Sha256Hash evidence = bondModel ? evidenceHashOf(data, block.getParams()) : null;
-        if (!undoAppliedContainer(block, store, true)) {
-            return;
-        }
-        // C5: another confirmed container may still prove an offence against
-        // this validator. Same evidence first (the exact container ordering the
-        // decision names), then a DIFFERENT offence, both in
-        // (chainlength, blockHash) order.
-        if (evidence != null) {
-            promoteNextEvidenceContainer(evidence, block, store);
-            StakeRecord afterSameEvidence = store.getStakeDeposit(evidencePubkey);
-            if (afterSameEvidence == null || !afterSameEvidence.isSlashed()) {
-                promoteNextSlashForValidator(evidencePubkey, block, store);
-            }
-        }
+        reconcileUnwoundBranchStakeState(List.of(block), store);
     }
 
     public void activateValidator(byte[] pubkey, long epoch, BlockStoreInterface store) throws Exception {
@@ -4597,15 +5635,24 @@ public class StakeService {
             BigInteger penalty, BlockStoreInterface store) throws Exception {
         BigInteger refund = seized.subtract(penalty);
         if (refund.signum() <= 0) {
+            clearSlashingMint(block, SLASHING_REFUND_OUTPUT_INDEX, store);
+            deleteRefundLock(block, store);
             return;
         }
         String[] bonded = bondedOutputScript(stake, store);
         if (bonded == null) {
+            clearSlashingMint(block, SLASHING_REFUND_OUTPUT_INDEX, store);
+            deleteRefundLock(block, store);
             return;
         }
         UTXO utxo = buildSlashingMintUtxo(block, SLASHING_REFUND_OUTPUT_INDEX, refund,
                 Utils.HEX.decode(bonded[0]), bonded[1], store);
-        if (utxo != null) {
+        if (utxo == null) {
+            clearSlashingMint(block, SLASHING_REFUND_OUTPUT_INDEX, store);
+            deleteRefundLock(block, store);
+            return;
+        }
+        {
             store.addUnspentTransactionOutput(List.of(utxo));
             // 2026-12-23 review item 6: a re-apply after a reorg computes a
             // different penalty; the insert above skips the existing row, so
@@ -4623,6 +5670,27 @@ public class StakeService {
             log.info("Slashing refund of {} minted to slashed pubkey={} (block {})",
                     refund, Utils.HEX.encode(pubkey), block.getHashAsString());
         }
+    }
+
+    private void clearSlashingMint(Block block, long index, BlockStoreInterface store) throws Exception {
+        Sha256Hash mintHash = slashingMintTxHash(block, store);
+        store.deleteTransactionOutput(block.getHash(), mintHash, index);
+    }
+
+    /**
+     * A branch that consumes an applying container as a deterministic no-op
+     * (or whose slashing container is unwound away) must hold no synthetic
+     * refund/reporter rows or refund lock, exactly like a fresh node replaying
+     * the winning branch.
+     */
+    private void clearSlashingMintOutputs(Block block, BlockStoreInterface store) throws Exception {
+        try {
+            clearSlashingMint(block, SLASHING_REFUND_OUTPUT_INDEX, store);
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
+        } catch (UnsupportedOperationException nonOutputStore) {
+            // Minimal in-memory fixtures without an output table have no rows.
+        }
+        deleteRefundLock(block, store);
     }
 
     /**
@@ -4650,7 +5718,18 @@ public class StakeService {
         Sha256Hash mintHash = slashingMintTxHash(block, store);
         StakeRecord existing = store.getStakeDeposit(mintHash.getBytes());
         if (existing != null) {
-            return; // idempotent: re-apply of the same slashing block
+            // Re-apply after a reorg recomputed the penalty: refresh the lock
+            // amount and owner so the surviving branch matches a fresh node
+            // exactly. Competing containers for one evidence share this key but
+            // only one container can own the lock on the selected branch.
+            boolean sameOwner = block.getHash() != null
+                    && block.getHash().equals(existing.getBlockHash());
+            if (!sameOwner || existing.getAmount() == null
+                    || existing.getAmount().compareTo(refund) != 0) {
+                store.updateStakeDepositAmount(mintHash.getBytes(), refund.longValue(),
+                        block.getHash(), mintHash, existing.getActivatedEpoch());
+            }
+            return;
         }
         StakeRecord lock = new StakeRecord(mintHash.getBytes(), refund, stake.getWithdrawalCredentials());
         lock.setBlockHash(block.getHash());
@@ -4669,22 +5748,29 @@ public class StakeService {
      * epoch. Always overwrites so a stale value from an unconfirmed beacon can
      * never be frozen.
      */
-    private void releaseRefundLockAt(Block block, long chainEpoch, BlockStoreInterface store) throws Exception {
+    private void releaseRefundLockAt(Block block, long withdrawableEpoch, BlockStoreInterface store)
+            throws Exception {
         StakeRecord lock = store.getStakeDeposit(slashingMintTxHash(block, store).getBytes());
-        if (lock == null) {
+        if (lock == null || block.getHash() == null || !block.getHash().equals(lock.getBlockHash())) {
             return;
         }
-        store.updateStakeSlashing(lock.getPubkey(),
-                chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+        store.updateStakeSlashing(lock.getPubkey(), withdrawableEpoch);
         log.info("Slashing refund unlocked at confirmation: pubkey={}, withdrawable at epoch={}",
-                Utils.HEX.encode(lock.getPubkey()),
-                chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+                Utils.HEX.encode(lock.getPubkey()), withdrawableEpoch);
     }
 
-    /** Drops the refund lock on reorg so a reverted slash cannot strand a lock row. */
+    /**
+     * Drops the refund lock on reorg so a reverted slash cannot strand a lock
+     * row. Competing/duplicate SLASHING containers for the same evidence share
+     * the evidence-derived mint key, but only the container that applied owns
+     * the lock ({@link StakeRecord#getBlockHash()} is its block hash). A no-op
+     * or abandoned duplicate must never delete the lock owned by a surviving
+     * applied container.
+     */
     private void deleteRefundLock(Block block, BlockStoreInterface store) throws Exception {
         byte[] key = slashingMintTxHash(block, store).getBytes();
-        if (store.getStakeDeposit(key) != null) {
+        StakeRecord lock = store.getStakeDeposit(key);
+        if (lock != null && block.getHash() != null && block.getHash().equals(lock.getBlockHash())) {
             store.deleteStakeDeposit(key);
         }
     }
@@ -4700,16 +5786,19 @@ public class StakeService {
             BigInteger penalty, BlockStoreInterface store) throws Exception {
         Object reporterObj = data.get("reporter");
         if (!(reporterObj instanceof String)) {
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
             return;
         }
         byte[] reporterPubkey;
         try {
             reporterPubkey = Utils.HEX.decode((String) reporterObj);
         } catch (Exception e) {
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
             return;
         }
         BigInteger reward = penalty.divide(BigInteger.valueOf(WHISTLEBLOWER_REWARD_DIVISOR));
         if (reward.signum() <= 0) {
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
             return;
         }
         Script reporterScript;
@@ -4718,13 +5807,18 @@ public class StakeService {
         } catch (Exception e) {
             log.warn("Could not build reporter script for slashing block {}: {}",
                     block.getHashAsString(), e.getMessage());
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
             return;
         }
         String reporterAddress = Address
                 .fromHash160(networkParameters, Utils.sha256hash160(reporterPubkey)).toBase58();
         UTXO utxo = buildSlashingMintUtxo(block, SLASHING_REPORTER_OUTPUT_INDEX, reward,
                 reporterScript.getProgram(), reporterAddress, store);
-        if (utxo != null) {
+        if (utxo == null) {
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
+            return;
+        }
+        {
             store.addUnspentTransactionOutput(List.of(utxo));
             store.updateTransactionOutputValue(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(),
                     utxo.getValue().getValue());
@@ -5228,41 +6322,41 @@ public class StakeService {
         }
     }
 
-    public void processWithdrawals(long currentEpoch, BlockStoreInterface store) throws Exception {
-        processWithdrawals(currentEpoch, null, store);
+    /**
+     * Branch-aware withdrawal release. The confirming beacon is mandatory: the
+     * candidate set and its release schedule come solely from that branch's
+     * immutable fold facts, never from local stake rows or a tip marker.
+     */
+    public void processWithdrawalsForConfirmingBeacon(long currentEpoch, Block confirmingBeacon,
+            BlockStoreInterface store) throws Exception {
+        if (confirmingBeacon == null || confirmingBeacon.getHash() == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release requires a confirming beacon branch context");
+        }
+        processWithdrawals(currentEpoch, confirmingBeacon, store);
     }
 
-    /**
-     * STK-3 (review 2026-12-05): when {@code anchorHash} names the finalized
-     * boundary of {@code currentEpoch}, the release decision is a function of
-     * that ancestry: the deposit must be confirmed there, and the withdrawable
-     * epoch is re-derived from the branch-keyed SLASHING/EXIT ledgers. The
-     * stored row value is only a legacy fallback when no branch record exists at
-     * all, so a slash seen only on a losing branch cannot move the release on
-     * one node and not another.
-     */
-    public void processWithdrawals(long currentEpoch, Sha256Hash anchorHash,
+    private void processWithdrawals(long currentEpoch, Block confirmingBeacon,
             BlockStoreInterface store) throws Exception {
+        if (confirmingBeacon == null || confirmingBeacon.getHash() == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release requires a confirming beacon branch context");
+        }
         List<StakeRecord> allDeposits = store.getAllStakeDeposits();
         // Exit queue: at most churnLimit validators withdraw per epoch (bounds
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
         //
         // Item 13 (2026-12-19 review): the cap is derived from the ACTIVE set on
-        // the anchor's ancestry, not this node's stake table. The table holds
+        // the selected branch, not this node's stake table. The table holds
         // rows a node has applied (including ones no branch confirmed) and is
         // missing rows it never replayed, so two nodes could release different
         // tranches for the same epoch.
-        long churn;
-        if (anchorHash != null) {
-            churn = churnLimit(store.getActiveStakeDepositsOnAncestry(currentEpoch, anchorHash).size());
-        } else {
-            churn = churnLimit(allDeposits.size());
-        }
-        List<StakeRecord> releaseCandidates = anchorHash != null
-                ? branchDerivedCandidates(allDeposits, currentEpoch, anchorHash, store)
-                : allDeposits;
-        List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store);
+        List<StakeRecord> releaseCandidates = foldWithdrawalCandidates(confirmingBeacon, currentEpoch, store);
+        long churn = Math.max(1L, releaseCandidates.size());
+        String branchKey = confirmingBeacon.getHash().toString();
+        List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store,
+                branchKey);
         // The recorded set is authoritative: a replay must not be re-capped by a
         // churn value that shrank as rows were deleted (which would leave part
         // of the epoch's set unreleased on one node but not another).
@@ -5279,7 +6373,13 @@ public class StakeService {
             // withdrawal is released in a later tranche; recording the nominal
             // withdrawable epoch made the bond spendable before the queue
             // reached it.
+            List<net.bigtai.core.StakeBond> liveBonds = store.getStakeBonds(stake.getPubkey());
+            // Record the branch-scoped release outcome (identity + minimal legacy
+            // row facts), never a pre-release snapshot. Recomputation on reorg
+            // comes from the selected branch fold.
+            recordWithdrawalReleaseOutcome(confirmingBeacon, currentEpoch, stake, branchKey, store);
             recordBondRelease(stake, currentEpoch, store);
+            recordBranchRelease(stake, currentEpoch, confirmingBeacon.getHash(), store);
             // The bonded output is freed: deleting the record makes it
             // spendable again (the bond spend check no longer sees it).
             ValidatorPubkeyStore.remember(stake.getPubkey(), store);
@@ -5291,7 +6391,6 @@ public class StakeService {
             long releaseAt = stake.getWithdrawableEpoch() >= 0 && networkParameters != null
                     ? stake.getWithdrawableEpoch() * networkParameters.getSlotsPerEpoch()
                     : -1L;
-            List<net.bigtai.core.StakeBond> liveBonds = store.getStakeBonds(stake.getPubkey());
             if (liveBonds != null) {
                 for (net.bigtai.core.StakeBond bond : liveBonds) {
                     // STK-N30: record the withdrawal's global, final burn identity.
@@ -5406,38 +6505,805 @@ public class StakeService {
      *                  the confirming beacon's chain epoch and the finality
      *                  derived from that beacon's own ancestry — H2)
      */
-    public void processWithdrawalsThrough(long safeEpoch, BlockStoreInterface store) throws Exception {
-        processWithdrawalsThrough(safeEpoch, null, null, store);
-    }
-
     /**
-     * STK-3: when the confirming beacon is known, each epoch's release set is
-     * read from that epoch's finalized boundary on the beacon's ancestry. A
-     * boundary that is not derivable yet defers the whole batch instead of
-     * falling back to the tip table.
+     * Releases every epoch up to {@code safeEpoch} from the confirming beacon's
+     * branch facts. The beacon is mandatory; a branch-confirming call never
+     * inherits another sibling branch's cursor and re-evaluates each epoch's
+     * branch-keyed release set idempotently.
      */
     public void processWithdrawalsThrough(long safeEpoch, CasperService casperService,
             Block confirmingBeacon, BlockStoreInterface store) throws Exception {
         if (safeEpoch < 0) {
             return;
         }
-        long cursor = withdrawalCursor(store);
-        long from = cursor < 0 ? 0L : cursor + 1;
-        if (from > safeEpoch) {
+        if (confirmingBeacon == null || confirmingBeacon.getHash() == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release requires a confirming beacon branch context");
+        }
+        for (long epoch = 0; epoch <= safeEpoch; epoch++) {
+            processWithdrawals(epoch, confirmingBeacon, store);
+        }
+    }
+
+    private static String withdrawalEpochKey(Sha256Hash beaconHash, long epoch) {
+        return WITHDRAW_EPOCH_PREFIX + Utils.HEX.encode(beaconHash.getBytes()) + "_" + epoch;
+    }
+
+    private static String bondReleaseKeyFor(net.bigtai.core.StakeBond bond) {
+        return bondReleaseKey(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex());
+    }
+
+    /**
+     * Records the branch-scoped release outcome for one confirming beacon. It
+     * carries the released pubkey's identity and minimal legacy row facts (for
+     * bondless/genesis rows with no fold generation), never a full pre-release
+     * snapshot and never a bond-outpoint undo list.
+     */
+    private static void recordWithdrawalReleaseOutcome(Block confirmingBeacon, long epoch, StakeRecord stake,
+            String branchKey, BlockStoreInterface store) {
+        if (confirmingBeacon == null || stake == null || stake.getPubkey() == null) {
             return;
         }
-        for (long epoch = from; epoch <= safeEpoch; epoch++) {
-            Sha256Hash anchor = null;
-            if (casperService != null && confirmingBeacon != null) {
-                anchor = casperService.boundaryOnAncestry(confirmingBeacon, epoch, store);
-                if (anchor == null) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "withdrawal boundary is not derivable at epoch " + epoch);
+        String key = withdrawalReleaseKey(confirmingBeacon, stake.getPubkey());
+        try {
+            if (store.getPosState(WITHDRAW_SERVICE, key) != null) {
+                return;
+            }
+            // An immutable branch-position outcome for this confirming
+            // beacon: which generation it released and the branch facts of the
+            // release. Block-backed rows are replayed from the surviving fold;
+            // bondless/genesis/refund-lock rows have no fold generation and use
+            // these recorded outcome facts.
+            StringBuilder sb = new StringBuilder("v2");
+            sb.append('|').append(epoch);
+            sb.append('|').append(branchKey == null ? "-" : branchKey);
+            sb.append('|').append(generationOf(stake));
+            sb.append('|').append(Utils.HEX.encode(stake.getPubkey()));
+            sb.append('|').append(stake.getAmount() == null ? "0" : stake.getAmount().toString());
+            sb.append('|').append(stake.getWithdrawalCredentials() == null ? "-"
+                    : Utils.HEX.encode(stake.getWithdrawalCredentials()));
+            sb.append('|').append(stake.getActivatedEpoch());
+            sb.append('|').append(stake.getWithdrawableEpoch());
+            sb.append('|').append(stake.isExiting());
+            sb.append('|').append(stake.isSlashed());
+            sb.append('|').append(stake.isRefundLock());
+            sb.append('|').append(stake.getBlockHash() == null ? "-"
+                    : Utils.HEX.encode(stake.getBlockHash().getBytes()));
+            sb.append('|').append(stake.getTxHash() == null ? "-"
+                    : Utils.HEX.encode(stake.getTxHash().getBytes()));
+            store.savePosState(WITHDRAW_SERVICE, key,
+                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release outcome could not be recorded for pubkey="
+                            + Utils.HEX.encode(stake.getPubkey()), e);
+        }
+    }
+
+    private List<StakeRecord> foldWithdrawalCandidates(Block confirmingBeacon, long currentEpoch,
+            BlockStoreInterface store) throws Exception {
+        AncestryFold fold = branchFold(confirmingBeacon, store);
+        AncestryFold.Derived derived = fold.derive(store);
+        List<AncestryFold.Beacon> branchBeacons = fold.beacons();
+        Map<String, AncestryFold.BranchGeneration> latest = new java.util.LinkedHashMap<>();
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            latest.put(g.pubkeyHex(), g);
+        }
+        List<StakeRecord> out = new java.util.ArrayList<>();
+        for (AncestryFold.BranchGeneration g : latest.values()) {
+            if (g.releaseEpoch() < 0 || g.releaseEpoch() > currentEpoch) {
+                continue;
+            }
+            StakeRecord r = stakeRecordFromGeneration(g, store);
+            if (r == null) {
+                continue;
+            }
+            r.setWithdrawableEpoch(g.releaseEpoch());
+            r.setExiting(g.exitPosition() >= 0 && g.slashPosition() < 0);
+            r.setSlashed(g.slashPosition() >= 0);
+            if (branchReleaseRecorded(r, branchBeacons, store, confirmingBeacon.getHash(), currentEpoch)) {
+                continue; // already released on this branch
+            }
+            out.add(r);
+        }
+        // Slashing refund locks are branch facts too: derive them from the
+        // applied branch-scoped SLASHING outcomes on this ancestry, never from
+        // whichever local refund-lock rows happen to exist.
+        for (StakeRecord lock : branchRefundLocks(fold, store)) {
+            if (lock.getWithdrawableEpoch() < 0 || lock.getWithdrawableEpoch() > currentEpoch) {
+                continue;
+            }
+            if (branchReleaseRecorded(lock, branchBeacons, store, confirmingBeacon.getHash(), currentEpoch)) {
+                continue;
+            }
+            out.add(lock);
+        }
+        return out;
+    }
+
+    private static boolean branchReleaseRecorded(StakeRecord candidate, List<AncestryFold.Beacon> beacons,
+            BlockStoreInterface store) {
+        return branchReleaseRecorded(candidate, beacons, store, null, -1L);
+    }
+
+    /**
+     * True when this candidate generation already has a release fact on a
+     * beacon of the selected branch. When the current confirming beacon itself
+     * carries the fact in THIS same epoch, the outcome is still re-applied (a
+     * re-confirmed beacon must re-release a row restored by unwind); once the
+     * same beacon has a fact from an earlier epoch, the candidate is done.
+     */
+    private static boolean branchReleaseRecorded(StakeRecord candidate, List<AncestryFold.Beacon> beacons,
+            BlockStoreInterface store, Sha256Hash currentAnchor, long currentEpoch) {
+        if (candidate == null || candidate.getPubkey() == null || store == null || beacons == null) {
+            return false;
+        }
+        Sha256Hash generation = generationOf(candidate);
+        if (generation == null) {
+            return false;
+        }
+        String prefix = BRANCH_RELEASE_PREFIX + Utils.HEX.encode(candidate.getPubkey()) + ":"
+                + generation + ":";
+        try {
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(WITHDRAW_SERVICE, prefix);
+            if (rows == null || rows.isEmpty()) {
+                return false;
+            }
+            for (AncestryFold.Beacon beacon : beacons) {
+                if (beacon == null || beacon.hash() == null) {
+                    continue;
+                }
+                byte[] value = rows.get(prefix + beacon.hash());
+                if (value == null) {
+                    continue;
+                }
+                long recordedEpoch = -1L;
+                try {
+                    recordedEpoch = Long.parseLong(
+                            new String(value, java.nio.charset.StandardCharsets.UTF_8).trim());
+                } catch (Exception ignore) {
+                    recordedEpoch = -1L;
+                }
+                if (currentAnchor != null && currentAnchor.equals(beacon.hash())
+                        && recordedEpoch == currentEpoch) {
+                    continue; // same epoch being (re)applied on this beacon
+                }
+                return true;
+            }
+            for (String key : rows.keySet()) {
+                if (key == null || !key.startsWith(prefix)) {
+                    continue;
+                }
+                Sha256Hash anchor;
+                try {
+                    anchor = Sha256Hash.wrap(key.substring(prefix.length()));
+                } catch (Exception ignore) {
+                    continue;
+                }
+                if (ancestryFactContains(beacons, anchor)) {
+                    return true;
                 }
             }
-            processWithdrawals(epoch, anchor, store);
-            store.savePosState(WITHDRAW_SERVICE, WITHDRAW_CURSOR_KEY,
+        } catch (UnsupportedOperationException ignore) {
+            return false;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch release facts are not readable", e);
+        }
+        return false;
+    }
+
+    private static boolean ancestryFactContains(List<AncestryFold.Beacon> beacons, Sha256Hash hash) {
+        for (AncestryFold.Beacon b : beacons) {
+            if (b != null && hash.equals(b.hash())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<StakeRecord> branchRefundLocks(AncestryFold fold, BlockStoreInterface store) {
+        List<StakeRecord> out = new java.util.ArrayList<>();
+        java.util.Set<String> seenLocks = new java.util.HashSet<>();
+        for (AncestryFold.Beacon beacon : fold.beacons()) {
+            if (beacon == null || beacon.hash() == null) {
+                continue;
+            }
+            String prefix = Utils.HEX.encode(beacon.hash().getBytes()) + "|";
+            try {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(SLASH_OUTCOME_SERVICE, prefix);
+                if (rows == null) {
+                    continue;
+                }
+                for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                    if (row.getValue() == null) {
+                        continue;
+                    }
+                    SlashOutcomeRecord rec = parseSlashOutcome(
+                            new String(row.getValue(), java.nio.charset.StandardCharsets.UTF_8));
+                    if (rec == null || !"applied".equals(rec.status()) || !rec.rich()
+                            || rec.stake() == null || rec.mintTxHash() == null
+                            || rec.seized() == null || rec.penalty() == null) {
+                        continue;
+                    }
+                    BigInteger refund = rec.seized().subtract(rec.penalty());
+                    if (refund.signum() <= 0) {
+                        continue;
+                    }
+                    String lockKey = Utils.HEX.encode(rec.mintTxHash().getBytes());
+                    if (!seenLocks.add(lockKey)) {
+                        continue;
+                    }
+                    StakeRecord lock = new StakeRecord(rec.mintTxHash().getBytes(), refund,
+                            rec.stake().getWithdrawalCredentials());
+                    lock.setBlockHash(rec.slashBlockHash());
+                    lock.setTxHash(rec.mintTxHash());
+                    lock.setActivatedEpoch(-1L);
+                    lock.setSlashed(true);
+                    lock.setRefundLock(true);
+                    lock.setWithdrawableEpoch(rec.withdrawableEpoch());
+                    out.add(lock);
+                }
+            } catch (UnsupportedOperationException ignore) {
+                // minimal fixture store
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "branch slash refund lock facts are not readable", e);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Replays the selected branch's stake lifecycle/release state for every
+     * validator touched by an unwound block. This is NOT an undo of individual
+     * row mutations: the surviving branch fold and its immutable block facts
+     * decide the resulting row, lifecycle, bond and release-marker state.
+     */
+    public void reconcileUnwoundBranchStakeState(java.util.Collection<Block> unconfirmedBlocks,
+            BlockStoreInterface store) throws Exception {
+        if (unconfirmedBlocks == null || unconfirmedBlocks.isEmpty() || store == null) {
+            return;
+        }
+        java.util.Set<Sha256Hash> unconfirmedHashes = new java.util.HashSet<>();
+        java.util.Set<Sha256Hash> removedBeacons = new java.util.HashSet<>();
+        Map<String, byte[]> pubkeys = new java.util.LinkedHashMap<>();
+        Map<String, StakeRecord> fallbackRecords = new java.util.LinkedHashMap<>();
+        List<Block> slashBlocks = new ArrayList<>();
+        for (Block block : unconfirmedBlocks) {
+            if (block == null || block.getHash() == null) {
+                continue;
+            }
+            unconfirmedHashes.add(block.getHash());
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                removedBeacons.add(block.getHash());
+                String beaconHex = Utils.HEX.encode(block.getHash().getBytes());
+                String prefix = WITHDRAW_RELEASE_PREFIX + beaconHex + "_";
+                try {
+                    Map<String, byte[]> effects = store.getPosStateByServicePrefix(WITHDRAW_SERVICE, prefix);
+                    if (effects != null) {
+                        for (String key : effects.keySet()) {
+                            if (key == null || !key.startsWith(prefix)) {
+                                continue;
+                            }
+                            String pubHex = key.substring(prefix.length());
+                            try {
+                                pubkeys.putIfAbsent(pubHex, Utils.HEX.decode(pubHex));
+                                byte[] raw = effects.get(key);
+                                if (raw != null) {
+                                    StakeRecord fallback = parseWithdrawalReleaseEffect(
+                                            new String(raw, java.nio.charset.StandardCharsets.UTF_8));
+                                    if (fallback != null && fallback.getPubkey() != null) {
+                                        fallbackRecords.putIfAbsent(pubHex, fallback);
+                                    }
+                                }
+                            } catch (Exception ignore) {
+                                // malformed effect key
+                            }
+                        }
+                    }
+                } catch (UnsupportedOperationException ignore) {
+                    // no effect index in a minimal fixture store
+                }
+            } else if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
+                slashBlocks.add(block);
+                byte[] pubkey = slashingPubkeyOfBlock(block, store);
+                if (pubkey != null) {
+                    pubkeys.putIfAbsent(Utils.HEX.encode(pubkey), pubkey);
+                }
+            }
+        }
+        Sha256Hash anchorHash = survivingBranchAnchor(removedBeacons, store);
+        for (Map.Entry<String, byte[]> e : pubkeys.entrySet()) {
+            replayBranchStakeState(e.getValue(), anchorHash, unconfirmedHashes,
+                    fallbackRecords.get(e.getKey()), store);
+        }
+        // A slash that is not on the surviving branch has no mint/refund lock
+        // in a fresh replay. Reconstruct the absence from the branch, rather
+        // than restoring a lifecycle pre-image or clearing another branch's
+        // evidence markers.
+        for (Block slash : slashBlocks) {
+            if (!blockConfirmedOnSurvivingBranch(slash.getHash(), anchorHash, store)) {
+                // The winning branch never confirms this container, so a fresh
+                // replay has neither its synthetic mint rows nor its lock.
+                clearSlashingMintOutputs(slash, store);
+            }
+        }
+        reconcileRefundLocksFromBranch(slashBlocks, anchorHash, store);
+    }
+
+    /**
+     * Restores the synthetic refund lock rows for every evidence key touched
+     * by an unwound SLASHING container from the surviving branch's immutable
+     * applied slash outcomes. Competing containers share the evidence-derived
+     * mint key, so clearing an abandoned duplicate must leave (or restore) the
+     * lock belonging to the surviving applied container, with exactly the
+     * fields a fresh replay of that branch derives.
+     */
+    private void reconcileRefundLocksFromBranch(List<Block> slashBlocks, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws Exception {
+        if (slashBlocks == null || slashBlocks.isEmpty() || anchorHash == null) {
+            return;
+        }
+        List<StakeRecord> survivingLocks = List.of();
+        try {
+            survivingLocks = branchRefundLocks(branchFold(anchorHash, store), store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "surviving branch refund locks are not derivable at " + anchorHash, e);
+        }
+        Map<String, StakeRecord> byKey = new HashMap<>();
+        for (StakeRecord lock : survivingLocks) {
+            if (lock != null && lock.getPubkey() != null) {
+                byKey.put(Utils.HEX.encode(lock.getPubkey()), lock);
+            }
+        }
+        Set<String> keys = new java.util.LinkedHashSet<>();
+        for (Block slash : slashBlocks) {
+            if (slash == null || slash.getHash() == null) {
+                continue;
+            }
+            try {
+                Sha256Hash mint = slashingMintTxHash(slash, store);
+                if (mint != null) {
+                    keys.add(Utils.HEX.encode(mint.getBytes()));
+                }
+            } catch (UnsupportedOperationException ignore) {
+                // minimal fixture store
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "refund lock key is not derivable for " + slash.getHashAsString(), e);
+            }
+        }
+        if (keys.isEmpty()) {
+            return;
+        }
+        List<AncestryFold.Beacon> survivingBeacons = null;
+        for (String key : keys) {
+            byte[] rawKey = Utils.HEX.decode(key);
+            StakeRecord current;
+            try {
+                current = store.getStakeDeposit(rawKey);
+            } catch (UnsupportedOperationException ignore) {
+                continue;
+            }
+            StakeRecord branchLock = byKey.get(key);
+            boolean released = false;
+            if (branchLock != null) {
+                if (survivingBeacons == null) {
+                    survivingBeacons = branchFold(anchorHash, store).beacons();
+                }
+                released = branchReleaseRecorded(branchLock, survivingBeacons, store);
+            }
+            if (branchLock == null || released) {
+                if (current != null && current.isRefundLock()) {
+                    store.deleteStakeDeposit(rawKey);
+                }
+                continue;
+            }
+            // Replace any branch-local/abandoned owner or stale field with the
+            // exact lock fact the surviving branch derives.
+            if (current != null) {
+                store.deleteStakeDeposit(rawKey);
+            }
+            store.saveStakeDeposit(branchLock);
+        }
+    }
+
+    private byte[] slashingPubkeyOfBlock(Block block, BlockStoreInterface store) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return null;
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            return slashingEvidencePubkey(data, block, store);
+        } catch (Exception ignore) {
+            return null;
+        }
+    }
+
+    private static boolean blockConfirmedOnSurvivingBranch(Sha256Hash blockHash, Sha256Hash anchorHash,
+            BlockStoreInterface store) {
+        if (blockHash == null || anchorHash == null || store == null) {
+            return false;
+        }
+        if (blockHash.equals(anchorHash)) {
+            return true;
+        }
+        try {
+            return net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(
+                    blockHash, anchorHash, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Highest confirmed reward block left after ignoring the unwound beacons. */
+    private static Sha256Hash survivingBranchAnchor(Set<Sha256Hash> removedBeacons,
+            BlockStoreInterface store) throws Exception {
+        TXReward tip;
+        try {
+            tip = store.getMaxConfirmedReward();
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirmed reward tip is not readable during unwind", e);
+        }
+        Sha256Hash cursor = tip == null ? null : tip.getBlockHash();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && seen.add(cursor)) {
+            Block block = store.get(cursor);
+            if (!removedBeacons.contains(cursor)) {
+                if (block == null || block.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+                        || block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                    return cursor;
+                }
+            }
+            Sha256Hash next = null;
+            if (block != null) {
+                if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    return cursor;
+                }
+                try {
+                    net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(block.getTransactions().get(0).getData());
+                    next = ri == null ? null : ri.getPrevRewardHash();
+                } catch (Exception ignore) {
+                    next = null;
+                }
+            }
+            if (next == null) {
+                try {
+                    next = store.getRewardPrevBlockHash(cursor);
+                } catch (Exception ignore) {
+                    next = null;
+                }
+            }
+            if (next == null || Sha256Hash.ZERO_HASH.equals(next)) {
+                break;
+            }
+            cursor = next;
+        }
+        return null;
+    }
+
+    private void replayBranchStakeState(byte[] pubkey, Sha256Hash anchorHash,
+            Set<Sha256Hash> unconfirmedHashes, StakeRecord fallbackRecord,
+            BlockStoreInterface store) throws Exception {
+        if (pubkey == null) {
+            return;
+        }
+        AncestryFold fold = null;
+        AncestryFold.Derived derived = null;
+        AncestryFold.BranchGeneration latest = null;
+        if (anchorHash != null) {
+            // The surviving anchor may be physically pruned; branch facts alone
+            // rebuild the same fold, so pruning cannot change an unwind verdict.
+            fold = branchFold(anchorHash, store);
+            derived = fold.derive(store);
+            String pubHex = Utils.HEX.encode(pubkey);
+            for (AncestryFold.BranchGeneration g : derived.generations()) {
+                if (pubHex.equals(g.pubkeyHex())) {
+                    latest = g;
+                }
+            }
+        }
+        StakeRecord current = store.getStakeDeposit(pubkey);
+        String pubHex = Utils.HEX.encode(pubkey);
+        // A slashing-refund lock has no STAKE generation. It is a branch fact
+        // from the applied SLASHING outcomes; reconcile it directly from those
+        // facts instead of keeping whichever local lock row exists.
+        if ((current != null && current.isRefundLock())
+                || (fallbackRecord != null && fallbackRecord.isRefundLock())) {
+            StakeRecord branchLock = null;
+            if (fold != null) {
+                for (StakeRecord lock : branchRefundLocks(fold, store)) {
+                    if (lock != null && lock.getPubkey() != null
+                            && pubHex.equals(Utils.HEX.encode(lock.getPubkey()))) {
+                        branchLock = lock;
+                        break;
+                    }
+                }
+            }
+            if (branchLock == null || (fold != null && branchReleaseRecorded(branchLock, fold.beacons(), store))) {
+                if (current != null) {
+                    store.deleteStakeDeposit(pubkey);
+                }
+            } else if (current == null) {
+                store.saveStakeDeposit(branchLock);
+            }
+            return;
+        }
+        if (latest == null) {
+            if (current == null && fallbackRecord != null) {
+                // Bondless/genesis/refund-lock row: no STAKE generation exists
+                // to replay from the fold. The confirming beacon's immutable
+                // release outcome carries the row facts.
+                store.saveStakeDeposit(fallbackRecord);
+                if (fallbackRecord.getBlockHash() != null && fallbackRecord.getTxHash() != null) {
+                    deleteBondReleaseMarker(fallbackRecord.getBlockHash(), fallbackRecord.getTxHash(),
+                            0, store);
+                }
+            } else if (current != null && !isGenesisSeed(current)) {
+                List<net.bigtai.core.StakeBond> orphanBonds = store.getStakeBondsIncludingBurned(pubkey);
+                store.deleteStakeDeposit(pubkey);
+                if (orphanBonds != null) {
+                    for (net.bigtai.core.StakeBond bond : orphanBonds) {
+                        if (bond == null || bond.getBlockHash() == null || bond.getTxHash() == null) {
+                            continue;
+                        }
+                        deleteBondReleaseMarker(bond.getBlockHash(), bond.getTxHash(),
+                                bond.getOutputIndex(), store);
+                    }
+                }
+                try {
+                    store.deleteStakeBondsByPubkey(pubkey);
+                } catch (UnsupportedOperationException ignore) {
+                    // minimal fixture store
+                }
+            }
+            return;
+        }
+        StakeRecord releasedCandidate = stakeRecordFromGeneration(latest, store);
+        boolean released = anchorHash != null && latest.releaseEpoch() >= 0
+                && releasedCandidate != null
+                && branchReleaseRecorded(releasedCandidate, fold != null ? fold.beacons() : List.of(), store);
+        long slots = networkParameters != null ? Math.max(1L, networkParameters.getSlotsPerEpoch()) : 0L;
+        StakeRecord record = stakeRecordFromGeneration(latest, store);
+        if (record != null) {
+            boolean slashed = latest.slashPosition() >= 0;
+            boolean exiting = latest.exitPosition() >= 0 && !slashed;
+            long withdrawable = latest.withdrawableEpoch();
+            if (withdrawable < 0 && slots > 0 && (slashed || exiting)) {
+                long pos = slashed ? latest.slashPosition() : latest.exitPosition();
+                withdrawable = pos / slots + withdrawalDelayEpochs(slots);
+            }
+            record.setSlashed(slashed);
+            record.setExiting(exiting);
+            record.setWithdrawableEpoch(withdrawable);
+        } else if (current != null) {
+            record = current;
+        }
+        ensureGenerationBonds(pubkey, derived, latest, store);
+        List<net.bigtai.core.StakeBond> bonds = store.getStakeBondsIncludingBurned(pubkey);
+        if (released) {
+            if (current != null) {
+                store.deleteStakeDeposit(pubkey);
+            }
+            long releaseAt = slots > 0 && latest.releaseEpoch() >= 0
+                    ? latest.releaseEpoch() * slots : -1L;
+            if (bonds != null) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    if (bond == null || bond.getBlockHash() == null || bond.getTxHash() == null) {
+                        continue;
+                    }
+                    clearAllBurnMarkers(bond, store);
+                    store.markStakeBondBurned(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), releaseAt, Sha256Hash.ZERO_HASH);
+                    saveBondReleaseMarker(bond.getBlockHash(), bond.getTxHash(), bond.getOutputIndex(),
+                            latest.releaseEpoch(), store);
+                }
+            }
+            if (record != null && record.getBlockHash() != null && record.getTxHash() != null) {
+                saveBondReleaseMarker(record.getBlockHash(), record.getTxHash(), 0,
+                        latest.releaseEpoch(), store);
+            }
+        } else {
+            if (record != null) {
+                store.deleteStakeDeposit(pubkey);
+                store.saveStakeDeposit(record);
+                store.setStakeLifecycleState(pubkey, record.isSlashed(), record.isExiting(),
+                        record.getWithdrawableEpoch());
+            }
+            if (bonds != null) {
+                for (net.bigtai.core.StakeBond bond : bonds) {
+                    if (bond == null || bond.getBlockHash() == null || bond.getTxHash() == null) {
+                        continue;
+                    }
+                    clearWithdrawalBurn(bond, store);
+                    clearOffBranchBurns(bond, anchorHash, store);
+                    deleteBondReleaseMarker(bond.getBlockHash(), bond.getTxHash(),
+                            bond.getOutputIndex(), store);
+                }
+            }
+            if (record != null && record.getBlockHash() != null && record.getTxHash() != null) {
+                deleteBondReleaseMarker(record.getBlockHash(), record.getTxHash(), 0, store);
+            }
+        }
+        // Re-derive the legacy per-pubkey slash ledger from this branch. The
+        // branch-keyed ledger rows of the unwound beacon were already removed by
+        // clearBranchLedgersForBeacon; the surviving fold is authoritative.
+        if (record != null && latest.slashPosition() >= 0) {
+            forceLedgerPosition(SLASH_LEDGER_SERVICE, pubkey, latest.slashPosition(),
+                    generationOf(record), store);
+        } else {
+            store.deletePosState(SLASH_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+        }
+    }
+
+    private void ensureGenerationBonds(byte[] pubkey, AncestryFold.Derived derived,
+            AncestryFold.BranchGeneration latest, BlockStoreInterface store) throws Exception {
+        if (pubkey == null || derived == null || latest == null) {
+            return;
+        }
+        for (Sha256Hash stakeHash : derived.acceptedStakeBlocks()) {
+            if (stakeHash == null) {
+                continue;
+            }
+            Block stakeBlock = store.get(stakeHash);
+            Sha256Hash txHash = null;
+            BigInteger bondAmount = null;
+            long outputIndex = -1L;
+            if (stakeBlock != null && stakeBlock.getBlockType() == BlockType.BLOCKTYPE_STAKE
+                    && stakeBlock.getTransactions() != null && !stakeBlock.getTransactions().isEmpty()) {
+                Transaction tx = stakeBlock.getTransactions().get(0);
+                if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                    continue;
+                }
+                byte[][] parts;
+                try {
+                    parts = parseStakeDepositData(tx.getData());
+                } catch (IOException e) {
+                    continue;
+                }
+                if (parts.length == 0 || !Arrays.equals(parts[0], pubkey)) {
+                    continue;
+                }
+                Coin amount = null;
+                for (int i = 0; i < tx.getOutputs().size(); i++) {
+                    TransactionOutput out = tx.getOutput(i);
+                    if (out.getValue().isBIG() && out.getValue().getValue().compareTo(MIN_STAKE) >= 0) {
+                        amount = out.getValue();
+                        outputIndex = i;
+                        break;
+                    }
+                }
+                if (amount == null) {
+                    continue;
+                }
+                txHash = tx.getHash();
+                bondAmount = amount.getValue();
+            } else {
+                BranchFacts.ActionFact af = BranchFacts.readAction(stakeHash, store);
+                if (af == null || af.kind() != 'S' || af.pubkey() == null
+                        || !Arrays.equals(af.pubkey(), pubkey) || af.amount() == null) {
+                    continue;
+                }
+                txHash = af.txHash();
+                bondAmount = af.amount();
+                outputIndex = af.bondOutputIndex() >= 0 ? af.bondOutputIndex() : 0L;
+            }
+            if (txHash == null || bondAmount == null
+                    || store.getStakeBondByOutput(stakeHash, txHash, outputIndex) != null) {
+                continue;
+            }
+            long activation = stakeHash.equals(latest.originStakeBlock()) ? latest.activationEpoch() : 0L;
+            store.saveStakeBond(new net.bigtai.core.StakeBond(stakeHash, txHash, outputIndex,
+                    pubkey, bondAmount, activation));
+        }
+    }
+
+    private static void clearAllBurnMarkers(net.bigtai.core.StakeBond bond, BlockStoreInterface store)
+            throws Exception {
+        java.util.Set<Sha256Hash> burns = new java.util.LinkedHashSet<>();
+        if (bond.getBurnedBy() != null) {
+            burns.add(bond.getBurnedBy());
+        }
+        List<Sha256Hash> rows = store.getStakeBondBurns(bond.getBlockHash(), bond.getTxHash(),
+                bond.getOutputIndex());
+        if (rows != null) {
+            burns.addAll(rows);
+        }
+        for (Sha256Hash burner : burns) {
+            store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex(), burner);
+        }
+    }
+
+    private static void clearWithdrawalBurn(net.bigtai.core.StakeBond bond, BlockStoreInterface store)
+            throws Exception {
+        if (bond.getBurnedBy() != null && Sha256Hash.ZERO_HASH.equals(bond.getBurnedBy())) {
+            store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex(), Sha256Hash.ZERO_HASH);
+        }
+    }
+
+    private static void clearOffBranchBurns(net.bigtai.core.StakeBond bond, Sha256Hash anchorHash,
+            BlockStoreInterface store) throws Exception {
+        java.util.Set<Sha256Hash> burners = new java.util.LinkedHashSet<>();
+        if (bond.getBurnedBy() != null) {
+            burners.add(bond.getBurnedBy());
+        }
+        List<Sha256Hash> rows = store.getStakeBondBurns(bond.getBlockHash(), bond.getTxHash(),
+                bond.getOutputIndex());
+        if (rows != null) {
+            burners.addAll(rows);
+        }
+        for (Sha256Hash burner : burners) {
+            if (burner == null || Sha256Hash.ZERO_HASH.equals(burner)) {
+                continue;
+            }
+            if (!blockConfirmedOnSurvivingBranch(burner, anchorHash, store)) {
+                store.clearStakeBondBurnedBy(bond.getBlockHash(), bond.getTxHash(),
+                        bond.getOutputIndex(), burner);
+            }
+        }
+    }
+
+    private static void saveBondReleaseMarker(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            long epoch, BlockStoreInterface store) {
+        try {
+            store.savePosState(WITHDRAW_SERVICE, bondReleaseKey(blockHash, txHash, index),
                     Long.toString(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release marker could not be recorded for " + blockHash + ":" + txHash, e);
+        }
+    }
+
+    private static void deleteBondReleaseMarker(Sha256Hash blockHash, Sha256Hash txHash, long index,
+            BlockStoreInterface store) {
+        try {
+            store.deletePosState(WITHDRAW_SERVICE, bondReleaseKey(blockHash, txHash, index));
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release marker could not be removed for " + blockHash + ":" + txHash, e);
+        }
+    }
+
+    private static StakeRecord parseWithdrawalReleaseEffect(String text) {
+        if (text == null) {
+            return null;
+        }
+        String[] p = text.split("\\|", -1);
+        // v2|epoch|branchKey|generation|pubkey|amount|creds|activated|withdrawable|exiting|slashed|refund|block|tx
+        if (p.length < 14 || !"v2".equals(p[0])) {
+            return null;
+        }
+        try {
+            byte[] pubkey = Utils.HEX.decode(p[4]);
+            StakeRecord r = new StakeRecord(pubkey, new java.math.BigInteger(p[5]),
+                    "-".equals(p[6]) ? null : Utils.HEX.decode(p[6]));
+            r.setActivatedEpoch(Long.parseLong(p[7]));
+            r.setWithdrawableEpoch(Long.parseLong(p[8]));
+            r.setExiting(Boolean.parseBoolean(p[9]));
+            r.setSlashed(Boolean.parseBoolean(p[10]));
+            r.setRefundLock(Boolean.parseBoolean(p[11]));
+            r.setBlockHash("-".equals(p[12]) ? null : Sha256Hash.wrap(p[12]));
+            r.setTxHash("-".equals(p[13]) ? null : Sha256Hash.wrap(p[13]));
+            return r;
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -5488,156 +7354,13 @@ public class StakeService {
      * build is still accepted, with the same epoch/amount guard. A crash after
      * recording can only delay the deletes, never over-release.
      */
-    /** STK-3: no branch record at all (legacy row, migration fallback). */
-    private static final long NO_BRANCH_RECORD = Long.MIN_VALUE;
-
-    /**
-     * STK-3: release candidates as of the finalized anchor. Membership must be
-     * confirmed on that ancestry, and the withdrawable epoch comes from the
-     * branch-keyed EXIT/SLASH ledgers (the confirming beacon's epoch), not this
-     * node's applied row.
-     */
-    private List<StakeRecord> branchDerivedCandidates(List<StakeRecord> allDeposits, long epoch,
-            Sha256Hash anchorHash, BlockStoreInterface store) throws Exception {
-        Block anchor = store.get(anchorHash);
-        if (anchor == null) {
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "withdrawal anchor is not stored: " + anchorHash);
-        }
-        long anchorChainlength = store.getRewardChainLength(anchorHash);
-        if (anchorChainlength < 0) {
-            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                    .parseChecked(anchor.getTransactions().get(0).getData());
-            anchorChainlength = ri != null ? ri.getChainlength() : -1L;
-        }
-        if (anchorChainlength < 0) {
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "withdrawal anchor position is not derivable: " + anchorHash);
-        }
-        long slots = networkParameters.getSlotsPerEpoch();
-        long delay = withdrawalDelayEpochs(slots);
-        List<StakeRecord> out = new java.util.ArrayList<>();
-        for (StakeRecord row : allDeposits) {
-            if (row == null || row.getPubkey() == null) {
-                continue;
-            }
-            if (row.isRefundLock()) {
-                // Review of d843bc856: a slashing-refund lock is not a
-                // validator deposit, and its withdrawable epoch was fixed at
-                // the slashing container's confirmation. Skipping it left the
-                // lock row (and the mempool's refund-spend refusal) forever.
-                out.add(copyOf(row));
-                continue;
-            }
-            if (row.getBlockHash() != null && !stakeConfirmedOnAncestry(row.getBlockHash(), anchorHash,
-                    anchorChainlength, store)) {
-                continue; // deposit is not on this finalized branch
-            }
-            // Review of d843bc856: branch exit/slash records survive a completed
-            // withdrawal. A same-key re-deposit must not inherit them, so only
-            // events positioned at/after this deposit's confirmation count.
-            long depositPosition = row.getBlockHash() != null
-                    ? earliestStakeConfirmationPosition(row.getBlockHash(), store) : -1L;
-            Sha256Hash generation = generationOf(row);
-            long exitEpoch = ledgerConfirmationEpochOnAncestry(EXIT_LEDGER_SERVICE, row.getPubkey(),
-                    generation, anchorHash, depositPosition, slots, store);
-            long slashEpoch = ledgerConfirmationEpochOnAncestry(SLASH_LEDGER_SERVICE, row.getPubkey(),
-                    generation, anchorHash, depositPosition, slots, store);
-            StakeRecord copy = copyOf(row);
-            if (exitEpoch == NO_BRANCH_RECORD && slashEpoch == NO_BRANCH_RECORD) {
-                // Legacy/migration row: no branch ledger exists yet. Keep the
-                // stored epoch rather than blocking every old withdrawal.
-            } else {
-                long eventEpoch = Math.max(exitEpoch == NO_BRANCH_RECORD ? -1L : exitEpoch,
-                        slashEpoch == NO_BRANCH_RECORD ? -1L : slashEpoch);
-                copy.setWithdrawableEpoch(eventEpoch >= 0 ? eventEpoch + delay : -1L);
-            }
-            out.add(copy);
-        }
-        return out;
-    }
-
-    /**
-     * The latest epoch at which {@code service}'s branch ledger confirms an
-     * event for {@code pubkey} on the anchor's ancestry, or -1 when records
-     * exist but none is on this branch, or {@link #NO_BRANCH_RECORD} when the
-     * ledger has no record at all.
-     */
-    private static long ledgerConfirmationEpochOnAncestry(String service, byte[] pubkey,
-            Sha256Hash generation, Sha256Hash anchorHash, long notBeforePosition, long slotsPerEpoch,
-            BlockStoreInterface store) throws Exception {
-        String prefix = Utils.HEX.encode(pubkey) + ":";
-        Map<String, byte[]> rows = store.getPosStateByServicePrefix(service, prefix);
-        if (rows == null || rows.isEmpty()) {
-            return NO_BRANCH_RECORD;
-        }
-        // Earliest event on this branch: a later duplicate SLASHING container
-        // (a no-op for the stake) must not keep pushing the release back.
-        long best = -1L;
-        for (Map.Entry<String, byte[]> row : rows.entrySet()) {
-            if (!generationMatches(row.getValue(), generation)) {
-                continue; // STK-N16: an offence/exit against a retired generation
-            }
-            String key = row.getKey();
-            String beaconHex = key.substring(prefix.length());
-            if (beaconHex.isEmpty()) {
-                continue;
-            }
-            long position = parsePosition(row.getValue());
-            if (notBeforePosition >= 0 && position >= 0 && position < notBeforePosition) {
-                continue; // an earlier generation's exit/slash
-            }
-            Sha256Hash beacon;
-            try {
-                beacon = Sha256Hash.wrap(beaconHex);
-            } catch (Exception ignore) {
-                continue;
-            }
-            // Bounded: the confirming beacon sits at or above the event's own
-            // position, so the walk stops there instead of at genesis.
-            if (!net.bigtai.server.service.base.SettlementReferences.confirmedOnAncestry(beacon, anchorHash,
-                    position, store)) {
-                continue;
-            }
-            long chainlength = store.getRewardChainLength(beacon);
-            if (chainlength < 0) {
-                Block b = store.get(beacon);
-                if (b == null || b.getTransactions() == null || b.getTransactions().isEmpty()) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "withdrawal confirming beacon is not readable: " + beacon);
-                }
-                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                        .parseChecked(b.getTransactions().get(0).getData());
-                chainlength = ri != null ? ri.getChainlength() : -1L;
-            }
-            if (chainlength < 0 || slotsPerEpoch <= 0) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "withdrawal confirming beacon position is not derivable: " + beacon);
-            }
-            // STK-N15/N17: the recorded position is L-1 (the confirming
-            // beacon's parent); derive the event epoch the same way the row does.
-            long effective = chainlength > 0 ? chainlength - 1 : 0;
-            long epoch = effective / slotsPerEpoch;
-            best = best < 0 ? epoch : Math.min(best, epoch);
-        }
-        return best;
-    }
-
-    private static StakeRecord copyOf(StakeRecord row) {
-        StakeRecord copy = new StakeRecord(row.getPubkey(), row.getAmount(), row.getWithdrawalCredentials());
-        copy.setActivatedEpoch(row.getActivatedEpoch());
-        copy.setSlashed(row.isSlashed());
-        copy.setExiting(row.isExiting());
-        copy.setWithdrawableEpoch(row.getWithdrawableEpoch());
-        copy.setRefundLock(row.isRefundLock());
-        copy.setBlockHash(row.getBlockHash());
-        copy.setTxHash(row.getTxHash());
-        return copy;
-    }
-
     private List<StakeRecord> recordedWithdrawalSet(long epoch, List<StakeRecord> allDeposits, long churn,
-            BlockStoreInterface store) throws Exception {
-        String key = "rel_" + epoch;
+            BlockStoreInterface store, String branchKey) throws Exception {
+        if (branchKey == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release requires a branch key");
+        }
+        String key = "relb_" + branchKey + "_" + epoch;
         Map<String, StakeRecord> current = new HashMap<>();
         for (StakeRecord s : allDeposits) {
             if (s != null && s.getPubkey() != null) {
@@ -5656,8 +7379,8 @@ public class StakeService {
                         .append(':')
                         .append(s.getBlockHash() != null ? Utils.HEX.encode(s.getBlockHash().getBytes()) : "-");
             }
-            store.savePosState(WITHDRAW_SERVICE, key,
-                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] encoded = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            store.savePosState(WITHDRAW_SERVICE, key, encoded);
             return chosen;
         }
         List<StakeRecord> replay = new java.util.ArrayList<>();

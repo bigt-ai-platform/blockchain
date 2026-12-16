@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.exception.BlockInvalidException;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 
 /**
@@ -32,5 +34,53 @@ class ConnectFailureDispositionTest {
         assertEquals(BlockStoreService.ConnectFailureDisposition.ARCHIVE,
                 BlockStoreService.connectFailureDisposition(
                         new VerificationException("invalid beacon")));
+    }
+
+    @Test
+    void forkChoiceLossAndGenericVerificationWrapperStayQueued() {
+        org.junit.jupiter.api.Assertions.assertEquals(
+                BlockStoreService.ConnectFailureDisposition.DEFER,
+                BlockStoreService.connectFailureDisposition(
+                        new VerificationException.ForkChoiceLossException(
+                                "beacon loses slot to confirmed marker")));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                BlockStoreService.ConnectFailureDisposition.DEFER,
+                BlockStoreService.connectFailureDisposition(
+                        new VerificationException(new IllegalStateException("wrapped"))),
+                "a generic VerificationException(cause) wrapper is not a permanent verdict");
+    }
+
+    @Test
+    void checkedRetryableFailuresDeferInsteadOfArchiving() {
+        for (Exception checked : java.util.List.of(
+                new BlockStoreException("store I/O failure"),
+                new BlockStoreException(new java.io.IOException("socket reset")),
+                new java.io.IOException("read failed"),
+                new java.util.concurrent.TimeoutException("timed out"),
+                new InterruptedException("interrupted"))) {
+            assertEquals(BlockStoreService.ConnectFailureDisposition.DEFER,
+                    BlockStoreService.connectFailureDisposition(checked),
+                    "checked retryable failure must stay queued: " + checked);
+        }
+    }
+
+    @Test
+    void anExplicitBlockInvalidVerdictIsArchivedEvenWhenChecked() {
+        assertEquals(BlockStoreService.ConnectFailureDisposition.ARCHIVE,
+                BlockStoreService.connectFailureDisposition(
+                        new BlockInvalidException("STAKE proof of possession does not verify")));
+        assertEquals(BlockStoreService.ConnectFailureDisposition.ARCHIVE,
+                BlockStoreService.connectFailureDisposition(
+                        new BlockStoreException("wrapped", new BlockInvalidException("invalid block"))));
+    }
+
+    @Test
+    void wrappedLockLossAbortsThePass() {
+        assertEquals(BlockStoreService.ConnectFailureDisposition.ABORT_PASS,
+                BlockStoreService.connectFailureDisposition(
+                        new RuntimeException(new BlockStoreService.ChainLockLostException("reaped"))));
+        assertEquals(BlockStoreService.ConnectFailureDisposition.ABORT_PASS,
+                BlockStoreService.connectFailureDisposition(
+                        new BlockStoreException(new BlockStoreService.ChainLockLostException("reaped"))));
     }
 }

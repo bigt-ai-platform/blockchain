@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.test.ConsensusPhase0HarnessIT
+-------------------------------------------------------------------------------
+Tests run: 29, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 71.19 s -- in net.bigtai.server.test.ConsensusPhase0HarnessIT

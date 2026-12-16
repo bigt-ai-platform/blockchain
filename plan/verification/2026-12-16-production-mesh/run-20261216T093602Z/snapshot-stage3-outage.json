@@ -1,0 +1,55 @@
+{
+  "nodes": [
+    {
+      "chainLength": 38,
+      "db": "deposits\tslashed\ttotal_bond | 5\t0\t160000000000",
+      "duration": 2,
+      "finalizedBlockHash": "ad49638c165795e085bb756c1a4d2879e9f8c7e61cd04cfb2e8805128ef715c6",
+      "finalizedEpoch": 1,
+      "headBlockHash": "58c3577c4566008350cedd25fab7c60ed111128b31b5640ec1019a318f312534",
+      "headVoteWeight": "160000000000",
+      "justifiedBlockHash": "f302e3c887669ee5ba289d9abc335e2d15e5c026f38bc6886f43a72055c03a8a",
+      "justifiedEpoch": 2,
+      "node": 1,
+      "supermajority": true,
+      "totalStake": "160000000000"
+    },
+    {
+      "db": "",
+      "node": 2
+    },
+    {
+      "db": "",
+      "node": 3
+    },
+    {
+      "chainLength": 38,
+      "db": "deposits\tslashed\ttotal_bond | 5\t0\t160000000000",
+      "duration": 1,
+      "finalizedBlockHash": "ad49638c165795e085bb756c1a4d2879e9f8c7e61cd04cfb2e8805128ef715c6",
+      "finalizedEpoch": 1,
+      "headBlockHash": "58c3577c4566008350cedd25fab7c60ed111128b31b5640ec1019a318f312534",
+      "headVoteWeight": "160000000000",
+      "justifiedBlockHash": "f302e3c887669ee5ba289d9abc335e2d15e5c026f38bc6886f43a72055c03a8a",
+      "justifiedEpoch": 2,
+      "node": 4,
+      "supermajority": true,
+      "totalStake": "160000000000"
+    },
+    {
+      "chainLength": 38,
+      "db": "deposits\tslashed\ttotal_bond | 5\t0\t160000000000",
+      "duration": 1,
+      "finalizedBlockHash": "ad49638c165795e085bb756c1a4d2879e9f8c7e61cd04cfb2e8805128ef715c6",
+      "finalizedEpoch": 1,
+      "headBlockHash": "58c3577c4566008350cedd25fab7c60ed111128b31b5640ec1019a318f312534",
+      "headVoteWeight": "160000000000",
+      "justifiedBlockHash": "f302e3c887669ee5ba289d9abc335e2d15e5c026f38bc6886f43a72055c03a8a",
+      "justifiedEpoch": 2,
+      "node": 5,
+      "supermajority": true,
+      "totalStake": "160000000000"
+    }
+  ],
+  "snapshot": "stage3-outage"
+}

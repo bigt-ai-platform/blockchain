@@ -815,3 +815,442 @@ cache), 8, 9, 10; High 11, 14; Medium
   actions, the contract and EVM confirm path.
 - `Layer0Params` and `MainNetParams` values (grep only).
 - 12-22 Mediums 25, 26, 27 and 30.
+
+## Implementation status — 2026-12-15 (local verification)
+
+All findings in this record are implemented in the working tree with
+regression coverage, and the full Maven gate passes. Two additional defects
+found while running the production-parameter drill were fixed:
+
+- **Fresh-node sync false finality conflict:** `SyncBlockService` treated a
+  missing intermediate reward ancestor as a proven sibling finality conflict,
+  wedging a replayed node behind finalized history. Ancestry comparison is now
+  tri-state (yes / no / unknown); only a proven different branch blocks sync.
+  Regression: `SyncFinalityMissingHistoryTest`.
+- **Honest same-target-epoch votes were slashable:** the widened
+  `isDoubleVote` rule made a validator's next wall-clock-epoch vote before the
+  chain target epoch advanced a slashable double vote. The signing guard now
+  refuses any different vote data for the same target epoch and resumes on
+  target-epoch advance. Regressions: `PosConsensusHardeningTest`,
+  `ValidatorDutyTest`.
+
+Verification run on this host:
+
+- `mvn -B verify` — BUILD SUCCESS (all modules).
+- `helper/check-layer-deps.sh` — OK.
+- Local-process 5-node mesh on production `Layer0Params` (same jar, separate
+  PostgreSQL databases, 12s slots / 8-slot epochs): reached finality epoch 1,
+  `kill -9` restart of one node recovered, stopping 2/5 kept the live nodes
+  advancing without moving the finalized checkpoint, restarting the 2/5
+  resumed finality and converged all five (epoch 4, identical head/finalized
+  hashes), 0 validators slashed, and recreating a node from an empty database
+  replayed from genesis to the same head/finalized checkpoint. The drill also
+  passed `ProductionParamsConsensusIT`.
+- The Docker harness drills (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `leak-drill-5.sh`) and the full wall-clock inactivity
+  leak drill remain unexecuted because this host still has no
+  `/var/run/docker.sock` and no `newuidmap`; they require a Docker-capable
+  host.
+
+## Implementation status — 2026-12-16 (retained production-parameter artifacts)
+
+The local-process production-parameter mesh evidence is now retained in the
+working tree under `plan/verification/2026-12-16-production-mesh/` (previously
+only narrative existed here):
+
+- `run-local-mesh-drill.sh`, `DbAdmin.java`, `README.md` — reproducible harness
+  and artifact index.
+- `run-20261216T000000Z/commands.log` — full command transcript, exit 0,
+  recording `PASS: local 5-node production-parameter mesh drill` (the trailing
+  bash job notices are the harness cleanup `kill -9`).
+- `run-20261216T000000Z/node-logs/` — per-node stdout/stderr and rolling server
+  logs for every phase.
+- `run-20261216T000000Z/api/`, `db/`, `snapshot-*.json`,
+  `hashes-*.txt`, `summary.json` — raw `/getOptimisticFinality` responses,
+  stake/slashed queries, and compact head/finalized hashes.
+- `environment.txt` — host/Docker/newuidmap diagnostics.
+- `mvn-verify.log.gz` and `mvn-verify-summary.txt` — full Maven gate output;
+  `ProductionParamsConsensusIT` passed (1 test, 0 skipped/failures).
+
+Result (`run-20261216T000000Z`, jar SHA-256
+`36c1b32fe498cea6398abac9de362b9cef25243f536d46a6a1e579bb838f2db1`): five
+separate processes on production `Layer0Params` (`SERVER_NET=Mainnet`, 12s
+slots, 8-slot epochs, separate PostgreSQL databases) reached finalized epoch 1
+on all nodes (chain length 24, finalized hash
+`475611519102daf5f1b6d10fafc29578e4b3ec237a2cc2208fd5952d8ce55eaf`); after
+`kill -9` of node 3 and restart all five converged on the same finalized
+checkpoint and head; stopping 2/5 nodes let the three live nodes advance to
+chain length 29 while the finalized checkpoint stayed unchanged; restarting
+the 2/5 nodes resumed finality (epoch 2, finalized hash
+`d4e6711a3cea96b550ddf6eaec8cdd945e2e422d531248197d17301015bd2897`) and
+converged all five nodes; dropping and recreating node 5's database then
+replaying from genesis converged all five on the same finalized epoch/hash and
+head `eeb1eb2591aeb709f806454f6ff01923e2130cf2bdda30f399ff5ce912bde0ad`;
+all snapshots report 5 deposits with 0 slashed validators. The drill sets only
+`-Dpos.warmupSlots=0` for local bootstrap cadence; production consensus
+parameters are unchanged.
+
+`mvn -B verify` passed on this tree (BUILD SUCCESS, all 10 modules); the
+retained log records the reactor summary and all module test output.
+`helper/check-layer-deps.sh` reported `layer-dependency guard: OK`.
+
+## Latest review follow-up — 2026-12-16
+
+All five findings from the retained review were addressed in the working tree:
+
+1. **Malformed/empty sync payloads and typed not-found:**
+   `SyncBlockService.requestBlock` now treats an empty body, empty `dataHex`, or
+   absent `dataHex` as `BadPeerResponseException` rather than returning `null`.
+   `isExplicitNotFound` matches only the typed `NoBlockException` or a
+   `ServerErrorException` whose `getCode() == 404`; `OkHttp3Util` now throws
+   that typed exception for HTTP non-2xx responses too, so neither URLs nor
+   response message text can classify a 500/proxy error as absence or a
+   different chain.
+2. **Explicit failure verdict; context-dependent losses retryable:**
+   `ServiceVerifyReward.classifyFailure` returns a non-boolean
+   `FailureVerdict` (`CONSENSUS_INVALID`, `FORK_CHOICE_LOSS`, `RETRYABLE`,
+   `UNCLASSIFIED`). The same-slot and same-chainlength gate losses throw
+   `VerificationException.ForkChoiceLossException` and are never persisted as
+   permanent consensus invalidity; generic `new VerificationException(cause)`
+   wrappers are inspected through to their cause rather than trusted as
+   verdicts. Reorg outcomes, the connect queue disposition and persistent
+   consensus-invalid marking consult the explicit verdict.
+3. **Fork choice propagates validity-verdict read failures:**
+   `BlockStoreService.isConsensusInvalid` no longer catches store-read failures
+   and returns `false`; it throws `TransientCheckException`, which
+   `GhostService` and reconcile defer instead of treating the block as valid.
+4. **Consensus digest includes `orderPriceShift`:**
+   `NetworkParameters.canonicalRuleActivationAndBlockRules` now includes the
+   BIGT and non-BIGT `getOrderPriceShift` results, and the
+   `rule-activation-and-block-rules` group label names `orderPriceShift`.
+   Digest and handshake tests cover overrides.
+5. **Fresh repository gates retained:**
+   `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz` and
+   `mvn-verify-summary.txt` were replaced with the final-tree `mvn -B verify`
+   run (BUILD SUCCESS, 17:14 min, all modules) and it contains the new
+   regression tests (`SyncFetchVerificationTest`,
+   `RejectionHistoryForkChoiceTest`, `ReorgOutcomeClassificationTest`,
+   `ConnectFailureDispositionTest`, `ConsensusParameterDigestTest`,
+   `P2PHandshakeConsensusTest`) plus `ProductionParamsConsensusIT`.
+   `mvn -q -DskipTests package` exited 0 and
+   `helper/check-layer-deps.sh` reported `layer-dependency guard: OK` on the
+   same tree.
+
+Production-parameter local mesh drill was also rerun on the final jar
+(SHA-256 `4ab41e2f3ca5492383bbc8b86f574a3a92c64d18a5a6efbf9fef4c60285591b5`)
+under `run-20261216T093602Z`: fresh 5-node finality reached epoch 1, node 3
+`kill -9`/restart converged all five on finalized hash `ad49638c…`; a 2/5 outage
+advanced the live nodes without moving finality; rejoin converged all five on
+finalized epoch 4 / hash `61407b29…`; recreating node 5 from an empty database
+replayed to the same epoch 4 / finalized hash with five deposits and zero
+slashed validators (`PASS`). Docker harness drills remain unexecuted on this
+host (no Docker socket / `newuidmap`), unchanged from the gap recorded above.
+
+Still outstanding and unexecuted on this host: `helper/fulltest/run-tests.sh`,
+`helper/fulltest/fault-drill-5.sh`, `helper/fulltest/leak-drill-5.sh`, the
+full wall-clock inactivity-leak drill, and the Docker deep-reorg/partition
+harness drills. `/var/run/docker.sock` is absent and rootless startup fails
+because `newuidmap`/`newgidmap` are missing (retained diagnostic output in
+`plan/verification/2026-12-16-production-mesh/environment.txt`). These Docker
+harness drills still require a Docker-capable host and must be executed and
+retained there before the goal is marked complete.
+
+## Latest review follow-up — 2026-12-16 (two findings)
+
+1. **Checked connect failures defer; wrapped lease loss aborts the pass:**
+   `BlockStoreService.connectFailureDisposition` now returns `ARCHIVE` only
+   for an explicit `CONSENSUS_INVALID` verdict and `DEFER` for every other
+   verdict, including checked `BlockStoreException`/I/O/timeout/interrupt
+   failures. `processChainConnected` handles `ABORT_PASS` by propagating the
+   wrapped `ChainLockLostException` before any row is archived or deleted.
+   Regressions: `ConnectFailureDispositionTest`,
+   `ChainLockCrashRecoveryTest`.
+2. **Deterministic validation failures stay distinguishable from store I/O:**
+   `BlockInvalidException extends BlockStoreException` marks intrinsic
+   validation verdicts in `ServiceBaseCheck` (EXIT, SLASHING, STAKE, beacon,
+   token-creation sites); plain `BlockStoreException` remains retryable.
+   `ServiceVerifyReward.classifyFailure` scans the whole cause chain for the
+   explicit subtype before applying generic store/transient rules, so a
+   catch-all `VerificationException`/`MissingDependencyException` wrapper cannot
+   downgrade it. Queue rejections and reconnect quarantine candidates now mark
+   any consensus-invalid block type, and `addNonChain`/redelivery refuses an
+   exact-wire rejected block. Regressions: `BlockInvalidVerdictEndToEndTest`,
+   `RejectionHistoryForkChoiceTest`.
+
+Verification on this tree: `mvn -q -DskipTests package` (exit 0),
+`helper/check-layer-deps.sh` (`OK`), and full `mvn -B verify` (`BUILD SUCCESS`,
+including all new regressions and PostgreSQL-backed ITs).
+
+## Implementation status — 2026-12-16 (follow-up hardening)
+
+Semantic choices implemented in this cut and asserted by the regression suite:
+
+1. **Canonical beacon identity:** the block identity is
+   `BeaconCommitment.computeIdentity` over the canonical decoded SlotData
+   (proposer signature zeroed) and RewardInfo. Non-canonical header/body or
+   SlotData encodings are rejected before admission, and padded signature
+   bundles are rejected at verification; two wire encodings cannot become two
+   competing block identities.
+2. **Released validator slash:** release is derived from the confirming
+   branch's verified ancestry. Verification accepts the evidence as applicable
+   and application records a deterministic consumed no-op branch outcome; no
+   decision keys on whether a local stake row currently exists.
+3. **Votes:** the first valid embedded copy at its branch embedding position
+   wins for justification, leak voters and rewards. Later copies remain
+   available as evidence (same-target-epoch double votes are slashable) but
+   cannot replace already-counted weight. Invalid early copies do not suppress
+   a later valid copy.
+4. **RANDAO:** the commit/reveal boundary and seed anchors are fixed on the
+   chain axis/ancestry and are independent of the candidate boundary block,
+   its proposer-controlled parent, skipped slots and chain offsets. Late
+   reveals are not silently excluded from an otherwise usable boundary.
+
+Additional hardening in this follow-up pass:
+
+- `CasperService.embeddableAttestations` now applies the same
+  `AttestationData.withinByteBounds()` consensus limit as verification, so a
+  stored oversized vote is never embedded by the proposer in the first place.
+- `ServiceBaseCheck.isTransientFailure` scans the whole cause chain for an
+  explicit `BlockInvalidException` before accepting a checked store wrapper as
+  transient, matching `ServiceVerifyReward.classifyFailure`.
+- `BlockStoreService.processChainConnected` recognizes a `ChainLockLostException`
+  wrapped in `TransientCheckException` and aborts the pass instead of deferring.
+- Slashing mint replay on a reorg removes stale refund/reporter output rows when
+  the recomputed penalty leaves nothing to mint, refreshes the refund-lock amount
+  when re-applied, and `BlockStoreInterface.deleteTransactionOutput` has a
+  PostgreSQL implementation.
+
+Verification on the follow-up tree:
+
+- `mvn -q -DskipTests package` — exit 0.
+- `mvn -B verify` — BUILD SUCCESS (all 10 modules, 21:20 min; retained in
+  `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz` and
+  `mvn-verify-summary.txt`).
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- Production-parameter 5-node local mesh drill on the final jar SHA-256
+  `8f79f5be46764a4bd1fa8973c43fd06f7b82c00624021afe392329219b4e6df6` —
+  `run-20261216T122833Z` PASS (exit 0): restart, 2/5 outage, rejoin, fresh
+  node-5 replay from an empty database all converged with 5 deposits and 0
+  slashed validators.
+- Still unexecuted on this host: the Docker harness drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock inactivity-leak drill) require `/var/run/docker.sock` and
+  `newuidmap`, both absent here; the retained Docker-harness runs predate this
+  final follow-up jar.
+
+## Latest review follow-up — 2026-12-16 (four findings)
+
+1. **Queue source no longer attacker-chosen; unverified rows bounded and
+   isolated:** `BlockStoreService.saveChainBlockQueue` now uses the validated
+   signer identity (`QueueProposer.pubkey`) as the source when a proposer is
+   recognised, and a single fixed unverified-proposer source otherwise (the
+   submitted signature bytes are no longer hashed into a source key).
+   `DatabaseFullBlockStore.beginQuotaCheck` keeps eligible (0), unverified
+   (1/2) and validated non-elected (>=3) capacity in separate buckets. The
+   unverified bucket is half-capped and rotates its oldest equal-priority row
+   so a flood of distinct unknown or missing signatures cannot fill the
+   chainlength window and reject the next honest unclassified beacon; elected
+   and validated rows stay strict and protected. Regressions:
+   `QueueFloodConnectIT.distinctUnknownSignatureFloodAdmitsAnUnknownHonestProposer`,
+   `QueueFloodConnectIT.missingSignatureFloodAdmitsAnUnknownHonestProposer`,
+   plus the existing active-key flood and rejection-history cases.
+
+2. **Target equivocation no longer removes already-counted weight:**
+   `CasperService.foldVotes` no longer precomputes `chainEquivocators(included)`
+   into an exclusion set before the sequential fold. The first valid copy at
+   its branch embedding position counts for justification, seed, voter and leak
+   consumers; a later signed copy with a different target checkpoint is kept
+   only as slashing evidence. The chain-marker/Ghost counting exclusion and the
+   leak/voted-stake chainEq exclusions were removed from the production
+   consumers, while explicit caller exclusions remain supported. Updated
+   `EquivocationExclusionTest` and `LeakTopUpSlashTest`; new regression
+   `VoteFirstValidFoldIT.laterConflictingTargetIsSlashEvidenceOnlyAndDoesNotRemoveCountedWeight`
+   proves a pivotal three-validator epoch stays justified on two PostgreSQL
+   nodes while the conflict remains visible to `chainEquivocators`.
+
+3. **No-op slashing branch removes stale synthetic mints and lock:**
+   `StakeService.clearSlashingMintOutputs` deletes both the refund and reporter
+   output rows and the refund lock. It runs on every deterministic no-op
+   outcome (`consumeSlashNoOp`, duplicate/deferred outcomes,
+   `applySlashingConfirmed` no-op), and branch unwind now deletes the abandoned
+   container's mint rows instead of only marking them spent. Regression:
+   `ReleasedValidatorSlashIT.reorgedNoOpSlashDeletesMintsLeftByAbandonedBranch`
+   seeds post-unwind/abandoned mint rows and a refund lock on the reorged
+   store, replays the released-before-evidence no-op through
+   `PosTransitionService.applyConfirmed` on both it and a fresh store, and
+   asserts both hold zero output rows for the container and no lock.
+
+4. **Production-parameter mesh drill now covers equal-length competing
+   branches:** `plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh`
+   stopped all five production-parameter processes on one common confirmed
+   base, extended node 1 and node 2 one at a time in isolation so each produced
+   exactly one beacon of equal chainlength with distinct hashes, retained
+   `competing-branches.txt` plus both branch API snapshots, then healed the
+   full 5-node mesh and required convergence and finality resumption. The
+   production-parameter run and full Maven gate on this final tree are recorded
+   below; Docker-only drills remain unexecuted on this host.
+
+Verification on the four-finding tree (2026-12-16):
+
+- `mvn -B verify` — BUILD SUCCESS (all 10 modules, 20:36 min; retained in
+  `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz` and
+  `mvn-verify-summary.txt`).
+- `mvn -q -DskipTests package` — exit 0; `helper/check-layer-deps.sh` —
+  `layer-dependency guard: OK`.
+- Production-parameter 5-node local mesh drill — `run-20261216T141813Z` PASS
+  (exit 0; jar SHA-256
+  `d5ca1e58573ed109810af20a7a1387e7fbe15866192cd1c3c79c86a9d6c77002`; local
+  harness uses `-Dpos.warmupSlots=1` to make the first warmup beacon
+  deterministic, production `Layer0Params` unchanged). Stage 6 stopped all
+  five nodes on common base cl=35/`244aa625…`, extended node 1 alone to cl=36
+  /`f1b53ecc…` and node 2 alone to cl=36/`296484a9…`, then healed the full
+  mesh; all five converged on finalized epoch 3/`36fe0c77…` and head
+  `7ea73631…` at cl=40 with 5 deposits and 0 slashed validators. Evidence:
+  `run-20261216T141813Z/competing-branches.txt`,
+  `run-20261216T141813Z/api/stage6-competing-branches/`, and `summary.json`.
+- Also stabilised the pre-existing `VoteDirectionReconcileTest` shared-target
+  fixture (same-second sibling blocks could collide into one hash; it now uses
+  distinct fixture times and asserts the implemented 2026-12-23 item-16 head
+  attribution rule), so the full gate is deterministic.
+- Docker-only drills (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+  `leak-drill-5.sh`, full wall-clock inactivity-leak and deep-reorg/partition
+  Docker harness runs) remain unexecuted on this host because
+  `/var/run/docker.sock` and `newuidmap` are absent.
+
+## Latest review follow-up — 2026-12-16 (refund-lock cleanup ownership)
+
+The no-op/duplicate SLASHING cleanup deleted the shared, evidence-keyed refund
+lock even when that lock belonged to a surviving applied container:
+
+- `StakeService.deleteRefundLock` is now owner-scoped: it deletes the lock
+  only when the lock row's recorded block hash is the container being cleared.
+  A same-beacon duplicate no-op, or an abandoned duplicate being unwound, can
+  no longer remove the applying container's lock.
+- `registerRefundLock` refreshes both the lock amount and its owner block hash
+  when a legitimate apply recomputes the lock, while `releaseRefundLockAt` only
+  updates a lock owned by the container being confirmed.
+- `reconcileUnwoundBranchStakeState` rebuilds the refund locks for every
+  evidence key touched by unwound SLASHING containers from the surviving
+  branch's immutable applied slash outcomes (`branchRefundLocks`), replacing
+  abandoned-branch rows or deleting them when the surviving branch has no
+  applied lock/release fact. A reorged node therefore holds the same lock row
+  and refund output as a fresh replay of the winning branch.
+- Regression `SlashingRefundLockOwnershipDbTest` covers both required cases:
+  `duplicateInTheSameConfirmingBeaconKeepsTheAppliedContainersLockAndRefund`
+  and
+  `reorgAwayFromAnAbandonedDuplicateKeepsTheSurvivingContainersLockAndRefund`
+  (the latter compares the full lock row and refund output against a fresh
+  PostgreSQL node replaying the surviving branch). Both tests were also run
+  with the production fix temporarily reverted: they fail for the stated
+  reasons (same-beacon no-op deletes the applying lock; unwinding the abandoned
+  duplicate deletes the surviving lock), then pass with the fix.
+
+Verification on the final tree:
+
+- Focused PostgreSQL-backed regressions and related fixtures: PASS
+  (`SlashingRefundLockOwnershipDbTest`, `ReleasedValidatorSlashIT`,
+  `SlashConfirmingPositionTwoStoreDbTest`, `SlashRefundClampTest`,
+  `RefundPayeeTest`, `SpentBondNotConfiscatedDbTest`,
+  `TwoNodeConvergenceDbTest`, `WithdrawalBranchDerivationTest`,
+  `WithdrawalUnwindBranchDbTest`, `NoopSlashLifecycleFactTest`,
+  `SlashProgressDeferredTest`, `SlashingHistoryEvidenceTest`,
+  `PrunedAnchorUnwindTest`, `BondReleaseFinalityHeightDbTest`).
+- `mvn -B verify` — BUILD SUCCESS (all 10 modules, 21:36 min; includes
+  `SlashingRefundLockOwnershipDbTest` in `bigt-ai-servercore` and the
+  production-parameter consensus integration test).
+- `mvn -q -DskipTests package` — exit 0;
+  `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+
+Gaps: this incremental database-level fix did not rerun the separate 5-node
+local production-parameter mesh drill or the Docker-only harness drills
+(`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+wall-clock leak and deep-reorg/partition drills). Those Docker drills remain
+unexecuted on this host because `/var/run/docker.sock` and `newuidmap` are
+absent, as recorded above.
+
+## Latest review follow-up — 2026-12-16 (final-tree gate and mesh evidence)
+
+The two retained findings were verification gaps on the final tree. Both are
+now closed with fresh evidence on the current tree:
+
+1. **Full Maven gate rerun on the final tree:** `mvn -B verify` was rerun after
+   the final `StakeService` change and `SlashingRefundLockOwnershipDbTest`
+   were present, and passed (BUILD SUCCESS, all 10 modules, 23:32 min, finished
+   `2026-12-16T17:27:56+01:00` / 16:27:56 UTC). The retained
+   `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz` is this run
+   and contains both `SlashingRefundLockOwnershipDbTest` (`Tests run: 2,
+   Failures: 0, Errors: 0`) and `ProductionParamsConsensusIT` (`Tests run: 1,
+   Failures: 0, Errors: 0`). `mvn-verify-summary.txt` and the verification
+   `README.md` were updated with the matching reactor summary.
+2. **Production-parameter multi-node drill rerun on the final jar:**
+   `mvn -q -DskipTests package` exited 0, `helper/check-layer-deps.sh`
+   reported `layer-dependency guard: OK`, and the 5-node local production-
+   parameter mesh drill passed on jar SHA-256
+   `484af14f257516648ba04ff90d9289dc906696d1e88075a8427903b5154d9866`
+   under `run-20261216T170422Z` (exit 0, `PASS: local 5-node
+   production-parameter mesh drill`). It covers fresh finality (epoch 1 /
+   `61d67ff1…`), `kill -9` node-3 restart, 2/5 outage with finality held,
+   rejoin, node-5 recreation from an empty database, and equal-length
+   competing branches from common confirmed base cl=52 / `3ddd37a5…`
+   (branch A cl=53 / `89f6f13a…`, branch B cl=53 / `91bdeb78…`) healing to
+   finalized epoch 9 / `4f8aebe4…` on all five nodes with 5 deposits and 0
+   slashed validators.
+3. **Stage-6 harness shutdown race fixed:** an earlier rerun on the same jar
+   (`run-20261216T162819Z`) passed stages 1-5 but failed the stage-6
+   precondition because `kill -9` landed during beacon propagation (three
+   databases at cl=161, two at common cl=160). `DbAdmin.java` now supports
+   `copy`; `run-local-mesh-drill.sh` proves the minimum confirmed stopped head
+   exists on all five databases and clones that exact common base before
+   starting the isolated branch builders. The retained passing run logged
+   identical stopped heads on all five nodes before that clone.
+
+Docker-only drills (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+`leak-drill-5.sh`, full wall-clock inactivity-leak and deep-reorg/partition
+Docker harness runs) remain unexecuted on this host because
+`/var/run/docker.sock` and `newuidmap` are absent, as recorded above.
+
+## Final sequential verification — 2026-12-16 (gate before mesh)
+
+The outstanding verification-order finding is closed with artifacts produced
+sequentially on the same final jar:
+
+1. **Full gate first** (started `2026-12-16T17:29:40Z`):
+   - `mvn -q -DskipTests package` — exit 0;
+   - `mvn -B verify` — **BUILD SUCCESS**, all 10 modules, 21:24 min, finished
+     `2026-12-16T18:52:24+01:00` / 17:52:24 UTC;
+   - `helper/check-layer-deps.sh` — `layer-dependency guard: OK` at
+     `17:52:25Z`;
+   - final jar SHA-256:
+     `c4edb45f8a5fac73ae1cbae2e52a73e76592563603ea52a0a0d67b0af6b73caf`;
+   - retained `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz`
+     is this run and contains `SlashingRefundLockOwnershipDbTest` (2/0/0/0)
+     and `ProductionParamsConsensusIT` (1/0/0/0).
+
+2. **Mesh drill afterwards, sequentially, on that exact jar**
+   (`run-20261216T182842Z`, `18:28:41Z`–`19:01:51Z`, exit 0):
+   fresh finality epoch 1 at chainlength 24; `kill -9` node-3 restart
+   converged at chainlength 26; 2/5 outage advanced live nodes 26→28 with
+   finality held at `9b2423de…`; rejoin converged all five on finalized
+   epoch 2 / `25c94c51…`; empty-database node-5 replay converged on the same
+   finalized epoch 2 / head `21245017…` at chainlength 34; equal-length
+   competing branches from common confirmed base chainlength 34 /
+   `21245017…` produced distinct chainlength-35 heads `c041875e…` and
+   `8fb1593d…`, then the healed full mesh converged on finalized epoch 13 /
+   `e40c58cc…` with 5 deposits and 0 slashed validators in every snapshot.
+
+   The first sequential attempt on the same jar (`run-20261216T175232Z`)
+   exposed a harness-only artifact: the stage-6 database template copy
+   overwrote each destination validator's local duty guard with the source
+   validator's row, so two validators took the legacy-migration path
+   (out-of-scope Medium item 21) and signed a conflicting same-target vote.
+   `DbAdmin.java` gained `copy-keep-duty` and the drill now preserves each
+   node's own local duty rows across that clone; the production Java/jar was
+   unchanged, and the retained passing run is on the same final jar SHA-256.
+   `mvn-verify-summary.txt` and the verification README record the actual
+   gate-then-drill order and timings.
+
+3. **Remaining gap:** Docker-only drills (`helper/fulltest/run-tests.sh`,
+   `fault-drill-5.sh`, `leak-drill-5.sh`, full wall-clock inactivity-leak
+   and deep-reorg/partition Docker harness runs) remain unexecuted because
+   this host lacks `/var/run/docker.sock` and `newuidmap`/`newgidmap`; they
+   still require a Docker-capable host.

@@ -60,7 +60,8 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		// confirmation pass (solid < 0), the order's value does not exist on
 		// the chain: reject the order instead of settling it unfunded. The
 		// matcher applies the same predicate before admitting the order.
-		if (net.bigtai.server.service.base.OrderFundingSupport.spendsVetoedFunding(ctx.block(), ctx.store())) {
+		if (net.bigtai.server.service.base.OrderFundingSupport.spendsVetoedFunding(ctx.block(),
+				ctx.store(), ctx.rejectedReferences())) {
 			return false;
 		}
 		// The same decision the matcher makes: whole order-open transaction

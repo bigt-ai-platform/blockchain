@@ -90,8 +90,9 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         }
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
+        long spe = networkParameters.getSlotsPerEpoch();
         Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
-        Block checkpoint = beacon(genesis, 1, null);
+        Block checkpoint = beacon(genesis, epoch * spe, null);
 
         Block tip = checkpoint;
         List<AttestationData> votes = new ArrayList<>();
@@ -102,7 +103,7 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
             SlotData sd = new SlotData(v.getSlot(), epoch, i, tip.getHash());
             sd.setAttestations(List.of(v));
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-            tip = beacon(tip, 2 + i, sd);
+            tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
 
         assertEquals(0, casperService.notYetEmbedded(votes, tip.getHash(), store).size(),
@@ -125,12 +126,13 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         }
         CasperService.Checkpoint base = casperService.getLastFinalizedCheckpoint();
         long epoch = base.getEpoch() + 1;
-        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), 1, null);
+        long spe = networkParameters.getSlotsPerEpoch();
+        Block checkpoint = beacon(UtilGeneseBlock.createGenesis(networkParameters), epoch * spe, null);
         AttestationData v = vote(validators.get(0), epoch, base, checkpoint.getHash());
         SlotData sd = new SlotData(v.getSlot(), epoch, 0, checkpoint.getHash());
         sd.setAttestations(List.of(v));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-        beacon(checkpoint, 2, sd);
+        beacon(checkpoint, epoch * spe + 1, sd);
 
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);

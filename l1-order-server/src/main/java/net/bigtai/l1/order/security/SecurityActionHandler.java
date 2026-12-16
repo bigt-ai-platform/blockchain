@@ -77,6 +77,16 @@ public class SecurityActionHandler implements BlockTypeHandler {
         return true;
     }
 
+
+    @Override
+    public String preConfirmOrderKey(Block block) {
+        SecurityActionInfo action = SecurityActionSupport.parseAction(block);
+        if (action == null || action.getTokenId() == null) {
+            return "";
+        }
+        return "0|" + action.getTokenId() + "|" + String.format("%020d", action.getSequence());
+    }
+
     private SolidityState validate(SolidityContext ctx, boolean withStore) throws BlockStoreException {
         if (withStore && ctx.base() != null
                 && !SecurityActivation.isActive(ctx.base().getNetworkParameters(), ctx.chainlength())) {
