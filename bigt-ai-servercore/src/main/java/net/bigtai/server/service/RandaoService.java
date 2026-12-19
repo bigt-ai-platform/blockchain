@@ -365,12 +365,25 @@ public class RandaoService {
         if (record == null) {
             return null;
         }
-        if (record.getRandaoCommitment() != null) {
-            return record.getRandaoCommitment().length == AttestationData.MAX_RANDAO_FIELD_BYTES
-                    ? record.getRandaoCommitment() : null;
+        byte[] explicit = record.getRandaoCommitment();
+        if (explicit != null) {
+            // A present but malformed commitment is never "no commitment":
+            // accepting the bootstrap reveal for it would let a committed
+            // validator bypass its committed preimage on this node only.
+            if (explicit.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "validator proposer commitment has invalid length " + explicit.length);
+            }
+            return explicit;
         }
-        if (record.getBlockHash() == null || store == null) {
+        if (record.getBlockHash() == null) {
+            // Only a genesis seed with no STAKE block is genuinely uncommitted.
             return null;
+        }
+        if (store == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validator proposer commitment stake block is not readable: "
+                            + record.getBlockHash());
         }
         net.bigtai.core.Block stakeBlock;
         try {
@@ -380,11 +393,16 @@ public class RandaoService {
                     "validator proposer commitment stake block is not readable", e);
         }
         if (stakeBlock == null) {
-            return null;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validator proposer commitment stake block is not available: "
+                            + record.getBlockHash());
         }
         byte[] commitment = StakeService.randaoCommitmentFromStakeBlock(stakeBlock);
-        return commitment != null && commitment.length == AttestationData.MAX_RANDAO_FIELD_BYTES
-                ? commitment : null;
+        if (commitment != null && commitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validator proposer commitment has invalid length " + commitment.length);
+        }
+        return commitment;
     }
 
     /**

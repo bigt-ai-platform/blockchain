@@ -1117,16 +1117,23 @@ public final class PosTransitionService {
             // yet present, not a verdict. Retry the whole confirmation.
             throw new net.bigtai.server.data.TransientCheckException(
                     "transition dependency is not available for " + block.getHashAsString(), e);
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            // F2: a store failure at ANY write point inside a transition must
+            // abort the enclosing confirmation batch so the transaction rolls
+            // back. Catching it, recording a retry marker and returning
+            // committed whatever partial state the transition had already
+            // written (for example the lifecycle pre-image before the exit
+            // state), and the retry then operated from a corrupted pre-image.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirm-time PoS transition failed in the store for "
+                            + block.getHashAsString(), e);
         } catch (Exception e) {
-            // M5: a failed transition must survive this batch. The next confirm
-            // batch — on this process or after a restart — drains the durable
-            // marker and retries the same chain facts. One inapplicable block
-            // must not abort the whole confirmation; a genuinely broken store
-            // still fails at the enclosing commit.
-            recordPendingTransition(block, deferred ? applyEpoch : -1L, confirmationEpoch,
-                    confirmingBeacon, store);
-            log.warn("Skipping confirm-time PoS transition for {} (recorded for retry): {}",
-                    block.getHashAsString(), e.getMessage());
+            // F2: deterministic inapplicable transitions return changed=false
+            // explicitly; an unexpected failure may still have written part of
+            // the transition, so it aborts the batch and retries from a clean
+            // rollback rather than committing partial state on this node only.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirm-time PoS transition failed for " + block.getHashAsString(), e);
         }
     }
 

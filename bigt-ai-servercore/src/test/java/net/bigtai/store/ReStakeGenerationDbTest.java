@@ -107,7 +107,8 @@ public class ReStakeGenerationDbTest {
 
         // An offence and an exit recorded against the first generation.
         StakeService.recordSlashConfirmedAt(key.getPubKey(), 100L, confirming, store);
-        StakeService.recordExitConfirmedAt(key.getPubKey(), 100L, confirming, store);
+        StakeService.recordExitConfirmedAt(key.getPubKey(), 100L, confirming.getHash(),
+                first.getHash(), store);
         assertTrue(StakeService.isSlashedOnAncestry(key.getPubKey(), anchor.getHash(), 200L, store),
                 "the first generation is slashed");
         assertTrue(StakeService.isExitedOnAncestry(key.getPubKey(), anchor.getHash(), 200L, store),

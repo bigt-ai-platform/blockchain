@@ -356,9 +356,14 @@ public class StakeService {
             store.savePosState(SEED_REPLACEMENT_SERVICE,
                     SEED_REPLACEMENT_PUBKEY_PREFIX + Utils.HEX.encode(pubkey),
                     (seedAmount + "|" + stakeBlock.getHash()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.warn("Could not record genesis-seed replacement for {}: {}",
-                    stakeBlock.getHashAsString(), e.getMessage());
+            // F2: the marker is transition state. Swallowing the write let a
+            // confirmation commit the replacement without the identity fact
+            // every node derives from it; abort the batch instead.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "Could not record genesis-seed replacement for " + stakeBlock.getHashAsString(), e);
         }
     }
 
@@ -2578,8 +2583,13 @@ public class StakeService {
             }
             store.savePosState(SLASH_LEDGER_SERVICE, key,
                     Long.toString(chainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("slash ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+            // F2: propagate the failed ledger write so the enclosing
+            // confirmation rolls back instead of committing partial slash state.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash ledger write failed for " + Utils.HEX.encode(pubkey), e);
         }
     }
 
@@ -2630,8 +2640,13 @@ public class StakeService {
             }
             store.savePosState(EXIT_LEDGER_SERVICE, key,
                     Long.toString(chainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("exit ledger write failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+            // F2: propagate the failed ledger write so the enclosing
+            // confirmation rolls back instead of committing partial exit state.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit ledger write failed for " + Utils.HEX.encode(pubkey), e);
         }
     }
 
@@ -2642,8 +2657,13 @@ public class StakeService {
         }
         try {
             store.deletePosState(EXIT_LEDGER_SERVICE, Utils.HEX.encode(pubkey));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("exit ledger delete failed for {}: {}", Utils.HEX.encode(pubkey), e.getMessage());
+            // F2: a failed revert write must abort the unwind, not leave the
+            // node excluding a validator the surviving chain still contains.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit ledger delete failed for " + Utils.HEX.encode(pubkey), e);
         }
     }
 
@@ -2752,12 +2772,57 @@ public class StakeService {
 
     public static void recordExitConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
             BlockStoreInterface store) {
-        Sha256Hash generation = currentGeneration(pubkey, store);
+        recordExitConfirmedAt(pubkey, chainlength, confirmingBeaconHash,
+                branchGenerationForExit(pubkey, confirmingBeaconHash, store), store);
+    }
+
+    /**
+     * F4: the confirmation record is scoped to the branch-derived generation
+     * (the originating STAKE block on the confirming beacon's ancestry), never
+     * to this node's mutable stake row. Two nodes holding the same branch but
+     * different local rows must write the same branch and legacy ledger
+     * values, or exit exclusion and withdrawable timing diverge.
+     */
+    public static void recordExitConfirmedAt(byte[] pubkey, long chainlength, Sha256Hash confirmingBeaconHash,
+            Sha256Hash generation, BlockStoreInterface store) {
         if (generation == null) {
             return;
         }
         recordBranchPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, confirmingBeaconHash, generation, store);
         forceLedgerPosition(EXIT_LEDGER_SERVICE, pubkey, chainlength, generation, store);
+    }
+
+    /**
+     * The generation identity an EXIT confirmation applies to, resolved from
+     * the branch ending at {@code confirmingBeaconHash}: the latest confirmed
+     * STAKE generation for the key, or the synthetic genesis-seed identity when
+     * the key has no STAKE generation on the branch. A missing/unreadable
+     * branch state is a retryable read failure.
+     */
+    public static Sha256Hash branchGenerationForExit(byte[] pubkey, Sha256Hash confirmingBeaconHash,
+            BlockStoreInterface store) {
+        if (pubkey == null || confirmingBeaconHash == null || store == null) {
+            return null;
+        }
+        try {
+            AncestryFold.BranchGeneration generation = latestBranchGeneration(pubkey, confirmingBeaconHash,
+                    store);
+            if (generation != null && generation.originStakeBlock() != null) {
+                return generation.originStakeBlock();
+            }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit confirmation generation ancestry is not readable", e);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit confirmation generation ancestry is not readable", e);
+        }
+        if (isGenesisSeedIdentity(pubkey, store)) {
+            return Sha256Hash.of(pubkey);
+        }
+        return null;
     }
 
     /**
@@ -3445,7 +3510,9 @@ public class StakeService {
             Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
             String pubkeyHex = (String) data.get("pubkey");
             if (pubkeyHex != null) {
-                recordExitConfirmedAt(Utils.HEX.decode(pubkeyHex), position, confirmingBeacon, store);
+                byte[] pubkey = Utils.HEX.decode(pubkeyHex);
+                recordExitConfirmedAt(pubkey, position, confirmingBeacon.getHash(),
+                        branchGenerationForExit(pubkey, confirmingBeacon.getHash(), store), store);
             }
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
@@ -6600,11 +6667,14 @@ public class StakeService {
             String value = stake.isSlashed() + "|" + stake.isExiting() + "|" + stake.getWithdrawableEpoch();
             store.savePosState(STAKE_PREIMAGE_SERVICE, key,
                     value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            // A bare test/legacy container may not be hashable yet; the live
-            // path always has a persisted block. Never fail the transition for
-            // a missing pre-image.
-            log.debug("Could not record stake pre-image: {}", e.getMessage());
+            // F2: the pre-image is the only exact undo of the lifecycle change.
+            // Swallowing a failed write let the transition commit and the
+            // unwind later operate from a missing/corrupted pre-image.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "Could not record stake pre-image for " + block.getHashAsString(), e);
         }
     }
 
@@ -6624,15 +6694,20 @@ public class StakeService {
             }
             String[] parts = new String(raw, java.nio.charset.StandardCharsets.UTF_8).split("\\|", -1);
             if (parts.length != 3) {
-                return false;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "malformed stake pre-image for " + block.getHashAsString());
             }
             store.setStakeLifecycleState(pubkey, Boolean.parseBoolean(parts[0]),
                     Boolean.parseBoolean(parts[1]), Long.parseLong(parts[2]));
             store.deletePosState(STAKE_PREIMAGE_SERVICE, key);
             return true;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            log.debug("Could not restore stake pre-image: {}", e.getMessage());
-            return false;
+            // F2: a failed read/restore would otherwise fall back to clearing
+            // the whole lifecycle, committing a partial revert.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "Could not restore stake pre-image for " + block.getHashAsString(), e);
         }
     }
 
@@ -6705,15 +6780,17 @@ public class StakeService {
         }
         byte[] pubkey = Utils.HEX.decode(pubkeyHex);
         StakeRecord stake = store.getStakeDeposit(pubkey);
-        if (stake == null) {
-            return;
-        }
         recordLifecyclePreimage(block, stake, store);
         // Always (re)derived from the confirming beacon (see
         // applySlashingConfirmed): a stale epoch from an unconfirmed beacon must
         // be overwritten on the next confirmation, never frozen.
         if (confirmingBeacon != null && confirmingPosition >= 0) {
-            recordExitConfirmedAt(pubkey, confirmingPosition, confirmingBeacon, store);
+            // F4: the branch record/generation is a chain fact. It is written
+            // even when this node has no local stake row (a validator that
+            // staked on another branch must still be excluded identically on
+            // every node), and it never reads the local row's generation.
+            recordExitConfirmedAt(pubkey, confirmingPosition, confirmingBeacon.getHash(),
+                    branchGenerationForExit(pubkey, confirmingBeacon.getHash(), store), store);
         }
         long slotsForExit = networkParameters.getSlotsPerEpoch();
         // C5: the withdrawable epoch follows the branch-effective exit position

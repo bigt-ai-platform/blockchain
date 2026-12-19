@@ -4316,6 +4316,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 					folded.getWithdrawalCredentials());
 			copy.setBlockHash(folded.getBlockHash());
 			copy.setTxHash(folded.getTxHash());
+			copy.setRandaoCommitment(folded.getRandaoCommitment());
 			// A genesis-seed replacement keeps its bootstrap activation 0 on
 			// every node; never let the churn delay hide the seed while its
 			// STAKE is still unconfirmed locally.

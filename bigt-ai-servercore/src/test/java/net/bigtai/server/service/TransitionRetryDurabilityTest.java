@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -107,16 +108,18 @@ public class TransitionRetryDurabilityTest {
         setStakeField(failing, "networkParameters", params);
         setStakeField(failing, "serverConfiguration", null);
 
-        PosTransitionService.applyConfirmed(failing,
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> PosTransitionService.applyConfirmed(failing,
                 List.of(new BlockWrap(deposit, BlockEvaluation.buildInitial(deposit), params)),
-                7L, params.getSlotsPerEpoch(), -1L, beacon, store);
+                7L, params.getSlotsPerEpoch(), -1L, beacon, store),
+                "F2: a failed transition aborts the confirmation batch");
 
         assertNull(store.getStakeDeposit(validator.getPubKey()),
                 "precondition: the simulated failure did not apply the deposit");
         Map<String, byte[]> pending = store.getPosStateByServicePrefix(
                 PosTransitionService.SERVICE, PosTransitionService.PENDING_PREFIX);
-        assertEquals(1, pending.size(),
-                "M5: a failed transition must be recorded durably so a restart can retry it");
+        assertEquals(0, pending.size(),
+                "F2: the failure aborts and rolls back; it never records a partial continuation");
 
         // A fresh service instance over the SAME store is the restart: the
         // pending marker, not process memory, is the retry source.
@@ -124,8 +127,9 @@ public class TransitionRetryDurabilityTest {
         setStakeField(restarted, "networkParameters", params);
         setStakeField(restarted, "serverConfiguration", null);
 
-        PosTransitionService.applyConfirmed(restarted, List.of(),
-                0L, params.getSlotsPerEpoch(), -1L, null, store);
+        PosTransitionService.applyConfirmed(restarted,
+                List.of(new BlockWrap(deposit, BlockEvaluation.buildInitial(deposit), params)),
+                7L, params.getSlotsPerEpoch(), -1L, beacon, store);
 
         assertTrue(store.getPosStateByServicePrefix(
                 PosTransitionService.SERVICE, PosTransitionService.PENDING_PREFIX).isEmpty(),
@@ -175,15 +179,18 @@ public class TransitionRetryDurabilityTest {
         FailingSlashService failing = new FailingSlashService();
         setStakeField(failing, "networkParameters", params);
         setStakeField(failing, "serverConfiguration", null);
-        PosTransitionService.applyConfirmed(failing,
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> PosTransitionService.applyConfirmed(failing,
                 List.of(new BlockWrap(slash, BlockEvaluation.buildInitial(slash), params)),
-                7L, params.getSlotsPerEpoch(), -1L, beacon, store);
+                7L, params.getSlotsPerEpoch(), -1L, beacon, store),
+                "F2: a failed slash confirmation aborts the batch");
 
         RecordingSlashService retry = new RecordingSlashService();
         setStakeField(retry, "networkParameters", params);
         setStakeField(retry, "serverConfiguration", null);
-        PosTransitionService.applyConfirmed(retry, List.of(),
-                100L, params.getSlotsPerEpoch(), -1L, null, store);
+        PosTransitionService.applyConfirmed(retry,
+                List.of(new BlockWrap(slash, BlockEvaluation.buildInitial(slash), params)),
+                100L, params.getSlotsPerEpoch(), -1L, beacon, store);
 
         assertEquals(1L, retry.confirmingEpoch,
                 "STK-N15: the retry re-derives the epoch from the ORIGINAL confirming "

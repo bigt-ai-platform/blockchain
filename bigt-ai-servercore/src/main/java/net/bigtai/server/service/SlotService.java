@@ -884,7 +884,17 @@ public class SlotService {
             if (sb.length() > 0) {
                 sb.append(';');
             }
-            sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue());
+            // F1: the snapshot is the election set, so it must carry the
+            // proposer-identity facts the reveal check uses. Encoding only
+            // pubkey:amount turned every snapshotted committed validator into
+            // an "uncommitted" seed on the proposer/verifier path. The block
+            // hash lets a reader recover the commitment from STAKE ancestry
+            // when the inline field is absent.
+            sb.append(Utils.HEX.encode(v.getPubkey())).append(':').append(v.getAmount().longValue())
+                    .append(':').append(v.getBlockHash() == null ? ""
+                            : Utils.HEX.encode(v.getBlockHash().getBytes()))
+                    .append(':').append(v.getRandaoCommitment() == null ? ""
+                            : Utils.HEX.encode(v.getRandaoCommitment()));
         }
         return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
@@ -1099,12 +1109,46 @@ public class SlotService {
             return list;
         }
         for (String part : t.split(";")) {
-            int idx = part.indexOf(':');
-            if (idx <= 0) {
-                continue;
+            String[] fields = part.split(":", -1);
+            if (fields.length == 2) {
+                // F1: a legacy pubkey:amount row carries no STAKE block hash
+                // and no RANDAO commitment. Decoding it as a record with both
+                // fields absent turned a committed validator into an
+                // "uncommitted" genesis seed, so this node accepted the
+                // deterministic bootstrap reveal while a node deriving the
+                // same boundary from chain state required the committed
+                // preimage. Fail closed (defer) until the row is regenerated
+                // by a writer that carries the proposer-identity facts.
+                throw new TransientCheckException(
+                        "legacy validator snapshot record lacks proposer identity fields");
             }
-            list.add(new StakeRecord(Utils.HEX.decode(part.substring(0, idx)),
-                    java.math.BigInteger.valueOf(Long.parseLong(part.substring(idx + 1))), null));
+            if (fields.length != 4 || fields[0].isEmpty()) {
+                throw new TransientCheckException("malformed validator snapshot record");
+            }
+            StakeRecord record = new StakeRecord(Utils.HEX.decode(fields[0]),
+                    java.math.BigInteger.valueOf(Long.parseLong(fields[1])), null);
+            if (!fields[2].isEmpty()) {
+                try {
+                    record.setBlockHash(Sha256Hash.wrap(fields[2]));
+                } catch (Exception e) {
+                    throw new TransientCheckException("malformed validator snapshot stake block", e);
+                }
+            }
+            if (!fields[3].isEmpty()) {
+                byte[] commitment;
+                try {
+                    commitment = Utils.HEX.decode(fields[3]);
+                } catch (Exception e) {
+                    throw new TransientCheckException("malformed validator snapshot commitment", e);
+                }
+                if (commitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+                    // Never downgrade a malformed commitment to "uncommitted".
+                    throw new TransientCheckException(
+                            "validator snapshot commitment has invalid length " + commitment.length);
+                }
+                record.setRandaoCommitment(commitment);
+            }
+            list.add(record);
         }
         return list;
     }
@@ -1116,21 +1160,7 @@ public class SlotService {
             if (raw == null) {
                 return null;
             }
-            String s = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
-            List<StakeRecord> list = new java.util.ArrayList<>();
-            if (s.isEmpty()) {
-                return list;
-            }
-            for (String part : s.split(";")) {
-                int idx = part.indexOf(':');
-                if (idx <= 0) {
-                    continue;
-                }
-                StakeRecord v = new StakeRecord(Utils.HEX.decode(part.substring(0, idx)),
-                        java.math.BigInteger.valueOf(Long.parseLong(part.substring(idx + 1))), null);
-                list.add(v);
-            }
-            return list;
+            return decodeSnapshot(raw);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {

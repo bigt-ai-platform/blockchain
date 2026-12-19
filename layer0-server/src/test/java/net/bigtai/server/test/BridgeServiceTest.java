@@ -193,6 +193,11 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         b.invalidateTransactionHashes();
         store.put(b);
         if (confirmed) {
+            // F3: confirmation must be a chain fact on this block's branch, not
+            // a node-local flag. Make the stored anchor solid and let a real
+            // reward beacon reference it before the release is built.
+            store.updateBlockEvaluationSolid(b.getHash(), 2);
+            makeRewardBlock(b);
             store.updateBlockEvaluationConfirmed(b.getHash(), true);
         }
         return b;
@@ -433,8 +438,19 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
                 head, height, root, null, proof, burn);
         anchor.setSignature(anchor.sign(testKey).serialize());
-        // Stored but NOT marked confirmed on chain.
+        // Stored but NOT confirmed on the release block's branch: a durable
+        // confirmation index points at a beacon from an incompatible branch.
         Block anchorBlock = storedAnchorBlock(anchor, false);
+        Block otherBranchBeacon = Block.createBlock(networkParameters, anchorBlock, anchorBlock);
+        otherBranchBeacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction beaconTx = new Transaction(networkParameters);
+        beaconTx.setData(new net.bigtai.core.RewardInfo(anchorBlock.getHash(),
+                new java.util.HashSet<>(), 1L).toByteArray());
+        otherBranchBeacon.addTransaction(beaconTx);
+        otherBranchBeacon.invalidateTransactionHashes();
+        store.put(otherBranchBeacon);
+        store.updateBlockEvaluationConfirmedBatch(List.of(anchorBlock.getHash()), List.of(0L),
+                List.of(otherBranchBeacon.getHash()));
         anchorService.validateAndSaveAnchor(anchor, anchorBlock.getHash(), store);
         store.updateAnchorConfirmed(L1_CHAIN_ID, height, true);
 

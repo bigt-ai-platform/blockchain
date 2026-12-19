@@ -1041,6 +1041,7 @@ public final class AncestryFold {
             record.setBlockHash(g.startBlock);
             record.setTxHash(g.startRecord.getTxHash());
             record.setActivatedEpoch(g.activation);
+            record.setRandaoCommitment(g.startRecord.getRandaoCommitment());
             stakes.put(e.getKey(), record);
             if (g.slashPosition >= 0) {
                 slashed.put(e.getKey(), g.slashPosition);

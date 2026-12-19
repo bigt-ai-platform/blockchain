@@ -49,7 +49,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
         try {
             NetworkParameters params = ctx.base() != null ? ctx.base().getNetworkParameters() : null;
             long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
-            validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch, params);
+            validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch, params, ctx.branchAnchor());
             return SolidityState.getSuccessState();
         } catch (BlockInvalidException e) {
             // An explicit deterministic validation failure is a verdict on the
@@ -108,7 +108,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
      * </ul>
      */
     private void validateCrosstangle(Block block, BlockStoreInterface store, long slotsPerEpoch,
-            NetworkParameters params) throws Exception {
+            NetworkParameters params, Sha256Hash branchAnchor) throws Exception {
         for (Transaction tx : block.getTransactions()) {
             Map<String, Coin> valueIn = new HashMap<>();
             Map<String, Coin> valueOut = new HashMap<>();
@@ -130,7 +130,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 // LayerAnchor whose signature-covered burn matches this exact
                 // vault output, recipient, amount and token.
                 if (params != null && isGenesisVaultScript(prevOut, params)) {
-                    validateVaultRelease(tx, in, prevOut, store, params);
+                    validateVaultRelease(block, tx, in, prevOut, store, params, branchAnchor);
                 }
                 // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
                 try {
@@ -241,8 +241,8 @@ public class L0AnchorHandler implements BlockTypeHandler {
      * The burn must cover the exact vault output input, recipient, amount and
      * token, and the named anchor block must already be confirmed on the chain.
      */
-    private void validateVaultRelease(Transaction tx, TransactionInput in, UTXO vaultOut,
-            BlockStoreInterface store, NetworkParameters params) throws Exception {
+    private void validateVaultRelease(Block releaseBlock, Transaction tx, TransactionInput in, UTXO vaultOut,
+            BlockStoreInterface store, NetworkParameters params, Sha256Hash branchAnchor) throws Exception {
         if (tx.getData() == null || !VaultReleaseInfo.DATA_CLASS.equals(tx.getDataClassName())) {
             throw new BlockInvalidException(
                     "vault-spending CROSSTANGLE transaction must carry VaultReleaseInfo burn binding");
@@ -284,8 +284,15 @@ public class L0AnchorHandler implements BlockTypeHandler {
             throw new BlockInvalidException("VaultReleaseInfo anchor block hash is malformed", e);
         }
         Block anchorBlock = store.get(anchorBlockHash);
-        if (anchorBlock == null || anchorBlock.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {
-            throw new BlockInvalidException("VaultReleaseInfo names no stored LayerAnchor block");
+        if (anchorBlock == null) {
+            // F3: a missing body (not yet synced or pruned) is node-local
+            // missing state, not a deterministic verdict on the release. Peers
+            // holding the anchor accept the same block, so defer.
+            throw new VerificationException.MissingDependencyException(
+                    "VaultReleaseInfo anchor block is not available: " + anchorBlockHash);
+        }
+        if (anchorBlock.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {
+            throw new BlockInvalidException("VaultReleaseInfo names a stored block that is not a LayerAnchor block");
         }
         LayerAnchor anchor = null;
         if (anchorBlock.getTransactions() != null) {
@@ -304,16 +311,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
         } catch (Exception e) {
             throw new BlockInvalidException("VaultReleaseInfo anchor is invalid: " + e.getMessage(), e);
         }
-        try {
-            if (!store.isBlockConfirmed(anchorBlockHash)) {
-                throw new BlockInvalidException(
-                        "VaultReleaseInfo burn anchor is not confirmed on the chain");
-            }
-        } catch (BlockInvalidException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new BlockInvalidException("VaultReleaseInfo anchor confirmation is not derivable", e);
-        }
+        requireAnchorConfirmedOnReleaseBranch(releaseBlock, anchorBlockHash, branchAnchor, store);
         LayerAnchor.AnchorBurn burn = anchor.getBurn();
         if (burn == null) {
             throw new BlockInvalidException("VaultReleaseInfo anchor carries no burn");
@@ -345,6 +343,115 @@ public class L0AnchorHandler implements BlockTypeHandler {
         if (!java.util.Arrays.equals(expectedScript, out.getScriptPubKey().getProgram())) {
             throw new BlockInvalidException("vault release output does not pay the burned recipient");
         }
+    }
+
+    /**
+     * F3: a vault release is valid only when the named burn anchor is a
+     * confirmed fact on the RELEASE BLOCK's own branch. This is derived from
+     * the branch's reward ancestry (the confirming beacon's reward parent when
+     * validating a reference, else the release block's chain parent), never
+     * from this node's mutable {@code blocks.confirmed} flag, which differs
+     * between a syncing node and its peers. Missing ancestry is a retryable
+     * deferral; a store read failure is a deferral, never a permanent
+     * BlockInvalidException.
+     */
+    private static void requireAnchorConfirmedOnReleaseBranch(Block releaseBlock, Sha256Hash anchorBlockHash,
+            Sha256Hash branchAnchor, BlockStoreInterface store) throws Exception {
+        Sha256Hash anchor = branchAnchor != null ? branchAnchor : releaseBranchAnchor(releaseBlock, store);
+        if (anchor == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "VaultReleaseInfo release branch anchor is not derivable");
+        }
+        boolean confirmed;
+        try {
+            confirmed = net.bigtai.server.service.base.SettlementReferences
+                    .confirmedOnAncestry(anchorBlockHash, anchor, store);
+        } catch (VerificationException.MissingDependencyException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "VaultReleaseInfo anchor confirmation is not readable", e);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "VaultReleaseInfo anchor confirmation is not derivable", e);
+        }
+        if (confirmed) {
+            return;
+        }
+        // The branch walk completed without finding a confirming reward
+        // reference. If a durable confirmation index names a confirming beacon
+        // that is provably NOT on this branch, the anchor was confirmed on an
+        // incompatible branch: deterministic Invalid. If no confirming beacon
+        // is visible, the anchor is simply not provably confirmed yet: defer.
+        Sha256Hash confirmingBeacon;
+        try {
+            confirmingBeacon = store.getConfirmingBeacon(anchorBlockHash);
+        } catch (BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "VaultReleaseInfo anchor confirming beacon is not readable", e);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "VaultReleaseInfo anchor confirming beacon is not derivable", e);
+        }
+        if (confirmingBeacon != null) {
+            boolean beaconOnBranch;
+            try {
+                beaconOnBranch = net.bigtai.server.service.base.SettlementReferences
+                        .confirmedOnAncestry(confirmingBeacon, anchor, store);
+            } catch (VerificationException.MissingDependencyException e) {
+                throw e;
+            } catch (BlockStoreException e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "VaultReleaseInfo anchor confirming beacon ancestry is not readable", e);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "VaultReleaseInfo anchor confirming beacon ancestry is not derivable", e);
+            }
+            if (!beaconOnBranch) {
+                throw new BlockInvalidException(
+                        "VaultReleaseInfo burn anchor is confirmed only on an incompatible branch");
+            }
+        }
+        throw new VerificationException.MissingDependencyException(
+                "VaultReleaseInfo burn anchor is not yet proven confirmed on the release branch");
+    }
+
+    /**
+     * The release block's stored chain parent on the branch it is being saved
+     * to. A beacon/initial parent is itself a reward-chain anchor; any other
+     * parent falls back to its own reward parent without consulting the local
+     * confirmed flag.
+     */
+    private static Sha256Hash releaseBranchAnchor(Block releaseBlock, BlockStoreInterface store) throws Exception {
+        if (releaseBlock == null || store == null) {
+            return null;
+        }
+        Sha256Hash parentHash = releaseBlock.getPrevBlockHash();
+        if (parentHash == null) {
+            return null;
+        }
+        Block parent;
+        try {
+            parent = store.get(parentHash);
+        } catch (BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "VaultReleaseInfo release parent is not readable", e);
+        }
+        if (parent == null) {
+            return null;
+        }
+        if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                || parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            return parentHash;
+        }
+        Block rewardParent = net.bigtai.server.service.SlotService.storedRewardParent(parent, store);
+        return rewardParent != null ? rewardParent.getHash() : null;
     }
 
     /**
