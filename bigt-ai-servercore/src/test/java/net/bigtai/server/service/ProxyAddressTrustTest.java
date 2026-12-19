@@ -83,10 +83,10 @@ class ProxyAddressTrustTest {
 
     @Test
     void aTrustedProxyStillSuppliesTheClientAddress() throws Exception {
-        ServerConfiguration configuration = config(true, List.of("10.0.0.20"), List.of());
+        ServerConfiguration configuration = config(true, List.of("10.0.0.20", "10.0.0.1"), List.of());
         UserDataService service = service(configuration);
 
-        // Connection from the loopback proxy.
+        // Connection from the loopback proxy, behind another trusted hop.
         assertEquals("203.0.113.5",
                 service.remoteAddr(request("127.0.0.1", "203.0.113.5, 10.0.0.1")));
         // Connection from an operator-allowlisted proxy.
@@ -123,5 +123,33 @@ class ProxyAddressTrustTest {
                 controller.remoteAddr(request("203.0.113.9", "127.0.0.1")));
         assertEquals("203.0.113.5",
                 controller.remoteAddr(request("127.0.0.1", "203.0.113.5")));
+    }
+
+    @Test
+    void aClientSuppliedLeftmostForwardedEntryIsIgnored() throws Exception {
+        ServerConfiguration configuration = config(true, List.of(), List.of("203.0.113.9"));
+        UserDataService service = service(configuration);
+
+        // The client sent "X-Forwarded-For: 127.0.0.1"; the trusted proxy
+        // appended the real peer address: "127.0.0.1, 203.0.113.9".
+        HttpServletRequest spoofed = request("127.0.0.1", "127.0.0.1, 203.0.113.9");
+        assertEquals("203.0.113.9", service.remoteAddr(spoofed),
+                "only the rightmost untrusted hop may be used");
+        assertFalse(service.ipCheck("getOutputs", new byte[0], spoofed),
+                "a spoofed leftmost loopback entry must not bypass the denylist");
+
+        // And a spoofed validator address cannot be banned in place of the
+        // real client.
+        UserDataService clean = service(config(true, List.of(), List.of()));
+        HttpServletRequest validatorSpoof = request("127.0.0.1", "203.0.113.5, 198.51.100.7");
+        clean.calcDenied();
+        for (int i = 0; i < 12; i++) {
+            clean.addStatistcs("getOutputs", clean.remoteAddr(validatorSpoof));
+        }
+        clean.calcDenied();
+        assertTrue(clean.denieds.contains("198.51.100.7"),
+                "the real client behind the trusted proxy is rate-limited");
+        assertFalse(clean.denieds.contains("203.0.113.5"),
+                "an attacker-supplied validator address must not be banned");
     }
 }

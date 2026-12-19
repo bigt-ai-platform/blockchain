@@ -1,6 +1,7 @@
 package net.bigtai.server;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -18,6 +19,7 @@ import com.google.common.base.Stopwatch;
 
 import jakarta.servlet.http.HttpServletResponse;
 import net.bigtai.core.AttestationData;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.params.ReqCmd;
 import net.bigtai.response.AbstractResponse;
 import net.bigtai.response.OkResponse;
@@ -54,6 +56,7 @@ class SlashingProofDedupTest {
     private static AttestationData attestation(byte[] pubkey) {
         AttestationData att = new AttestationData();
         att.setValidatorPubkey(pubkey);
+        att.setBeaconBlockHash(Sha256Hash.of("slashing-proof-dedup-head".getBytes(StandardCharsets.UTF_8)));
         return att;
     }
 
@@ -126,5 +129,27 @@ class SlashingProofDedupTest {
 
         verify(harness.slashing, never()).claimProof(any(), any());
         verify(harness.casper, never()).verifyAttestation(any());
+    }
+
+    @Test
+    void malformedEvidenceWithMissingHeadIsRejectedBeforeClaimingWithRealSlashingService() throws Exception {
+        Harness harness = new Harness();
+        // Real SlashingService: proving the dedup key serialization cannot
+        // throw on a structurally incomplete attestation.
+        inject(harness.controller, "slashingService", new SlashingService());
+        byte[] pubkey = new byte[] { 7, 8, 9 };
+        // beaconBlockHash is omitted from the request (null after conversion).
+        AttestationData att1 = attestation(pubkey);
+        AttestationData att2 = attestation(pubkey);
+        att1.setBeaconBlockHash(null);
+        att2.setBeaconBlockHash(null);
+
+        harness.dispatch(att1, att2);
+
+        assertNotNull(harness.response.get());
+        assertEquals(403, harness.response.get().getErrorcode(),
+                "malformed evidence must be rejected with the signature-failure status");
+        verify(harness.casper, never()).verifyAttestation(any());
+        verify(harness.stake, never()).submitSlashing(any(), any(), any());
     }
 }

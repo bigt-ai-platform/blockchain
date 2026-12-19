@@ -1,5 +1,6 @@
 package net.bigtai.server;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -112,16 +113,21 @@ public class DispatcherController extends BaseDispatcherController {
 		if (requested == null) {
 			return DEFAULT_ANCHOR_QUERY_LIMIT;
 		}
-		long value;
 		try {
-			value = Long.parseLong(String.valueOf(requested).trim());
+			// 2026-12-19 review: parse as BigInteger so values above
+			// Long.MAX_VALUE still clamp to MAX instead of falling back to the
+			// default (the documented cap must apply to every oversized number).
+			BigInteger value = new BigInteger(String.valueOf(requested).trim());
+			if (value.signum() <= 0) {
+				return DEFAULT_ANCHOR_QUERY_LIMIT;
+			}
+			if (value.compareTo(BigInteger.valueOf(MAX_ANCHOR_QUERY_LIMIT)) >= 0) {
+				return MAX_ANCHOR_QUERY_LIMIT;
+			}
+			return value.intValue();
 		} catch (NumberFormatException invalid) {
 			return DEFAULT_ANCHOR_QUERY_LIMIT;
 		}
-		if (value <= 0) {
-			return DEFAULT_ANCHOR_QUERY_LIMIT;
-		}
-		return (int) Math.min(value, MAX_ANCHOR_QUERY_LIMIT);
 	}
 
 	static long parseSinceHeight(Object requested) {
@@ -340,7 +346,8 @@ public class DispatcherController extends BaseDispatcherController {
 			// validator. The cheap structural check runs before any expensive
 			// cryptography.
 			if (att1 == null || att2 == null
-					|| att1.getValidatorPubkey() == null
+					|| !SlashingService.isWellFormedEvidence(att1)
+					|| !SlashingService.isWellFormedEvidence(att2)
 					|| !java.util.Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())) {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);

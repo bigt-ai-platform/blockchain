@@ -53,9 +53,22 @@ public class SlashingService {
     private static final int MAX_HANDLED_PROOFS = 8192;
     private final java.util.Set<String> handledProofs = ConcurrentHashMap.newKeySet();
 
+    /**
+     * 2026-12-19 review: structural evidence validity checked BEFORE the
+     * dedup key is built. The key serializes the head hash and validator key,
+     * so both must be present; a request omitting {@code beaconBlockHash}
+     * reached {@link #claimProof} and threw a NullPointerException before the
+     * signature check could reject it with 403.
+     */
+    public static boolean isWellFormedEvidence(AttestationData att) {
+        return att != null
+                && att.getValidatorPubkey() != null && att.getValidatorPubkey().length > 0
+                && att.getBeaconBlockHash() != null;
+    }
+
     /** True exactly once per distinct evidence pair in this process. */
     public boolean claimProof(AttestationData a, AttestationData b) {
-        if (a == null || b == null) {
+        if (!isWellFormedEvidence(a) || !isWellFormedEvidence(b)) {
             return false;
         }
         String key = proofKey(a, b);
@@ -70,7 +83,7 @@ public class SlashingService {
 
     /** Releases a claim whose submission failed, so a retry is still possible. */
     public void releaseProof(AttestationData a, AttestationData b) {
-        if (a != null && b != null) {
+        if (isWellFormedEvidence(a) && isWellFormedEvidence(b)) {
             handledProofs.remove(proofKey(a, b));
         }
     }
@@ -185,8 +198,10 @@ public class SlashingService {
 
     private String serialize(AttestationData att) {
         StringBuilder sb = new StringBuilder();
-        sb.append(att.getSlot()).append('|').append(att.getBeaconBlockHash().toString()).append('|')
-                .append(Utils.HEX.encode(att.getValidatorPubkey())).append('|').append(att.getEpoch()).append('|')
+        sb.append(att.getSlot()).append('|')
+                .append(att.getBeaconBlockHash() != null ? att.getBeaconBlockHash().toString() : "").append('|')
+                .append(att.getValidatorPubkey() != null ? Utils.HEX.encode(att.getValidatorPubkey()) : "")
+                .append('|').append(att.getEpoch()).append('|')
                 .append(att.getSourceEpoch()).append('|').append(att.getTargetEpoch()).append('|')
                 .append(att.getSourceCheckpoint() != null ? att.getSourceCheckpoint().toString() : "").append('|')
                 .append(att.getTargetCheckpoint() != null ? att.getTargetCheckpoint().toString() : "").append('|')

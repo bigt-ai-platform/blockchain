@@ -16,6 +16,15 @@ RANDAO reveal, the bridge anchor/signer/vault redesign, and a Docker-host
 rerun on the exact final jar remain open. See "Residual local hardening —
 2026-12-19" at the end of this record.
 
+**Gate status (2026-12-19 latest-review closure).** The five findings from the
+latest review (slashing-evidence claim NPE, discovered-URL loopback aliases,
+client-supplied leftmost `X-Forwarded-For` hop, fee-surplus cache-key
+collision, anchor-limit overflow) are closed with regressions and the full
+Maven gate on this tree. The result is still "not safe to cut": C3/C4/C5,
+the per-block proposer RANDAO reveal, the bridge signer/vault redesign, and
+Docker/mesh drills on the exact final jar remain open. See "Latest-review
+closure — 2026-12-19" at the end of this record.
+
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
 rewards/sweep/fork choice, anchor/bridge). **Nothing was built, run or
@@ -3479,3 +3488,48 @@ at the beacon's settlement chainlength instead of a node-local tip.
   `/var/run/docker.sock` and no `newuidmap`/`newgidmap`. The prior retained
   `runs-20261218/` Docker evidence predates this source change. The local
   production-parameter mesh drill was not rerun this pass either.
+
+## Latest-review closure — 2026-12-19
+
+Closed the five findings from the latest review. No L0 acceptance, finality,
+evidence, reward, wire or genesis rule changed.
+
+| Finding | Pre-fix defect | Fix | Regression |
+|---|---|---|---|
+| High: `submitSlashingProof` NPE | `DispatcherController` claimed the proof before signature verification, and `SlashingService.claimProof` built its key through `serialize`, which dereferenced a null `beaconBlockHash` (`AttestationData` leaves it null when the request omits it). A malformed proof therefore threw before the signature check could reject it with 403. | `SlashingService.isWellFormedEvidence` requires a non-empty validator key and a non-null beacon head hash; the endpoint's structural check rejects malformed evidence with 403 before claiming, `claimProof`/`releaseProof` reject malformed pairs without touching the key, and `serialize` is null-safe. | `SlashingProofDedupTest` (4): the new test injects the real `SlashingService`, submits a pair omitting `beaconBlockHash`, and asserts 403 with no verification or slashing call. Pre-fix `dispatch` threw a `NullPointerException`. |
+| High: discovered URL loopback aliases | `RequesterSeedDiscovery.isSafeDiscoveredUrl` rejected only exact `localhost` and obvious numeric forms, so trailing-dot and short/ambiguous forms (`localhost.`, `127.0.0.1.`, `127.1`, `0x7f.0.0.1`, `0177.0.0.1`) and arbitrary hostnames resolving to loopback/link-local were accepted. | Trailing dots are stripped before classification; non-canonical numeric/hex/octal/short host forms are rejected; every host is resolved and rejected if any address is loopback, link-local, unspecified or multicast; unresolvable names fail closed. Operator `server.requester` and network seed config stay trusted. | `RequesterSeedDiscoveryTest` (12): the new test rejects `localhost.`, `127.0.0.1.`, `127.1`, `0x7f.0.0.1`, `0177.0.0.1` and the trailing-dot `addDiscovered` case; existing peer-exchange/cap tests now use a public literal endpoint and also reject an unresolvable hostname. Pre-fix `localhost.` and `0177.0.0.1` were accepted. |
+| Medium: trusted-proxy `X-Forwarded-For` | `UserDataService.resolveRemoteAddr` returned the leftmost comma-separated value whenever the direct peer was a trusted proxy. With append-style proxies a client-supplied first entry (`X-Forwarded-For: 127.0.0.1`) became the selected address for allow/deny checks and rate-banning. | Walk the header right-to-left past hops that are themselves trusted proxies; the first untrusted hop is the client. If every hop is a trusted proxy, fall back to the leftmost non-empty entry, else the direct peer. | `ProxyAddressTrustTest` (5): the new test covers a client-supplied `127.0.0.1` first entry with a real peer appended, and a spoofed validator address first entry; the existing trusted-hop test now declares its intermediate hop as trusted. Pre-fix the leftmost spoofed entry was returned and bypassed the denylist. |
+| Medium: fee-surplus cache key collision | `FeeSurplusKey` used `NetworkParameters.equals`, which compares only concrete class and `id`. Two same-class/same-id parameter instances with different `hardeningChainlength` (or overridden `isHardeningActive`, `orderSettlementChain`, `defaultFee`) compared equal and reused each other's cached fee across an activation boundary. | `FeeSurplusKey` is now an immutable snapshot of `blockHash`, settlement chainlength, `orderSettlementChain`, `hardeningActive` at that chainlength, `defaultFee`, and the parameter instance reference (compared with `==`) for any other parameter-derived rule. | `FeeSurplusSettlementContextTest` (4): the new test builds two equal `TestParams` instances with activation heights 200 and 201, asserts they are equal under `NetworkParameters.equals`, and evaluates the same block at chainlength 200; the second returns the pre-activation whole-burn value instead of the cached fee-only value. Pre-fix both shared one cache entry. |
+| Low: `clampAnchorQueryLimit` overflow | Oversized numeric limits above `Long.MAX_VALUE` made `Long.parseLong` throw and fell back to `DEFAULT_ANCHOR_QUERY_LIMIT` (100) instead of the documented cap of 1000. | Parse as `BigInteger`, keep non-positive/unparseable values at the default, and clamp any value at or above `MAX_ANCHOR_QUERY_LIMIT` to 1000. | `AnchorQueryLimitTest` (3): the new test sends `999999999999999999999999999999` and asserts the store receives `MAX_ANCHOR_QUERY_LIMIT`. Pre-fix the store received 100. |
+
+### Verification on the final tree (2026-12-19, 09:55-10:23 +01:00)
+
+- Targeted regressions:
+  `mvn -pl bigt-ai-servercore,layer0-server -am -Dtest=SlashingProofDedupTest,RequesterSeedDiscoveryTest,ProxyAddressTrustTest,FeeSurplusSettlementContextTest,AnchorQueryLimitTest,OrderEscrowFeeSurplusTest -Dsurefire.failIfNoSpecifiedTests=false test`
+  — the servercore classes passed; the first layer0 pass exposed two old
+  `SlashingProofDedupTest` fixtures that lacked a head hash, which were given
+  valid heads (the new malformed-evidence test clears it explicitly). Rerun of
+  `SlashingProofDedupTest` + `AnchorQueryLimitTest`: 7 tests, 0 failures, 0
+  errors.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- Full `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 28:10 min,
+  finished `2026-12-19T10:23:28+01:00`, failures 0, errors 0. Modules:
+  `bigt-ai-core` 527 (8 skipped), `bigt-ai-servercore` 1107 surefire + 16
+  failsafe, `bigt-ai-bridge` 25, `layer0-server` 225 surefire (10 skipped) +
+  97 failsafe (1 skipped), `l1-order-server` 218 (8 skipped) + 3,
+  `l1-payment-server` 3, `l1-social-server` 61. Executable jar
+  `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+  `327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9`.
+
+### Open gate items (unchanged)
+
+- **C3/C4/C5 and any fresh-genesis rule change** (beacon identity unused
+  header fields, exact RANDAO field lengths, per-block proposer RANDAO reveal,
+  deferred-EXIT withdrawable epoch, bridge signer/vault shape) require explicit
+  user approval, a fresh genesis and one coordinated image. They were not
+  applied.
+- **Docker drills and local production-parameter mesh on this exact final
+  jar** were not rerun this pass: this host has no `/var/run/docker.sock` and
+  no `newuidmap`/`newgidmap`. The result therefore remains "not safe to cut"
+  until those runs and the approval-gated changes are closed.

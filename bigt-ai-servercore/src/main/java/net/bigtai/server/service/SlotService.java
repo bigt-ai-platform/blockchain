@@ -1197,8 +1197,55 @@ public class SlotService {
      * the proposer and every validator derive the same expected payout from
      * chain state instead of trusting a declaration.
      */
-    private record FeeSurplusKey(Sha256Hash blockHash, long settlementChainlength,
-            NetworkParameters params) {
+    /**
+     * 2026-12-19 review: {@link NetworkParameters#equals} compares only the
+     * concrete class and id, so two parameter instances that differ in
+     * {@code hardeningChainlength}, an overridden {@code isHardeningActive},
+     * {@code orderSettlementChain} or {@code defaultFee} compared equal and
+     * reused each other's cached fee across a rule boundary. The key is now an
+     * immutable snapshot of every fact the calculation reads, plus the
+     * parameter instance identity (compared with {@code ==}) for any other
+     * parameter-derived rule such as genesis classification.
+     */
+    private static final class FeeSurplusKey {
+        private final Sha256Hash blockHash;
+        private final long settlementChainlength;
+        private final boolean orderSettlementChain;
+        private final boolean hardeningActive;
+        private final long defaultFee;
+        private final NetworkParameters paramsIdentity;
+
+        private FeeSurplusKey(Sha256Hash blockHash, long settlementChainlength, NetworkParameters params) {
+            this.blockHash = blockHash;
+            this.settlementChainlength = settlementChainlength;
+            this.paramsIdentity = params;
+            this.orderSettlementChain = params != null && params.orderSettlementChain();
+            this.hardeningActive = params != null && params.isHardeningActive(settlementChainlength);
+            this.defaultFee = params != null ? params.getDefaultFee() : 0L;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof FeeSurplusKey other)) {
+                return false;
+            }
+            return settlementChainlength == other.settlementChainlength
+                    && orderSettlementChain == other.orderSettlementChain
+                    && hardeningActive == other.hardeningActive
+                    && defaultFee == other.defaultFee
+                    && paramsIdentity == other.paramsIdentity
+                    && java.util.Objects.equals(blockHash, other.blockHash);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(blockHash, settlementChainlength,
+                    orderSettlementChain, hardeningActive, defaultFee,
+                    System.identityHashCode(paramsIdentity));
+        }
     }
 
     private static final java.util.Map<FeeSurplusKey, java.math.BigInteger> FEE_SURPLUS_CACHE =

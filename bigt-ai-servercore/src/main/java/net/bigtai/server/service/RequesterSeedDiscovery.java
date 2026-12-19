@@ -256,32 +256,87 @@ public class RequesterSeedDiscovery implements DisposableBean {
             if (host == null || host.isBlank()) {
                 return false;
             }
-            String lower = host.toLowerCase(Locale.ROOT);
-            if (lower.equals("localhost") || lower.endsWith(".localhost")) {
-                return false;
-            }
-            String literal = lower;
+            String literal = host.toLowerCase(Locale.ROOT);
             if (literal.startsWith("[") && literal.endsWith("]")) {
                 literal = literal.substring(1, literal.length() - 1);
             }
-            if (literal.matches("\\d+") || literal.matches("0x[0-9a-f]+")) {
-                // Ambiguous numeric host forms are never legitimate requesters
-                // and can alias loopback/link-local on some resolvers.
+            // A trailing dot is a fully-qualified name alias: "localhost." and
+            // "127.0.0.1." must be checked like their dotless forms.
+            while (literal.endsWith(".")) {
+                literal = literal.substring(0, literal.length() - 1);
+            }
+            if (literal.isEmpty()) {
                 return false;
             }
-            boolean ipLiteral = literal.contains(":")
-                    || literal.matches("\\d{1,3}(\\.\\d{1,3}){3}");
-            if (!ipLiteral) {
-                return true;
+            if (literal.equals("localhost") || literal.endsWith(".localhost")) {
+                return false;
             }
-            InetAddress address = InetAddress.getByName(literal);
-            return !address.isLoopbackAddress()
-                    && !address.isLinkLocalAddress()
-                    && !address.isAnyLocalAddress()
-                    && !address.isMulticastAddress();
+            if (isAmbiguousNumericHost(literal)) {
+                // Numeric/ambiguous host forms (integer, hex, octal, short
+                // dotted) are never legitimate requesters and can alias
+                // loopback/link-local differently across resolvers.
+                return false;
+            }
+            // Resolve EVERY host (not only obvious literals): an arbitrary
+            // hostname can alias loopback/link-local/unspecified/multicast.
+            // Fail closed when the name cannot be resolved.
+            InetAddress[] addresses = InetAddress.getAllByName(literal);
+            if (addresses == null || addresses.length == 0) {
+                return false;
+            }
+            for (InetAddress address : addresses) {
+                if (address.isLoopbackAddress()
+                        || address.isLinkLocalAddress()
+                        || address.isAnyLocalAddress()
+                        || address.isMulticastAddress()) {
+                    return false;
+                }
+            }
+            return true;
         } catch (Exception invalid) {
             return false;
         }
+    }
+
+    /**
+     * True for numeric/ambiguous host forms that resolvers interpret
+     * inconsistently: bare integers, hex/octal/short dotted forms, and
+     * anything that is not a canonical dotted-quad IPv4 literal. A canonical
+     * IPv4 literal and an IPv6 literal (colon) are still resolved and
+     * address-checked by the caller.
+     */
+    private static boolean isAmbiguousNumericHost(String literal) {
+        if (literal.indexOf(':') >= 0) {
+            return false; // IPv6 literal, address-checked after resolution
+        }
+        String[] labels = literal.split("\\.", -1);
+        for (String label : labels) {
+            if (label.isEmpty()) {
+                return true;
+            }
+            boolean decimal = label.chars().allMatch(c -> c >= '0' && c <= '9');
+            boolean hex = (label.startsWith("0x") || label.startsWith("0X"))
+                    && label.length() > 2
+                    && label.substring(2).chars().allMatch(c -> Character.digit(c, 16) >= 0);
+            if (!decimal && !hex) {
+                return false; // ordinary hostname label
+            }
+        }
+        if (labels.length != 4) {
+            return true;
+        }
+        for (String label : labels) {
+            if (!label.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                return true; // hex label in a dotted form
+            }
+            if (label.length() > 3 || (label.length() > 1 && label.charAt(0) == '0')) {
+                return true; // leading-zero / octal ambiguity
+            }
+            if (Integer.parseInt(label) > 255) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

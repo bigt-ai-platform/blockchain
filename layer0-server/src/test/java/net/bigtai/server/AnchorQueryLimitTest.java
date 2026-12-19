@@ -88,4 +88,21 @@ class AnchorQueryLimitTest {
                 eq(DispatcherController.DEFAULT_ANCHOR_QUERY_LIMIT));
         assertTrue(body.length() > 2, "the anchor record must still be serialized");
     }
+
+    @Test
+    void anOversizedNumericLimitIsClampedNotDefaulted() throws Exception {
+        DispatcherController controller = new DispatcherController();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getAnchorsByChainId(anyString(), anyLong(), anyInt())).thenReturn(List.of());
+        StringBuilder body = new StringBuilder();
+
+        // Above Long.MAX_VALUE: still a numeric limit and must clamp to the
+        // documented maximum rather than falling back to the default.
+        dispatch(controller,
+                "{\"chainId\":\"L1\",\"sinceHeight\":0,\"limit\":999999999999999999999999999999}",
+                responseCapturingBody(body), store);
+
+        verify(store).getAnchorsByChainId(eq("L1"), eq(0L), eq(DispatcherController.MAX_ANCHOR_QUERY_LIMIT));
+        assertEquals("[]", body.toString().replaceAll("\\s+", ""));
+    }
 }

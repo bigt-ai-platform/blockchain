@@ -139,4 +139,24 @@ class FeeSurplusSettlementContextTest {
         assertEquals(0, legacy.compareTo(OFFER.add(FEE)),
                 "the legacy overload must be deterministic and must not consult the local tip");
     }
+
+    @Test
+    void sameClassSameIdParametersAtDifferentActivationHeightsDoNotShareCache() throws Exception {
+        NetworkParameters post = orderParams(200L);
+        NetworkParameters pre = orderParams(201L);
+        assertEquals(post.getClass(), pre.getClass());
+        assertEquals(post.getId(), pre.getId());
+        assertEquals(post, pre, "the two instances are equal under NetworkParameters.equals");
+        Block block = orderOpenBlock(post);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+
+        BigInteger atActiveBoundary = SlotService.computeFeeSurplus(block, store, post, 200L);
+        assertEquals(0, atActiveBoundary.compareTo(FEE),
+                "the post-activation parameter set subtracts the declared escrow");
+
+        BigInteger stillInactive = SlotService.computeFeeSurplus(block, store, pre, 200L);
+        assertEquals(0, stillInactive.compareTo(OFFER.add(FEE)),
+                "a distinct parameter instance with a different activation height must not "
+                        + "reuse the cached post-activation fee");
+    }
 }

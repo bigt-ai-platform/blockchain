@@ -167,9 +167,27 @@ public class UserDataService {
                 || !isTrustedProxyPeer(direct, configuration)) {
             return direct;
         }
-        int comma = forwarded.indexOf(',');
-        String first = (comma >= 0 ? forwarded.substring(0, comma) : forwarded).trim();
-        return first.isEmpty() ? direct : first;
+        // 2026-12-19 review: proxies APPEND the peer address, so only the
+        // rightmost untrusted hop is trustworthy. The leftmost entry is
+        // client-controlled: a remote client can send
+        // "X-Forwarded-For: 127.0.0.1" and a trusted proxy turns it into
+        // "127.0.0.1, real-client". Walk right-to-left past hops that are
+        // themselves trusted proxies; the first untrusted hop is the client.
+        String[] hops = forwarded.split(",");
+        String leftmost = null;
+        for (int i = hops.length - 1; i >= 0; i--) {
+            String hop = hops[i].trim();
+            if (hop.isEmpty()) {
+                continue;
+            }
+            leftmost = hop;
+            if (!isTrustedProxyPeer(hop, configuration)) {
+                return hop;
+            }
+        }
+        // Every hop is a trusted proxy (or the header had no values): keep the
+        // chain's origin entry rather than trusting a different position.
+        return leftmost != null ? leftmost : direct;
     }
 
     public String remoteAddr(HttpServletRequest request) {
