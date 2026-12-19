@@ -1,0 +1,8 @@
+# Host-local generated overrides, database reset logs, and node runtime data.
+# The drill results, command logs, snapshots and surefire reports are tracked.
+docker/*/work/
+docker/*/docker-compose.override.yml
+docker/*/db-reset.log
+docker/*/db-reset-debug.log
+production-mesh/run-*/runtime/
+production-mesh/run-*/node-logs/

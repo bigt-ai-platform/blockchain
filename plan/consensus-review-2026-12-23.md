@@ -3691,3 +3691,110 @@ configure `bridge.vaultPubKeyHexList`/`bridge.vaultM`/
 chain's genesis script. No fresh production genesis, coordinated image, or
 production-parameter mesh/fault/leak drill on this new jar has been performed
 in this pass; those remain the operational cut gate.
+
+## Findings closure and exact-final-tree verification — 2026-12-19
+
+This section closes the remaining review findings F1/F2/F3 on top of the
+approved-rule-change tree and records the fresh acceptance gates on the exact
+final tree and image. It does **not** cut a production chain.
+
+Closure commits: `e73a76e01` (F1/F5 snapshot proposer identity, F2 transition
+rollback, F3 branch-derived vault-release confirmation, F4 branch-derived EXIT
+ledger generation) and `b1e693e9f` (F1/F2/F3 regressions and the unhashable
+fixture hardening). Repository HEAD at gate completion is `a8d7632bf`, which
+only removes tracked `helper/cloudflare/credentials.json`; the only diff from
+`b1e693e9f` is that tracking deletion, with no Java/source or jar change.
+
+| Finding | Defect before fix | Fix in final tree | Regressions |
+|---|---|---|---|
+| F1 validator election snapshot lost proposer identity | Snapshot encoding wrote only `pubkey:amount`, so decoding produced a `StakeRecord` with null stake block hash and null RANDAO commitment. A committed validator looked like an uncommitted genesis seed on the proposer/verifier path, accepting the bootstrap reveal on one node while a chain-derived node required the committed preimage. | `SlotService` encodes `pubkey:amount:stakeBlockHash:randaoCommitment`; `decodeSnapshot` fails closed (`TransientCheckException`) on legacy two-field or malformed rows, malformed stake block hashes, or wrong-length commitments. It never downgrades a malformed commitment to "uncommitted". | `ValidatorSnapshotRevealCommitmentTest.legacyTwoFieldSnapshotRowFailsClosedInsteadOfDecodingAsUncommitted`; `ValidatorSnapshotRevealCommitmentTest` 3 tests, `ProposerCommitmentMissingStakeBlockDefersTest` 4, `ElectionSnapshotReadPathTest` 4, `BootstrapWindowPredicateTest` 7, `SlashingEvidenceSeedFallbackTest` 2. |
+| F2 swallowed stake-transition store writes | `StakeService.recordSeedReplacement`, `recordSlashAt`, `recordExitAt` and `recordLifecyclePreimage` logged and continued after a store failure, allowing a partial transition to commit without its marker/ledger; `clearExitAt` and pre-image restore had the same shape. | Those writes propagate `TransientCheckException` so `PosTransitionService` aborts the batch with no applied or pending marker. Unwind reads/deletes/restores abort on real store failures; only an unhashable bare test fixture block (null `prevBlockHash`) is skipped. | `PosTransitionStoreFailureRollbackDbTest` 5 tests: injected failures at lifecycle pre-image, exit ledger, seed replacement and slash ledger each assert full rollback, no partial row, no applied marker and no pending marker. |
+| F3 missing/pruned vault-release anchor body became Invalid | `L0AnchorHandler.validateVaultRelease` mapped a missing local anchor body to permanent `BlockInvalidException`, while a peer holding the anchor accepts the release; confirmation also read local `blocks.confirmed`. | Missing anchor body throws `VerificationException.MissingDependencyException` (defer); only a stored non-`BLOCKTYPE_CROSSTANGLE` block is invalid. Confirmation is derived from the release block's branch ancestry; missing ancestry/read failures defer, and an anchor confirmed only on a provably incompatible branch is deterministic Invalid. | `VaultReleaseAnchorConfirmDeterminismDbTest` 5 tests, including `missingOrPrunedAnchorBodyDefers` with a `nullOnGet` store proxy asserting the deferral. |
+
+Final jar and image:
+
+- Executable jar `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+  `94d28e3c9abea8eb93c847bc8259d78a61506782499696fc9fb1f7f9612efad8`.
+- Docker image `layer0-server:review-2026-12-19-findings-closure`, image ID
+  `sha256:a705f2498a969e0a7fe55aed32a5200880db285b656980b1989cf1b315e06d90`,
+  built from `helper/bigtai/Dockerfile`; `/app/app.jar` inside the image has the
+  same SHA-256 as the host executable jar. Evidence and command logs are under
+  `plan/verification/2026-12-19-findings-closure/`.
+
+Gate results on the final tree/image:
+
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 27:12 min,
+  finished `2026-12-19T21:38:57+01:00`, failures 0, errors 0. The retained first
+  attempt (`mvn-verify-attempt1-failed.log.gz`, exit 1) failed at
+  `PoSTest.testExitWithdrawableOverwritesOnReconfirmation` with a null
+  `prevBlockHash` while hashing a bare fixture block in the new pre-image write;
+  the final tree skips only that unhashable fixture and still aborts on a real
+  store failure.
+- Production-parameter local 5-node mesh (Mainnet 12s slots / 8-slot epochs,
+  `POS_SINGLEPROPOSER=false`, `-Dpos.warmupSlots=1`) — PASS, exit 0,
+  `2026-12-19T20:39:29Z`-`20:55:53Z`: fresh finality at cl24 finalized epoch
+  1; kill/restart node 3; 2/5 outage; rejoin convergence; empty-DB replay; and
+  equal-length competing branches at cl44 (A `48fe2d16…`, B `a07c6b36…`, base
+  `d42e8bf9…`) healed on all five nodes at finalized epoch 6 /
+  `91af377382c34bc19d3f105f5b02432664c76d0bd94da80a8e2b9a30a439b7cd`, head
+  `75d514dd64ed118a…`, every database snapshot `5|0|160000000000`.
+- Docker fulltest harness (`helper/fulltest/run-tests.sh`, 2s test profile,
+  host-network compose override, host PostgreSQL `test-bigtai-postgres`,
+  `KAFKA_STREAMS=0`, `L0_TEST_DB_PORT=5432`) — PASS, exit 0,
+  `2026-12-19T21:04:16Z`-`21:10:03Z`; `commands.log` ends with
+  `All tests passed.` Two retained failed attempts were readiness failures
+  (`server :8081 not ready after 180s`): attempt 1 used the wrong
+  `layer0-server/Dockerfile` (`-jar app.jar` relative to `/work`), fixed by
+  building from `helper/bigtai/Dockerfile`; attempt 2 needed writable per-node
+  work directories (`chmod 777`).
+- Docker production `fault-drill-5` (2/5 outage, `PRE_FINALITY_ATTEMPTS=400`)
+  — PASS, exit 0, `2026-12-19T21:10:24Z`-`21:34:14Z`: pre-outage all five at
+  cl89 finalized epoch 8 (`79f861a111e9d908…`); stopping `l0-svr-1` and
+  `l0-svr-2` kept three live nodes advancing cl90 -> cl91 without moving the
+  finalized checkpoint; restart resumed finality epoch 8 -> 11 and all five
+  agreed on finalized
+  `0457499145596d3e5fecd970b4b13ee39d293755745bd531617987f2950e5d84`
+  (justified epoch 12). The post-run snapshot helper was invoked without its
+  output argument, so convergence evidence for this run is `commands.log` plus
+  `docker-node-*.log`; the passing checks are recorded there.
+- Docker production `leak-drill-5` (`LEAK_MAX_WAIT=7200`,
+  `CONVERGE_MAX_WAIT=1800`) — PASS, exit 0,
+  `2026-12-19T21:34:48Z`-`23:03:53Z`: pre-outage all five at cl32 finalized
+  epoch 1 (`49753c2dc2254a6c…`); with `l0-svr-1`/`l0-svr-2` (2/5 = 40% stake)
+  offline, total stake leaked `160000000000` -> `140104690344` and finality
+  resumed while they stayed offline (epoch 1 -> 22, justified epoch 22
+  `38cc94b29b1d0f6b…`, epoch 23 finalized); live nodes agreed on leaked-chain
+  finalized
+  `38cc94b29b1d0f6bb32043ba935d0cab3afe9d6c9a67211f9cf744622346d69b`.
+  After restarting both, all five converged on finalized epoch 24 /
+  `9d98a7e4124f70a0f578138c87bd531399ae6f57076209e0f6cf3fce3cac2e38`
+  (justified epochs 25-27 on live nodes, final snapshot chainlength 212-225,
+  totalStake `140104690344`, every node `supermajority=true` and the same
+  finalized hash).
+- Deep-reorg / restart / divergent-sync PostgreSQL suites — PASS, exit 0,
+  `2026-12-19T23:04:30Z`-`2026-12-19T23:09:10Z`, `layer0_rc=0`,
+  `servercore_rc=0`: `layer0-server` 30 tests (`NodeWedgeReorgIT`,
+  `ReorgFinalityGuardIT`, `StaleBacklogIT`, `FinalitySurvivesRestartIT`,
+  `DivergedSyncCutoffIT`, `SideBranchBeaconValidationIT`, `BlockPruneIT`,
+  `SyncForkTest`) and `bigt-ai-servercore` 26 DB tests (`L0ReorgAtomicDbTest`,
+  `DeepDoubleSpendTwoStoreDbTest`, `TwoNodeConvergenceDbTest`,
+  `WithdrawalBranchDeterminismDbTest`, `WithdrawalChurnConvergenceDbTest`,
+  `PrunedAnchorSeedParityDbTest`, `DeepChainActivationFactDbTest`,
+  `LeakBranchVisibilityDbTest`, `BondBurnBranchVisibilityDbTest`,
+  `ReStakeGenerationDbTest`), both BUILD SUCCESS with 0 failures and 0 errors.
+
+Fresh-genesis and coordinated-image requirement: this tree contains the
+approved 2026-12-23 fresh-genesis rule changes from `c72408356` as well as the
+closure fixes above, so the production L0/ORDER genesis must be re-cut from
+this final tree and every node must run one coordinated image built from this
+tree with identical jar/image SHA-256 values. A mixed mesh with an older image
+or genesis can fork. Bridge-enabled nodes must configure
+`bridge.vaultPubKeyHexList`/`bridge.vaultM`/`bridge.vaultPriKeyHexList`
+(2-of-3 P2SH) matching their chain's genesis script. No fresh production
+genesis, coordinated production image rollout, or production-chain cut has been
+performed by this verification pass; all local mesh/Docker drills used committed
+TEST validator identities. With the above gates passing, the remaining cut gate
+is operational (fresh production genesis plus one coordinated image), not an
+outstanding approval-gated code change.

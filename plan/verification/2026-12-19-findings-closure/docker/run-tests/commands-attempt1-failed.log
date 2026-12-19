@@ -1,0 +1,44 @@
+[1;33m[INFO][0m Starting L0 Docker network...
+ Container l0-pg-4 Creating 
+ Container l0-svr-4 Creating 
+ Container l0-pg-1 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-pg-0 Creating 
+ Container l0-svr-0 Creating 
+ Container l0-svr-2 Creating 
+ Container l0-svr-1 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-svr-3 Creating 
+ Container l0-pg-1 Created 
+ Container l0-pg-3 Created 
+ Container l0-svr-3 Created 
+ Container l0-svr-4 Created 
+ Container l0-svr-0 Created 
+ Container l0-pg-0 Created 
+ Container l0-pg-2 Created 
+ Container l0-svr-1 Created 
+ Container l0-svr-2 Created 
+ Container l0-pg-4 Created 
+ Container l0-pg-4 Starting 
+ Container l0-svr-1 Starting 
+ Container l0-svr-3 Starting 
+ Container l0-svr-0 Starting 
+ Container l0-svr-4 Starting 
+ Container l0-pg-1 Starting 
+ Container l0-svr-2 Starting 
+ Container l0-pg-0 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-4 Started 
+ Container l0-svr-1 Started 
+ Container l0-svr-0 Started 
+ Container l0-svr-3 Started 
+ Container l0-svr-4 Started 
+ Container l0-pg-1 Started 
+ Container l0-svr-2 Started 
+ Container l0-pg-0 Started 
+ Container l0-pg-2 Started 
+ Container l0-pg-3 Started 
+[1;33m[INFO][0m Resetting the host-test database layer0_selftest...
+[1;33m[INFO][0m Waiting for L0 server nodes to be healthy...
+[0;31m[FAIL][0m server :8081 not ready after 180s

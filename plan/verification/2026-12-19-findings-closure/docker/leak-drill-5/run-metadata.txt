@@ -1,0 +1,7 @@
+run=leak-drill-5
+profile=production (Mainnet 12s slots, 8-slot epochs, POS_SINGLEPROPOSER=false, per-node REQUESTER, gossip peers on 19093, -Dpos.warmupSlots=1, host-network override, host PostgreSQL)
+image=layer0-server:review-2026-12-19-findings-closure
+image_id=sha256:a705f2498a969e0a7fe55aed32a5200880db285b656980b1989cf1b315e06d90
+command=KEEP_MESH=1 RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400 LEAK_MAX_WAIT=7200 CONVERGE_MAX_WAIT=1800 L0_IMAGE=layer0-server:review-2026-12-19-findings-closure bash helper/fulltest/leak-drill-5.sh
+start_utc=2026-12-19T21:34:48Z
+end_utc=2026-12-19T23:03:53Z exit=0
