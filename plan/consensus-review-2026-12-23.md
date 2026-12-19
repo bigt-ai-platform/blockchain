@@ -8,6 +8,14 @@ record and adds findings that are in none of the earlier records.
 the six 12-22 Criticals are still exploitable (items 1, 2 and 6 there), and
 the item 6 fix added a regression (item 9 here).
 
+**Gate status (2026-12-19 local-hardening pass).** The result remains "not
+safe to cut": all non-approval-gated Critical/High and residual local-hardening
+findings recorded below are closed with regressions and the full Maven gate on
+this tree, but the approval-gated C3/C4/C5 changes, the per-block proposer
+RANDAO reveal, the bridge anchor/signer/vault redesign, and a Docker-host
+rerun on the exact final jar remain open. See "Residual local hardening —
+2026-12-19" at the end of this record.
+
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
 rewards/sweep/fork choice, anchor/bridge). **Nothing was built, run or
@@ -3432,3 +3440,42 @@ follow-ups:
 
 All review findings and release-gate runs are complete for the final tree;
 C3/C4/C5 remain the only intentionally unapplied, approval-gated changes.
+
+## Residual local hardening — 2026-12-19
+
+Closed the remaining non-approval-gated residual Medium/local items without
+changing any L0 acceptance, finality, evidence, reward, wire or genesis rule.
+The escrow split still uses the existing activation rule; it is now evaluated
+at the beacon's settlement chainlength instead of a node-local tip.
+
+| Item | Finding / pre-fix defect | Fix | Regression |
+|---|---|---|---|
+| 12-22 Medium 24 (fee) | `SlotService.declaredBigEscrow` read `store.getMaxConfirmedReward()` (node-local confirmed tip) to decide hardening activation, and `FEE_SURPLUS_CACHE` was keyed by block hash only, so the same block could yield different fees across node tips, activation contexts or cached calls. | `computeFeeSurplus` now takes the settlement chainlength from the proposer/verifier/confirmation call site (`SlotService.proposeBeaconBlock`, `ReferenceVerdicts.feeSurplusOf`, `ServiceVerifyReward.enforceAcceptedReferenceReward`, `ServiceBaseCheck.computeReferenceFees`); the legacy 3-arg overload is deterministic and reads no tip; the cache key is `(blockHash, settlementChainlength, params)`. | `FeeSurplusSettlementContextTest` (3): settlement chainlength 99 vs 100 yields whole-burn vs fee-only, the cache does not cross contexts, and neither overload consults the local confirmed tip. Existing `OrderEscrowFeeSurplusTest` (2) still passes. Pre-fix the local tip and hash-only cache could return either value depending on node state. |
+| 12-22 Medium 24 (anchors) | L0 `getAnchors` passed the caller's `limit` straight to the store query (unbounded anchor-table load) and threw on a missing limit. | `DispatcherController.clampAnchorQueryLimit` defaults to 100, clamps to 1000, and `parseSinceHeight` tolerates a missing/invalid height. | `AnchorQueryLimitTest` (2): a limit of 1e9 reaches the store as 1000; a missing limit reaches it as 100. Pre-fix the store saw 1e9 and the missing-limit call threw. |
+| 12-22 Medium 24 (slashing) | `submitSlashingProof` verified both PQ signatures before checking the duplicate-proof claim, so re-submitting the same evidence forced another expensive verification. | The claim is taken before `verifyAttestation`; the claim is released on any failed attempt so a genuine retry still works; mismatched validator keys are rejected before claiming. | `SlashingProofDedupTest` (3): a duplicate claim never calls `verifyAttestation`/`submitSlashing`; a failed slashable-pair check releases the claim; mismatched keys never claim. Pre-fix the duplicate path verified first. |
+| 12-22 Medium 24 (X-Forwarded-For) | `UserDataService` and `BaseDispatcherController` trusted `X-Forwarded-For` from every caller, so a remote client could claim `127.0.0.1` to bypass the `ipcheck` denylist or claim a validator's address to have it rate-banned. | Shared `resolveRemoteAddr` honors the header only when the direct peer is a trusted proxy (loopback, `172.18.0.1`, or `allowIPlist`); otherwise the direct remote address is used. | `ProxyAddressTrustTest` (4): spoofed loopback cannot bypass a denylist; spoofed validator IP is not added to the denied set; loopback/allowlisted proxies still forward the client address; `BaseDispatcherController.remoteAddr` uses the same rule. Pre-fix spoofing controlled both checks. |
+| 12-22 Medium 24 (discovery) | `RequesterSeedDiscovery` accepted any discovered URL (including loopback/link-local/userinfo and non-http schemes) and had no cap on discovered endpoints (Sybil/SSRF). | `addDiscovered` validates http/https, host and no credentials; rejects loopback, link-local, unspecified, multicast and ambiguous numeric literals; caps discovered requesters at 256. Operator `server.requester` and network seed config stay trusted. | `RequesterSeedDiscoveryTest` (11): peer exchange ignores `127.0.0.1`, `localhost`, `::1`, link-local metadata and `user:pass@` URLs while keeping real peers; the discovered set caps at 256. Pre-fix those URLs were accepted and the set was unbounded. |
+
+### Verification on the final tree (2026-12-19)
+
+- Targeted regressions:
+  `mvn -pl bigt-ai-servercore,layer0-server -am -Dtest=FeeSurplusSettlementContextTest,OrderEscrowFeeSurplusTest,ProxyAddressTrustTest,RequesterSeedDiscoveryTest,AnchorQueryLimitTest,SlashingProofDedupTest -Dsurefire.failIfNoSpecifiedTests=false test`
+  — 25 tests, 0 failures, 0 errors (servercore 20, layer0 5).
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- Full `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 25:04 min,
+  finished `2026-12-19T09:37:52+01:00`, failures 0, errors 0.
+  Executable jar `layer0-server/target/layer0-server-0.6.120-exec.jar`
+  SHA-256 `317fc682397740ff041d33ce0c3e7640ac21d31dff7c85443769ab11b065c5cd`.
+
+### Open gate items
+
+- **C3/C4/C5 and any fresh-genesis rule change** (beacon identity unused
+  header fields, exact RANDAO field lengths, per-block proposer RANDAO reveal,
+  deferred-EXIT withdrawable epoch, bridge signer/vault shape) require explicit
+  user approval, a fresh genesis and one coordinated image. They were not
+  applied.
+- **Docker drills on this exact final jar** were not rerun: this host has no
+  `/var/run/docker.sock` and no `newuidmap`/`newgidmap`. The prior retained
+  `runs-20261218/` Docker evidence predates this source change. The local
+  production-parameter mesh drill was not rerun this pass either.

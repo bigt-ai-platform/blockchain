@@ -99,6 +99,42 @@ public class DispatcherController extends BaseDispatcherController {
 		return "Bigtangle";
 	}
 
+	/**
+	 * 2026-12-22 review item 24: {@code getAnchors} passed the caller's limit
+	 * straight into the store query, so one unauthenticated request could load
+	 * an unbounded anchor table into memory. Default and clamp like the other
+	 * paged endpoints.
+	 */
+	static final int DEFAULT_ANCHOR_QUERY_LIMIT = 100;
+	static final int MAX_ANCHOR_QUERY_LIMIT = 1000;
+
+	static int clampAnchorQueryLimit(Object requested) {
+		if (requested == null) {
+			return DEFAULT_ANCHOR_QUERY_LIMIT;
+		}
+		long value;
+		try {
+			value = Long.parseLong(String.valueOf(requested).trim());
+		} catch (NumberFormatException invalid) {
+			return DEFAULT_ANCHOR_QUERY_LIMIT;
+		}
+		if (value <= 0) {
+			return DEFAULT_ANCHOR_QUERY_LIMIT;
+		}
+		return (int) Math.min(value, MAX_ANCHOR_QUERY_LIMIT);
+	}
+
+	static long parseSinceHeight(Object requested) {
+		if (requested == null) {
+			return 0L;
+		}
+		try {
+			return Math.max(0L, Long.parseLong(String.valueOf(requested).trim()));
+		} catch (NumberFormatException invalid) {
+			return 0L;
+		}
+	}
+
 	@Override
 	protected boolean handleLayerSpecific(ReqCmd reqCmd, byte[] bodyByte, HttpServletResponse httpServletResponse,
 			Stopwatch watch, BlockStoreInterface store, String reqCmdName) throws Exception {
@@ -230,8 +266,8 @@ public class DispatcherController extends BaseDispatcherController {
 			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 			String chainId = (String) request.get("chainId");
-			long sinceHeight = Long.parseLong(request.get("sinceHeight") + "");
-			int limit = Integer.parseInt(request.get("limit") + "");
+			long sinceHeight = parseSinceHeight(request.get("sinceHeight"));
+			int limit = clampAnchorQueryLimit(request.get("limit"));
 			List<AnchorRecord> anchors = store.getAnchorsByChainId(
 					chainId, sinceHeight, limit);
 			String json = Json.jsonmapper().writeValueAsString(anchors);
@@ -300,41 +336,49 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
 				return true;
 			}
-			// A slashing proof must carry TWO authenticated attestations
-			// from the SAME validator that form a slashable pattern
-			// (double vote or surround vote). The slash is proposed as a
-			// consensus BLOCKTYPE_SLASHING block, applied by every node.
+			// A slashing proof must carry TWO attestations from the SAME
+			// validator. The cheap structural check runs before any expensive
+			// cryptography.
 			if (att1 == null || att2 == null
 					|| att1.getValidatorPubkey() == null
-					|| !java.util.Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())
-					|| !casperService.verifyAttestation(att1)
-					|| !casperService.verifyAttestation(att2)) {
+					|| !java.util.Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())) {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);
 				return true;
 			}
-			// K1 (2026-12-04 review): the endpoint must accept exactly what block
-			// validation accepts. Surround is disabled until the vote source is
-			// bound to the target's chain-derived justified checkpoint (K3/C3);
-			// a post-reorg source regression is not an offence.
-			if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
-				this.outPrintJSONString(httpServletResponse,
-						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
-				return true;
-			}
-			// C-4: the endpoint is unauthenticated and the checks above are
-			// expensive. Re-submitting the same evidence must not re-verify and
-			// re-propose; claim it first and release on a failed submission so a
-			// genuine retry still works.
+			// C-4: the endpoint is unauthenticated and signature verification is
+			// expensive. Claim the evidence BEFORE verifying or proposing it, so
+			// re-submitting the same proof cannot force another PQ verification
+			// round. Release the claim on any failed attempt so a genuine retry
+			// still works.
 			if (!slashingService.claimProof(att1, att2)) {
 				this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 				return true;
 			}
+			boolean submitted = false;
 			try {
+				if (!casperService.verifyAttestation(att1)
+						|| !casperService.verifyAttestation(att2)) {
+					this.outPrintJSONString(httpServletResponse,
+							net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);
+					return true;
+				}
+				// K1 (2026-12-04 review): the endpoint must accept exactly what
+				// block validation accepts. Surround is disabled until the vote
+				// source is bound to the target's chain-derived justified
+				// checkpoint (K3/C3); a post-reorg source regression is not an
+				// offence.
+				if (!net.bigtai.server.service.SlashingService.isSlashableAttestationPair(att1, att2)) {
+					this.outPrintJSONString(httpServletResponse,
+							net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
+					return true;
+				}
 				stakeService.submitSlashing(att1, att2, store);
-			} catch (Exception e) {
-				slashingService.releaseProof(att1, att2);
-				throw e;
+				submitted = true;
+			} finally {
+				if (!submitted) {
+					slashingService.releaseProof(att1, att2);
+				}
 			}
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;

@@ -134,21 +134,46 @@ public class UserDataService {
         }
     }
 
-    public String remoteAddr(HttpServletRequest request) {
-        String remoteAddr;
-        remoteAddr = request.getHeader("X-FORWARDED-FOR");
-        if (remoteAddr == null || remoteAddr.isEmpty()) {
-            remoteAddr = request.getRemoteAddr();
-        } else {
-            StringTokenizer tokenizer = new StringTokenizer(remoteAddr, ",");
-            if (tokenizer.hasMoreTokens()) {
-                do {
-                    remoteAddr = tokenizer.nextToken();
-                    break;
-                } while (tokenizer.hasMoreTokens());
-            }
+    /**
+     * 2026-12-22 review item 24: {@code X-Forwarded-For} was trusted from every
+     * caller. A remote client could claim {@code 127.0.0.1} to bypass the IP
+     * checks or claim a validator's address to get that validator rate-banned.
+     * Only a direct peer that is itself a trusted proxy may supply the header.
+     */
+    public static boolean isTrustedProxyPeer(String directRemote, ServerConfiguration configuration) {
+        if (directRemote == null || directRemote.isEmpty()) {
+            return false;
         }
-        return remoteAddr;
+        if ("127.0.0.1".equals(directRemote)
+                || "0:0:0:0:0:0:0:1".equals(directRemote)
+                || "::1".equals(directRemote)
+                || "172.18.0.1".equals(directRemote)) {
+            return true;
+        }
+        if (configuration == null || configuration.getAllowIPlist() == null) {
+            return false;
+        }
+        return configuration.getAllowIPlist().contains(directRemote);
+    }
+
+    /** Resolve the client address, honoring X-Forwarded-For only from a trusted proxy peer. */
+    public static String resolveRemoteAddr(HttpServletRequest request, ServerConfiguration configuration) {
+        if (request == null) {
+            return null;
+        }
+        String direct = request.getRemoteAddr();
+        String forwarded = request.getHeader("X-FORWARDED-FOR");
+        if (forwarded == null || forwarded.isBlank()
+                || !isTrustedProxyPeer(direct, configuration)) {
+            return direct;
+        }
+        int comma = forwarded.indexOf(',');
+        String first = (comma >= 0 ? forwarded.substring(0, comma) : forwarded).trim();
+        return first.isEmpty() ? direct : first;
+    }
+
+    public String remoteAddr(HttpServletRequest request) {
+        return resolveRemoteAddr(request, serverConfiguration);
     }
 
 }

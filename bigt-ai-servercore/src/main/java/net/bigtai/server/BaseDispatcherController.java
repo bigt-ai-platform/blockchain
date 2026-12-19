@@ -1048,20 +1048,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	}
 
 	public String remoteAddr(HttpServletRequest request) {
-		String remoteAddr;
-		remoteAddr = request.getHeader("X-FORWARDED-FOR");
-		if (remoteAddr == null || remoteAddr.isEmpty()) {
-			remoteAddr = request.getRemoteAddr();
-		} else {
-			StringTokenizer tokenizer = new StringTokenizer(remoteAddr, ",");
-			if (tokenizer.hasMoreTokens()) {
-				do {
-					remoteAddr = tokenizer.nextToken();
-					break;
-				} while (tokenizer.hasMoreTokens());
-			}
-		}
-		return remoteAddr;
+		return net.bigtai.server.service.UserDataService.resolveRemoteAddr(request, serverConfiguration);
 	}
 
 	/** Best-effort: record MEMPOOL status for a user-submitted transaction. */

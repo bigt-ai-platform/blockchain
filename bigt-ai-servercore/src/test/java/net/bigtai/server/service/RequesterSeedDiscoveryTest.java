@@ -98,7 +98,12 @@ public class RequesterSeedDiscoveryTest {
                 .create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         byte[] body = ("{\"serverInfoList\":[{\"url\":\"http://learned:9\",\"chain\":\"L0\",\"status\":\"active\"},"
                 + "{\"url\":\"http://other-chain:9\",\"chain\":\"SOCIAL\",\"status\":\"active\"},"
-                + "{\"url\":\"file:///etc/passwd\",\"chain\":\"L0\",\"status\":\"active\"}]}")
+                + "{\"url\":\"file:///etc/passwd\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://127.0.0.1:8081\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://localhost:8081\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://169.254.169.254/latest/meta-data\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://[::1]:8081\",\"chain\":\"L0\",\"status\":\"active\"},"
+                + "{\"url\":\"http://user:pass@learned:9\",\"chain\":\"L0\",\"status\":\"active\"}]}")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         peer.createContext("/serverinfolist", ex -> {
             ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -117,6 +122,31 @@ public class RequesterSeedDiscoveryTest {
         } finally {
             peer.stop(0);
         }
+    }
+
+    @Test
+    public void discoveredEndpointsAreCappedAndRejectLoopbackOrLinkLocal() {
+        java.util.Set<String> found = new java.util.LinkedHashSet<>();
+        // Unsafe literal targets are rejected; ordinary hostnames are kept.
+        org.junit.jupiter.api.Assertions.assertFalse(
+                RequesterSeedDiscovery.addDiscovered(found, "http://127.0.0.1:8081"));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                RequesterSeedDiscovery.addDiscovered(found, "http://[::1]:8081"));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                RequesterSeedDiscovery.addDiscovered(found, "http://169.254.169.254/latest"));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                RequesterSeedDiscovery.addDiscovered(found, "localhost:8081"));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                RequesterSeedDiscovery.addDiscovered(found, "ftp://peer:21"));
+        org.junit.jupiter.api.Assertions.assertTrue(found.isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                RequesterSeedDiscovery.addDiscovered(found, "http://peer:8081"));
+
+        // A Sybil flood cannot grow the candidate list past the cap.
+        for (int i = 0; i < RequesterSeedDiscovery.MAX_REQUESTERS + 50; i++) {
+            RequesterSeedDiscovery.addDiscovered(found, "http://peer" + i + ":8081");
+        }
+        assertEquals(RequesterSeedDiscovery.MAX_REQUESTERS, found.size());
     }
 
     private static Object get(Object target, String name) throws Exception {

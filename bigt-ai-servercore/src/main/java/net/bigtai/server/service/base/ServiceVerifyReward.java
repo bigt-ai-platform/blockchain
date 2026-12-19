@@ -2267,7 +2267,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				}
 				try {
 					fee = net.bigtai.server.service.SlotService.computeFeeSurplus(
-							referenced, store, networkParameters);
+							referenced, store, networkParameters, ri.getChainlength());
 				} catch (Exception e) {
 					throw new net.bigtai.exception.VerificationException.MissingDependencyException(
 							"fee surplus of reward reference " + hash + " is not derivable: " + e.getMessage());

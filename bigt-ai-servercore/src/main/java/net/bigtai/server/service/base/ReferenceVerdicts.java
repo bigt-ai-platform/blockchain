@@ -1553,7 +1553,7 @@ public final class ReferenceVerdicts {
         Map<Sha256Hash, java.math.BigInteger> fees = new LinkedHashMap<>(conflicts.onAncestryFees);
         for (Map.Entry<Sha256Hash, Block> e : blocks.entrySet()) {
             if (accepted.contains(e.getKey()) && e.getValue() != null) {
-                java.math.BigInteger fee = feeSurplusOf(e.getValue(), store);
+                java.math.BigInteger fee = feeSurplusOf(e.getValue(), store, beaconChainlength);
                 if (fee != null) {
                     fees.put(e.getKey(), fee);
                 }
@@ -1724,7 +1724,8 @@ public final class ReferenceVerdicts {
         }
     }
 
-    private static java.math.BigInteger feeSurplusOf(Block block, BlockStoreInterface store) {
+    private static java.math.BigInteger feeSurplusOf(Block block, BlockStoreInterface store,
+            long beaconChainlength) {
         if (block == null || store == null) {
             return null;
         }
@@ -1733,7 +1734,8 @@ public final class ReferenceVerdicts {
             if (params == null) {
                 return null;
             }
-            return net.bigtai.server.service.SlotService.computeFeeSurplus(block, store, params);
+            return net.bigtai.server.service.SlotService.computeFeeSurplus(block, store, params,
+                    beaconChainlength);
         } catch (Exception ignore) {
             // The consumer still computes it when the body is available and
             // defers when not; an unrecorded fee is never treated as zero.

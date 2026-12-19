@@ -1197,22 +1197,44 @@ public class SlotService {
      * the proposer and every validator derive the same expected payout from
      * chain state instead of trusting a declaration.
      */
-    private static final java.util.Map<Sha256Hash, java.math.BigInteger> FEE_SURPLUS_CACHE =
+    private record FeeSurplusKey(Sha256Hash blockHash, long settlementChainlength,
+            NetworkParameters params) {
+    }
+
+    private static final java.util.Map<FeeSurplusKey, java.math.BigInteger> FEE_SURPLUS_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Legacy/test convenience overload. Production callers must pass the
+     * confirming beacon's chainlength via
+     * {@link #computeFeeSurplus(Block, BlockStoreInterface, NetworkParameters, long)};
+     * a node-local confirmed tip must never decide whether the escrow split is
+     * active (2026-12-22 review item 24).
+     */
     public static java.math.BigInteger computeFeeSurplus(Block block, BlockStoreInterface store,
             NetworkParameters params) throws Exception {
-        // Fee surplus of a CONNECTED block is immutable: cache per block hash.
-        // Repeated beacon-connect cycles re-walk the same referenced blocks and
-        // re-resolved every input UTXO each time (hundreds of ms per beacon).
-        java.math.BigInteger cached = FEE_SURPLUS_CACHE.get(block.getHash());
+        return computeFeeSurplus(block, store, params, 0L);
+    }
+
+    /**
+     * Deterministic fee surplus evaluated at the beacon's settlement
+     * chainlength. The settlement height is a chain fact supplied by the
+     * proposer/verifier/confirmation call site; it is never derived from this
+     * node's current confirmed tip. The cache key includes the settlement
+     * height and parameters so a value computed before an activation boundary
+     * (or with different chain parameters) can never be reused across it.
+     */
+    public static java.math.BigInteger computeFeeSurplus(Block block, BlockStoreInterface store,
+            NetworkParameters params, long settlementChainlength) throws Exception {
+        if (block == null || block.getTransactions() == null) {
+            return java.math.BigInteger.ZERO;
+        }
+        FeeSurplusKey key = new FeeSurplusKey(block.getHash(), settlementChainlength, params);
+        java.math.BigInteger cached = FEE_SURPLUS_CACHE.get(key);
         if (cached != null) {
             return cached;
         }
         java.math.BigInteger surplus = java.math.BigInteger.ZERO;
-        if (block == null || block.getTransactions() == null) {
-            return surplus;
-        }
         for (Transaction tx : block.getTransactions()) {
             if (tx.isCoinBase() || tx.getInputs() == null) {
                 continue;
@@ -1272,7 +1294,7 @@ public class SlotService {
             // self-fund by opening and cancelling orders. BlockSaveService
             // already splits it out of its fee accumulator; the reward pool must
             // use the same rule.
-            s = s.subtract(declaredBigEscrow(tx, store, params, s));
+            s = s.subtract(declaredBigEscrow(tx, params, settlementChainlength, s));
             if (s.signum() > 0) {
                 surplus = surplus.add(s);
             }
@@ -1280,7 +1302,7 @@ public class SlotService {
         if (FEE_SURPLUS_CACHE.size() > 8192) {
             FEE_SURPLUS_CACHE.clear();
         }
-        FEE_SURPLUS_CACHE.put(block.getHash(), surplus);
+        FEE_SURPLUS_CACHE.put(key, surplus);
         return surplus;
     }
 
@@ -1289,21 +1311,12 @@ public class SlotService {
      * a BIG-collateral contract event. Zero on chains/blocks where the hardened
      * split is not active (the historical whole-burn fee result is kept).
      */
-    private static java.math.BigInteger declaredBigEscrow(Transaction tx, BlockStoreInterface store,
-            NetworkParameters params, java.math.BigInteger netBurn) {
+    private static java.math.BigInteger declaredBigEscrow(Transaction tx, NetworkParameters params,
+            long settlementChainlength, java.math.BigInteger netBurn) {
         if (tx == null || tx.getData() == null || params == null || !params.orderSettlementChain()) {
             return java.math.BigInteger.ZERO;
         }
-        long nextChainlength = 0L;
-        try {
-            net.bigtai.core.TXReward head = store == null ? null : store.getMaxConfirmedReward();
-            if (head != null) {
-                nextChainlength = Math.max(0L, head.getChainLength() + 1L);
-            }
-        } catch (Exception ignore) {
-            nextChainlength = 0L;
-        }
-        if (!params.isHardeningActive(nextChainlength)) {
+        if (!params.isHardeningActive(settlementChainlength)) {
             return java.math.BigInteger.ZERO;
         }
         try {
@@ -1717,7 +1730,8 @@ public class SlotService {
                         throw new net.bigtai.exception.VerificationException.MissingDependencyException(
                                 "reward reference body is missing for fee pool: " + h);
                     }
-                    fee = computeFeeSurplus(referenced, store, networkParameters);
+                    fee = computeFeeSurplus(referenced, store, networkParameters,
+                            rewardInfo.getChainlength());
                 }
                 epochFeePool = epochFeePool.add(fee);
             }

@@ -2701,7 +2701,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (fee == null) {
 				try {
 					fee = net.bigtai.server.service.SlotService.computeFeeSurplus(
-							referenced, store, networkParameters);
+							referenced, store, networkParameters, ri.getChainlength());
 				} catch (BlockInvalidException e) {
 					throw e;
 				} catch (BlockStoreException e) {

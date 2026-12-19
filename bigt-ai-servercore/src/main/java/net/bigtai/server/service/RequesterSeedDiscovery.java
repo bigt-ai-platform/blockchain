@@ -1,9 +1,12 @@
 package net.bigtai.server.service;
 
+import java.net.InetAddress;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,6 +73,8 @@ public class RequesterSeedDiscovery implements DisposableBean {
     /** Peer lists fetched per refresh, and new URLs accepted from them. */
     static final int EXCHANGE_PEERS = 5;
     static final int EXCHANGE_MAX_NEW = 50;
+    /** Hard cap on discovered requester endpoints (peer-exchange/DNS/UDP Sybil). */
+    static final int MAX_REQUESTERS = 256;
     private Thread refresher;
     private volatile boolean running = true;
 
@@ -102,7 +107,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
             // config order. No dynamic merge — deterministic behaviour for
             // test and private nets, and no cross-net seed traffic.
             for (String s : cfg.split(",")) {
-                add(found, s);
+                addConfigured(found, s);
             }
         } else {
             // Discovery registries (bigt-ai-seeds): per-chain live node URLs.
@@ -115,7 +120,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
                 try {
                     for (String url : ServerInfoClient.activeUrlsForChain(
                             ServerInfoClient.list(registry.trim()), serverConfiguration.getChain())) {
-                        add(found, url);
+                        addDiscovered(found, url);
                     }
                 } catch (Exception e) {
                     log.debug("seed registry {} failed: {}", registry, e.getMessage());
@@ -127,7 +132,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
             if (seeds != null) {
                 for (String seed : seeds) {
                     if (seed != null && !seed.isBlank()) {
-                        add(found, toUrl(seed));
+                        addConfigured(found, toUrl(seed));
                     }
                 }
             }
@@ -138,7 +143,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
                     try {
                         for (NodeRecord r : DnsDiscoveryResolver.resolve(seed)) {
                             if (r.getTcpPort() > 0) {
-                                add(found, "http://" + r.getHost() + ":" + r.getTcpPort());
+                                addDiscovered(found, "http://" + r.getHost() + ":" + r.getTcpPort());
                             }
                         }
                     } catch (Exception e) {
@@ -158,7 +163,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
                         if (exchanged >= EXCHANGE_MAX_NEW) {
                             break;
                         }
-                        if (url.matches("(?i)^https?://\\S+$") && found.add(url.trim())) {
+                        if (url.matches("(?i)^https?://\\S+$") && addDiscovered(found, url)) {
                             exchanged++;
                         }
                     }
@@ -181,7 +186,7 @@ public class RequesterSeedDiscovery implements DisposableBean {
                     }).reversed());
                     for (NodeRecord r : records) {
                         if (r.getTcpPort() > 0) {
-                            add(found, "http://" + r.getHost() + ":" + r.getTcpPort());
+                            addDiscovered(found, "http://" + r.getHost() + ":" + r.getTcpPort());
                         }
                     }
                 } catch (Exception e) {
@@ -195,9 +200,87 @@ public class RequesterSeedDiscovery implements DisposableBean {
         }
     }
 
-    private void add(Set<String> set, String url) {
-        if (url != null && !url.isBlank()) {
-            set.add(normalizeBase(url));
+    private void addConfigured(Set<String> set, String url) {
+        String normalized = normalizeRequesterUrl(url);
+        if (normalized != null) {
+            set.add(normalized);
+        }
+    }
+
+    /**
+     * Add a requester URL learned from an untrusted channel (registry, DNS,
+     * peer exchange, UDP). Rejects non-http(s) schemes, credentials, and
+     * loopback/link-local literal targets, and caps the total discovered
+     * endpoint count so a Sybil flood cannot grow the requester set without
+     * bound (2026-12-22 review item 24).
+     */
+    static boolean addDiscovered(Set<String> set, String url) {
+        if (set == null || set.size() >= MAX_REQUESTERS) {
+            return false;
+        }
+        String normalized = normalizeRequesterUrl(url);
+        if (normalized == null || !isSafeDiscoveredUrl(normalized)) {
+            return false;
+        }
+        return set.add(normalized);
+    }
+
+    static String normalizeRequesterUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String candidate = url.trim();
+        if (!candidate.contains("://")) {
+            candidate = "http://" + candidate;
+        }
+        candidate = normalizeBase(candidate);
+        try {
+            URI uri = new URI(candidate);
+            String scheme = uri.getScheme();
+            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
+                return null;
+            }
+            if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null) {
+                return null;
+            }
+            return candidate;
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    static boolean isSafeDiscoveredUrl(String normalizedUrl) {
+        try {
+            URI uri = new URI(normalizedUrl);
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) {
+                return false;
+            }
+            String lower = host.toLowerCase(Locale.ROOT);
+            if (lower.equals("localhost") || lower.endsWith(".localhost")) {
+                return false;
+            }
+            String literal = lower;
+            if (literal.startsWith("[") && literal.endsWith("]")) {
+                literal = literal.substring(1, literal.length() - 1);
+            }
+            if (literal.matches("\\d+") || literal.matches("0x[0-9a-f]+")) {
+                // Ambiguous numeric host forms are never legitimate requesters
+                // and can alias loopback/link-local on some resolvers.
+                return false;
+            }
+            boolean ipLiteral = literal.contains(":")
+                    || literal.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+            if (!ipLiteral) {
+                return true;
+            }
+            InetAddress address = InetAddress.getByName(literal);
+            return !address.isLoopbackAddress()
+                    && !address.isLinkLocalAddress()
+                    && !address.isAnyLocalAddress()
+                    && !address.isMulticastAddress();
+        } catch (Exception invalid) {
+            return false;
         }
     }
 

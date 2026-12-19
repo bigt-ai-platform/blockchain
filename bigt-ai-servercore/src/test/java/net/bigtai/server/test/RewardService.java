@@ -287,7 +287,8 @@ public class RewardService {
 				if (referenced == null) {
 					throw new BlockStoreException("fee reference not stored " + hash);
 				}
-				fee = fee.add(SlotService.computeFeeSurplus(referenced, store, networkParameters));
+				fee = fee.add(SlotService.computeFeeSurplus(referenced, store, networkParameters,
+					ri.getChainlength()));
 			}
 			if (fee.signum() <= 0) {
 				return;

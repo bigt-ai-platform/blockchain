@@ -307,7 +307,7 @@ public class OrderDeferredReferenceSettlementTest extends L1OrderIntegrationTest
         // The target epoch-start beacon declares BOTH T and dependent O, but
         // pays only T's fee surplus. Confirmation selects T and defers O.
         long targetChainlength = parentChainlength + 1;
-        BigInteger tFee = SlotService.computeFeeSurplus(t, store, networkParameters);
+        BigInteger tFee = SlotService.computeFeeSurplus(t, store, networkParameters, targetChainlength);
         assertTrue(tFee.signum() > 0, "precondition: T has a non-zero fee surplus");
 
         Block target = Block.createBlock(networkParameters, parent, parent);
