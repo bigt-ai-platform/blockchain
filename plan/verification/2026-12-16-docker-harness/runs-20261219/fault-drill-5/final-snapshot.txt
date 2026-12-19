@@ -1,0 +1,76 @@
+capture_utc=2026-12-19T12:00:09Z
+--- node port 8081 ---
+{
+  "duration" : 1,
+  "headBlockHash" : "deb3d1d749141d9ae19ac582ca25d668912ccc053c85e9dd6e3ca53e4cf7bcc1",
+  "chainLength" : 73,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 7,
+  "justifiedBlockHash" : "c693a5aa56869db4c6790744e2f475b524d606304a0cd5123ba899b69b3f175c",
+  "finalizedEpoch" : 6,
+  "finalizedBlockHash" : "f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532"
+}
+--- node port 8082 ---
+{
+  "duration" : 2,
+  "headBlockHash" : "0dc09a4cc159398a2ea5a97dcbe3b3876f3e455db99d88ab7552967fbf49f43b",
+  "chainLength" : 72,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 7,
+  "justifiedBlockHash" : "c693a5aa56869db4c6790744e2f475b524d606304a0cd5123ba899b69b3f175c",
+  "finalizedEpoch" : 6,
+  "finalizedBlockHash" : "f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532"
+}
+--- node port 8083 ---
+{
+  "duration" : 14,
+  "headBlockHash" : "deb3d1d749141d9ae19ac582ca25d668912ccc053c85e9dd6e3ca53e4cf7bcc1",
+  "chainLength" : 73,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 7,
+  "justifiedBlockHash" : "c693a5aa56869db4c6790744e2f475b524d606304a0cd5123ba899b69b3f175c",
+  "finalizedEpoch" : 6,
+  "finalizedBlockHash" : "f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532"
+}
+--- node port 8084 ---
+{
+  "duration" : 3,
+  "headBlockHash" : "0dc09a4cc159398a2ea5a97dcbe3b3876f3e455db99d88ab7552967fbf49f43b",
+  "chainLength" : 72,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 7,
+  "justifiedBlockHash" : "c693a5aa56869db4c6790744e2f475b524d606304a0cd5123ba899b69b3f175c",
+  "finalizedEpoch" : 6,
+  "finalizedBlockHash" : "f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532"
+}
+--- node port 8085 ---
+{
+  "duration" : 1,
+  "headBlockHash" : "0dc09a4cc159398a2ea5a97dcbe3b3876f3e455db99d88ab7552967fbf49f43b",
+  "chainLength" : 72,
+  "headVoteWeight" : "160000000000",
+  "totalStake" : "160000000000",
+  "supermajority" : true,
+  "justifiedEpoch" : 7,
+  "justifiedBlockHash" : "c693a5aa56869db4c6790744e2f475b524d606304a0cd5123ba899b69b3f175c",
+  "finalizedEpoch" : 6,
+  "finalizedBlockHash" : "f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532"
+}
+--- db layer0_0 stake_deposits ---
+5|0|160000000000
+--- db layer0_1 stake_deposits ---
+5|0|160000000000
+--- db layer0_2 stake_deposits ---
+5|0|160000000000
+--- db layer0_3 stake_deposits ---
+5|0|160000000000
+--- db layer0_4 stake_deposits ---
+5|0|160000000000

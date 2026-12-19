@@ -1,0 +1,10 @@
+run=fault-drill-5
+profile=production (Mainnet 12s slots, 8-slot epochs, POS_SINGLEPROPOSER=false, per-node REQUESTER, host-network override, host PostgreSQL)
+image=layer0-server:review-2026-12-19-latest
+image_id=sha256:b2a5d43c3167b2ea9dfcfff583de541860169146689cd9d96906d775997b5891
+jar_sha256=327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9
+git_commit=26d62d5da5a1400b4429ea8780b5428849cd406e
+command=KEEP_MESH=1 RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400 L0_IMAGE=layer0-server:review-2026-12-19-latest bash helper/fulltest/fault-drill-5.sh
+note=First pre-finality wait needs >450s on Mainnet 12s slots (local production mesh took 12m43s to finalizedEpoch>=1); PRE_FINALITY_ATTEMPTS=400 gives a 20-minute window via helper/fulltest/fault-drill-5.sh env support.
+start_utc=2026-12-19T11:45:00Z
+end_utc=2026-12-19T12:00:30Z exit=0

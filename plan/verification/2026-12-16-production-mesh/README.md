@@ -506,3 +506,44 @@ approval-gated C3/C4/C5 production changes were reverted:
 - The final-tree `DbAdmin` `copy-keep-duty` helper fix clears destination
   `pos_state` duty rows before cloning a stopped node's state; stage 6 used
   it and the restored mesh converged without the prior legacy-duty refusal.
+
+## Latest-review closure rerun — 2026-12-19 (`run-20261219T102932Z`)
+
+Production-parameter local mesh rerun on the latest-review closure jar,
+`layer0-server/target/layer0-server-0.6.120-exec.jar`, SHA-256
+`327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9`
+(the same jar and digest as the full `mvn -B verify` above). The run started
+`2026-12-19T10:29:32Z` and ended with
+`PASS: local 5-node production-parameter mesh drill` at
+`2026-12-19T10:59:46Z`; `summary.json` was generated
+`2026-12-19T10:59:44Z`. The mesh used production `Layer0Params` (Mainnet,
+12s slots, 8-slot epochs), the committed five validator identities, and
+`-Dpos.warmupSlots=1` as in the earlier local drills. No production Java,
+consensus rule, or production parameter changed.
+
+- Stage 1 fresh finality: all five nodes at chainlength 40, justified epoch 4,
+  finalized epoch 3 / `c027e08ef03306ab…`, head `56740f276479e14e…`.
+- Stage 2 `kill -9` node 3 and restart: all five converged at chainlength 43
+  on the same finalized epoch 3 / `c027e08ef03306ab…`, head
+  `34ec32e0496719f8…`.
+- Stage 3 2/5 outage: the three live nodes advanced to chainlength 45 while
+  the finalized checkpoint stayed unchanged at epoch 3 /
+  `c027e08ef03306ab…`.
+- Stage 4 rejoin nodes 2 and 3: all five converged at chainlength 73 on
+  finalized epoch 6 / `09c97b71eacde7c3…`, head `b56342aa35214043…`.
+- Stage 5 empty-database replay of node 5: all five converged at chainlength
+  77 on the same finalized epoch 6 / `09c97b71eacde7c3…`, head
+  `d8b4cc91ed3b18ba…`; the later `stage5-final` point-in-time snapshot shows
+  all five at chainlength 90, finalized epoch 8 / `e2d8b57bd9241d17…`.
+- Stage 6 equal-length competing branches: common confirmed base chainlength
+  78 / `f38515f021069d90…`; isolated branches reached chainlength 79 with
+  distinct heads `9a663cf0d93c172e…` and `a2f0a8a0152c20ac…`. Restoring the
+  full mesh converged all five at chainlength 89 on finalized epoch 8 /
+  `e2d8b57bd9241d17…`, head `6deb68135e28f80a…`.
+- Every stage snapshot recorded 5 deposits, 0 slashed validators, and total
+  bond `160000000000` (see `hashes-*.txt`, `snapshot-*.json`, `db/`, `api/`).
+
+The local run started while `/var/run/docker.sock` was present
+(`docker socket check: present` in `commands.log`). The corresponding Docker
+harness reruns on the same jar and image are retained under
+`../2026-12-16-docker-harness/runs-20261219/`.

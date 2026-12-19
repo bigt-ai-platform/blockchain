@@ -1,0 +1,155 @@
+2026-12-19 11:43:19,164 INFO o.s.b.StartupInfoLogger [main] Starting Layer0ServerStart using Java 25.0.5.1 with PID 941507 (/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar started by jcui in /home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-20261219T102932Z/runtime/node-2)
+2026-12-19 11:43:19,178 DEBUG o.s.b.StartupInfoLogger [main] Running with Spring Boot v3.5.16, Spring v6.2.19
+2026-12-19 11:43:19,181 INFO o.s.b.SpringApplication [main] No active profile set, falling back to 1 default profile: "default"
+2026-12-19 11:43:21,813 WARN n.b.s.c.ServerConfiguration [main] SECURITY: server.apiKey is not set on Mainnet — stakeDeposit/activateValidator/processWithdrawal/setValidatorKey are restricted to a direct localhost caller; set server.apiKey and send it in the X-Api-Key header.
+2026-12-19 11:43:21,814 WARN n.b.s.c.ServerConfiguration [main] SECURITY: TLS is disabled on Mainnet (server.ssl.enabled=false) — requests including the X-Api-Key travel in cleartext. Enable SSL or front the API with a TLS-terminating proxy.
+2026-12-19 11:43:21,816 WARN n.b.s.c.ServerConfiguration [main] SECURITY: the PostgreSQL password is the well-known default 'test1234' — set db.password to a deployment-specific value.
+2026-12-19 11:43:21,846 DEBUG n.b.s.c.DBStoreConfiguration [main] jdbc:postgresql://localhost:5432/l0_verify_20261216_3
+2026-12-19 11:43:21,848 WARN c.z.h.HikariConfig [main] HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-19 11:43:21,955 DEBUG n.b.s.BeforeStartup [main] server config: ServerConfiguration [requester=http://127.0.0.1:28081,http://127.0.0.1:28082,http://127.0.0.1:28084,http://127.0.0.1:28085, port=28083, net=Mainnet, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+2026-12-19 11:43:21,984 INFO n.b.s.DatabaseFullBlockStoreBase [main] setting table   Exists
+2026-12-19 11:43:22,197 DEBUG n.b.s.c.DBStoreConfiguration [main] jdbc:postgresql://localhost:5432/l0_verify_20261216_3
+2026-12-19 11:43:22,197 WARN c.z.h.HikariConfig [main] HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-19 11:43:22,356 DEBUG n.b.p.DnsDiscoveryResolver [main] Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+2026-12-19 11:43:22,358 INFO n.b.k.KafkaMessageProducer [main] Kafka disabled (server.runKafkaStream=false) — producer not started
+2026-12-19 11:43:22,362 INFO n.b.s.s.GossipProtocol [main] GossipProtocol started on port 29095
+2026-12-19 11:43:22,368 INFO n.b.s.s.GossipProtocol [pool-5-thread-3] Connected to gossip peer: 127.0.0.1:29094
+2026-12-19 11:43:22,370 INFO n.b.s.s.GossipProtocol [pool-5-thread-2] Connected to gossip peer: 127.0.0.1:29093
+2026-12-19 11:43:22,378 DEBUG n.b.p.DnsDiscoveryResolver [pool-5-thread-1] Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+2026-12-19 11:43:22,382 INFO n.b.s.s.GossipProtocol [pool-5-thread-4] Connected to gossip peer: 127.0.0.1:29095
+2026-12-19 11:43:22,389 INFO n.b.s.s.GossipProtocol [pool-5-thread-5] Connected to gossip peer: 127.0.0.1:29097
+2026-12-19 11:43:22,392 INFO n.b.s.s.GossipProtocol [pool-5-thread-3] Connected to gossip peer: 127.0.0.1:29096
+2026-12-19 11:43:22,472 WARN n.b.s.s.CasperService [main] restore: rejected checkpoint row ckpt_-1 (negative epoch)
+2026-12-19 11:43:22,560 INFO n.b.s.s.SlotService [main] SlotService: single-proposer election = false (chain=L0)
+2026-12-19 11:43:22,643 INFO n.b.p.DiscoveryService [main] DiscoveryService listening on UDP 39311
+2026-12-19 11:43:22,643 DEBUG n.b.p.DnsDiscoveryResolver [main] Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+2026-12-19 11:43:22,644 INFO n.b.p.PeerManager [main] DNS seed enrtree://0000000000000000000000000000000000000000000000000000000000000000@seeds.bigtangle.org resolved to 0 peers
+2026-12-19 11:43:22,644 INFO n.b.p.PeerManager [main] PeerManager started, nodeId=c2498a6ef1f30ab90e338a17624a00b9f60bf0e2e7fba0b95d5a04576b6ee628
+2026-12-19 11:43:22,645 INFO n.b.s.s.RequesterSeedDiscovery [main] Requester discovery: 4 endpoint(s) known
+2026-12-19 11:43:22,721 DEBUG n.b.s.s.s.AbstractScheduleInitService [main] init sync window opened; stream consumers held off until it completes
+2026-12-19 11:43:22,756 INFO n.b.s.s.P2PRelayService [main] P2P relay disabled (p2p.enabled=false)
+2026-12-19 11:43:22,759 DEBUG n.b.s.s.SeedRegistryRegistrar [seed-registry-register] no server.serverurl set; skipping registry registration
+2026-12-19 11:43:22,771 INFO n.b.s.s.s.UpdateChainService [main] UpdateChainService driver started (cadence 1000 ms)
+2026-12-19 11:43:22,845 WARN c.h.l.StandardLoggerFactory$StandardLogger [main] Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+2026-12-19 11:43:23,687 WARN c.h.l.StandardLoggerFactory$StandardLogger [main] [127.0.0.1]:5703 [dev] [5.7.0] No join method is enabled! Starting standalone.
+2026-12-19 11:43:23,688 WARN c.h.l.StandardLoggerFactory$StandardLogger [main] [127.0.0.1]:5703 [dev] [5.7.0] Config seed port is 5701 and cluster size is 1. Some of the ports seem occupied!
+2026-12-19 11:43:24,291 INFO o.s.b.StartupInfoLogger [main] Started Layer0ServerStart in 6.737 seconds (process running for 7.689)
+2026-12-19 11:43:24,309 DEBUG n.b.s.s.s.AbstractScheduleInitService [SimpleAsyncTaskExecutor-3] AbstractScheduleInitService starting: ScheduleConfiguration [chainlength_active=true, blockBatchService_active=true, blockbatchrate=1000, syncrate=2000, initSync=true, initSyncRunning=true, microBatch_active=true]
+2026-12-19 11:43:24,328 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:24,575 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28082/getChainNumber
+2026-12-19 11:43:24,578 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28084/getChainNumber
+2026-12-19 11:43:24,584 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28085/getChainNumber
+2026-12-19 11:43:24,591 DEBUG n.b.s.s.s.AbstractScheduleInitService [SimpleAsyncTaskExecutor-3] syncBlockService startInit
+2026-12-19 11:43:24,596 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]  Start SyncBlockService startInit: 
+2026-12-19 11:43:24,606 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+2026-12-19 11:43:24,610 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] non-chain sync page 1 size 0 from http://127.0.0.1:28081
+2026-12-19 11:43:24,612 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+2026-12-19 11:43:24,614 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] non-chain sync page 1 size 0 from http://127.0.0.1:28082
+2026-12-19 11:43:24,616 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+2026-12-19 11:43:24,618 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] non-chain sync page 1 size 0 from http://127.0.0.1:28084
+2026-12-19 11:43:24,620 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+2026-12-19 11:43:24,622 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] non-chain sync page 1 size 0 from http://127.0.0.1:28085
+2026-12-19 11:43:24,624 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]  my chain length 41 remote http://127.0.0.1:28081
+2026-12-19 11:43:24,624 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:24,629 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28081/getBlockByHash
+2026-12-19 11:43:24,634 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] no quorum-supported sync target among 1 peer(s): [42]
+2026-12-19 11:43:24,636 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]   remote chain length  42 server: http://127.0.0.1:28081 my chain length 41
+2026-12-19 11:43:24,638 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]  start sync remote ChainLength: 41 to: 42 ghostPreferred=false
+2026-12-19 11:43:24,639 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3] range sync from http://127.0.0.1:28081 starts at local finalized chainlength 24 instead of 41 (local head 41) to recover a divergent local branch
+2026-12-19 11:43:24,642 DEBUG n.b.u.OkHttp3Util [sync-prefetch] start:  http://127.0.0.1:28081/blocksFromChainLength
+2026-12-19 11:43:24,659 DEBUG n.b.s.s.SyncBlockService [sync-prefetch] block size: 19 remote chain start: 24 end: 1023 at server: http://127.0.0.1:28081
+2026-12-19 11:43:29,467 WARN c.h.l.StandardLoggerFactory$StandardLogger [hz.hazelcast-instance-1.partition-operation.thread-2] [127.0.0.1]:5703 [dev] [5.7.0] The max size configuration for map "blocksCache" does not allow any data in the map. Given the current cluster size of 1 members with 271 partitions, max size should be at least 271. Map size is forced set to 271 for backward compatibility
+2026-12-19 11:43:29,544 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] selectChainblockqueue with size  1
+2026-12-19 11:43:29,572 DEBUG n.b.s.s.BlockService [pool-4-thread-9]  addConnected  Blockhash=34ec32e0496719f80d9616f03dd53cd6d3c3b326a7f6710267d957438bd1c59e height =43
+2026-12-19 11:43:29,572 DEBUG n.b.s.s.BlockService [pool-4-thread-2]  addConnected  Blockhash=34ec32e0496719f80d9616f03dd53cd6d3c3b326a7f6710267d957438bd1c59e height =43
+2026-12-19 11:43:29,574 DEBUG n.b.s.s.BlockService [pool-4-thread-9]  connected received chain block  43
+2026-12-19 11:43:29,604 DEBUG n.b.s.s.BlockService [pool-4-thread-2]  connected received chain block  43
+2026-12-19 11:43:29,753 INFO n.b.s.s.b.ServiceBaseCheck [SimpleAsyncTaskExecutor-3] rewardSolidity split: sig=0ms slotData=1ms dep=16ms
+2026-12-19 11:43:29,901 INFO n.b.s.s.b.ServiceBaseCheck [SimpleAsyncTaskExecutor-3] rewardSolidity split: sig=0ms slotData=0ms dep=23ms
+2026-12-19 11:43:31,638 DEBUG n.b.s.s.b.ServiceVerifyReward [SimpleAsyncTaskExecutor-3] PCC-POS called blocks=1 slotService=true
+2026-12-19 11:43:31,639 DEBUG n.b.s.s.b.ServiceVerifyReward [SimpleAsyncTaskExecutor-3] PCC-POS beacon=63aa2f563d0efdaf6af596b1d9745f66c98aadbcdbf69ede22a21a5d2c318b64 cl=42 slotData=true
+2026-12-19 11:43:31,652 INFO n.b.s.s.b.ServiceVerifyReward [SimpleAsyncTaskExecutor-3] beacon connect: refs=0 chainlength=42 requirements=0ms solidify=100ms conflict=1ms solidifyBlock=6ms total=1840ms
+2026-12-19 11:43:31,653 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] extendHead breakdown: connect=37ms verifyReferenced=1842ms 63aa2f563d0efdaf6af596b1d9745f66c98aadbcdbf69ede22a21a5d2c318b64
+2026-12-19 11:43:31,653 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] connectRewardBlock[extendHead] 1879ms 63aa2f563d0efdaf6af596b1d9745f66c98aadbcdbf69ede22a21a5d2c318b64
+2026-12-19 11:43:31,681 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] saveChainConnected phases: verify=0ms solidify=1ms check=218ms connect=1913ms (connectReward=1913ms commit=0ms) total=2132ms
+2026-12-19 11:43:31,687 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] saveChainConnected time 2142 ms.
+2026-12-19 11:43:31,690 INFO n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]  synced page 24 of 42 from http://127.0.0.1:28081 (7 s)
+2026-12-19 11:43:31,702 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] selectChainblockqueue with size  1
+2026-12-19 11:43:32,527 INFO n.b.s.s.b.ServiceBaseCheck [SimpleAsyncTaskExecutor-3] rewardSolidity split: sig=0ms slotData=0ms dep=15ms
+2026-12-19 11:43:32,561 INFO n.b.s.s.b.ServiceBaseCheck [SimpleAsyncTaskExecutor-3] rewardSolidity split: sig=0ms slotData=0ms dep=5ms
+2026-12-19 11:43:32,936 DEBUG n.b.s.s.b.ServiceVerifyReward [SimpleAsyncTaskExecutor-3] PCC-POS called blocks=1 slotService=true
+2026-12-19 11:43:32,936 DEBUG n.b.s.s.b.ServiceVerifyReward [SimpleAsyncTaskExecutor-3] PCC-POS beacon=34ec32e0496719f80d9616f03dd53cd6d3c3b326a7f6710267d957438bd1c59e cl=43 slotData=true
+2026-12-19 11:43:32,958 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] saveChainConnected time 1255 ms.
+2026-12-19 11:43:33,013 INFO n.b.s.BlockStoreService [SimpleAsyncTaskExecutor-3] updateChain time 1316 ms.
+2026-12-19 11:43:33,013 DEBUG n.b.s.s.SyncBlockService [SimpleAsyncTaskExecutor-3]  end startInit: 
+2026-12-19 11:43:33,017 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:33,021 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28082/getChainNumber
+2026-12-19 11:43:33,024 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28084/getChainNumber
+2026-12-19 11:43:33,027 DEBUG n.b.u.OkHttp3Util [SimpleAsyncTaskExecutor-3] start:  http://127.0.0.1:28085/getChainNumber
+2026-12-19 11:43:33,031 INFO n.b.s.s.s.AbstractScheduleInitService [SimpleAsyncTaskExecutor-3] readiness: confirmed tip 43 reached peers' finalized checkpoint 24
+2026-12-19 11:43:33,032 DEBUG n.b.s.s.s.AbstractScheduleInitService [SimpleAsyncTaskExecutor-3] serviceReady = true, initSync -> false
+2026-12-19 11:43:33,705 DEBUG n.b.u.OkHttp3Util [gossip] gossip start:  http://127.0.0.1:28081/submitAttestation
+2026-12-19 11:43:33,706 DEBUG n.b.u.OkHttp3Util [pos-duty-1] gossip start:  http://127.0.0.1:28081/submitAttestation
+2026-12-19 11:43:33,707 DEBUG n.b.u.OkHttp3Util [gossip] gossip start:  http://127.0.0.1:28082/submitAttestation
+2026-12-19 11:43:33,764 DEBUG n.b.u.OkHttp3Util [gossip] gossip start:  http://127.0.0.1:28083/submitAttestation
+2026-12-19 11:43:33,767 DEBUG n.b.u.OkHttp3Util [gossip] gossip start:  http://127.0.0.1:28084/submitAttestation
+2026-12-19 11:43:33,772 DEBUG n.b.u.OkHttp3Util [gossip] gossip start:  http://127.0.0.1:28085/submitAttestation
+2026-12-19 11:43:34,312 DEBUG n.b.s.s.CacheBlockService [SimpleAsyncTaskExecutor-112] evictOutputs
+2026-12-19 11:43:34,319 DEBUG n.b.s.s.CacheBlockService [SimpleAsyncTaskExecutor-112] evictAccountBalance
+2026-12-19 11:43:34,341 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+2026-12-19 11:43:34,345 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28081
+2026-12-19 11:43:34,346 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+2026-12-19 11:43:34,350 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28082
+2026-12-19 11:43:34,351 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+2026-12-19 11:43:34,355 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28084
+2026-12-19 11:43:34,356 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+2026-12-19 11:43:34,358 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28085
+2026-12-19 11:43:34,359 DEBUG n.b.s.s.SyncBlockService [sync-worker]  my chain length 43 remote http://127.0.0.1:28081
+2026-12-19 11:43:34,360 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:34,363 DEBUG n.b.s.s.SyncBlockService [sync-worker] no quorum-supported sync target among 1 peer(s): [43]
+2026-12-19 11:43:34,363 DEBUG n.b.s.s.SyncBlockService [sync-worker]   remote chain length  43 server: http://127.0.0.1:28081 my chain length 43
+2026-12-19 11:43:34,364 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getPendingTransactions
+2026-12-19 11:43:34,367 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/getPendingTransactions
+2026-12-19 11:43:34,368 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/getPendingTransactions
+2026-12-19 11:43:34,370 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/getPendingTransactions
+2026-12-19 11:43:34,375 INFO n.b.s.s.SyncBlockService [sync-worker] sync time 35 ms.
+2026-12-19 11:43:34,555 INFO n.b.s.s.CasperService [pos-epoch-1] Checkpoint justified: epoch=1, block=7de990ff184949518596c07f47f41b674a144da4c9cb596527bba4e236c66188, votedStake=160000000000/160000000000
+2026-12-19 11:43:34,762 DEBUG n.b.s.s.CasperService [pos-epoch-1] Checkpoint not justified: epoch=2, votedStake=2bcf5aa74600461b2ad28608f07aabf914887f54adf3740f0c67201563714d77/96000000000 (need 160000000000)
+2026-12-19 11:43:34,953 INFO n.b.s.s.SlotService [pos-epoch-1] Epoch 4 (L0) processed: finality updated
+2026-12-19 11:43:36,340 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+2026-12-19 11:43:36,342 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28081
+2026-12-19 11:43:36,343 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+2026-12-19 11:43:36,345 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28082
+2026-12-19 11:43:36,347 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+2026-12-19 11:43:36,350 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28084
+2026-12-19 11:43:36,351 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+2026-12-19 11:43:36,353 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28085
+2026-12-19 11:43:36,354 DEBUG n.b.s.s.SyncBlockService [sync-worker]  my chain length 43 remote http://127.0.0.1:28081
+2026-12-19 11:43:36,356 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:36,359 DEBUG n.b.s.s.SyncBlockService [sync-worker] no quorum-supported sync target among 1 peer(s): [43]
+2026-12-19 11:43:36,360 DEBUG n.b.s.s.SyncBlockService [sync-worker]   remote chain length  43 server: http://127.0.0.1:28081 my chain length 43
+2026-12-19 11:43:36,361 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getPendingTransactions
+2026-12-19 11:43:36,362 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/getPendingTransactions
+2026-12-19 11:43:36,365 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/getPendingTransactions
+2026-12-19 11:43:36,370 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/getPendingTransactions
+2026-12-19 11:43:36,376 INFO n.b.s.s.SyncBlockService [sync-worker] sync time 37 ms.
+2026-12-19 11:43:38,340 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/blocksFromNonChainHeight
+2026-12-19 11:43:38,342 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28081
+2026-12-19 11:43:38,345 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+2026-12-19 11:43:38,350 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28082
+2026-12-19 11:43:38,353 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+2026-12-19 11:43:38,357 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28084
+2026-12-19 11:43:38,359 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+2026-12-19 11:43:38,362 INFO n.b.s.s.SyncBlockService [sync-worker] non-chain sync page 1 size 0 from http://127.0.0.1:28085
+2026-12-19 11:43:38,363 DEBUG n.b.s.s.SyncBlockService [sync-worker]  my chain length 43 remote http://127.0.0.1:28081
+2026-12-19 11:43:38,364 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getChainNumber
+2026-12-19 11:43:38,366 DEBUG n.b.s.s.SyncBlockService [sync-worker] no quorum-supported sync target among 1 peer(s): [43]
+2026-12-19 11:43:38,367 DEBUG n.b.s.s.SyncBlockService [sync-worker]   remote chain length  43 server: http://127.0.0.1:28081 my chain length 43
+2026-12-19 11:43:38,368 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28081/getPendingTransactions
+2026-12-19 11:43:38,370 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28082/getPendingTransactions
+2026-12-19 11:43:38,373 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28084/getPendingTransactions
+2026-12-19 11:43:38,376 DEBUG n.b.u.OkHttp3Util [sync-worker] start:  http://127.0.0.1:28085/getPendingTransactions
+2026-12-19 11:43:38,384 INFO n.b.s.s.SyncBlockService [sync-worker] sync time 44 ms.
+2026-12-19 11:43:39,313 DEBUG n.b.s.s.CacheBlockService [SimpleAsyncTaskExecutor-168] evictOutputs
+2026-12-19 11:43:39,316 DEBUG n.b.s.s.CacheBlockService [SimpleAsyncTaskExecutor-168] evictAccountBalance
