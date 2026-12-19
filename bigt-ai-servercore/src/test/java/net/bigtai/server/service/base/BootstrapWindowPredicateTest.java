@@ -152,7 +152,7 @@ class BootstrapWindowPredicateTest {
                 "1".getBytes(java.nio.charset.StandardCharsets.UTF_8), new byte[0], voter);
         AncestryStore nodeB = new AncestryStore(params, ancestry, posB,
                 "4".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                "aa:100000000000".getBytes(java.nio.charset.StandardCharsets.UTF_8), voter);
+                "aa:100000000000::".getBytes(java.nio.charset.StandardCharsets.UTF_8), voter);
 
         long sourceEpoch = 3;
         // Evidence that the OLD inputs diverge: the shared epoch rows and the

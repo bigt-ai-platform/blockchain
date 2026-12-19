@@ -122,7 +122,7 @@ class SlashingEvidenceSeedFallbackTest {
     }
 
     private static byte[] encoded(byte[] pubkey) {
-        return (Utils.HEX.encode(pubkey) + ":" + BigInteger.TEN)
+        return (Utils.HEX.encode(pubkey) + ":" + BigInteger.TEN + "::")
                 .getBytes(StandardCharsets.UTF_8);
     }
 

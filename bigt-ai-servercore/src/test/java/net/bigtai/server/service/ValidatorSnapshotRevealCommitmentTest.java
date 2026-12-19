@@ -139,6 +139,33 @@ class ValidatorSnapshotRevealCommitmentTest {
                 "a wrong-length snapshot commitment must fail closed, never decode as uncommitted");
     }
 
+    /**
+     * F1: a legacy two-field (pubkey:amount) row carries no STAKE block hash
+     * and no commitment. Decoding it as an uncommitted record let this node
+     * accept the deterministic bootstrap reveal for a committed validator while
+     * a node deriving the same boundary from chain state required the committed
+     * preimage. It must fail closed (defer), never decode as uncommitted.
+     */
+    @Test
+    void legacyTwoFieldSnapshotRowFailsClosedInsteadOfDecodingAsUncommitted() {
+        FixtureStore store = new FixtureStore(activeValidator());
+        store.put(genesis);
+        store.put(boundary);
+        byte[] legacy = (Utils.HEX.encode(validator.getPubKey()) + ":10")
+                .getBytes(StandardCharsets.UTF_8);
+
+        store.pos.put("posvalidators/" + SlotService.boundarySnapshotKey(2L, boundary.getHash()), legacy);
+        assertThrows(TransientCheckException.class,
+                () -> SlotService.getValidatorSnapshot(2L, boundary.getHash(), store.proxy(), spe),
+                "a legacy boundary snapshot row must fail closed, not decode as uncommitted");
+
+        store.pos.remove("posvalidators/" + SlotService.boundarySnapshotKey(2L, boundary.getHash()));
+        store.pos.put("posvalidators/validators_2", legacy);
+        assertThrows(TransientCheckException.class,
+                () -> SlotService.getValidatorSnapshot(2L, store.proxy()),
+                "a legacy shared snapshot row must fail closed, not decode as uncommitted");
+    }
+
     private StakeRecord activeValidator() {
         StakeRecord record = new StakeRecord(validator.getPubKey(), BigInteger.TEN,
                 validator.getPubKeyHash());

@@ -209,6 +209,19 @@ public class VaultReleaseAnchorConfirmDeterminismDbTest {
                 "a store read failure must defer, never become a permanent Invalid verdict");
     }
 
+    @Test
+    public void missingOrPrunedAnchorBodyDefers() throws Exception {
+        Block confirmingBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 100L,
+                List.of(anchorBlock.getHash()));
+        installBase(storeX);
+        put(storeX, confirmingBeacon, 100L);
+        BranchFactTestSupport.materializeSummary(confirmingBeacon, storeX);
+        BlockStoreInterface pruned = nullOnGet(storeX, anchorBlock.getHash());
+        SolidityState state = handler.checkFull(ctx(releaseBlock(), pruned, confirmingBeacon.getHash()));
+        assertEquals(SolidityState.State.MissingCalculation, state.getState(),
+                "a missing or pruned anchor body must defer, never become a permanent Invalid verdict");
+    }
+
     // ---- fixture helpers ---------------------------------------------------
 
     private void installBase(PostgreSQLFullBlockStore store) throws Exception {
@@ -306,6 +319,22 @@ public class VaultReleaseAnchorConfirmDeterminismDbTest {
                     if ("get".equals(method.getName()) && args != null && args.length == 1
                             && throwingHash.equals(args[0])) {
                         throw new BlockStoreException("injected store read failure");
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static BlockStoreInterface nullOnGet(PostgreSQLFullBlockStore delegate, Sha256Hash missingHash) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                VaultReleaseAnchorConfirmDeterminismDbTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+                    if ("get".equals(method.getName()) && args != null && args.length == 1
+                            && missingHash.equals(args[0])) {
+                        return null;
                     }
                     try {
                         return method.invoke(delegate, args);

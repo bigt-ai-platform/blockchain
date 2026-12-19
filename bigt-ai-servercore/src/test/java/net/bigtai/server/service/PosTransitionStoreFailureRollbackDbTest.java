@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
@@ -176,6 +177,177 @@ public class PosTransitionStoreFailureRollbackDbTest {
         assertTrue(storeY.getStakeDeposit(validator.getPubKey()).isExiting());
     }
 
+    /**
+     * F2 write point: the lifecycle pre-image is written before the exit state.
+     * A failure there must abort the transition; nothing (not even the
+     * pre-image) may survive the rolled-back batch.
+     */
+    @Test
+    public void failureAtLifecyclePreimageWriteRollsBackExitTransition() throws Exception {
+        storeY.beginDatabaseBatchWrite();
+        storeY.failSavePosStateService = StakeService.STAKE_PREIMAGE_SERVICE;
+        assertThrows(TransientCheckException.class,
+                () -> PosTransitionService.applyTransition(stakeService, exit, 7L, 7L, spe,
+                        null, false, storeY),
+                "F2: a lifecycle pre-image write failure must propagate out of the transition");
+        storeY.abortDatabaseBatchWrite();
+        storeY.failSavePosStateService = null;
+
+        assertExitRolledBack(storeY);
+        assertNull(storeY.getPosState(StakeService.STAKE_PREIMAGE_SERVICE,
+                Utils.HEX.encode(exit.getHash().getBytes())),
+                "the failed pre-image write must leave no partial pre-image row");
+    }
+
+    /**
+     * F2 write point: recordExitAt writes the chain position ledger AFTER the
+     * local exit flag. Swallowing that failure committed the exit flag with no
+     * ledger, so this node excluded a validator peers did not.
+     */
+    @Test
+    public void failureAtExitLedgerWriteRollsBackExitTransition() throws Exception {
+        storeY.beginDatabaseBatchWrite();
+        storeY.failSavePosStateService = StakeService.EXIT_LEDGER_SERVICE;
+        assertThrows(TransientCheckException.class,
+                () -> PosTransitionService.applyTransition(stakeService, exit, 7L, 7L, spe,
+                        null, false, storeY),
+                "F2: an exit-ledger write failure must propagate out of the transition");
+        storeY.abortDatabaseBatchWrite();
+        storeY.failSavePosStateService = null;
+
+        assertExitRolledBack(storeY);
+        assertNull(storeY.getPosState(StakeService.EXIT_LEDGER_SERVICE,
+                Utils.HEX.encode(validator.getPubKey())),
+                "the exit ledger must be rolled back with the exit state");
+    }
+
+    /**
+     * F2 write point: recordSeedReplacement marks a genesis seed's first real
+     * STAKE. The bond row is written before this marker; a failure must roll
+     * back the bond row and the seed row and write no applied marker.
+     */
+    @Test
+    public void failureAtSeedReplacementWriteRollsBackStakeTransition() throws Exception {
+        PQKey seedKey = PQKey.createNew();
+        StakeRecord seed = new StakeRecord(seedKey.getPubKey(), StakeService.MIN_STAKE,
+                seedKey.getPubKeyHash());
+        seed.setBlockHash(null);
+        seed.setTxHash(Sha256Hash.of("genesis-seed".getBytes(StandardCharsets.UTF_8)));
+        seed.setActivatedEpoch(0L);
+        storeY.saveStakeDeposit(seed);
+        Block stake = BranchFactTestSupport.stakeBlock(params, confirming, seedKey,
+                StakeService.MIN_STAKE, 65L);
+        storeY.put(stake);
+        storeY.updateBlockEvaluationChainlength(stake.getHash(), 64L);
+        storeY.updateBlockEvaluationConfirmed(stake.getHash(), true);
+
+        storeY.beginDatabaseBatchWrite();
+        storeY.failSavePosStateService = StakeService.SEED_REPLACEMENT_SERVICE;
+        assertThrows(TransientCheckException.class,
+                () -> PosTransitionService.applyTransition(stakeService, stake, 7L, 7L, spe,
+                        null, false, storeY),
+                "F2: a seed-replacement write failure must propagate out of the transition");
+        storeY.abortDatabaseBatchWrite();
+        storeY.failSavePosStateService = null;
+
+        StakeRecord after = storeY.getStakeDeposit(seedKey.getPubKey());
+        assertNotNull(after);
+        assertNull(after.getBlockHash(), "the replacing STAKE must not commit without its seed marker");
+        assertTrue(storeY.getStakeBonds(seedKey.getPubKey()).isEmpty(),
+                "the bond row written before the failed marker must roll back");
+        assertTrue(storeY.getPosStateByServicePrefix(StakeService.SEED_REPLACEMENT_SERVICE, "").isEmpty(),
+                "no partial seed-replacement marker may survive");
+        assertNull(storeY.getPosState(PosTransitionService.SERVICE, PosTransitionService.key(stake)),
+                "no applied marker may survive an aborted STAKE transition");
+    }
+
+    /**
+     * F2 write point: recordSlashAt writes the slash ledger after the local
+     * slashing flag. The old catch swallowed the failure and committed a
+     * slashed row with no ledger position, diverging this node's penalty window
+     * from every peer.
+     */
+    @Test
+    public void failureAtSlashLedgerWriteRollsBackSlashTransition() throws Exception {
+        Block slashing = slashingBlock(confirming, validator);
+        storeY.put(slashing);
+        storeY.updateBlockEvaluationChainlength(slashing.getHash(), 64L);
+        storeY.updateBlockEvaluationConfirmed(slashing.getHash(), true);
+
+        storeY.beginDatabaseBatchWrite();
+        storeY.failSavePosStateService = StakeService.SLASH_LEDGER_SERVICE;
+        assertThrows(TransientCheckException.class,
+                () -> PosTransitionService.applyTransition(stakeService, slashing, 7L, 7L, spe,
+                        confirming, false, storeY),
+                "F2: a slash-ledger write failure must propagate out of the transition");
+        storeY.abortDatabaseBatchWrite();
+        storeY.failSavePosStateService = null;
+
+        StakeRecord after = storeY.getStakeDeposit(validator.getPubKey());
+        assertNotNull(after);
+        assertFalse(after.isSlashed(), "the slashing flag written before the failed ledger must roll back");
+        assertEquals(-1L, after.getWithdrawableEpoch(), "the withdrawable epoch must roll back");
+        assertNull(storeY.getPosState(StakeService.SLASH_LEDGER_SERVICE,
+                Utils.HEX.encode(validator.getPubKey())),
+                "no slash ledger row may survive");
+        assertTrue(storeY.getPosStateByServicePrefix(StakeService.SLASH_LEDGER_SERVICE, "").isEmpty(),
+                "the slash ledger must be empty after rollback");
+        assertNull(storeY.getPosState(PosTransitionService.SERVICE, PosTransitionService.key(slashing)),
+                "no applied marker may survive an aborted SLASHING transition");
+        assertTrue(storeY.getPosStateByServicePrefix(PosTransitionService.SERVICE,
+                PosTransitionService.PENDING_PREFIX).isEmpty(),
+                "F2 removes the partial-pending continuation path");
+    }
+
+    private void assertExitRolledBack(FailingStore store) throws Exception {
+        StakeRecord rolledBack = store.getStakeDeposit(validator.getPubKey());
+        assertNotNull(rolledBack);
+        assertFalse(rolledBack.isExiting(), "partial exit state must be rolled back");
+        assertEquals(-1L, rolledBack.getWithdrawableEpoch(), "partial withdrawable epoch must be rolled back");
+        assertNull(store.getPosState(StakeService.STAKE_PREIMAGE_SERVICE,
+                Utils.HEX.encode(exit.getHash().getBytes())),
+                "the lifecycle pre-image written before the failure must be rolled back");
+        assertNull(store.getPosState(StakeService.EXIT_LEDGER_SERVICE,
+                Utils.HEX.encode(validator.getPubKey())),
+                "the exit position ledger must be rolled back");
+        assertNull(store.getPosState(PosTransitionService.SERVICE, PosTransitionService.key(exit)),
+                "no applied marker may survive an aborted transition");
+        assertTrue(store.getPosStateByServicePrefix(PosTransitionService.SERVICE,
+                PosTransitionService.PENDING_PREFIX).isEmpty(),
+                "F2 removes the partial-pending continuation path");
+        assertFalse(store.isDatabaseBatchWrite(), "test must have closed its transaction");
+    }
+
+    private Block slashingBlock(Block parent, PQKey key) throws Exception {
+        long slot = AttestationData.assignedSlot(key.getPubKey(), 1L, spe);
+        AttestationData a1 = vote(key, slot, "slash-head-a");
+        AttestationData a2 = vote(key, slot, "slash-head-b");
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        block.setHeight(65L);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        tx.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(
+                Map.of("attestation1", a1, "attestation2", a2)));
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private AttestationData vote(PQKey key, long slot, String head) {
+        AttestationData a = new AttestationData();
+        a.setSlot(slot);
+        a.setEpoch(params.getEpochForSlot(slot));
+        a.setSourceEpoch(0L);
+        a.setTargetEpoch(1L);
+        a.setSourceCheckpoint(Sha256Hash.of("source".getBytes(StandardCharsets.UTF_8)));
+        a.setTargetCheckpoint(Sha256Hash.of("target".getBytes(StandardCharsets.UTF_8)));
+        a.setBeaconBlockHash(Sha256Hash.of(head.getBytes(StandardCharsets.UTF_8)));
+        a.setValidatorPubkey(key.getPubKey());
+        a.setSignature(key.sign(a.signingHash(params)).serialize());
+        return a;
+    }
+
     private static String dump(Map<String, byte[]> rows) {
         StringBuilder sb = new StringBuilder();
         rows.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> sb.append(e.getKey())
@@ -244,6 +416,7 @@ public class PosTransitionStoreFailureRollbackDbTest {
     private static final class FailingStore extends PostgreSQLFullBlockStore {
         boolean failOnSecondUpdateStakeExit;
         int updateStakeExitCalls;
+        String failSavePosStateService;
 
         FailingStore(NetworkParameters params, Connection connection) {
             super(params, connection);
@@ -256,6 +429,14 @@ public class PosTransitionStoreFailureRollbackDbTest {
                 throw new BlockStoreException("injected store failure after first exit write");
             }
             super.updateStakeExit(pubkey, withdrawableEpoch);
+        }
+
+        @Override
+        public void savePosState(String service, String key, byte[] value) throws BlockStoreException {
+            if (failSavePosStateService != null && failSavePosStateService.equals(service)) {
+                throw new BlockStoreException("injected store failure on " + service + "/" + key);
+            }
+            super.savePosState(service, key, value);
         }
     }
 }

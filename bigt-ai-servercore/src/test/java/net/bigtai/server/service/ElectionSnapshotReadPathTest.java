@@ -81,7 +81,7 @@ class ElectionSnapshotReadPathTest {
 
         // Make the legacy row disagree. The boundary-keyed read must still win.
         store.pos.put("posvalidators/validators_" + snapshotEpoch,
-                "02:99".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "02:99::".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         List<StakeRecord> selected = SlotService.getValidatorSnapshot(snapshotEpoch, boundary, store.proxy(), spe);
         assertNotNull(selected);
         assertEquals(1, selected.size());
@@ -194,9 +194,9 @@ class ElectionSnapshotReadPathTest {
 
         // Stale shared rows that disagree with each other AND with the winner.
         nodeA.pos.put("posvalidators/validators_" + snapshotEpoch,
-                "01:10".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "01:10::".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         nodeB.pos.put("posvalidators/validators_" + snapshotEpoch,
-                "03:10".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "03:10::".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         byte[] a = StakeService.expectedProposerPubkeyForEvidence(container, 4 * spe, nodeA.proxy(), spe);
         byte[] b = StakeService.expectedProposerPubkeyForEvidence(container, 4 * spe, nodeB.proxy(), spe);
@@ -233,7 +233,7 @@ class ElectionSnapshotReadPathTest {
         SlotService.snapshotValidatorsForEpoch(snapshotEpoch, winner.getHash(), node.proxy(), spe, 2L);
         // The shared row is stale and names a different validator.
         node.pos.put("posvalidators/validators_" + snapshotEpoch,
-                "01:10".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                "01:10::".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         byte[] elected = StakeService.expectedProposerPubkeyForEvidence(container, 4 * spe, node.proxy(), spe);
         assertNotNull(elected);
