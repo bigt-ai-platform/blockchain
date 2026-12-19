@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import net.bigtai.bridge.AnchorService;
 import net.bigtai.bridge.BridgeService;
 import net.bigtai.bridge.LayerAnchor;
+import net.bigtai.bridge.VaultReleaseInfo;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
@@ -22,6 +23,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.server.data.SolidityState;
@@ -45,9 +47,9 @@ public class L0AnchorHandler implements BlockTypeHandler {
     @Override
     public SolidityState checkFull(SolidityContext ctx) {
         try {
-            long slotsPerEpoch = ctx.base() != null && ctx.base().getNetworkParameters() != null
-                    ? ctx.base().getNetworkParameters().getSlotsPerEpoch() : 0L;
-            validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch);
+            NetworkParameters params = ctx.base() != null ? ctx.base().getNetworkParameters() : null;
+            long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
+            validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch, params);
             return SolidityState.getSuccessState();
         } catch (BlockInvalidException e) {
             // An explicit deterministic validation failure is a verdict on the
@@ -105,7 +107,8 @@ public class L0AnchorHandler implements BlockTypeHandler {
      *     {@link AnchorService#validateAnchor} (signature, SPV proof, burn).</li>
      * </ul>
      */
-    private void validateCrosstangle(Block block, BlockStoreInterface store, long slotsPerEpoch) throws Exception {
+    private void validateCrosstangle(Block block, BlockStoreInterface store, long slotsPerEpoch,
+            NetworkParameters params) throws Exception {
         for (Transaction tx : block.getTransactions()) {
             Map<String, Coin> valueIn = new HashMap<>();
             Map<String, Coin> valueOut = new HashMap<>();
@@ -120,6 +123,14 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 }
                 if (prevOut.getScript() == null || in.getScriptSig() == null) {
                     throw new BlockInvalidException("CROSSTANGLE input has no script or scriptSig");
+                }
+                // 2026-12-23 bridge redesign: a spend of a genesis-fixed vault
+                // script is a peg-out release. It is valid ONLY when the
+                // transaction carries VaultReleaseInfo naming a confirmed
+                // LayerAnchor whose signature-covered burn matches this exact
+                // vault output, recipient, amount and token.
+                if (params != null && isGenesisVaultScript(prevOut, params)) {
+                    validateVaultRelease(tx, in, prevOut, store, params);
                 }
                 // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
                 try {
@@ -208,6 +219,131 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 // against the confirming beacon's reward ancestry, so every
                 // node reaches the same verdict with different local rows.
             }
+        }
+    }
+
+    private static boolean isGenesisVaultScript(UTXO prevOut, NetworkParameters params) {
+        if (prevOut == null || prevOut.getScript() == null || params == null
+                || params.getBridgeVaultScripts() == null) {
+            return false;
+        }
+        String scriptHex = Utils.HEX.encode(prevOut.getScript().getProgram()).toLowerCase(java.util.Locale.ROOT);
+        for (String vault : params.getBridgeVaultScripts().values()) {
+            if (vault != null && scriptHex.equals(vault.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Validate a vault release transaction against the confirmed burn anchor.
+     * The burn must cover the exact vault output input, recipient, amount and
+     * token, and the named anchor block must already be confirmed on the chain.
+     */
+    private void validateVaultRelease(Transaction tx, TransactionInput in, UTXO vaultOut,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
+        if (tx.getData() == null || !VaultReleaseInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+            throw new BlockInvalidException(
+                    "vault-spending CROSSTANGLE transaction must carry VaultReleaseInfo burn binding");
+        }
+        VaultReleaseInfo info;
+        try {
+            info = VaultReleaseInfo.fromBytes(tx.getData());
+        } catch (Exception e) {
+            throw new BlockInvalidException("VaultReleaseInfo payload is malformed", e);
+        }
+        if (info == null || info.getAnchorBlockHash() == null || info.getChainId() == null
+                || info.getVaultRef() == null || info.getRecipient() == null
+                || info.getTokenIdHex() == null || info.getAmount() <= 0) {
+            throw new BlockInvalidException("VaultReleaseInfo is incomplete");
+        }
+        if (in.getOutpoint() == null
+                || !info.matches(in.getOutpoint().getBlockHash(), in.getOutpoint().getIndex())) {
+            throw new BlockInvalidException(
+                    "VaultReleaseInfo vaultRef does not match the spent vault output");
+        }
+        String expectedChain = null;
+        String vaultScriptHex = Utils.HEX.encode(vaultOut.getScript().getProgram())
+                .toLowerCase(java.util.Locale.ROOT);
+        for (Map.Entry<String, String> e : params.getBridgeVaultScripts().entrySet()) {
+            if (e.getValue() != null
+                    && vaultScriptHex.equals(e.getValue().trim().toLowerCase(java.util.Locale.ROOT))) {
+                expectedChain = e.getKey();
+                break;
+            }
+        }
+        if (expectedChain == null || !expectedChain.equals(info.getChainId())) {
+            throw new BlockInvalidException(
+                    "VaultReleaseInfo chain does not match the vault script's chain");
+        }
+        Sha256Hash anchorBlockHash;
+        try {
+            anchorBlockHash = Sha256Hash.wrap(info.getAnchorBlockHash());
+        } catch (Exception e) {
+            throw new BlockInvalidException("VaultReleaseInfo anchor block hash is malformed", e);
+        }
+        Block anchorBlock = store.get(anchorBlockHash);
+        if (anchorBlock == null || anchorBlock.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {
+            throw new BlockInvalidException("VaultReleaseInfo names no stored LayerAnchor block");
+        }
+        LayerAnchor anchor = null;
+        if (anchorBlock.getTransactions() != null) {
+            for (Transaction anchorTx : anchorBlock.getTransactions()) {
+                if ("LayerAnchor".equals(anchorTx.getDataClassName()) && anchorTx.getData() != null) {
+                    anchor = LayerAnchor.parseCanonical(anchorTx.getData());
+                    break;
+                }
+            }
+        }
+        if (anchor == null) {
+            throw new BlockInvalidException("VaultReleaseInfo anchor block carries no LayerAnchor");
+        }
+        try {
+            anchorService.validateAnchor(anchor);
+        } catch (Exception e) {
+            throw new BlockInvalidException("VaultReleaseInfo anchor is invalid: " + e.getMessage(), e);
+        }
+        try {
+            if (!store.isBlockConfirmed(anchorBlockHash)) {
+                throw new BlockInvalidException(
+                        "VaultReleaseInfo burn anchor is not confirmed on the chain");
+            }
+        } catch (BlockInvalidException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BlockInvalidException("VaultReleaseInfo anchor confirmation is not derivable", e);
+        }
+        LayerAnchor.AnchorBurn burn = anchor.getBurn();
+        if (burn == null) {
+            throw new BlockInvalidException("VaultReleaseInfo anchor carries no burn");
+        }
+        if (!info.getChainId().equals(anchor.getChainId())
+                || !info.getVaultRef().equals(burn.getVaultRef())
+                || !info.getRecipient().equals(burn.getRecipient())
+                || info.getAmount() != burn.getAmount()
+                || !info.getTokenIdHex().equalsIgnoreCase(burn.getTokenIdHex())) {
+            throw new BlockInvalidException("VaultReleaseInfo does not match the anchor burn");
+        }
+        // The release must pay exactly the burned amount/token to the burned
+        // recipient and spend exactly that vault output (all-or-nothing).
+        if (vaultOut.getValue() == null
+                || vaultOut.getValue().getValue().compareTo(java.math.BigInteger.valueOf(burn.getAmount())) != 0
+                || !Utils.HEX.encode(vaultOut.getValue().getTokenid()).equalsIgnoreCase(burn.getTokenIdHex())) {
+            throw new BlockInvalidException("VaultReleaseInfo burn amount/token does not match the spent vault");
+        }
+        if (tx.getOutputs() == null || tx.getOutputs().size() != 1) {
+            throw new BlockInvalidException("vault release must have exactly one output");
+        }
+        TransactionOutput out = tx.getOutput(0);
+        if (out.getValue().getValue().compareTo(java.math.BigInteger.valueOf(burn.getAmount())) != 0
+                || !Utils.HEX.encode(out.getValue().getTokenid()).equalsIgnoreCase(burn.getTokenIdHex())) {
+            throw new BlockInvalidException("vault release output does not pay the burned amount/token");
+        }
+        byte[] expectedScript = net.bigtai.script.ScriptBuilder.createOutputScript(
+                net.bigtai.core.Address.fromBase58(params, burn.getRecipient())).getProgram();
+        if (!java.util.Arrays.equals(expectedScript, out.getScriptPubKey().getProgram())) {
+            throw new BlockInvalidException("vault release output does not pay the burned recipient");
         }
     }
 

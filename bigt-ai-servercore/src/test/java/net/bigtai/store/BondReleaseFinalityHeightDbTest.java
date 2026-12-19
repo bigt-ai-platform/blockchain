@@ -97,11 +97,10 @@ public class BondReleaseFinalityHeightDbTest {
         for (int i = 0; i < 5; i++) {
             keys.add(PQKey.createNew());
         }
-        keys.sort(Comparator.comparing(k -> Utils.HEX.encode(k.getPubKey())));
-        PQKey target = keys.get(keys.size() - 1);
-
         List<Block> accepted = new ArrayList<>();
-        Block targetStake = null;
+        java.util.Map<PQKey, Block> stakeByKey = new java.util.HashMap<>();
+        java.util.Map<Block, PQKey> keyByExit = new java.util.HashMap<>();
+        List<Block> exits = new ArrayList<>();
         for (PQKey key : keys) {
             Block stake = BranchFactTestSupport.stakeBlock(params, genesis, key,
                     StakeService.MIN_STAKE, 1);
@@ -110,20 +109,25 @@ public class BondReleaseFinalityHeightDbTest {
             store.put(exit);
             accepted.add(stake);
             accepted.add(exit);
-            if (key == target) {
-                targetStake = stake;
-            }
+            stakeByKey.put(key, stake);
+            keyByExit.put(exit, key);
+            exits.add(exit);
         }
-        // Events at chainlength 5*slots have effective epoch 4 -> nominal
-        // withdrawable epoch 5. The churn cap releases 4 at epoch 5 and the
-        // fifth at epoch 6; the later beacon extends the branch epoch to 6.
+        // C5: all five EXITs share one confirm position, so the per-epoch exit
+        // admission cap admits one per epoch in block-hash order. Pick the last
+        // admitted EXIT: its original confirming-parent nominal epoch is 5, but
+        // its branch-effective withdrawable epoch is the deferred boundary.
+        exits.sort(Comparator.comparing(b -> b.getHash().toString()));
+        Block targetExit = exits.get(exits.size() - 1);
+        PQKey target = keyByExit.get(targetExit);
+        Block targetStake = stakeByKey.get(target);
         long eventChainlength = 5L * slots;
         Block eventBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(),
                 eventChainlength, List.of());
         putBeacon(eventBeacon, genesis.getHash(), eventChainlength);
         BranchFactTestSupport.recordConfirmed(eventBeacon, accepted, store);
 
-        long finalChainlength = 6L * slots;
+        long finalChainlength = 12L * slots;
         Block tip = BranchFactTestSupport.beacon(params, eventBeacon, eventBeacon.getHash(),
                 finalChainlength, List.of());
         putBeacon(tip, eventBeacon.getHash(), finalChainlength);
@@ -133,6 +137,9 @@ public class BondReleaseFinalityHeightDbTest {
         Sha256Hash depositTx = targetStake.getTransactions().get(0).getHash();
         BigInteger amount = StakeService.MIN_STAKE;
         long nominalWithdrawableEpoch = 5;
+        long actualWithdrawableEpoch = nominalWithdrawableEpoch + (exits.size() - 1L);
+        assertTrue(actualWithdrawableEpoch > nominalWithdrawableEpoch,
+                "precondition: the last EXIT is churn-deferred past the nominal epoch");
 
         StakeRecord record = new StakeRecord(target.getPubKey(), amount, target.getPubKeyHash());
         record.setBlockHash(depositBlock);
@@ -149,16 +156,19 @@ public class BondReleaseFinalityHeightDbTest {
         assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
                 slots, nominalWithdrawableEpoch),
                 "the nominal epoch is before the recorded tranche, so it is still guarded");
+        assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
+                slots, actualWithdrawableEpoch - 1),
+                "the deferred epoch is not a release until the actual tranche is processed");
 
         StakeService service = new StakeService();
         java.lang.reflect.Field f = StakeService.class.getDeclaredField("networkParameters");
         f.setAccessible(true);
         f.set(service, params);
-        service.processWithdrawalsForConfirmingBeacon(nominalWithdrawableEpoch + 1, tip, store);
+        service.processWithdrawalsForConfirmingBeacon(actualWithdrawableEpoch, tip, store);
         assertNull(store.getStakeDeposit(target.getPubKey()), "precondition: the released row is gone");
-        assertEquals(nominalWithdrawableEpoch + 1,
+        assertEquals(actualWithdrawableEpoch,
                 StakeService.bondReleaseEpoch(depositBlock, depositTx, 0, store),
-                "the marker names the recorded tranche, not the nominal withdrawable epoch");
+                "the marker names the deferred branch tranche, not the nominal confirm epoch");
 
         assertTrue(StakeService.isGuardedBondOutputAtPosition(depositBlock, depositTx, 0, store,
                 slots, nominalWithdrawableEpoch),

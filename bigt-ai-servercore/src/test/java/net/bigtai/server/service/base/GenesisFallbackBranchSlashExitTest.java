@@ -114,6 +114,8 @@ class GenesisFallbackBranchSlashExitTest {
         block.addTransaction(slotTx);
         if (signer != null) {
             sd.setProposerSignature(new byte[0]);
+            sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                    .bootstrapProposerReveal(signer.getPubKey(), sd.getSlot()));
             sd.setProposerSignature(signer.sign(BeaconCommitment.compute(block, sd)).serialize());
         } else {
             sd.setProposerSignature(new byte[] { 0x01 });

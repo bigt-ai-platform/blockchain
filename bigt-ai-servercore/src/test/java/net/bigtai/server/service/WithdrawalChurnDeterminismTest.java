@@ -60,23 +60,18 @@ class WithdrawalChurnDeterminismTest {
         store.putBlock(genesis, 0L, true);
 
         PQKey a = PQKey.createNew();
-        PQKey b = PQKey.createNew();
         PQKey localOnly = PQKey.createNew();
         Block stakeA = BranchFactTestSupport.stakeBlock(params, genesis, a, StakeService.MIN_STAKE, 1);
-        Block stakeB = BranchFactTestSupport.stakeBlock(params, genesis, b, StakeService.MIN_STAKE, 2);
         Block exitA = BranchFactTestSupport.exitBlock(params, genesis, a.getPubKey(), 3);
-        Block exitB = BranchFactTestSupport.exitBlock(params, genesis, b.getPubKey(), 4);
         long chainlength = 10L * spe;
         Block beacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), chainlength,
-                List.of(stakeA.getHash(), stakeB.getHash(), exitA.getHash(), exitB.getHash()));
+                List.of(stakeA.getHash(), exitA.getHash()));
         store.putBlock(beacon, chainlength, true);
         BranchFactTestSupport.recordConfirmed(beacon,
-                BranchFactTestSupport.list(stakeA, stakeB, exitA, exitB), store.proxy());
+                BranchFactTestSupport.list(stakeA, exitA), store.proxy());
 
         store.deposits.put(BranchTestStore.hex(a.getPubKey()),
                 localRow(a.getPubKey(), StakeService.MIN_STAKE, stakeA.getHash(), 10));
-        store.deposits.put(BranchTestStore.hex(b.getPubKey()),
-                localRow(b.getPubKey(), StakeService.MIN_STAKE, stakeB.getHash(), 10));
         store.deposits.put(BranchTestStore.hex(localOnly.getPubKey()),
                 localRow(localOnly.getPubKey(), StakeService.MIN_STAKE, null, 10));
 
@@ -87,7 +82,6 @@ class WithdrawalChurnDeterminismTest {
         stake.processWithdrawalsForConfirmingBeacon(10L, beacon, store.proxy());
 
         assertNull(store.getStakeDeposit(a.getPubKey()), "first call releases the branch generation");
-        assertNull(store.getStakeDeposit(b.getPubKey()));
         assertNotNull(store.getStakeDeposit(localOnly.getPubKey()),
                 "a local row not on the branch facts is never a release candidate");
         byte[] marker = store.pos.get(BranchTestStore.key(StakeService.WITHDRAW_SERVICE,

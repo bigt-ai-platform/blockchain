@@ -3629,3 +3629,65 @@ until explicit user approval is given for the approval-gated C3/C4/C5 changes
 per-block proposer RANDAO reveal, deferred-EXIT withdrawable epoch, and bridge
 signer/vault shape), with a fresh genesis and one coordinated image for every
 node as required by `AGENTS.md`. Those changes were not applied.
+
+## Approved rule changes: implementation pass (2026-12-23 review)
+
+The user approved the C3/C4/C5 rule changes, the mandatory per-block proposer
+RANDAO reveal, and the bridge signer/vault shape redesign. This pass implements
+them on the tree; it does **not** cut a production chain.
+
+| Area | Implementation | Regressions |
+|---|---|---|
+| C3 beacon identity | `Block.calculateBeaconHeaderHash` hashes the common header fields without the legacy `proposerKeyBundle`/`proposerSignatureBundle`; `BeaconCommitment.compute`/`computeIdentity` use that canonical beacon header; `Block.verifyHeader` rejects a beacon carrying those unused fields. One semantic beacon has one identity. | `BeaconIdentityTest.unusedHeaderProposerFieldsDoNotCreateABeaconIdentityVariant`; existing `BeaconIdentityTest`; `BeaconIdentityVariantIT`. |
+| C4 exact RANDAO field lengths | `AttestationData.withinByteBounds` accepts a RANDAO commitment/reveal only when absent or exactly 32 bytes (0, 1, 31 and 33 are rejected); proposer embedding and verifier paths share the predicate. | `AttestationByteBoundsTest.randaoFieldsAreAbsentOrExactly32Bytes`; `AttestationByteBoundsPathsTest`. |
+| C5 deferred EXIT | `PosTransitionService` derives the branch-effective exit position from the admitted apply-epoch boundary (`max(confirmingParent, applyEpoch*slots-1)`); `StakeService` computes the withdrawable epoch from that effective position; `AncestryFold` replays the same churn-admission stream for branch exclusion/seed facts and pruned-anchor reads. | `WithdrawalChurnConvergenceDbTest`, `WithdrawalChurnDeterminismTest`, `BondReleaseFinalityHeightDbTest`. |
+| Mandatory proposer RANDAO reveal | `SlotData` carries a 32-byte `proposerReveal`, covered by `BeaconCommitment` and the signed SlotData transaction; compact codec bumped to v4. `StakeService` publishes/binds the validator commitment in the STAKE payload/`StakeRecord`/store column and rejects a top-up that changes it (apply and verifier agree). `SlotService` emits the mandatory reveal; every bootstrap/strict beacon verification path checks it. A committed validator reveals the preimage of its stake commitment; an uncommitted genesis seed reveals the deterministic bootstrap value, and omission is invalid. `RandaoService` folds one reveal per beacon in the fixed chain-position window `[B*S, (B+1)*S)` independently of attestation inclusion, in both commit-reveal and fallback seeds. The reveal is extracted structurally without an attester-pubkey index lookup. A seed replacement revert clears the commitment column so reorged nodes stay identical. | `RandaoProposerRevealTest` (commitment binding, strict bootstrap reveal, fixed-window collection); `ElectionSeedIndependentIT`, `ProductionParamsConsensusIT`, `Randao*` suites, `Layer0ParamsCutInputsTest`, `StakeProofOfPossessionTest`, `PrunedAnchorSeedParityDbTest`, `GenesisFallbackBranchSlashExitTest`, `PrewarmElectionBypassIT`, `UnconfirmedParent*DbTest`, and shared bootstrap test beacons bind the deterministic reveal. |
+| Bridge signer/vault shape | `Layer0Params` now fixes a five-key production signer pool, a per-chain 2-of-3 anchor signer subset, `ANCHOR_SIGNERS_REQUIRED = 2`, and seven distinct chain-specific 2-of-3 P2SH vault scripts. `VaultReleaseInfo` binds a vault-spending CROSSTANGLE release to its chain, named anchor block, canonical vault outpoint, recipient, amount and token. `L0AnchorHandler.validateVaultRelease` requires that payload, a stored and **confirmed** CROSSTANGLE anchor block with a signature-valid burn matching the vault script/outpoint/recipient/amount/token, and an exact one-output payment; `BridgeService` attaches the binding on peg-out and accepts the canonical peg-in outpoint. Startup now matches the node's own chain script rather than any genesis script. | `Layer0ParamsCutInputsTest`; `BridgeServiceTest` (including `testVaultReleaseRejectedWithoutConfirmedBurnAnchorBlock` and release-info assertions in `testRoundTripConservesValueExactly`); `VaultGenesisScriptMatchTest.anotherChainsGenesisVaultScriptRefusesToStart`. |
+
+### Verification (implementation tree)
+
+- Targeted C5/bridge/seed/RANDAO runs passed after the final fixture
+  alignment (`WithdrawalChurnConvergenceDbTest`, `BondReleaseFinalityHeightDbTest`,
+  `WithdrawalChurnDeterminismTest`, `RandaoProposerRevealTest`,
+  `ElectionSeedIndependentIT`, `ProductionParamsConsensusIT`,
+  `BridgeServiceTest`, `Layer0ParamsCutInputsTest`,
+  `VaultGenesisScriptMatchTest`, and the strict-reveal fixture suites).
+  The ORDER mandatory-reveal fixtures in `OrderGenesisBootstrapDbTest`,
+  `OrderDeferredReferenceSettlementTest` and
+  `OrderEpochStartProposalReferenceBoundTest` bind the deterministic
+  bootstrap proposer reveal, and all three pass after a clean rebuild.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `helper/prod` multisig vault configuration: `prod.sh`, `prod-order.sh` and
+  `prod-social.sh` now accept `BRIDGE_VAULT_PUBKEYS` + `BRIDGE_VAULT_M` (and
+  `BRIDGE_VAULT_PRIKEYS` on L0) and pass
+  `BRIDGE_VAULTPUBKEYHEXLIST`/`BRIDGE_VAULTM`/`BRIDGE_VAULTPRIKEYHEXLIST`;
+  the legacy `BRIDGE_VAULT_PUBKEY`/`BRIDGE_VAULT_PRIKEY` form remains for
+  old/test chains. `prodmigration.sh` no longer auto-derives a legacy
+  single-key vault from `l0-operator-0`, and `SocialFundTool` now prefers the
+  L0 `getBridgeInfo` `vaultScriptHex` (P2SH) over `VAULT_PUBKEY`. Shell syntax
+  checks (`bash -n`) passed for all five scripts.
+- Full clean `mvn -B clean verify` on this tree: **BUILD SUCCESS**, all 8
+  reactor modules, 32:33 min, finished `2026-12-19T17:11:25+01:00`, failures
+  0, errors 0. Modules: `bigt-ai-core` 529 (8 skipped),
+  `bigt-ai-servercore` 1110 surefire + 16 failsafe, `bigt-ai-bridge` 26,
+  `layer0-server` 226 surefire (10 skipped) + 97 failsafe (1 skipped),
+  `l1-order-server` 218 (8 skipped) + 3 failsafe, `l1-payment-server` 3,
+  `l1-social-server` 61. Executable jar
+  `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+  `3da619d9f856a1ba57361a9562912b16efb28f12b6e680247d5a85bfd3fcc339`.
+  The clean run was necessary because a stale `OrderMatchL1TestParams.class`
+  left in `l1-order-server/target` from an older build still called
+  `setDefaultFee(0)`; recompiling from the source tree fixes that artifact and
+  the ORDER test failure it caused.
+
+### Release gate still open
+
+This is a fresh-genesis rule change. The production L0/ORDER genesis must be
+re-cut with the new parameters and every node must run one coordinated image
+built from this tree; a mixed mesh with the old tree forks. The production
+`Layer0Params` vault scripts are now 2-of-3 P2SH, so bridge-enabled nodes must
+configure `bridge.vaultPubKeyHexList`/`bridge.vaultM`/
+`bridge.vaultPriKeyHexList` (not a single `vaultPubKeyHex`) matching their
+chain's genesis script. No fresh production genesis, coordinated image, or
+production-parameter mesh/fault/leak drill on this new jar has been performed
+in this pass; those remain the operational cut gate.

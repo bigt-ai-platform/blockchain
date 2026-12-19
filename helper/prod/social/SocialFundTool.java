@@ -272,22 +272,30 @@ public class SocialFundTool {
         System.out.println("PEGIN_AMOUNT_SAT=" + source.getValue().getValue());
     }
 
-    /** The bridge vault script: single-key P2PKH from VAULT_PUBKEY, else L0 getBridgeInfo, else null. */
+    /**
+     * The bridge vault script: the chain's published L0 getBridgeInfo
+     * {@code vaultScriptHex} (P2SH for the production 2-of-3 vault), falling
+     * back to legacy single-key P2PKH from {@code VAULT_PUBKEY} only when L0
+     * does not publish a script.
+     */
     @SuppressWarnings("unchecked")
     private Script l0VaultScript() {
+        try {
+            byte[] resp = OkHttp3Util.postString(l0Url() + "getBridgeInfo", "{}");
+            Map<String, Object> info = Json.jsonmapper().readValue(resp, Map.class);
+            Object hex = info.get("vaultScriptHex");
+            if (hex != null && !String.valueOf(hex).isBlank()) {
+                return new Script(Utils.HEX.decode(String.valueOf(hex).trim()));
+            }
+        } catch (Exception e) {
+            // Fall through to the legacy single-key configuration.
+        }
         String vaultPub = System.getenv("VAULT_PUBKEY");
         if (vaultPub != null && !vaultPub.isEmpty()) {
             return ScriptBuilder.createOutputScript(
                     Address.fromHash160(params, Utils.sha256hash160(Utils.HEX.decode(vaultPub.trim()))));
         }
-        try {
-            byte[] resp = OkHttp3Util.postString(l0Url() + "getBridgeInfo", "{}");
-            Map<String, Object> info = Json.jsonmapper().readValue(resp, Map.class);
-            Object hex = info.get("vaultScriptHex");
-            return hex == null ? null : new Script(Utils.HEX.decode(String.valueOf(hex)));
-        } catch (Exception e) {
-            return null;
-        }
+        return null;
     }
 
     /** Send `sat` to a base58 address (plain L0 transfer), change back to self. */

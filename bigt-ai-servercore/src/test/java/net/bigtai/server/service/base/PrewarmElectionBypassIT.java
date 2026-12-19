@@ -187,6 +187,8 @@ public class PrewarmElectionBypassIT {
         block.addTransaction(slotTx);
         sd.setProposerSignature(new byte[0]);
         if (signer != null) {
+            sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                    .bootstrapProposerReveal(signer.getPubKey(), sd.getSlot()));
             sd.setProposerSignature(signer.sign(BeaconCommitment.compute(block, sd)).serialize());
         }
         slotTx.setData(SlotDataCodec.encodeCompact(sd));

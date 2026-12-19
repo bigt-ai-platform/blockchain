@@ -18,7 +18,7 @@ public final class SlotDataCodec {
 
     public static final String CLASS_COMPACT = "SlotData2";
 
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
 
     private SlotDataCodec() {
     }
@@ -53,6 +53,75 @@ public final class SlotDataCodec {
             }
         }
         return null;
+    }
+
+    /**
+     * The proposer reveal carried by {@code block}'s compact SlotData, or null
+     * when it carries none. Parses the canonical frame structurally WITHOUT
+     * resolving attester pubkeys, so seed derivation never depends on a
+     * node-local pubkey index.
+     */
+    public static byte[] proposerRevealOf(Block block) throws IOException {
+        if (block == null || block.getTransactions() == null) {
+            return null;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+                return proposerReveal(tx.getData());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts the proposer reveal from a compact SlotData frame without any
+     * attester pubkey lookup. Validates the complete frame shape and trailing
+     * bytes so a malformed payload cannot silently contribute a different seed.
+     */
+    public static byte[] proposerReveal(byte[] data) throws IOException {
+        if (data == null) {
+            throw new IOException("missing compact SlotData");
+        }
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
+        int version = in.readUnsignedByte();
+        if (version != VERSION) {
+            throw new IOException("unsupported compact SlotData version " + version);
+        }
+        for (int i = 0; i < 4; i++) {
+            in.readLong(); // slot, epoch, proposerIndex, feePool
+        }
+        readHash(in); // parentHash
+        readHash(in); // dagStateRoot
+        readHash(in); // attestationRoot
+        int nRoots = in.readInt();
+        if (nRoots < -1 || nRoots > 4096) {
+            throw new IOException("compact SlotData root count is not canonical: " + nRoots);
+        }
+        for (int i = 0; i < nRoots; i++) {
+            readHash(in);
+        }
+        readBytesStrict(in); // proposerSignature
+        byte[] proposerReveal = readBytesStrict(in);
+        int nAtts = in.readInt();
+        if (nAtts < -1 || nAtts > 4096) {
+            throw new IOException("compact SlotData attestation count is not canonical: " + nAtts);
+        }
+        for (int i = 0; i < nAtts; i++) {
+            for (int j = 0; j < 4; j++) {
+                in.readLong(); // slot, epoch, sourceEpoch, targetEpoch
+            }
+            readHash(in); // beaconBlockHash
+            readHash(in); // sourceCheckpoint
+            readHash(in); // targetCheckpoint
+            readBytesStrict(in); // validator key hash
+            readBytesStrict(in); // signature
+            readBytesStrict(in); // randao commitment
+            readBytesStrict(in); // randao reveal
+        }
+        if (in.available() != 0) {
+            throw new IOException("trailing bytes in compact SlotData");
+        }
+        return proposerReveal;
     }
 
 
@@ -126,6 +195,7 @@ public final class SlotDataCodec {
         // The identity always zeroes the proposer signature to an EMPTY array
         // (length 0), matching SlotData.copyWithoutProposerSignature().
         writeBytes(zeroed, new byte[0]);
+        copyBytes(in, canonical, zeroed); // proposer reveal
         int nAtts = in.readInt();
         if (nAtts < -1 || nAtts > 4096) {
             throw new IOException("compact SlotData attestation count is not canonical: " + nAtts);
@@ -209,6 +279,7 @@ public final class SlotDataCodec {
             }
         }
         writeBytes(out, sd.getProposerSignature());
+        writeBytes(out, sd.getProposerReveal());
         List<AttestationData> atts = sd.getAttestations();
         out.writeInt(atts == null ? -1 : atts.size());
         if (atts != null) {
@@ -258,6 +329,7 @@ public final class SlotDataCodec {
             sd.setAttestationRoots(roots);
         }
         sd.setProposerSignature(readBytes(in));
+        sd.setProposerReveal(readBytes(in));
         int nAtts = in.readInt();
         if (nAtts < -1) {
             throw new IOException("non-canonical compact SlotData attestation count: " + nAtts);

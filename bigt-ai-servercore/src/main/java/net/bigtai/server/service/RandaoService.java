@@ -19,6 +19,9 @@ import org.springframework.stereotype.Service;
 
 import net.bigtai.core.AttestationData;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
 import net.bigtai.store.BlockStoreInterface;
@@ -55,6 +58,14 @@ public class RandaoService {
      * bytes, but not a parent that was fixed before it.
      */
     static final byte[] RANDAO_FALLBACK_DOMAIN = "randao-fallback".getBytes(StandardCharsets.US_ASCII);
+    /** Domain separator for a validator's root proposer RANDAO secret. */
+    static final byte[] RANDAO_PROPOSER_SECRET_DOMAIN = "randao-proposer-secret".getBytes(StandardCharsets.US_ASCII);
+    /** Domain separator for the stake-registered proposer RANDAO commitment. */
+    static final byte[] RANDAO_PROPOSER_COMMIT_DOMAIN = "randao-proposer-commit".getBytes(StandardCharsets.US_ASCII);
+    /** Domain separator for the deterministic bootstrap reveal of an uncommitted genesis seed. */
+    static final byte[] RANDAO_PROPOSER_BOOTSTRAP_DOMAIN = "randao-proposer-bootstrap".getBytes(StandardCharsets.US_ASCII);
+    /** Domain separator for the per-beacon proposer reveal mix (2026-12-23 decision 3). */
+    static final byte[] RANDAO_PROPOSER_SEED_DOMAIN = "randao-proposer-seed".getBytes(StandardCharsets.US_ASCII);
 
     /**
      * Invalid reveals observed while deriving a seed (reveal present but not the
@@ -250,6 +261,180 @@ public class RandaoService {
         }
         byte[] expected = randaoCommitment(reveal, validatorPubkey, epoch);
         return MessageDigest.isEqual(expected, commitment);
+    }
+
+    /**
+     * 2026-12-23 decision 3: the validator's fixed proposer RANDAO root secret.
+     * It is derived from the validator key material and its public key, so the
+     * validator cannot choose a value at proposal time. The matching commitment
+     * is published in its on-chain STAKE record.
+     */
+    public static byte[] proposerReveal(byte[] validatorSeed, byte[] validatorPubkey) {
+        if (validatorSeed == null || validatorSeed.length == 0
+                || validatorPubkey == null || validatorPubkey.length == 0) {
+            throw new IllegalArgumentException("proposer RANDAO reveal needs validator key material");
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            DataOutputStream dos = new DataOutputStream(baos);
+            dos.write(RANDAO_PROPOSER_SECRET_DOMAIN);
+            writeFramed(dos, validatorSeed);
+            writeFramed(dos, validatorPubkey);
+            dos.flush();
+            return sha256(baos.toByteArray());
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** {@code H("randao-proposer-commit" || reveal || pubkey)}. */
+    public static byte[] proposerCommitmentForReveal(byte[] reveal, byte[] validatorPubkey) {
+        if (reveal == null || reveal.length != AttestationData.MAX_RANDAO_FIELD_BYTES
+                || validatorPubkey == null || validatorPubkey.length == 0) {
+            throw new IllegalArgumentException("proposer RANDAO commitment needs a 32-byte reveal and pubkey");
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            DataOutputStream dos = new DataOutputStream(baos);
+            dos.write(RANDAO_PROPOSER_COMMIT_DOMAIN);
+            writeFramed(dos, reveal);
+            writeFramed(dos, validatorPubkey);
+            dos.flush();
+            return sha256(baos.toByteArray());
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** The commitment a validator publishes in its STAKE record for {@code key}. */
+    public static byte[] proposerCommitment(PQKey validatorKey) {
+        if (validatorKey == null || validatorKey.getPubKey() == null) {
+            return null;
+        }
+        byte[] seed = validatorSeedMaterial(validatorKey);
+        if (seed == null || seed.length == 0) {
+            return null;
+        }
+        return proposerCommitmentForReveal(proposerReveal(seed, validatorKey.getPubKey()),
+                validatorKey.getPubKey());
+    }
+
+    public static byte[] proposerCommitment(byte[] validatorSeed, byte[] validatorPubkey) {
+        return proposerCommitmentForReveal(proposerReveal(validatorSeed, validatorPubkey), validatorPubkey);
+    }
+
+    /** True when {@code reveal} is the preimage committed by a stake-registered commitment. */
+    public static boolean proposerRevealMatches(byte[] reveal, byte[] commitment, byte[] validatorPubkey) {
+        if (reveal == null || reveal.length != AttestationData.MAX_RANDAO_FIELD_BYTES
+                || commitment == null || commitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES
+                || validatorPubkey == null || validatorPubkey.length == 0) {
+            return false;
+        }
+        byte[] expected = proposerCommitmentForReveal(reveal, validatorPubkey);
+        return MessageDigest.isEqual(expected, commitment);
+    }
+
+    /**
+     * Deterministic reveal for a bootstrap/genesis-seed validator whose stake
+     * record carries no commitment. It adds a mandatory, non-optional per-block
+     * contribution without inventing a secret the chain never committed to.
+     */
+    public static byte[] bootstrapProposerReveal(byte[] validatorPubkey, long slot) {
+        if (validatorPubkey == null || validatorPubkey.length == 0) {
+            return null;
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            DataOutputStream dos = new DataOutputStream(baos);
+            dos.write(RANDAO_PROPOSER_BOOTSTRAP_DOMAIN);
+            writeFramed(dos, validatorPubkey);
+            dos.writeLong(slot);
+            dos.flush();
+            return sha256(baos.toByteArray());
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * The RANDAO commitment of a validator record: the explicit field when
+     * present, else the commitment carried by its origin STAKE block. Missing
+     * stake ancestry is a transient read failure, never "uncommitted".
+     */
+    public static byte[] proposerCommitmentFor(StakeRecord record, BlockStoreInterface store) {
+        if (record == null) {
+            return null;
+        }
+        if (record.getRandaoCommitment() != null) {
+            return record.getRandaoCommitment().length == AttestationData.MAX_RANDAO_FIELD_BYTES
+                    ? record.getRandaoCommitment() : null;
+        }
+        if (record.getBlockHash() == null || store == null) {
+            return null;
+        }
+        net.bigtai.core.Block stakeBlock;
+        try {
+            stakeBlock = store.get(record.getBlockHash());
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validator proposer commitment stake block is not readable", e);
+        }
+        if (stakeBlock == null) {
+            return null;
+        }
+        byte[] commitment = StakeService.randaoCommitmentFromStakeBlock(stakeBlock);
+        return commitment != null && commitment.length == AttestationData.MAX_RANDAO_FIELD_BYTES
+                ? commitment : null;
+    }
+
+    /**
+     * The mandatory per-block proposer reveal for a new proposal. A committed
+     * validator reveals its fixed preimage; an uncommitted bootstrap seed uses
+     * the deterministic bootstrap reveal. Returns null when the key cannot
+     * satisfy the recorded commitment (the proposer must not build the block).
+     */
+    public static byte[] proposerRevealForProposal(StakeRecord record, PQKey proposerKey, long slot,
+            BlockStoreInterface store) {
+        if (record == null || record.getPubkey() == null) {
+            return null;
+        }
+        byte[] commitment = proposerCommitmentFor(record, store);
+        if (commitment == null) {
+            return bootstrapProposerReveal(record.getPubkey(), slot);
+        }
+        if (proposerKey == null || proposerKey.getPubKey() == null
+                || !java.util.Arrays.equals(proposerKey.getPubKey(), record.getPubkey())) {
+            return null;
+        }
+        byte[] seed = validatorSeedMaterial(proposerKey);
+        if (seed == null || seed.length == 0) {
+            return null;
+        }
+        byte[] reveal = proposerReveal(seed, record.getPubkey());
+        return proposerRevealMatches(reveal, commitment, record.getPubkey()) ? reveal : null;
+    }
+
+    /**
+     * Verify the beacon's mandatory per-block proposer reveal against the
+     * elected validator record. A committed validator must supply the preimage
+     * of its stake commitment. An uncommitted genesis-seed record must supply
+     * the deterministic bootstrap reveal; omission and any other value are
+     * invalid.
+     */
+    public static boolean verifyProposerReveal(StakeRecord record, SlotData sd, BlockStoreInterface store) {
+        if (record == null || record.getPubkey() == null || sd == null) {
+            return false;
+        }
+        byte[] reveal = sd.getProposerReveal();
+        byte[] commitment = proposerCommitmentFor(record, store);
+        if (commitment != null) {
+            return proposerRevealMatches(reveal, commitment, record.getPubkey());
+        }
+        if (reveal == null || reveal.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+            return false;
+        }
+        byte[] expected = bootstrapProposerReveal(record.getPubkey(), sd.getSlot());
+        return expected != null && MessageDigest.isEqual(reveal, expected);
     }
 
     /**
@@ -544,6 +729,29 @@ public class RandaoService {
         // proposer). The checkpoint anchor is selected on fixed chain history
         // at chainlength max(0, B*S - 2); early/legacy ancestry uses genesis.
         if (checkpointAnchor != null) {
+            // 2026-12-23 decision 3: mix the mandatory per-beacon proposer
+            // reveals on the fixed boundary window into the fallback seed too,
+            // so a no-attestation ancestry still carries every beacon's
+            // committed proposer entropy. Legacy fixture chains with no reveal
+            // keep the exact old preimage.
+            List<ProposerRevealEntry> proposerReveals = commitRevealEpoch >= 0 && voteAnchor != null
+                    ? collectProposerRevealEntries(voteAnchor, commitRevealEpoch, slotsPerEpoch, store)
+                    : List.of();
+            if (hasProposerReveal(proposerReveals)) {
+                try {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    DataOutputStream dos = new DataOutputStream(baos);
+                    dos.write(RANDAO_PROPOSER_SEED_DOMAIN);
+                    dos.write(checkpointAnchor.getHash().getBytes());
+                    dos.writeLong(commitRevealEpoch);
+                    appendProposerRevealEntries(dos, proposerReveals);
+                    dos.flush();
+                    return Sha256Hash.of(baos.toByteArray()).getBytes();
+                } catch (IOException e) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "proposer reveal fallback seed encoding failed", e);
+                }
+            }
             byte[] preimage = new byte[RANDAO_FALLBACK_DOMAIN.length + 32 + 8];
             System.arraycopy(RANDAO_FALLBACK_DOMAIN, 0, preimage, 0, RANDAO_FALLBACK_DOMAIN.length);
             System.arraycopy(checkpointAnchor.getHash().getBytes(), 0, preimage,
@@ -553,6 +761,113 @@ public class RandaoService {
             return Sha256Hash.of(preimage).getBytes();
         }
         return null;
+    }
+
+    /** One beacon's proposer reveal at a fixed chain position. */
+    record ProposerRevealEntry(long chainlength, byte[] reveal) {
+    }
+
+    private static boolean hasProposerReveal(List<ProposerRevealEntry> entries) {
+        if (entries == null) {
+            return false;
+        }
+        for (ProposerRevealEntry e : entries) {
+            if (e != null && e.reveal() != null && e.reveal().length > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void appendProposerRevealEntries(DataOutputStream dos,
+            List<ProposerRevealEntry> entries) throws IOException {
+        if (entries == null) {
+            return;
+        }
+        for (ProposerRevealEntry e : entries) {
+            if (e == null) {
+                continue;
+            }
+            dos.writeLong(e.chainlength());
+            writeFramed(dos, e.reveal() == null ? new byte[0] : e.reveal());
+        }
+    }
+
+    /**
+     * Collect the mandatory per-beacon proposer reveals in chain epochs
+     * {@code [boundaryEpoch, boundaryEpoch + 1)} on {@code anchor}'s reward
+     * ancestry. Every beacon in that fixed chain-position window contributes
+     * one entry (empty when a legacy/uncommitted beacon carried none), in
+     * ascending chainlength order, independent of any proposer's attestation
+     * inclusion choices. Missing reward ancestry defers rather than silently
+     * deriving a partial reveal set.
+     */
+    static List<ProposerRevealEntry> collectProposerRevealEntries(net.bigtai.core.Block anchor,
+            long boundaryEpoch, long slotsPerEpoch, BlockStoreInterface store) {
+        List<ProposerRevealEntry> entries = new ArrayList<>();
+        if (anchor == null || store == null || slotsPerEpoch <= 0 || boundaryEpoch < 0) {
+            return entries;
+        }
+        long lower;
+        long upper;
+        try {
+            lower = Math.multiplyExact(boundaryEpoch, slotsPerEpoch);
+            upper = Math.multiplyExact(boundaryEpoch + 1L, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            return entries;
+        }
+        net.bigtai.core.Block cursor = anchor;
+        int steps = 0;
+        java.util.HashSet<Sha256Hash> visited = new java.util.HashSet<>();
+        while (cursor != null && steps++ < MAX_BOUNDARY_WALK && visited.add(cursor.getHash())) {
+            if (cursor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            long chainlength = rewardChainlength(cursor, store);
+            if (chainlength < 0) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "proposer reveal ancestry chainlength is not derivable at " + cursor.getHash());
+            }
+            if (chainlength < lower) {
+                break;
+            }
+            if (chainlength < upper) {
+                byte[] reveal = null;
+                try {
+                    byte[] candidate = SlotDataCodec.proposerRevealOf(cursor);
+                    if (candidate != null
+                            && candidate.length == AttestationData.MAX_RANDAO_FIELD_BYTES) {
+                        reveal = candidate;
+                    }
+                } catch (java.io.IOException parseFailure) {
+                    // A malformed SlotData on the ancestry would make peers
+                    // derive different seeds; fail closed instead of silently
+                    // substituting an empty contribution.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "proposer reveal SlotData is malformed at " + cursor.getHash(), parseFailure);
+                }
+                entries.add(new ProposerRevealEntry(chainlength, reveal == null ? new byte[0] : reveal));
+            }
+            Sha256Hash prev = rewardPrevHash(cursor);
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                break;
+            }
+            net.bigtai.core.Block parent;
+            try {
+                parent = store.get(prev);
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "proposer reveal ancestry read failed at " + prev, e);
+            }
+            if (parent == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "proposer reveal ancestry block is missing at " + prev);
+            }
+            cursor = parent;
+        }
+        entries.sort(java.util.Comparator.comparingLong(ProposerRevealEntry::chainlength)
+                .thenComparing(e -> Utils.HEX.encode(e.reveal())));
+        return entries;
     }
 
     private static long safeMultiply(long left, long right) {
@@ -774,6 +1089,15 @@ public class RandaoService {
                 writeFramed(dos, pubkey);
                 writeFramed(dos, commitment);
                 writeFramed(dos, revealValid ? reveal : new byte[0]);
+            }
+            // 2026-12-23 decision 3: one mandatory reveal per beacon on the
+            // fixed chain-position boundary window, independent of which
+            // attestations this proposer chose to include.
+            List<ProposerRevealEntry> proposerReveals = collectProposerRevealEntries(
+                    anchor, boundaryEpoch, slotsPerEpoch, store);
+            if (hasProposerReveal(proposerReveals)) {
+                dos.write(RANDAO_PROPOSER_SEED_DOMAIN);
+                appendProposerRevealEntries(dos, proposerReveals);
             }
             dos.flush();
             byte[] seed = Sha256Hash.of(baos.toByteArray()).getBytes();

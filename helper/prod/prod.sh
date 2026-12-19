@@ -103,8 +103,11 @@
 #     hex, unset values are reused from the live container on restarts),
 #   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
 #     floor passed to every node; empty disables the check),
-#   BRIDGE_VAULT_PUBKEY (optional L0 vault pubkey; enables bridge peg-in
-#     validation), BRIDGE_VAULT_PRIKEY (optional; enables peg-out signing),
+#   BRIDGE_VAULT_PUBKEYS (optional CSV of M-of-N vault pubkeys; enables the
+#     bridge; BRIDGE_VAULT_M defaults to 2), BRIDGE_VAULT_PRIKEYS (optional CSV
+#     of vault signing keys; enables peg-out signing). The legacy
+#     BRIDGE_VAULT_PUBKEY / BRIDGE_VAULT_PRIKEY single-key form is still
+#     accepted for old/test chains,
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the L0
 #     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
@@ -208,11 +211,17 @@ POS_DUTY="${POS_DUTY:-true}"
 # node at startup. Empty disables the check.
 POS_WEAKSUBJECTIVITYCHECKPOINT="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
 CADDY_SITES_DIR="${CADDY_SITES_DIR:-/etc/caddy/Caddyfile.d}"
-# Bridge/vault (L0 side): set BRIDGE_VAULT_PUBKEY to validate L0->L1 peg-ins
-# that lock to this vault; BRIDGE_VAULT_PRIKEY additionally allows peg-out
-# signing on L0. Empty = bridge off.
+# Bridge/vault (L0 side). Production Layer0Params publishes a per-chain
+# 2-of-3 P2SH vault script, so configure the exact chain signer subset with
+# BRIDGE_VAULT_PUBKEYS (CSV), BRIDGE_VAULT_M (threshold; default 2) and
+# BRIDGE_VAULT_PRIKEYS (CSV of signing keys) to validate locks and sign
+# releases. The legacy single-key BRIDGE_VAULT_PUBKEY / BRIDGE_VAULT_PRIKEY
+# remain for test/old chains. Empty = bridge off.
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
 BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
+BRIDGE_VAULT_PUBKEYS="${BRIDGE_VAULT_PUBKEYS:-}"
+BRIDGE_VAULT_PRIKEYS="${BRIDGE_VAULT_PRIKEYS:-}"
+BRIDGE_VAULT_M="${BRIDGE_VAULT_M:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
 # Runs inside the L0 server (no separate notifier process). It reads this
 # node's chain DB and serves /notify/* on the API port. Every node must use
@@ -865,13 +874,29 @@ start_one() { # $1=host-index
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" vault_pri="${BRIDGE_VAULT_PRIKEY:-}"
-    if [ -z "$vault_pub" ]; then
+    local vault_pubs="${BRIDGE_VAULT_PUBKEYS:-}" vault_pris="${BRIDGE_VAULT_PRIKEYS:-}"
+    local vault_m="${BRIDGE_VAULT_M:-}"
+    if [ -z "$vault_pubs" ]; then
+        vault_pubs="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$vault_pubs" ] && log "${host} (${adv}): inherited bridge vault pubkey list from live container"
+    fi
+    if [ -z "$vault_pubs" ] && [ -z "$vault_pub" ]; then
         vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
     fi
-    if [ -z "$vault_pri" ]; then
+    if [ -z "$vault_pris" ]; then
+        vault_pris="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEXLIST)" || true
+        [ -n "$vault_pris" ] && log "${host} (${adv}): inherited bridge vault prikey list from live container"
+    fi
+    if [ -z "$vault_pris" ] && [ -z "$vault_pri" ]; then
         vault_pri="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)" || true
         [ -n "$vault_pri" ] && log "${host} (${adv}): inherited bridge vault prikey from live container"
+    fi
+    if [ -n "$vault_pubs" ]; then
+        if [ -z "$vault_m" ]; then
+            vault_m="$(live_env_value "$host" "$cname" BRIDGE_VAULTM)" || true
+        fi
+        vault_m="${vault_m:-2}"
     fi
     local wsc="${POS_WEAKSUBJECTIVITYCHECKPOINT:-}"
     if [ -z "$wsc" ]; then
@@ -890,7 +915,13 @@ start_one() { # $1=host-index
         fi
     fi
     local bridge_env=""
-    if [ -n "$vault_pub" ]; then
+    if [ -n "$vault_pubs" ]; then
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}'"
+        if [ -n "$vault_pris" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_VAULTPRIKEYHEXLIST='${vault_pris}'"
+        fi
+        log "${host} (${adv}): bridge enabled (M-of-N vault M=${vault_m})"
+    elif [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}'"
         if [ -n "$vault_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_VAULTPRIKEYHEX='${vault_pri}'"

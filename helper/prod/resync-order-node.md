@@ -64,7 +64,8 @@ export ORDER_ADVERTISED="ordereu1.bigtangle.org,ordereu2.bigtangle.org,ordereu3.
 export IMAGE_TAG=0.6.17                     # pin a tag that contains 0e038c9f5 + 8986cc763 (see §5)
 export POS_VALIDATOR_KEYS="$(grep -h ^POS_VALIDATOR_KEY= $k/ordermatch-0.env $k/ordermatch-1.env | cut -d= -f2 | paste -sd, -)"
 set -a; . $k/issuance-order.env; set +a      # SERVER_APIKEY / bridge issuance keys
-# export BRIDGE_VAULT_PUBKEY=<L0 vault pubkey> if the node runs the bridge
+# export BRIDGE_VAULT_PUBKEYS=<csv of the chain vault pubkeys> BRIDGE_VAULT_M=2
+# if the node runs the bridge (legacy single-key BRIDGE_VAULT_PUBKEY still works)
 ```
 
 `SSH_USER`/`SSH_OPTS` must point at the deploy key (`SSH_OPTS` defaults to

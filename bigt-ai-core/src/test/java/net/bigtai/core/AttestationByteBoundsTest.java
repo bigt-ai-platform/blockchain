@@ -43,6 +43,20 @@ class AttestationByteBoundsTest {
                 "a padded signature bundle must not fit the per-attestation bound");
     }
 
+    @Test
+    void randaoFieldsAreAbsentOrExactly32Bytes() {
+        assertTrue(attestation(null, null, new byte[4_627]).withinByteBounds(),
+                "both RANDAO fields may be absent");
+        assertTrue(attestation(new byte[32], new byte[32], new byte[4_627]).withinByteBounds(),
+                "both RANDAO fields may be exactly 32 bytes");
+        for (int len : new int[] { 0, 1, 31, 33 }) {
+            assertFalse(attestation(new byte[len], new byte[32], new byte[4_627]).withinByteBounds(),
+                    "a commitment of " + len + " bytes must be rejected");
+            assertFalse(attestation(new byte[32], new byte[len], new byte[4_627]).withinByteBounds(),
+                    "a reveal of " + len + " bytes must be rejected");
+        }
+    }
+
     private AttestationData attestation(byte[] commitment, byte[] reveal, byte[] signature) {
         TestParams params = new TestParams();
         AttestationData att = new AttestationData();

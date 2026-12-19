@@ -177,6 +177,32 @@ public final class AncestryFold {
      * the branch fold and the live apply path agree even for a STAKE whose DAG
      * parent is an older beacon.
      */
+    /**
+     * C5 (2026-12-18 review): a churn-deferred EXIT takes effect at the
+     * admitted apply-epoch boundary ({@code appliedEpoch * slots - 1}), not at
+     * its original confirming-parent position. The same branch-effective
+     * position drives exclusion and the withdrawal release schedule, matching
+     * PosTransitionService and StakeService confirmation.
+     */
+    private static long branchEffectiveExitPosition(Event ev,
+            Map<Sha256Hash, Long> admittedApplyEpochs, long slots) {
+        long base = ev != null && ev.position() > 0 ? ev.position() - 1 : 0L;
+        if (ev == null || ev.blockHash() == null || slots <= 0 || admittedApplyEpochs == null) {
+            return base;
+        }
+        Long applied = admittedApplyEpochs.get(ev.blockHash());
+        if (applied == null || applied <= 0) {
+            return base;
+        }
+        long boundary;
+        try {
+            boundary = Math.multiplyExact(applied, slots) - 1L;
+        } catch (ArithmeticException overflow) {
+            return base;
+        }
+        return Math.max(base, boundary);
+    }
+
     private static long transitionApplyEpoch(long confirmingPosition, long fallbackEpoch, long slots) {
         if (slots > 0 && confirmingPosition >= 0) {
             return confirmingPosition / slots;
@@ -848,6 +874,7 @@ public final class AncestryFold {
         }
         AncestryChurnReplay.Replay replay = AncestryChurnReplay.replay(transitions,
                 net.bigtai.store.GenesisValidatorSeeds.configured().size(), slashOffences);
+        Map<Sha256Hash, Long> admittedApplyEpochs = replay.applyEpochs();
 
         List<LifecycleEvent> lifecycleEvents = new ArrayList<>();
         for (Event ev : events) {
@@ -855,7 +882,9 @@ public final class AncestryFold {
                 continue;
             }
             char kind = ev.stake() ? 'S' : (ev.slash() ? 'L' : 'X');
-            long effective = ev.position() > 0 ? ev.position() - 1 : 0L;
+            long effective = ev.exit()
+                    ? branchEffectiveExitPosition(ev, admittedApplyEpochs, slots)
+                    : (ev.position() > 0 ? ev.position() - 1 : 0L);
             lifecycleEvents.add(new LifecycleEvent(effective, ev.blockHash(), ev.pubkey(), kind));
         }
 
@@ -910,7 +939,9 @@ public final class AncestryFold {
                 if (generation == null) {
                     continue;
                 }
-                long effective = ev.position() > 0 ? ev.position() - 1 : 0L;
+                long effective = ev.exit()
+                        ? branchEffectiveExitPosition(ev, admittedApplyEpochs, slots)
+                        : (ev.position() > 0 ? ev.position() - 1 : 0L);
                 if (ev.slash()) {
                     generation.slashPosition = generation.slashPosition < 0 ? effective
                             : Math.min(generation.slashPosition, effective);
@@ -1479,6 +1510,34 @@ public final class AncestryFold {
         if (lifecycle == null || lifecycle.isEmpty()) {
             return;
         }
+        // C5: reconstruct the same churn-admission stream as derive() so a
+        // churn-deferred EXIT gets the same prepare-epoch boundary on a pruned
+        // anchor read as on a full node.
+        List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
+        List<AncestryChurnReplay.SlashOffence> slashOffences = new ArrayList<>();
+        for (BranchFacts.LifecycleFact fe : lifecycle.values()) {
+            if (fe == null || fe.blockHash() == null || fe.pubkey() == null || fe.position() < 0) {
+                continue;
+            }
+            if (fe.kind() == 'S') {
+                long applyEpoch = transitionApplyEpoch(fe.position(), fe.evaluationEpoch(), slots);
+                transitions.add(new AncestryChurnReplay.Transition(fe.blockHash(), fe.pubkey(),
+                        fe.position(), applyEpoch, true,
+                        transitionBaseActivation(applyEpoch, fe.activation(), slots)));
+            } else if (fe.kind() == 'X') {
+                long applyEpoch = transitionApplyEpoch(fe.position(), fe.evaluationEpoch(), slots);
+                transitions.add(new AncestryChurnReplay.Transition(fe.blockHash(), fe.pubkey(),
+                        fe.position(), applyEpoch, false, -1L));
+            } else if (fe.kind() == 'L' && fe.applied()) {
+                long slashEffective = fe.position() > 0 ? fe.position() - 1 : 0L;
+                long slashEpoch = slots > 0 ? slashEffective / slots : 0L;
+                slashOffences.add(new AncestryChurnReplay.SlashOffence(fe.position(), slashEpoch,
+                        fe.pubkey()));
+            }
+        }
+        AncestryChurnReplay.Replay replay = AncestryChurnReplay.replay(transitions,
+                net.bigtai.store.GenesisValidatorSeeds.configured().size(), slashOffences);
+        Map<Sha256Hash, Long> admittedApplyEpochs = replay.applyEpochs();
         for (BranchFacts.LifecycleFact fe : lifecycle.values()) {
             if (fe.pubkey() == null || fe.position() < 0) {
                 continue;
@@ -1490,7 +1549,17 @@ public final class AncestryFold {
                 long effective = fe.position() > 0 ? fe.position() - 1 : 0L;
                 recordSeedEffective(fe.pubkey(), 'L', effective, slashPositions, exitPositions);
             } else if (fe.kind() == 'X') {
-                long effective = fe.position() > 0 ? fe.position() - 1 : 0L;
+                long base = fe.position() > 0 ? fe.position() - 1 : 0L;
+                long effective = base;
+                Long applied = admittedApplyEpochs.get(fe.blockHash());
+                if (applied != null && applied > 0 && slots > 0) {
+                    try {
+                        long boundary = Math.multiplyExact(applied, slots) - 1L;
+                        effective = Math.max(base, boundary);
+                    } catch (ArithmeticException overflow) {
+                        effective = base;
+                    }
+                }
                 recordSeedEffective(fe.pubkey(), 'X', effective, slashPositions, exitPositions);
             }
         }

@@ -135,6 +135,8 @@ final class BootstrapWindowTestSupport {
             }
         }
         sd.setProposerSignature(new byte[0]);
+        sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(signer.getPubKey(), sd.getSlot()));
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();
         b.invalidateTransactionHashes();

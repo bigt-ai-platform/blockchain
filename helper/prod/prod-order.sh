@@ -29,11 +29,14 @@
 #   Bridge + API (issuance-order.env): BRIDGE_ISSUANCE_PUBKEY /
 #     BRIDGE_ISSUANCE_PRIKEY (mint signer for chainId ordermatch peg-ins) and
 #     SERVER_APIKEY (guards the PoS endpoints on both nodes).
+#     BRIDGE_VAULT_PUBKEYS (CSV of the chain's vault signer pubkeys) and
+#     BRIDGE_VAULT_M (threshold) configure the production 2-of-3 P2SH vault;
+#     the legacy single-key BRIDGE_VAULT_PUBKEY remains for old/test chains.
 #   Example deploy:
 #     k=/home/jcui/keys/validators
 #     export POS_VALIDATOR_KEYS="$(grep -h ^POS_VALIDATOR_KEY= $k/ordermatch-0.env $k/ordermatch-1.env | cut -d= -f2 | paste -sd, -)"
 #     set -a; . $k/issuance-order.env; set +a
-#     BRIDGE_VAULT_PUBKEY=<L0 vault pubkey> prod-order.sh up
+#     BRIDGE_VAULT_PUBKEYS=<csv of chain vault pubkeys> BRIDGE_VAULT_M=2 prod-order.sh up
 #   Funds for the peg-in → stake flow live in the exported PQ wallets
 #     /home/jcui/keys/validators/v1.json (+ v2.json) — the order analog of the
 #     prod-social-fund.sh flow (split → pegin for chainId ordermatch →
@@ -57,8 +60,8 @@
 #                           the old fixed peg-in. The ledger is snapshotted before the
 #                           drop and verified afterwards (big-report).
 #   prod-order.sh init-setup  peg NEW L0 BIG into the running chain (explicit top-up;
-#                           re-runnable, needs an active validator, BRIDGE_VAULT_PUBKEY
-#                           and the L0 wallet)
+#                           re-runnable, needs an active validator, a configured
+#                           bridge vault, and the L0 wallet)
 #   prod-order.sh big-snapshot  write the current unspent BIG ledger (address,sat),
 #                           the genesis carry-over CSV (address,pubkey,value) and the
 #                           bridge peg-in skip list, each with a sha256, under
@@ -131,11 +134,12 @@
 # of the bridge's replay guard: every node must mount the SAME files, and they
 # must persist under /data so a later restart/adopt does not change the genesis.
 #
-# The init-setup refuses to start unless BRIDGE_VAULT_PUBKEY is set (the ORDER
-# nodes cannot mint without the vault key) and an L1 genesis bootstrap is
-# configured: with no genesis BIG no proposer can be elected, so the peg-in
-# mint could never confirm (ALLOW_NO_L1_BOOTSTRAP=true overrides deliberately).
-# A carry-over reset needs neither: its genesis already funds the chain.
+# The init-setup refuses to start unless the bridge vault is configured
+# (BRIDGE_VAULT_PUBKEYS for the production 2-of-3 P2SH vault, or legacy
+# BRIDGE_VAULT_PUBKEY) and an L1 genesis bootstrap is configured: with no
+# genesis BIG no proposer can be elected, so the peg-in mint could never
+# confirm (ALLOW_NO_L1_BOOTSTRAP=true overrides deliberately). A carry-over
+# reset needs neither: its genesis already funds the chain.
 #
 # L1 genesis bootstrap: L1_BOOTSTRAP_PUBKEYS (CSV of validator pubkeys) plus
 # L1_BOOTSTRAP_SAT (default 33000000000) become the genesis coinbase outputs
@@ -333,8 +337,9 @@ ORDER_FEE_DEFAULT="${ORDER_FEE_DEFAULT:-1000}"
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
 READINESS_WAIT_ITER="${READINESS_WAIT_ITER:-200}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node
-# into an ordermatch validator; BRIDGE_VAULT_PUBKEY + BRIDGE_L0_URL enable the
-# bridge so the node mints L0 vault peg-ins (chainId ordermatch) to the beneficiary.
+# into an ordermatch validator; BRIDGE_VAULT_PUBKEYS + BRIDGE_VAULT_M (or the
+# legacy single-key BRIDGE_VAULT_PUBKEY) plus BRIDGE_L0_URL enable the bridge
+# so the node mints L0 vault peg-ins (chainId ordermatch) to the beneficiary.
 # BRIDGE_ISSUANCE_PUBKEY/BRIDGE_ISSUANCE_PRIKEY (dedicated issuance pair, R4)
 # sign that wrapped mint — without them finalized peg-ins are skipped.
 # POS_VALIDATOR_KEYS (optional CSV parallel to ORDER_HOSTS) sets a distinct
@@ -345,6 +350,8 @@ READINESS_WAIT_ITER="${READINESS_WAIT_ITER:-200}"
 POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}"
 POS_VALIDATOR_KEYS="${POS_VALIDATOR_KEYS:-}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
+BRIDGE_VAULT_PUBKEYS="${BRIDGE_VAULT_PUBKEYS:-}"
+BRIDGE_VAULT_M="${BRIDGE_VAULT_M:-}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 # Ordered L0 endpoints the bridge tries in turn (Spring list anchor.l0Urls via
 # ANCHOR_L0URLS). One down L0 node (e.g. eu1) must not stall the L1 bridge.
@@ -935,10 +942,21 @@ start_one() { # $1=host-index
         fi
     fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" issue_pub="${BRIDGE_ISSUANCE_PUBKEY:-}" issue_pri="${BRIDGE_ISSUANCE_PRIKEY:-}"
+    local vault_pubs="${BRIDGE_VAULT_PUBKEYS:-}" vault_m="${BRIDGE_VAULT_M:-}"
     local l0url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
-    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+    if [ -z "$vault_pubs" ] && [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        vault_pubs="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$vault_pubs" ] && log "${host} (${adv}): inherited bridge vault pubkey list from live container"
+    fi
+    if [ -z "$vault_pubs" ] && [ -z "$vault_pub" ]; then
         vault_pub="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
+    fi
+    if [ -n "$vault_pubs" ] && [ -z "$vault_m" ]; then
+        vault_m="$(live_env_value "$host" "$cname" BRIDGE_VAULTM)" || true
+    fi
+    if [ -n "$vault_pubs" ] && [ -z "$vault_m" ]; then
+        vault_m=2
     fi
     if [ -z "${BRIDGE_L0_URL:-}" ]; then
         local live_url
@@ -1127,13 +1145,18 @@ start_one() { # $1=host-index
         log "WARN ${host} (${adv}): GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without it"
     fi
     local chainl_args=""
-    if [ -n "$vault_pub" ]; then
+    if [ -n "$vault_pubs" ]; then
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
+        log "${host} (${adv}): bridge enabled (M-of-N vault M=${vault_m} → L0 ${l0url})"
+    elif [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
+        log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
+    fi
+    if [ -n "$bridge_env" ]; then
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         # chainlength is already in the base args; a second --flag makes
         # Spring bind “true,true” and fail boolean conversion.
         chainl_args=""
-        log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
         if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
             log "${host} (${adv}): issuance keys configured (mint signing enabled)"
@@ -1663,16 +1686,22 @@ init_setup_preflight() {
     [ -x "$FUND_HELPER" ] || die "init-setup: ${FUND_HELPER} not found or not executable"
     [ -f "$ORDER_INIT_WALLET" ] || die "init-setup: L0 funding wallet not found: ${ORDER_INIT_WALLET} (set ORDER_INIT_WALLET or ORDER_INIT_PEGIN=0)"
     case "$ORDER_INIT_BIG" in ''|*[!0-9]*) die "init-setup: ORDER_INIT_BIG must be a positive whole number of BIG (got '$ORDER_INIT_BIG')" ;; esac
-    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ] && [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
         local live_vault
-        live_vault="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_VAULTPUBKEYHEX)" || true
+        live_vault="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_VAULTPUBKEYHEXLIST)" || true
         if [ -n "$live_vault" ]; then
-            BRIDGE_VAULT_PUBKEY="$live_vault"
-            log "init-setup: BRIDGE_VAULT_PUBKEY inherited from ${CNAMES[0]} on ${HOSTS[0]}"
+            BRIDGE_VAULT_PUBKEYS="$live_vault"
+            log "init-setup: BRIDGE_VAULT_PUBKEYS inherited from ${CNAMES[0]} on ${HOSTS[0]}"
+        else
+            live_vault="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_VAULTPUBKEYHEX)" || true
+            if [ -n "$live_vault" ]; then
+                BRIDGE_VAULT_PUBKEY="$live_vault"
+                log "init-setup: BRIDGE_VAULT_PUBKEY inherited from ${CNAMES[0]} on ${HOSTS[0]}"
+            fi
         fi
     fi
-    [ -n "${BRIDGE_VAULT_PUBKEY:-}" ] \
-        || die "init-setup: BRIDGE_VAULT_PUBKEY is unset — the ORDER nodes cannot mint a peg-in without the vault key (and L0 processPegIn validates the lock against it). Export it, or set ORDER_INIT_PEGIN=0."
+    { [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] || [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; } \
+        || die "init-setup: no bridge vault configured; export BRIDGE_VAULT_PUBKEYS (chain's 2-of-3 P2SH signer pubkeys) + BRIDGE_VAULT_M, or legacy BRIDGE_VAULT_PUBKEY. The ORDER nodes cannot mint a peg-in without a vault matching L0 processPegIn. Or set ORDER_INIT_PEGIN=0."
     init_targets \
         || die "init-setup: no validator pubkeys — set ORDER_INIT_PUBKEYS or provide VALIDATOR_PUBKEY= in ${ORDER_VALIDATOR_ENV_DIR}/ordermatch-*.env, or set ORDER_INIT_PEGIN=0"
     local missing=""
@@ -1985,7 +2014,15 @@ capture_live_node_config() { # $1=node-index
         v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
         if [ -n "$v" ]; then DB_PASSWORD="$v"; log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"; fi
     fi
-    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEYS="$v"
+    fi
+    if [ -z "${BRIDGE_VAULT_M:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTM)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_M="$v"
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ] && [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
         v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$v" ] && BRIDGE_VAULT_PUBKEY="$v"
     fi

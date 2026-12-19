@@ -120,7 +120,7 @@ public final class BeaconCommitment {
                 }
             }
             Sha256Hash merkle = Block.merkleRootOf(leaves);
-            Sha256Hash header = block.calculateHeaderHash(merkle);
+            Sha256Hash header = block.calculateBeaconHeaderHash(merkle);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(baos);
             out.write("beacon-no-slotdata".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
@@ -150,7 +150,7 @@ public final class BeaconCommitment {
         if (!replaced) {
             throw new IllegalArgumentException("beacon commitment needs a SlotData transaction in the block");
         }
-        Sha256Hash headerHash = block.calculateHeaderHash(Block.merkleRootOf(leaves));
+        Sha256Hash headerHash = block.calculateBeaconHeaderHash(Block.merkleRootOf(leaves));
 
         RewardInfo rewardInfo = new RewardInfo().parseChecked(transactions.get(0).getData());
         try {

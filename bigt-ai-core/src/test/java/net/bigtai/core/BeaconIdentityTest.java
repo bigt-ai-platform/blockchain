@@ -3,13 +3,16 @@ package net.bigtai.core;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import java.util.HashSet;
 
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.exception.ProtocolException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.params.TestParams;
+import net.bigtai.params.NetworkParameters;
 
 /** Review 2026-12-23 item 3: one canonical beacon identity, never two. */
 class BeaconIdentityTest {
@@ -26,6 +29,13 @@ class BeaconIdentityTest {
         sd.setAttestationRoot(Sha256Hash.ZERO_HASH);
         b.addTransaction(SlotDataCodec.toTransaction(params, sd));
         return b;
+    }
+
+    private static void setVersion(Block block, long version) throws Exception {
+        java.lang.reflect.Field f = Block.class.getDeclaredField("version");
+        f.setAccessible(true);
+        f.setLong(block, version);
+        block.invalidateTransactionHashes();
     }
 
     @Test
@@ -121,5 +131,29 @@ class BeaconIdentityTest {
         paddedMore[raw.length + 2] = 3;
         assertThrows(ProtocolException.class,
                 () -> params.getDefaultSerializer().makeBlock(paddedMore));
+    }
+
+    @Test
+    void unusedHeaderProposerFieldsDoNotCreateABeaconIdentityVariant() throws Exception {
+        TestParams params = new TestParams();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block b = beacon(params, genesis);
+        setVersion(b, NetworkParameters.BLOCK_VERSION_GENESIS + 1);
+        Sha256Hash before = b.getHash();
+
+        // A version-2 beacon with the legacy header bundle fields absent still
+        // verifies: the beacon's authority is its SlotData commitment.
+        assertDoesNotThrow(b::verifyHeader,
+                "a beacon must not require unused legacy header proposer bundles");
+
+        // Carrying arbitrary bundle bytes must not change the consensus
+        // identity, and the header verifier must reject the beacon over them.
+        b.setProposerKeyBundle(new byte[] { 1, 2, 3 });
+        b.setProposerSignatureBundle(new byte[] { 4, 5, 6 });
+        b.invalidateTransactionHashes();
+        assertEquals(before, b.getHash(),
+                "unused header proposer bundles must not create a second beacon identity");
+        assertThrows(VerificationException.class, b::verifyHeader,
+                "a beacon carrying unused header proposer bundles must be rejected");
     }
 }

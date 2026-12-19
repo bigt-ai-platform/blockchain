@@ -109,8 +109,8 @@ public class WithdrawalChurnConvergenceDbTest {
                     List.of(), EPOCH, slotsPerEpoch, EPOCH, tip, storeY);
         }
 
-        long churn = StakeService.churnLimit(DEPOSITS);
-        assertEquals(DEPOSITS - churn, storeX.getAllStakeDeposits().size());
+        assertEquals(DEPOSITS - 1, storeX.getAllStakeDeposits().size(),
+                "only the first churn-admitted EXIT is withdrawable at epoch " + EPOCH);
         assertEquals(digest(storeX), digest(storeY),
                 "batch shape must not change the released set");
         assertEquals(0L, releasedAfterAnotherConfirm(storeX, slotsPerEpoch),
@@ -145,12 +145,13 @@ public class WithdrawalChurnConvergenceDbTest {
     @Test
     public void eachEpochReleasesAtMostChurnAndTheRemainderReleasesLater() throws Exception {
         long churn = StakeService.churnLimit(DEPOSITS);
-        long[] expectedRemaining = { DEPOSITS - churn, DEPOSITS - 2 * churn, 0 };
-        for (int i = 0; i < expectedRemaining.length; i++) {
+        // C5: the 10 EXITs share one confirm position and the exit-admission
+        // cap is one per epoch, so they become withdrawable one epoch apart.
+        for (int i = 0; i < DEPOSITS; i++) {
             long epoch = EPOCH + i;
             stakeService.processWithdrawalsForConfirmingBeacon(epoch, tip, storeX);
-            assertEquals(expectedRemaining[i], storeX.getAllStakeDeposits().size(),
-                    "the branch withdrawal schedule releases at most churnLimit at epoch " + epoch);
+            assertEquals(DEPOSITS - (i + 1), storeX.getAllStakeDeposits().size(),
+                    "one churn-admitted EXIT releases at epoch " + epoch);
             String marker = new String(storeX.getPosState(StakeService.WITHDRAW_SERVICE,
                     "relb_" + tip.getHash() + "_" + epoch), java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(marker.split(";").length <= churn,
@@ -181,7 +182,7 @@ public class WithdrawalChurnConvergenceDbTest {
                 List.of(), EPOCH, slots, EPOCH, tip, storeY);
 
         long churn = StakeService.churnLimit(DEPOSITS);
-        assertEquals(DEPOSITS - churn,
+        assertEquals(DEPOSITS - 1,
                 storeX.getAllStakeDeposits().size() - 1,
                 "store X releases the same branch rows as store Y; the local stale row is separate");
         StakeRecord after = storeX.getStakeDeposit(local.getPubKey());
@@ -246,7 +247,7 @@ public class WithdrawalChurnConvergenceDbTest {
         BranchFactTestSupport.recordConfirmed(eventBeacon, accepted, storeX);
         BranchFactTestSupport.recordConfirmed(eventBeacon, accepted, storeY);
 
-        long tipChainlength = 12L * slots;
+        long tipChainlength = (EPOCH + DEPOSITS + 1L) * slots;
         tip = BranchFactTestSupport.beacon(params, eventBeacon, eventBeacon.getHash(),
                 tipChainlength, List.of());
         putReward(storeX, tip, eventBeacon.getHash(), tipChainlength);

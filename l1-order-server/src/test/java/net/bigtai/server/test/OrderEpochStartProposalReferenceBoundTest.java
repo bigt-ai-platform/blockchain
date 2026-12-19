@@ -83,6 +83,8 @@ public class OrderEpochStartProposalReferenceBoundTest extends L1OrderIntegratio
         parentSlotData.setAttestations(new ArrayList<>());
         parentSlotData.setAttestationRoot(
                 CasperService.computeAttestationRoot(new ArrayList<>()));
+        parentSlotData.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(validator.getPubKey(), parentSlot));
         Transaction parentSlotTx = SlotDataCodec.toTransaction(networkParameters, parentSlotData);
         parent.addTransaction(parentSlotTx);
         parentSlotData.setProposerSignature(validator

@@ -1,7 +1,7 @@
 # RANDAO mandatory proposer reveal — design (2026-12-09)
 
-**Status: design only. No code yet. Requires a coordinated image and a fresh
-L0/ORDER genesis. Not approved for implementation.**
+**Status: implemented by the approved 2026-12-23 review rule changes. Still
+requires a coordinated image and a fresh L0/ORDER genesis before the cut.**
 
 This addresses review item **H8**: the election seed can be steered by a proposer
 choosing which attestations (and therefore which reveals) to include.
@@ -137,3 +137,30 @@ evidence requires the omission path.
 This is a protocol change. It ships only with the coordinated image and a fresh
 L0/ORDER genesis, and is gated on the mesh tests in section 6. It is **not**
 part of the 2026-12-09 implementation pass.
+
+## 9. Implementation (2026-12-23 review)
+
+- **Commitment and reveal:** each validator has a deterministic proposer root
+  `r_i = H("randao-proposer-secret" || validatorSeedMaterial || pubkey)` and
+  publishes `C_i = H("randao-proposer-commit" || r_i || pubkey)` in its STAKE
+  payload/`StakeRecord`. The commitment is persisted on the stake row and a
+  later STAKE cannot replace it (the verifier enforces the same rule as apply).
+- **Every beacon:** `SlotData` carries `proposerReveal` (32 bytes), covered by
+  `BeaconCommitment` and the signed SlotData transaction; compact codec v4.
+  `SlotService` emits it for every proposal. A committed validator reveals
+  `r_i`; an uncommitted genesis seed reveals the deterministic
+  `H("randao-proposer-bootstrap" || pubkey || slot)`. Missing or arbitrary
+  reveals are invalid (strict option, section 3.4).
+- **Seed fold:** the boundary seed mixes one contribution per beacon in the
+  fixed chain-position window `[B*S, (B+1)*S)` ordered by chainlength, using
+  the structural SlotData reveal extractor so derivation never depends on a
+  node-local attester-pubkey index. Attestation commit-reveal remains as
+  additional entropy. All beacons in the window contribute whether or not any
+  attestation is included.
+- **Reorg:** a reverted seed-replacement STAKE clears the commitment column;
+  otherwise a node that saw the losing branch would validate reveals
+  differently from a fresh node.
+- **Regression:** `RandaoProposerRevealTest`, the existing `Randao*` suites,
+  `ElectionSeedIndependentIT` and `ProductionParamsConsensusIT`.
+- **Fresh genesis:** required. This changes the beacon identity, SlotData wire
+  format and election seed; no activation height or legacy fallback exists.

@@ -319,6 +319,8 @@ public abstract class AbstractServerIntegrationTest {
 		// The commitment rebuilds the SlotData tx from these fields with the
 		// signature zeroed, so it can be evaluated before the signature exists.
 		sd.setProposerSignature(new byte[0]);
+		sd.setProposerReveal(net.bigtai.server.service.RandaoService
+				.bootstrapProposerReveal(signer.getPubKey(), sd.getSlot()));
 		net.bigtai.core.Sha256Hash commitment = net.bigtai.core.BeaconCommitment.compute(beacon, sd);
 		sd.setProposerSignature(signer.sign(commitment).serialize());
 		slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(sd));

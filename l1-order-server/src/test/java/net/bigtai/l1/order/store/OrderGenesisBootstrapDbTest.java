@@ -301,6 +301,8 @@ class OrderGenesisBootstrapDbTest {
         SlotData sd = new SlotData(slot, params.getEpochForSlot(slot), 0, parent.getHash());
         sd.setAttestations(new ArrayList<>(votes));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
+        sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(seedKey.getPubKey(), slot));
         Transaction slotTx = SlotDataCodec.toTransaction(params, sd);
         b.addTransaction(slotTx);
 

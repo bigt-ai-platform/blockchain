@@ -35,6 +35,27 @@ class VaultGenesisScriptMatchTest {
                         .validateVaultConfiguration());
     }
 
+    @Test
+    void anotherChainsGenesisVaultScriptRefusesToStart() throws Exception {
+        PQKey vault = PQKey.createNew();
+        String otherScript = Utils.HEX.encode(ScriptBuilder.createOutputScript(vault).getProgram());
+        TestParams params = new TestParams() {
+            @Override
+            public Map<String, String> getBridgeVaultScripts() {
+                return Map.of(getChainId(), "76a914000000000000000000000000000000000000000088ac",
+                        "another-chain", otherScript);
+            }
+        };
+        BridgeConfiguration configuration = new BridgeConfiguration();
+        configuration.setActive(true);
+        configuration.setVaultPubKeyHex(Utils.HEX.encode(vault.getPubKey()));
+        BridgeService service = new BridgeService();
+        set(service, "bridgeConfiguration", configuration);
+        set(service, "networkParameters", params);
+        assertThrows(IllegalStateException.class, service::validateVaultConfiguration,
+                "a node must not start with another chain's vault script");
+    }
+
     private BridgeService bridge(PQKey vault, String genesisScript) throws Exception {
         BridgeConfiguration configuration = new BridgeConfiguration();
         configuration.setActive(true);

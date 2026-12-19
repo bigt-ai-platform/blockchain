@@ -350,6 +350,8 @@ public class RewardService {
 			SlotData sd = new SlotData(slot, networkParameters.getEpochForSlot(slot), 0, trunk.getHash());
 			sd.setAttestations(new ArrayList<>());
 			sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
+			sd.setProposerReveal(net.bigtai.server.service.RandaoService
+					.bootstrapProposerReveal(TEST_PROPOSER.getPubKey(), slot));
 			Transaction slotTx = SlotDataCodec.toTransaction(networkParameters, sd);
 			block.addTransaction(slotTx);
 			sd.setProposerSignature(TEST_PROPOSER

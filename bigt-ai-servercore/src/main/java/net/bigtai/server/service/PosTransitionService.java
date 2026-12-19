@@ -1058,12 +1058,18 @@ public final class PosTransitionService {
                 case BLOCKTYPE_EXIT:
                     stakeService.applyExitBlock(block, store);
                     if (confirmingBeacon != null) {
-                        long exitPosition = confirmationParentPosition(confirmingBeacon, store);
-                        if (exitPosition < 0) {
+                        long exitConfirmationPosition = confirmationParentPosition(confirmingBeacon, store);
+                        if (exitConfirmationPosition < 0) {
                             throw new net.bigtai.server.data.TransientCheckException(
                                     "confirming beacon parent position is not derivable for "
                                             + confirmingBeacon.getHashAsString());
                         }
+                        // C5: when churn deferred the EXIT, the branch-effective
+                        // exit position is the admitted apply-epoch boundary
+                        // (applyEpoch * slots - 1), not the original confirming
+                        // parent. Both exclusion and withdrawable epoch follow it.
+                        long exitPosition = branchEffectiveExitPosition(exitConfirmationPosition,
+                                applyEpoch, slotsPerEpoch, confirmingBeacon);
                         long exitEpoch = chainEpochAtPosition(exitPosition, slotsPerEpoch, confirmingBeacon);
                         stakeService.applyExitConfirmed(block, exitEpoch, confirmingBeacon, exitPosition, store);
                     } else {
@@ -1193,6 +1199,33 @@ public final class PosTransitionService {
      * derives the same epoch from the same beacon; a missing epoch length is
      * missing chain configuration, so defer instead of defaulting.
      */
+    /**
+     * C5: branch-effective EXIT position. For a clean apply this is the
+     * confirming beacon's parent position ({@code max(parent, applyEpoch*S - 1)}
+     * leaves a non-deferred parent unchanged). A churn-deferred EXIT admitted
+     * at a later apply epoch takes effect at that epoch's boundary.
+     */
+    private static long branchEffectiveExitPosition(long confirmationPosition, long applyEpoch,
+            long slotsPerEpoch, Block confirmingBeacon) {
+        if (slotsPerEpoch <= 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirming beacon exit boundary is not derivable for "
+                            + (confirmingBeacon == null ? "null" : confirmingBeacon.getHashAsString()));
+        }
+        if (applyEpoch <= 0) {
+            return confirmationPosition;
+        }
+        long boundary;
+        try {
+            boundary = Math.multiplyExact(applyEpoch, slotsPerEpoch) - 1L;
+        } catch (ArithmeticException overflow) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirming beacon exit boundary overflows for "
+                            + (confirmingBeacon == null ? "null" : confirmingBeacon.getHashAsString()), overflow);
+        }
+        return Math.max(confirmationPosition, boundary);
+    }
+
     private static long chainEpochAtPosition(long position, long slotsPerEpoch, Block confirmingBeacon) {
         if (position < 0 || slotsPerEpoch <= 0) {
             throw new net.bigtai.server.data.TransientCheckException(

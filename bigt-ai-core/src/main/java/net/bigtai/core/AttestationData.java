@@ -108,8 +108,9 @@ public class AttestationData {
     /** True when the RANDAO fields and the whole attestation are within bounds. */
     public boolean withinByteBounds() {
         boolean commitmentOk = randaoCommitment == null
-                || randaoCommitment.length <= MAX_RANDAO_FIELD_BYTES;
-        boolean revealOk = randaoReveal == null || randaoReveal.length <= MAX_RANDAO_FIELD_BYTES;
+                || randaoCommitment.length == MAX_RANDAO_FIELD_BYTES;
+        boolean revealOk = randaoReveal == null
+                || randaoReveal.length == MAX_RANDAO_FIELD_BYTES;
         return commitmentOk && revealOk && serializedSize() <= MAX_SERIALIZED_BYTES;
     }
 

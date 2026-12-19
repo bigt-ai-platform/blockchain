@@ -392,6 +392,8 @@ public class UnconfirmedParentConflictTwoNodeDbTest {
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
         Transaction slotTx = SlotDataCodec.toTransaction(params, sd);
         block.addTransaction(slotTx);
+        sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(proposer.getPubKey(), sd.getSlot()));
         sd.setProposerSignature(proposer.sign(BeaconCommitment.compute(block, sd)).serialize());
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();

@@ -15,6 +15,8 @@ public class SlotData {
     private Sha256Hash[] attestationRoots;
     private long feePool;
     private byte[] proposerSignature;
+    /** Mandatory per-block proposer RANDAO reveal (32 bytes), covered by the beacon commitment. */
+    private byte[] proposerReveal;
     /** Deterministic root over the attestations included with this beacon (inclusion commitment). */
     private Sha256Hash attestationRoot;
     /**
@@ -44,6 +46,12 @@ public class SlotData {
             dos.write(parentHash != null ? parentHash.getBytes() : new byte[32]);
             dos.write(dagStateRoot != null ? dagStateRoot.getBytes() : new byte[32]);
             dos.write(attestationRoot != null ? attestationRoot.getBytes() : new byte[32]);
+            if (proposerReveal == null) {
+                dos.writeInt(-1);
+            } else {
+                dos.writeInt(proposerReveal.length);
+                dos.write(proposerReveal);
+            }
             dos.flush();
             return Sha256Hash.of(baos.toByteArray());
         } catch (IOException e) {
@@ -77,6 +85,9 @@ public class SlotData {
     public byte[] getProposerSignature() { return proposerSignature; }
     public void setProposerSignature(byte[] proposerSignature) { this.proposerSignature = proposerSignature; }
 
+    public byte[] getProposerReveal() { return proposerReveal; }
+    public void setProposerReveal(byte[] proposerReveal) { this.proposerReveal = proposerReveal; }
+
     public Sha256Hash getAttestationRoot() { return attestationRoot; }
     public void setAttestationRoot(Sha256Hash attestationRoot) { this.attestationRoot = attestationRoot; }
 
@@ -99,6 +110,7 @@ public class SlotData {
         c.attestationRoot = attestationRoot;
         c.attestations = attestations;
         c.proposerSignature = new byte[0];
+        c.proposerReveal = proposerReveal;
         return c;
     }
 

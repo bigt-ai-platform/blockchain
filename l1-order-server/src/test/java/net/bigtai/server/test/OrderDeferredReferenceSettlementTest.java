@@ -287,6 +287,8 @@ public class OrderDeferredReferenceSettlementTest extends L1OrderIntegrationTest
         parentVotes.add(vote);
         parentSlotData.setAttestations(parentVotes);
         parentSlotData.setAttestationRoot(CasperService.computeAttestationRoot(parentVotes));
+        parentSlotData.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(validator.getPubKey(), parentSlot));
         Transaction parentSlotTx = SlotDataCodec.toTransaction(networkParameters, parentSlotData);
         parent.addTransaction(parentSlotTx);
         parentSlotData.setProposerSignature(validator
@@ -340,6 +342,8 @@ public class OrderDeferredReferenceSettlementTest extends L1OrderIntegrationTest
         SlotData targetSlotData = new SlotData(targetSlot, targetSlot / slotsPerEpoch, 0, parent.getHash());
         targetSlotData.setAttestations(new ArrayList<>());
         targetSlotData.setAttestationRoot(CasperService.computeAttestationRoot(new ArrayList<>()));
+        targetSlotData.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(validator.getPubKey(), targetSlot));
         Transaction targetSlotTx = SlotDataCodec.toTransaction(networkParameters, targetSlotData);
         target.addTransaction(targetSlotTx);
         targetSlotData.setProposerSignature(validator

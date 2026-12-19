@@ -472,6 +472,9 @@ public class StakeService {
         }
         store.updateStakeDepositAmount(pubkey, seedAmount.longValue(), null,
                 net.bigtai.store.GenesisValidatorSeeds.seedMarker(pubkey), 0L);
+        // The restored genesis seed is uncommitted again; a commitment added by
+        // the reverted STAKE must not survive as a branch-local divergence.
+        store.updateStakeDepositRandaoCommitment(pubkey, null);
         store.clearStakeSlashing(pubkey);
         store.clearStakeExit(pubkey);
         clearSeedReplacement(stakeBlock.getHash(), pubkey, store);
@@ -500,10 +503,26 @@ public class StakeService {
      * proof-of-possession into the STAKE tx payload.
      */
     public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials) {
-        return buildStakeDepositData(pubkey, withdrawalCredentials, null);
+        return buildStakeDepositData(pubkey, withdrawalCredentials, null, null);
     }
 
     public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials, byte[] proofOfPossession) {
+        return buildStakeDepositData(pubkey, withdrawalCredentials, proofOfPossession, null);
+    }
+
+    /**
+     * Serializes a STAKE deposit including the validator's per-block RANDAO
+     * proposer commitment (2026-12-23 decision 3). The commitment is optional
+     * for legacy/bootstrap payloads, but when present it must be exactly
+     * {@link AttestationData#MAX_RANDAO_FIELD_BYTES} bytes and is part of the
+     * on-chain stake record.
+     */
+    public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials,
+            byte[] proofOfPossession, byte[] randaoCommitment) {
+        if (randaoCommitment != null
+                && randaoCommitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+            throw new IllegalArgumentException("RANDAO proposer commitment must be 32 bytes");
+        }
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream dos = new DataOutputStream(baos);
@@ -523,6 +542,10 @@ public class StakeService {
                 dos.write(proofOfPossession);
             } else {
                 dos.writeInt(0);
+            }
+            if (randaoCommitment != null) {
+                dos.writeInt(randaoCommitment.length);
+                dos.write(randaoCommitment);
             }
             dos.flush();
             return baos.toByteArray();
@@ -580,14 +603,22 @@ public class StakeService {
 
     /**
      * Parses {@link #buildStakeDepositData}; returns
-     * {@code {pubkey, withdrawalCredentials, proofOfPossession}}.
+     * {@code {pubkey, withdrawalCredentials, proofOfPossession, randaoCommitment}}.
+     * The commitment entry is {@code null} for a legacy payload that ends before
+     * the field.
      */
     public static byte[][] parseStakeDepositData(byte[] data) throws IOException {
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(data));
         int plen = dis.readInt();
+        if (plen <= 0 || plen > 64 * 1024) {
+            throw new IOException("invalid STAKE validator pubkey length: " + plen);
+        }
         byte[] pubkey = new byte[plen];
         dis.readFully(pubkey);
         int clen = dis.readInt();
+        if (clen < 0 || clen > 64 * 1024) {
+            throw new IOException("invalid STAKE credentials length: " + clen);
+        }
         byte[] creds = null;
         if (clen > 0) {
             creds = new byte[clen];
@@ -595,11 +626,44 @@ public class StakeService {
         }
         byte[] proof = null;
         int popLen = dis.available() >= 4 ? dis.readInt() : 0;
+        if (popLen < 0 || popLen > 1024 * 1024) {
+            throw new IOException("invalid STAKE proof length: " + popLen);
+        }
         if (popLen > 0) {
             proof = new byte[popLen];
             dis.readFully(proof);
         }
-        return new byte[][] { pubkey, creds, proof };
+        byte[] commitment = null;
+        int commitLen = dis.available() >= 4 ? dis.readInt() : 0;
+        if (commitLen != 0 && commitLen != AttestationData.MAX_RANDAO_FIELD_BYTES) {
+            throw new IOException("invalid STAKE RANDAO commitment length: " + commitLen);
+        }
+        if (commitLen > 0) {
+            commitment = new byte[commitLen];
+            dis.readFully(commitment);
+        }
+        if (dis.available() != 0) {
+            throw new IOException("trailing bytes in STAKE deposit payload");
+        }
+        return new byte[][] { pubkey, creds, proof, commitment };
+    }
+
+    /** The validator RANDAO commitment carried by a STAKE payload, or null. */
+    public static byte[] randaoCommitmentFromStakeBlock(Block stakeBlock) {
+        if (stakeBlock == null || stakeBlock.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                || stakeBlock.getTransactions() == null || stakeBlock.getTransactions().isEmpty()) {
+            return null;
+        }
+        Transaction tx = stakeBlock.getTransactions().get(0);
+        if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return null;
+        }
+        try {
+            byte[][] parts = parseStakeDepositData(tx.getData());
+            return parts.length > 3 ? parts[3] : null;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     public void processDeposit(UTXO utxo, byte[] withdrawalCredentials,
@@ -631,7 +695,9 @@ public class StakeService {
         // the funding outpoint before the deposit can bind them.
         byte[] proof = depositKey.sign(stakeProofHash(withdrawalCredentials, utxo.getBlockHash(),
                 utxo.getTxHash(), utxo.getIndex())).serialize();
-        tx.setData(buildStakeDepositData(depositKey.getPubKey(), withdrawalCredentials, proof));
+        byte[] randaoCommitment = RandaoService.proposerCommitment(depositKey);
+        tx.setData(buildStakeDepositData(depositKey.getPubKey(), withdrawalCredentials, proof,
+                randaoCommitment));
 
         // Sign the stake input with the depositor key (P2PKH: sig + pubkey).
         Sha256Hash sighash = tx.hashForSignature(0, script.getProgram(), Transaction.SigHash.ALL, false);
@@ -688,6 +754,9 @@ public class StakeService {
         StakeRecord record = new StakeRecord(parts[0], amount.getValue(), parts[1]);
         record.setBlockHash(block.getHash());
         record.setTxHash(tx.getHash());
+        if (parts.length > 3 && parts[3] != null) {
+            record.setRandaoCommitment(parts[3]);
+        }
         long depositEpoch = 0L;
         Block parent;
         try {
@@ -784,6 +853,7 @@ public class StakeService {
         }
         byte[] pubkey = parts[0];
         byte[] creds = parts[1];
+        byte[] stakeCommitment = parts.length > 3 ? parts[3] : null;
 
         ValidatorPubkeyStore.remember(pubkey, store);
 
@@ -855,6 +925,28 @@ public class StakeService {
                     Utils.HEX.encode(pubkey));
             return false;
         }
+        // 2026-12-23 decision 3: the RANDAO proposer commitment is fixed by the
+        // validator's first on-chain registration. A later STAKE may repeat it
+        // (or omit it in a legacy fixture) but must never replace it.
+        if (stakeCommitment != null) {
+            byte[] existingCommitment = existingForCreds == null ? null
+                    : existingForCreds.getRandaoCommitment();
+            if (existingCommitment == null && existingForCreds != null
+                    && existingForCreds.getBlockHash() != null) {
+                try {
+                    existingCommitment = randaoCommitmentFromStakeBlock(
+                            store.get(existingForCreds.getBlockHash()));
+                } catch (Exception e) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "existing STAKE commitment is not readable for " + Utils.HEX.encode(pubkey), e);
+                }
+            }
+            if (existingCommitment != null && !java.util.Arrays.equals(existingCommitment, stakeCommitment)) {
+                log.warn("STAKE top-up for pubkey={} changes the RANDAO proposer commitment; rejecting",
+                        Utils.HEX.encode(pubkey));
+                return false;
+            }
+        }
 
         // C6: the bonded OUTPUT is the unit of bond identity, so it is recorded
         // before anything touches the aggregate. The insert is idempotent on
@@ -911,7 +1003,8 @@ public class StakeService {
                 if (isGenesisSeed(existing)) {
                     recordSeedReplacement(block, pubkey, existing.getAmount(), store);
                 }
-                applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, seedActivation, existing, store);
+                applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, seedActivation, existing,
+                        stakeCommitment, store);
                 changed = true;
             }
         } else if (existing != null && existing.getBlockHash() != null
@@ -922,6 +1015,9 @@ public class StakeService {
             // Re-apply after a reorg reverted this block: restore its amount.
             store.updateStakeDepositAmount(pubkey, amount.getValue().longValue(),
                     block.getHash(), tx.getHash(), activatedEpoch);
+            if (stakeCommitment != null) {
+                store.updateStakeDepositRandaoCommitment(pubkey, stakeCommitment);
+            }
             changed = true;
             log.info("Re-applied stake deposit for pubkey={} amount={} block={}",
                     Utils.HEX.encode(pubkey), amount, block.getHashAsString());
@@ -939,6 +1035,9 @@ public class StakeService {
                 // key that actually bonded; otherwise refunds and leak mints pay
                 // an address nobody can spend.
                 store.updateStakeDepositCredentials(pubkey, creds);
+                if (stakeCommitment != null) {
+                    store.updateStakeDepositRandaoCommitment(pubkey, stakeCommitment);
+                }
                 log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                         Utils.HEX.encode(pubkey), amount);
                 lockBondedOutput(block, tx, outputIndex, store);
@@ -954,6 +1053,9 @@ public class StakeService {
             long keepActivation = existing.getActivatedEpoch();
             store.updateStakeDepositAmount(pubkey, existing.getAmount().add(amount.getValue()).longValue(),
                     block.getHash(), tx.getHash(), keepActivation);
+            if (stakeCommitment != null) {
+                store.updateStakeDepositRandaoCommitment(pubkey, stakeCommitment);
+            }
             changed = true;
             log.info("Stake top-up for pubkey={}: now {} (block {})",
                     Utils.HEX.encode(pubkey), existing.getAmount().add(amount.getValue()), block.getHashAsString());
@@ -962,6 +1064,7 @@ public class StakeService {
             stake.setBlockHash(block.getHash());
             stake.setTxHash(tx.getHash());
             stake.setActivatedEpoch(activatedEpoch);
+            stake.setRandaoCommitment(stakeCommitment);
             store.saveStakeDeposit(stake);
             changed = true;
             log.info("Applied chain-derived stake deposit for pubkey={} amount={} block={}",
@@ -997,8 +1100,8 @@ public class StakeService {
     }
 
     private void applyBondToAggregate(byte[] pubkey, byte[] creds, BigInteger bondAmount, Block block,
-            Transaction tx, long activatedEpoch, StakeRecord existing, BlockStoreInterface store)
-            throws Exception {
+            Transaction tx, long activatedEpoch, StakeRecord existing, byte[] randaoCommitment,
+            BlockStoreInterface store) throws Exception {
         // INCREMENTAL, not sum(bonds): a pre-activation aggregate may carry value
         // no bond row describes (a genesis base whose identity a legacy top-up
         // already overwrote). Recomputing from the set would silently drop it.
@@ -1008,6 +1111,7 @@ public class StakeService {
             stake.setBlockHash(block.getHash());
             stake.setTxHash(tx.getHash());
             stake.setActivatedEpoch(activatedEpoch);
+            stake.setRandaoCommitment(randaoCommitment);
             store.saveStakeDeposit(stake);
             log.info("Applied chain-derived stake deposit (bond set) for pubkey={} amount={} block={}",
                     Utils.HEX.encode(pubkey), bondAmount, block.getHashAsString());
@@ -1022,6 +1126,9 @@ public class StakeService {
                     activatedEpoch);
             // R-13: install the real withdrawal credentials with the first bond.
             store.updateStakeDepositCredentials(pubkey, creds);
+            if (randaoCommitment != null) {
+                store.updateStakeDepositRandaoCommitment(pubkey, randaoCommitment);
+            }
             log.info("Genesis validator seed replaced by its first STAKE block: pubkey={} amount={}",
                     Utils.HEX.encode(pubkey), bondAmount);
             return;
@@ -1041,6 +1148,9 @@ public class StakeService {
             }
         }
         store.updateStakeDepositAmount(pubkey, amount.longValue(), identityBlock, identityTx, activation);
+        if (randaoCommitment != null) {
+            store.updateStakeDepositRandaoCommitment(pubkey, randaoCommitment);
+        }
         log.info("Stake top-up (bond set) for pubkey={}: now {} (block {})",
                 Utils.HEX.encode(pubkey), amount, block.getHashAsString());
     }
@@ -6605,9 +6715,17 @@ public class StakeService {
         if (confirmingBeacon != null && confirmingPosition >= 0) {
             recordExitConfirmedAt(pubkey, confirmingPosition, confirmingBeacon, store);
         }
-        store.updateStakeExit(pubkey, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+        long slotsForExit = networkParameters.getSlotsPerEpoch();
+        // C5: the withdrawable epoch follows the branch-effective exit position
+        // (the churn-deferred apply-epoch boundary for a queued EXIT), not the
+        // original confirming beacon epoch. The no-beacon legacy overload passes
+        // confirmingPosition = -1 and keeps its explicit chainEpoch argument.
+        long effectiveExitEpoch = confirmingPosition >= 0 && slotsForExit > 0
+                ? confirmingPosition / slotsForExit : chainEpoch;
+        long withdrawableEpoch = effectiveExitEpoch + withdrawalDelayEpochs(slotsForExit);
+        store.updateStakeExit(pubkey, withdrawableEpoch);
         log.info("Exit withdrawable set at confirmation: pubkey={}, withdrawable at epoch={}",
-                pubkeyHex, chainEpoch + withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch()));
+                pubkeyHex, withdrawableEpoch);
     }
 
     /** Reverts an EXIT block on reorg: the validator is no longer exiting. */

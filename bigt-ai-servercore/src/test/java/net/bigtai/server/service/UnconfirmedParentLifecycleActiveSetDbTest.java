@@ -634,6 +634,8 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();
         block.invalidateTransactionHashes();
+        sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(proposer.getPubKey(), sd.getSlot()));
         sd.setProposerSignature(proposer.sign(BeaconCommitment.compute(block, sd)).serialize());
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();

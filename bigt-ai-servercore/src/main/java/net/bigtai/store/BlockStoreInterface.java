@@ -938,6 +938,15 @@ public interface BlockStoreInterface {
 			throws BlockStoreException {
 	}
 
+	/**
+	 * Persists the validator RANDAO proposer commitment on an existing stake
+	 * row (or clears it when a genesis-seed replacement is unwound). Kept on
+	 * the row so a pruned STAKE block still yields the same commitment.
+	 */
+	default void updateStakeDepositRandaoCommitment(byte[] pubkey, byte[] randaoCommitment)
+			throws BlockStoreException {
+	}
+
 	/** Looks up a deposit by the STAKE block hash that created it (reorg revert). */
 	List<StakeRecord> getStakeDepositsByBlockHash(Sha256Hash blockHash) throws BlockStoreException;
 

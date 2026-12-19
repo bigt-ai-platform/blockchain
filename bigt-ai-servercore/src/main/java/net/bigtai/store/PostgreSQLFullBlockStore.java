@@ -312,6 +312,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     		+ "    blockhash BYTEA,\n"
     		+ "    txhash BYTEA,\n"
     		+ "    refund_lock BOOLEAN DEFAULT FALSE,\n"
+            + "    randao_commitment BYTEA,\n"
     		+ "    pubkey_md5 UUID NOT NULL,\n"
     		+ "    CONSTRAINT stake_deposits_unique UNIQUE (pubkey_md5)\n"
     		+ ")";
@@ -722,6 +723,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         ensureColumn("vault", "pegInBlockHash", "varchar(255)");
         ensureColumn("anchor", "signatureHexList", "TEXT");
         ensureColumn("stake_deposits", "refund_lock", "BOOLEAN DEFAULT FALSE");
+        ensureColumn("stake_deposits", "randao_commitment", "BYTEA");
         // N9: the confirming beacon lets a re-confirmation tell a same-branch
         // idempotent re-reference (keep the earliest position) from a reorg
         // re-confirmation on the winning branch (take the new position).

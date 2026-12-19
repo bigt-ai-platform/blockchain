@@ -14,8 +14,9 @@
 # Env:
 #   WALLET       exported PQ key json (default /home/jcui/validators/v1.json)
 #                or an encrypted validator keystore (+ VALIDATOR_KEYSTORE_PASSWORD_FILE)
-#   VAULT_PUBKEY bridge vault pubkey the peg-in pays (default: L0 getBridgeInfo,
-#                else the wallet itself)
+#   VAULT_PUBKEY optional legacy single-key vault pubkey; leave unset so the
+#                tool pays the vaultScriptHex published by L0 getBridgeInfo
+#                (required for the production per-chain 2-of-3 P2SH vault)
 #   AMOUNT_BIG   amount in BIG   (default 1000000 = 1m BIG = 1e12 sat)
 #   L0_URL       L0 API          (default https://eu1.bigtangle.org)
 #   SOCIAL_URLS  space-separated L1 SOCIAL APIs
@@ -24,11 +25,14 @@
 #   CHAIN_ID     peg-in target chain id (default SOCIAL; e.g. ordermatch)
 #
 # Prereqs on the deployed nodes:
-#   - L0 eu1/eu2 run with bridge enabled + BRIDGE_VAULT_PUBKEY=<wallet pubkey>
-#     (prod.sh) so processPegIn validates the lock.
+#   - L0 eu1/eu2 run with bridge enabled and the chain's vault configured
+#     (BRIDGE_VAULT_PUBKEYS + BRIDGE_VAULT_M + optional BRIDGE_VAULT_PRIKEYS for
+#     the production 2-of-3 P2SH vault, see prod.sh) so processPegIn validates
+#     the lock.
 #   - L1 socialeu1/2 run with POS_VALIDATOR_KEY=<wallet key> + the same
-#     BRIDGE_VAULT_PUBKEY + ANCHOR_L0_URL=<L0_URL> (prod-social.sh) so the
-#     PegInWatcher mints the wrapped amount to the beneficiary.
+#     BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M + ANCHOR_L0_URL=<L0_URL>
+#     (prod-social.sh) so the PegInWatcher mints the wrapped amount to the
+#     beneficiary.
 #
 # Usage:
 #   prod-social-fund.sh check            preflight gate (read-only)

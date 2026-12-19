@@ -379,6 +379,11 @@ public class Block extends Message {
 	}
 
 	private void writeHeaderFields(OutputStream stream, Sha256Hash merkleRootToWrite) throws IOException {
+		writeHeaderFields(stream, merkleRootToWrite, true);
+	}
+
+	private void writeHeaderFields(OutputStream stream, Sha256Hash merkleRootToWrite,
+			boolean includeProposerBundles) throws IOException {
 		Utils.uint32ToByteStreamLE(version, stream);
 		stream.write(prevBlockHash.getReversedBytes());
 		stream.write(prevBranchBlockHash.getReversedBytes());
@@ -393,7 +398,7 @@ public class Block extends Message {
 		}
 		Utils.int64ToByteStreamLE(height, stream);
 
-		if (version > NetworkParameters.BLOCK_VERSION_GENESIS) {
+		if (includeProposerBundles && version > NetworkParameters.BLOCK_VERSION_GENESIS) {
 			writeNullableBytes(stream, proposerKeyBundle);
 			writeNullableBytes(stream, proposerSignatureBundle);
 		}
@@ -410,6 +415,22 @@ public class Block extends Message {
 		try {
 			ByteArrayOutputStream bos = new UnsafeByteArrayOutputStream(NetworkParameters.HEADER_SIZE);
 			writeHeaderFields(bos, merkleRootOverride);
+			return Sha256Hash.wrapReversed(Sha256Hash.hashTwice(bos.toByteArray()));
+		} catch (IOException e) {
+			throw new RuntimeException(e); // Cannot happen.
+		}
+	}
+
+	/**
+	 * C3 (2026-12-23 review): beacon header hash over the common header fields,
+	 * omitting the unused legacy header proposerKeyBundle/proposerSignatureBundle
+	 * fields. One semantic beacon therefore has one consensus identity even if
+	 * a peer sends a version that carries those fields.
+	 */
+	public Sha256Hash calculateBeaconHeaderHash(Sha256Hash merkleRootOverride) {
+		try {
+			ByteArrayOutputStream bos = new UnsafeByteArrayOutputStream(NetworkParameters.HEADER_SIZE);
+			writeHeaderFields(bos, merkleRootOverride, false);
 			return Sha256Hash.wrapReversed(Sha256Hash.hashTwice(bos.toByteArray()));
 		} catch (IOException e) {
 			throw new RuntimeException(e); // Cannot happen.
@@ -702,7 +723,15 @@ public class Block extends Message {
 	 */
 	public void verifyHeader() throws VerificationException {
 		checkTimestamp();
-		if (version > NetworkParameters.BLOCK_VERSION_GENESIS) {
+		if (blockType == BlockType.BLOCKTYPE_BEACON) {
+			// C3 (2026-12-23 review): a beacon's proposer authority lives in
+			// its SlotData commitment, never in the legacy header proposer
+			// bundle fields. Reject a beacon that carries them so they cannot
+			// be used as an alternate wire representation.
+			if (proposerKeyBundle != null || proposerSignatureBundle != null)
+				throw new VerificationException(
+						"Beacon header must not carry unused proposer bundle fields");
+		} else if (version > NetworkParameters.BLOCK_VERSION_GENESIS) {
 			if (proposerKeyBundle == null || proposerSignatureBundle == null)
 				throw new VerificationException("Block proposer PQ fields required at version " + version);
 			if (!verifyProposer())

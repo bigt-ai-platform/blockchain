@@ -1810,6 +1810,19 @@ public class SlotService {
         }
 
         SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
+        // 2026-12-23 decision 3: every beacon carries its elected proposer's
+        // mandatory RANDAO reveal. It is covered by the beacon commitment and
+        // cheap for verifiers to bind to the stake record's committed value.
+        StakeRecord electedProposer = proposerIdx >= 0 && proposerIdx < validators.size()
+                ? validators.get((int) proposerIdx) : null;
+        byte[] proposerReveal = RandaoService.proposerRevealForProposal(electedProposer,
+                proposerKey, slot, store);
+        if (proposerReveal == null) {
+            log.warn("propose: no valid RANDAO proposer reveal for validator index {} at slot {}",
+                    proposerIdx, slot);
+            return null;
+        }
+        slotData.setProposerReveal(proposerReveal);
         // The SAME captured root as the tips/reward parent above (single
         // fork-choice snapshot), never a fresh walk.
         slotData.setDagStateRoot(ghostRoot);

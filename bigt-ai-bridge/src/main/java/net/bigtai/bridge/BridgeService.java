@@ -149,7 +149,15 @@ public class BridgeService {
         String actual = Utils.HEX.encode(vaultScript().getProgram())
                 .toLowerCase(java.util.Locale.ROOT);
         boolean matches = false;
-        for (String configuredScript : genesisVaults.values()) {
+        // When the genesis fixes a vault script for THIS chain, match only
+        // that script. Another chain's vault script lets the node start with
+        // custody for the wrong collateral (releases are then rejected on L0
+        // and the funds are stuck). L0 itself has no chain-specific script and
+        // still accepts any genesis vault script.
+        String ownChainScript = genesisVaults.get(networkParameters.getChainId());
+        java.util.Collection<String> candidates = ownChainScript != null
+                ? java.util.List.of(ownChainScript) : genesisVaults.values();
+        for (String configuredScript : candidates) {
             if (configuredScript != null
                     && actual.equals(configuredScript.trim().toLowerCase(java.util.Locale.ROOT))) {
                 matches = true;
@@ -523,6 +531,7 @@ public class BridgeService {
         // source outpoint, which is already spent and would be consensus-invalid.
         Sha256Hash pegInBlockHash = vault.getPegInBlockHash() != null
                 ? vault.getPegInBlockHash() : vault.getUtxoBlockHash();
+        String canonicalVaultRef = VaultReleaseInfo.canonicalVaultRef(pegInBlockHash, 0L);
         Sha256Hash vaultTxHash = Sha256Hash.ZERO_HASH;
         try {
             Block pegInBlock = store.get(pegInBlockHash);
@@ -549,6 +558,14 @@ public class BridgeService {
         Transaction tx = new Transaction(networkParameters);
         tx.addInput(pegInBlockHash, new FreeStandingTransactionOutput(networkParameters, vaultUtxo));
         tx.addOutput(amount, recipient);
+        // 2026-12-23 bridge redesign: tie this vault spend to the confirmed
+        // anchor burn at L0 consensus, not only to node-local processPegOut.
+        VaultReleaseInfo releaseInfo = new VaultReleaseInfo(
+                anchor.getChainId(),
+                anchor.getBlockHash() != null ? anchor.getBlockHash().toString() : null,
+                canonicalVaultRef, burn.getRecipient(), burn.getAmount(), burn.getTokenIdHex());
+        tx.setDataClassName(VaultReleaseInfo.DATA_CLASS);
+        tx.setData(releaseInfo.toBytes());
 
         // The release input must prove ownership of the vault script: a legacy
         // P2PKH release is signed by the single vault private key; an M-of-N
@@ -626,6 +643,12 @@ public class BridgeService {
         long index = Long.parseLong(parts[1]);
         List<VaultRecord> vaults = store.getVaultUTXOsByChainId(chainId, false);
         for (VaultRecord v : vaults) {
+            // Canonical 2026-12-23 vaultRef is the peg-in block's vault OUTPUT
+            // outpoint (<pegInBlockHash>:0). Keep accepting the legacy source
+            // outpoint for already-created records/tests.
+            if (v.getPegInBlockHash() != null && v.getPegInBlockHash().equals(blockHash) && index == 0) {
+                return v;
+            }
             if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
                 return v;
             }
@@ -668,8 +691,9 @@ public class BridgeService {
         if (l0Urls.isEmpty()) {
             return;
         }
-        if (bridgeConfiguration.getVaultPubKeyHex() == null || bridgeConfiguration.getVaultPubKeyHex().isEmpty()) {
-            logger.warn("bridge.vaultPubKeyHex not configured; cannot observe L0 vault locks");
+        if ((bridgeConfiguration.getVaultPubKeyHex() == null
+                || bridgeConfiguration.getVaultPubKeyHex().isEmpty()) && !isMultisigVault()) {
+            logger.warn("bridge vault is not configured; cannot observe L0 vault locks");
             return;
         }
 

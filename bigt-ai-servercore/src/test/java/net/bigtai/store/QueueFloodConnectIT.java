@@ -269,6 +269,10 @@ public class QueueFloodConnectIT {
         nonce.setData(("n" + salt).getBytes());
         block.addTransaction(nonce);
         SlotData sd = SlotDataCodec.of(block);
+        if (key != null) {
+            sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                    .bootstrapProposerReveal(key.getPubKey(), sd.getSlot()));
+        }
         sd.setProposerSignature(new byte[0]);
         Transaction slotTx = null;
         for (Transaction tx : block.getTransactions()) {

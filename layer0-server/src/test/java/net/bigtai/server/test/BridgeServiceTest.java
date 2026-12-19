@@ -21,8 +21,10 @@ import net.bigtai.bridge.AnchorService;
 import net.bigtai.bridge.BridgeConfiguration;
 import net.bigtai.bridge.BridgeService;
 import net.bigtai.bridge.LayerAnchor;
+import net.bigtai.bridge.VaultReleaseInfo;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.crypto.pq.SignatureBundle;
 import net.bigtai.core.MerkleProof;
@@ -171,6 +173,31 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
      * beneficiary + chain id in PegInInfo) and runs it through
      * {@link BridgeService#processPegIn}. Returns the created (unspent) vault.
      */
+    /**
+     * Stores a confirmed CROSSTANGLE block carrying {@code anchor} so the
+     * 2026-12-23 L0 release rule can validate VaultReleaseInfo against a chain
+     * block (not a synthetic hash).
+     */
+    private Block storedConfirmedAnchorBlock(LayerAnchor anchor) throws Exception {
+        return storedAnchorBlock(anchor, true);
+    }
+
+    private Block storedAnchorBlock(LayerAnchor anchor, boolean confirmed) throws Exception {
+        Block proto = cacheBlockPrototypeService.getBlockPrototype(store);
+        Block b = Block.createBlock(networkParameters, proto, proto);
+        b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName("LayerAnchor");
+        tx.setData(anchor.toByteArray());
+        b.addTransaction(tx);
+        b.invalidateTransactionHashes();
+        store.put(b);
+        if (confirmed) {
+            store.updateBlockEvaluationConfirmed(b.getHash(), true);
+        }
+        return b;
+    }
+
     /** Publish the vault output script as the chain's configured bridge vault. */
     private void configureVaultScript(Address vault) {
         String scriptHex = Utils.HEX.encode(
@@ -357,13 +384,14 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         MerkleProof proof = MerkleProof.buildProofFor(leaves, head);
 
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
+                vault.getPegInBlockHash() + ":0", recipient,
                 vault.getAmount(), tokenIdHex);
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":5",
                 head, 5, root, null, proof, burn);
         anchor.setSignature(anchor.sign(testKey).serialize());
+        Block anchorBlock = storedConfirmedAnchorBlock(anchor);
 
-        anchorService.validateAndSaveAnchor(anchor, head, store);
+        anchorService.validateAndSaveAnchor(anchor, anchorBlock.getHash(), store);
         store.updateAnchorConfirmed(L1_CHAIN_ID, 5, true);
 
         AnchorRecord confirmed = store.getAnchorByChainIdAndHeight(L1_CHAIN_ID, 5);
@@ -377,6 +405,48 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         List<VaultRecord> spent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, true);
         assertEquals(1, spent.size());
         assertTrue(spent.get(0).isSpent());
+    }
+
+    /**
+     * 2026-12-23 bridge redesign: a vault release is valid at L0 consensus only
+     * when the named burn anchor block is CONFIRMED on the chain. A locally
+     * confirmed anchor row whose block was only stored (not confirmed) must not
+     * move the collateral.
+     */
+    @Test
+    public void testVaultReleaseRejectedWithoutConfirmedBurnAnchorBlock() throws Exception {
+        long amount = 100000;
+        long height = 77;
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
+        String recipient = Address.fromHash160(networkParameters, testKey.getPubKeyHash()).toBase58();
+        VaultRecord vault = createRealVault(testKey, recipient, amount);
+
+        Sha256Hash head = Sha256Hash.wrap(String.format("%064x", height));
+        List<Sha256Hash> leaves = new ArrayList<>();
+        leaves.add(head);
+        leaves.add(Sha256Hash.wrap("0000000000000000000000000000000000000000000000000000000000000000"));
+        java.util.Collections.sort(leaves);
+        Sha256Hash root = MerkleProof.computeRoot(leaves);
+        MerkleProof proof = MerkleProof.buildProofFor(leaves, head);
+        LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
+                vault.getPegInBlockHash() + ":0", recipient, vault.getAmount(), tokenIdHex);
+        LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
+                head, height, root, null, proof, burn);
+        anchor.setSignature(anchor.sign(testKey).serialize());
+        // Stored but NOT marked confirmed on chain.
+        Block anchorBlock = storedAnchorBlock(anchor, false);
+        anchorService.validateAndSaveAnchor(anchor, anchorBlock.getHash(), store);
+        store.updateAnchorConfirmed(L1_CHAIN_ID, height, true);
+
+        AnchorRecord row = store.getAnchorByChainIdAndHeight(L1_CHAIN_ID, height);
+        assertNotNull(row);
+        assertTrue(row.isConfirmed());
+        assertThrows(Exception.class, () -> bridgeService.processPegOut(row, store),
+                "L0 consensus must reject a vault release whose burn anchor block is unconfirmed");
+
+        List<VaultRecord> unspent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, false);
+        assertEquals(1, unspent.size(), "the vault must remain locked");
+        assertFalse(unspent.get(0).isSpent());
     }
 
     /**
@@ -422,7 +492,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
 
         // Leg 2 (L1 -> L0): burn + release. A reward block confirms the release
         // CROSSTANGLE block so the vault output is marked spent on-chain.
-        confirmBurnAndPegOut(vault, recipient, 70);
+        AnchorRecord anchor = confirmBurnAndPegOut(vault, recipient, 70);
         makeRewardBlock();
 
         // The vault output is spent exactly once, by the release tx.
@@ -438,6 +508,18 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
                 "round trip must return exactly the locked value (nothing created or destroyed)");
         assertEquals(tokenIdHex, Utils.HEX.encode(releaseTx.getOutput(0).getValue().getTokenid()),
                 "round trip must return the SAME token id");
+        assertEquals(VaultReleaseInfo.DATA_CLASS, releaseTx.getDataClassName(),
+                "release must carry the confirmed-burn binding at L0 consensus");
+        VaultReleaseInfo releaseInfo = VaultReleaseInfo.fromBytes(releaseTx.getData());
+        assertNotNull(releaseInfo);
+        assertEquals(L1_CHAIN_ID, releaseInfo.getChainId());
+        assertEquals(anchor.getBlockHash().toString(), releaseInfo.getAnchorBlockHash(),
+                "release info must name the confirmed anchor block");
+        assertEquals(vault.getPegInBlockHash() + ":0", releaseInfo.getVaultRef());
+        assertTrue(releaseInfo.matches(vault.getPegInBlockHash(), 0));
+        assertEquals(recipient, releaseInfo.getRecipient());
+        assertEquals(locked, releaseInfo.getAmount());
+        assertEquals(tokenIdHex, releaseInfo.getTokenIdHex());
     }
 
     /**
@@ -848,14 +930,17 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         Sha256Hash root = MerkleProof.computeRoot(leaves);
         MerkleProof proof = MerkleProof.buildProofFor(leaves, head);
 
+        String vaultRef = vault.getPegInBlockHash() != null
+                ? vault.getPegInBlockHash().toString() + ":0"
+                : vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex();
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
-                vault.getAmount(), tokenIdHex);
+                vaultRef, recipient, vault.getAmount(), tokenIdHex);
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
                 head, height, root, null, proof, burn);
         anchor.setSignature(anchor.sign(testKey).serialize());
+        Block anchorBlock = storedConfirmedAnchorBlock(anchor);
 
-        anchorService.validateAndSaveAnchor(anchor, head, store);
+        anchorService.validateAndSaveAnchor(anchor, anchorBlock.getHash(), store);
         store.updateAnchorConfirmed(L1_CHAIN_ID, height, true);
 
         AnchorRecord confirmed = store.getAnchorByChainIdAndHeight(L1_CHAIN_ID, height);

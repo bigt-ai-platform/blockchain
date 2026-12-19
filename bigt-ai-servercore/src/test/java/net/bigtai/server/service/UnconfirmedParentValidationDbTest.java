@@ -197,6 +197,8 @@ public class UnconfirmedParentValidationDbTest {
         slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(sd));
         block.addTransaction(slotTx);
         block.invalidateTransactionHashes();
+        sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                .bootstrapProposerReveal(proposer.getPubKey(), sd.getSlot()));
         sd.setProposerSignature(proposer.sign(
                 net.bigtai.core.BeaconCommitment.compute(block, sd)).serialize());
         slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(sd));

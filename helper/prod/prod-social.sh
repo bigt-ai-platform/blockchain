@@ -220,8 +220,9 @@ FEE_DEFAULT_SAT="${FEE_DEFAULT_SAT:-0}"
 # Container readiness gate (matches the live boot flag -Dbigtangle.readinessTimeoutMinutes=3).
 READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node
-# into a SOCIAL validator; BRIDGE_VAULT_PUBKEY + BRIDGE_L0_URL enable the
-# bridge so the node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary.
+# into a SOCIAL validator; BRIDGE_VAULT_PUBKEYS + BRIDGE_VAULT_M (or the legacy
+# single-key BRIDGE_VAULT_PUBKEY) plus BRIDGE_L0_URL enable the bridge so the
+# node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary.
 # BRIDGE_ISSUANCE_PUBKEY/BRIDGE_ISSUANCE_PRIKEY (dedicated issuance pair, R4)
 # sign that wrapped mint — without them finalized peg-ins are skipped.
 # POS_VALIDATOR_KEYS (optional CSV parallel to SOCIAL_HOSTS) sets a distinct
@@ -242,6 +243,8 @@ SOCIAL_PROPOSE_ENABLED="${SOCIAL_PROPOSE_ENABLED:-}"
 # 0 restarts LAST). Override, e.g. UPGRADE_ORDER="1,0" or UPGRADE_ORDER="0".
 UPGRADE_ORDER="${UPGRADE_ORDER:-}"
 BRIDGE_VAULT_PUBKEY="${BRIDGE_VAULT_PUBKEY:-}"
+BRIDGE_VAULT_PUBKEYS="${BRIDGE_VAULT_PUBKEYS:-}"
+BRIDGE_VAULT_M="${BRIDGE_VAULT_M:-}"
 BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 # Ordered L0 endpoints the bridge tries in turn (Spring list anchor.l0Urls via
 # ANCHOR_L0URLS). One down L0 node (e.g. eu1) must not stall the L1 bridge.
@@ -737,10 +740,21 @@ start_one() { # $1=host-index
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" issue_pub="${BRIDGE_ISSUANCE_PUBKEY:-}" issue_pri="${BRIDGE_ISSUANCE_PRIKEY:-}"
+    local vault_pubs="${BRIDGE_VAULT_PUBKEYS:-}" vault_m="${BRIDGE_VAULT_M:-}"
     local l0url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
-    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+    if [ -z "$vault_pubs" ] && [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        vault_pubs="$(live_env_value "$host" "${CONTAINER}" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$vault_pubs" ] && log "${host} (${adv}): inherited bridge vault pubkey list from live container"
+    fi
+    if [ -z "$vault_pubs" ] && [ -z "$vault_pub" ]; then
         vault_pub="$(live_env_value "$host" "${CONTAINER}" BRIDGE_VAULTPUBKEYHEX)" || true
         [ -n "$vault_pub" ] && log "${host} (${adv}): inherited bridge vault pubkey from live container"
+    fi
+    if [ -n "$vault_pubs" ] && [ -z "$vault_m" ]; then
+        vault_m="$(live_env_value "$host" "${CONTAINER}" BRIDGE_VAULTM)" || true
+    fi
+    if [ -n "$vault_pubs" ] && [ -z "$vault_m" ]; then
+        vault_m=2
     fi
     if [ -z "${BRIDGE_L0_URL:-}" ]; then
         local live_url
@@ -851,9 +865,14 @@ start_one() { # $1=host-index
     # SOCIAL node needs it, bridge or not: without it a non-bridge validator
     # never leaves genesis.
     local chainl_args="--service.schedule.chainlength=true"
-    if [ -n "$vault_pub" ]; then
+    if [ -n "$vault_pubs" ]; then
+        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
+        log "${host} (${adv}): bridge enabled (M-of-N vault M=${vault_m} → L0 ${l0url})"
+    elif [ -n "$vault_pub" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
+    fi
+    if [ -n "$bridge_env" ]; then
         if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
             log "${host} (${adv}): issuance keys configured (mint signing enabled)"

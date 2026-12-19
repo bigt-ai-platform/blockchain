@@ -266,10 +266,8 @@ if [ "$RESET" -eq 1 ]; then
         export SERVER_APIKEY
         say "loaded SERVER_APIKEY from ${VALIDATORS_DIR}/SERVER_APIKEY"
     fi
-    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ] && [ -s "${VALIDATORS_DIR}/pubkeys.env" ]; then
-        BRIDGE_VAULT_PUBKEY="$(sed -n 's/^VALIDATOR_L0-OPERATOR-0_PUBKEY=//p' "${VALIDATORS_DIR}/pubkeys.env" | head -n 1)"
-        [ -n "$BRIDGE_VAULT_PUBKEY" ] && export BRIDGE_VAULT_PUBKEY
-        [ -n "$BRIDGE_VAULT_PUBKEY" ] && say "loaded BRIDGE_VAULT_PUBKEY (l0-operator-0) from ${VALIDATORS_DIR}/pubkeys.env"
+    if [ -z "${BRIDGE_VAULT_PUBKEY:-}" ] && [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
+        say "bridge vault not configured; production Layer0Params fixes a per-chain 2-of-3 P2SH vault. Export BRIDGE_VAULT_PUBKEYS + BRIDGE_VAULT_M (and BRIDGE_VAULT_PRIKEYS for releases) to enable the bridge. Not auto-deriving a single l0-operator-0 key."
     fi
     [ -n "${SERVER_APIKEY:-}" ] || die "no SERVER_APIKEY in the environment or ${VALIDATORS_DIR}/SERVER_APIKEY — prod.sh would wipe the DBs and then refuse to start"
 

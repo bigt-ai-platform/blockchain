@@ -1508,9 +1508,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					networkParameters.getSlotsPerEpoch(), store);
 			long expectedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
 					sd.getSlot(), active, mix);
-			if (expectedIdx >= 0 && expectedIdx < active.size()
-					&& verifySlotDataSignature(active.get((int) expectedIdx).getPubkey(), block, sd)) {
-				return true;
+			if (expectedIdx >= 0 && expectedIdx < active.size()) {
+				StakeRecord expectedProposer = active.get((int) expectedIdx);
+				return verifySlotDataSignature(expectedProposer.getPubkey(), block, sd)
+						&& net.bigtai.server.service.RandaoService.verifyProposerReveal(
+								expectedProposer, sd, store);
 			}
 			return false;
 		} catch (TransientCheckException e) {
@@ -1711,8 +1713,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (expectedIdx < 0 || expectedIdx >= active.size()) {
 				return false;
 			}
-			byte[] proposerPubkey = active.get((int) expectedIdx).getPubkey();
-			return verifySlotDataSignature(proposerPubkey, block, sd) && verifyEmbeddedAttestations(block, sd, store);
+			StakeRecord expectedProposer = active.get((int) expectedIdx);
+			byte[] proposerPubkey = expectedProposer.getPubkey();
+			return verifySlotDataSignature(proposerPubkey, block, sd)
+					&& net.bigtai.server.service.RandaoService.verifyProposerReveal(
+							expectedProposer, sd, store)
+					&& verifyEmbeddedAttestations(block, sd, store);
 		} catch (TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {
@@ -2356,6 +2362,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					break;
 				}
 				if (verifySlotDataSignature(dep.getPubkey(), block, sd)) {
+					if (!net.bigtai.server.service.RandaoService.verifyProposerReveal(dep, sd, store)) {
+						return false;
+					}
 					boolean ok = verifyEmbeddedAttestations(block, sd, store);
 					if (ok) {
 						// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
@@ -2568,6 +2577,29 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new BlockInvalidException(
 							"STAKE deposit is for a retired key or changes its withdrawal credentials");
 				return SolidityState.getFailState();
+			}
+			// 2026-12-23 decision 3: the RANDAO proposer commitment is fixed by
+			// the first registration; match the apply rule so a top-up that
+			// tries to replace it is Invalid rather than a confirmed no-op.
+			byte[] stakeCommitment = depositParts.length > 3 ? depositParts[3] : null;
+			if (stakeCommitment != null && existing != null) {
+				byte[] existingCommitment = existing.getRandaoCommitment();
+				if (existingCommitment == null && existing.getBlockHash() != null) {
+					try {
+						existingCommitment = net.bigtai.server.service.StakeService
+								.randaoCommitmentFromStakeBlock(store.get(existing.getBlockHash()));
+					} catch (Exception e) {
+						throw new TransientCheckException(
+								"existing STAKE RANDAO commitment is not readable", e);
+					}
+				}
+				if (existingCommitment != null
+						&& !java.util.Arrays.equals(existingCommitment, stakeCommitment)) {
+					if (throwExceptions)
+						throw new BlockInvalidException(
+								"STAKE deposit changes the validator RANDAO proposer commitment");
+					return SolidityState.getFailState();
+				}
 			}
 		}
 		boolean foundBondedOutput = false;

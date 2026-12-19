@@ -19,6 +19,8 @@ public class StakeRecord {
      * validator-set computation.
      */
     private boolean refundLock = false;
+    /** Validator RANDAO proposer commitment carried by its STAKE registration, or null. */
+    private byte[] randaoCommitment;
     private Sha256Hash blockHash;
     private Sha256Hash txHash;
 
@@ -45,6 +47,8 @@ public class StakeRecord {
     public void setSlashed(boolean s) { this.slashed = s; }
     public boolean isRefundLock() { return refundLock; }
     public void setRefundLock(boolean refundLock) { this.refundLock = refundLock; }
+    public byte[] getRandaoCommitment() { return randaoCommitment; }
+    public void setRandaoCommitment(byte[] randaoCommitment) { this.randaoCommitment = randaoCommitment; }
     public long getWithdrawableEpoch() { return withdrawableEpoch; }
     public void setWithdrawableEpoch(long e) { this.withdrawableEpoch = e; }
     public Sha256Hash getBlockHash() { return blockHash; }
