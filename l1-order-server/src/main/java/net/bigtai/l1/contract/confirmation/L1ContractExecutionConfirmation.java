@@ -2,7 +2,6 @@ package net.bigtai.l1.contract.confirmation;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,12 +26,14 @@ import net.bigtai.core.Token;
 import net.bigtai.core.TokenType;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.ServiceBaseConnect;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.ContractExecutionExtension;
@@ -52,13 +53,19 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
     @Override
     public void confirmContractExecution(ServiceBaseConfirmation base, BlockWrap blockWrap, boolean confirmation,
             BlockStoreInterface store) throws BlockStoreException {
-        confirmGenericContractExecution(base, blockWrap, confirmation, store);
-        confirmEVMExecution(base, blockWrap, confirmation, store);
-        confirmPredictionExecution(base, blockWrap, confirmation, store);
+        confirmContractExecution(base, blockWrap, confirmation, store, null);
+    }
+
+    @Override
+    public void confirmContractExecution(ServiceBaseConfirmation base, BlockWrap blockWrap, boolean confirmation,
+            BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
+        confirmGenericContractExecution(base, blockWrap, confirmation, store, referenceVerdict);
+        confirmEVMExecution(base, blockWrap, confirmation, store, referenceVerdict);
+        confirmPredictionExecution(base, blockWrap, confirmation, store, referenceVerdict);
     }
 
     private void confirmGenericContractExecution(ServiceBaseConfirmation base, BlockWrap blockWrap,
-            boolean confirmation, BlockStoreInterface store) {
+            boolean confirmation, BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict) {
         try {
             if (!confirmation) return;
             RewardInfo rewardInfo = new RewardInfo()
@@ -68,17 +75,10 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 return;
             }
             ServiceBaseConnect serviceBase = base.newServiceBaseConnect();
-            long cutoff = serviceBase.getCurrentCutoffHeight(
-                    base.getCacheBlockService().getMaxConfirmedReward(store), store);
-            Set<BlockWrap> refs = new HashSet<>();
-            List<BlockType> types = List.of(BlockType.BLOCKTYPE_CONTRACT_EVENT,
+            Set<BlockType> types = Set.of(BlockType.BLOCKTYPE_CONTRACT_EVENT,
                     BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
-            serviceBase.dagBlockHashesFrom(refs,
-                    serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBlockHash(), store),
-                    cutoff, rewardInfo.getChainlength(), types, true, false, store);
-            serviceBase.dagBlockHashesFrom(refs,
-                    serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBranchBlockHash(), store),
-                    cutoff, rewardInfo.getChainlength(), types, true, false, store);
+            Set<Sha256Hash> refs = acceptedReferences(base, blockWrap, rewardInfo, referenceVerdict, store,
+                    types);
 
             List<Token> openContracts = store.getTokenTypeList(TokenType.contract.ordinal());
             for (Token contract : openContracts) {
@@ -90,7 +90,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                                 return exec.executeContract(
                                         (ContractConnectSupport) serviceBase, base.getNetworkParameters(),
                                         blockWrap.getBlock(), store, contract.getTokenid(),
-                                        lastConfirmed, serviceBase.getHashSet(refs));
+                                        lastConfirmed, refs, referenceVerdict);
                             } catch (BlockStoreException e) {
                                 throw new RuntimeException(e);
                             }
@@ -101,7 +101,8 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     ContractBlockStore.of(store).updateContractEventBlockhash(ref, Sha256Hash.ZERO_HASH, true, true,
                             blockWrap.getBlockHash());
                     confirmContractEventTransaction(base, base.getBlock(ref, store), true,
-                            blockWrap.getBlockEvaluation().getChainlength(), store, blockWrap.getBlockHash());
+                            blockWrap.getBlockEvaluation().getChainlength(), store, blockWrap.getBlockHash(),
+                            referenceVerdict);
                 }
                 ContractBlockStore.of(store).updateContractEventPrevhash(result.getPrevblockhash(), true, true,
                         blockWrap.getBlockHash());
@@ -119,32 +120,30 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), blockWrap.getBlockHash(), true);
                 ContractBlockStore.of(store).updateContractEventCancelSpent(result.getCancelRecords(), blockWrap.getBlockHash(), true);
             }
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             logger.error("Failed to verify inline contract execution", e);
+            throw e;
+        } catch (Exception e) {
+            // Propagate: confirming the beacon without applying the contract
+            // settlement would diverge this node from peers that retry.
+            logger.error("Failed to verify inline contract execution", e);
+            throw new RuntimeException(e);
         }
     }
 
     private void confirmEVMExecution(ServiceBaseConfirmation base, BlockWrap blockWrap, boolean confirmation,
-            BlockStoreInterface store) {
+            BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict) {
         try {
             if (!confirmation) return;
             RewardInfo rewardInfo = new RewardInfo()
                     .parseChecked(blockWrap.getBlock().getTransactions().get(0).getData());
             ServiceBaseConnect serviceBase = base.newServiceBaseConnect();
-            long cutoff = serviceBase.getCurrentCutoffHeight(
-                    base.getCacheBlockService().getMaxConfirmedReward(store), store);
-            Set<BlockWrap> refs = new HashSet<>();
-            List<BlockType> types = List.of(BlockType.BLOCKTYPE_EVM_DEPLOY, BlockType.BLOCKTYPE_EVM_CALL);
-            serviceBase.dagBlockHashesFrom(refs,
-                    serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBlockHash(), store),
-                    cutoff, rewardInfo.getChainlength(), types, true, false, store);
-            serviceBase.dagBlockHashesFrom(refs,
-                    serviceBase.getBlockWrap(blockWrap.getBlock().getPrevBranchBlockHash(), store),
-                    cutoff, rewardInfo.getChainlength(), types, true, false, store);
+            Set<BlockType> types = Set.of(BlockType.BLOCKTYPE_EVM_DEPLOY, BlockType.BLOCKTYPE_EVM_CALL);
+            Set<Sha256Hash> refs = acceptedReferences(base, blockWrap, rewardInfo, referenceVerdict, store,
+                    types);
             if (refs.isEmpty()) return;
-            Set<Sha256Hash> referencedBlocks = serviceBase.getHashSet(refs);
             Map<String, Set<Sha256Hash>> byContract = new TreeMap<>();
-            for (Sha256Hash h : referencedBlocks) {
+            for (Sha256Hash h : refs) {
                 Block b = base.getBlock(h, store);
                 EVMTransactionInfo info = new EVMTransactionInfo()
                         .parseChecked(b.getTransactions().get(0).getData());
@@ -162,7 +161,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                             try {
                                 return exec.executeContract((ContractConnectSupport) serviceBase,
                                         base.getNetworkParameters(), blockWrap.getBlock(), store, contractid, prev,
-                                        referencedBlocks);
+                                        refs, referenceVerdict);
                             } catch (BlockStoreException ex) {
                                 throw new RuntimeException(ex);
                             }
@@ -171,7 +170,8 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (result == null) continue;
                 for (Sha256Hash ref : result.getReferencedBlocks()) {
                     Block refBlock = base.getBlock(ref, store);
-                    confirmContractEventTransaction(base, refBlock, true, chainlength, store, blockWrap.getBlockHash());
+                    confirmContractEventTransaction(base, refBlock, true, chainlength, store,
+                            blockWrap.getBlockHash(), referenceVerdict);
                 }
                 Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), contractid);
                 ContractBlockStore.of(store).insertContractResult(result, resultKey);
@@ -182,13 +182,63 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 }
                 ContractBlockStore.of(store).updateContractResultSpent(result.getPrevblockhash(), resultKey, true);
             }
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             logger.error("Failed to verify EVM contract execution", e);
+            throw e;
+        } catch (Exception e) {
+            // Propagate: confirming the beacon without applying the EVM result
+            // would diverge this node from peers that retry.
+            logger.error("Failed to verify EVM contract execution", e);
+            throw new RuntimeException(e);
         }
     }
 
+    /**
+     * The beacon's accepted reference set, filtered to the block types this
+     * confirmation path settles. Membership and vetoes come from the confirming
+     * beacon's shared reference verdict / recorded accepted set, never from
+     * this node's local {@code solid} parking flag. Already confirmed
+     * historical references are skipped so their original height is preserved.
+     */
+    private Set<Sha256Hash> acceptedReferences(ServiceBaseConfirmation base, BlockWrap blockWrap,
+            RewardInfo rewardInfo, ReferenceVerdicts.Result referenceVerdict, BlockStoreInterface store,
+            Set<BlockType> types) throws BlockStoreException {
+        Set<Sha256Hash> accepted = base.settlementReferences(blockWrap.getBlockHash(), store);
+        if (accepted == null && referenceVerdict != null) {
+            accepted = referenceVerdict.accepted();
+        }
+        if (accepted == null) {
+            accepted = new TreeSet<>(SettlementReferences.select(rewardInfo.getBlocks(), store,
+                    blockWrap.getBlockEvaluation().getChainlength(), rewardInfo.getPrevRewardHash()));
+        }
+        Set<Sha256Hash> refs = new TreeSet<>();
+        for (Sha256Hash h : accepted) {
+            if (h == null || branchVetoed(h, referenceVerdict)) {
+                continue;
+            }
+            if (referenceVerdict != null && referenceVerdict.isDeferred(h)) {
+                continue;
+            }
+            BlockType blockType = store.getBlockType(h);
+            if (blockType == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "contract confirmation missing referenced block " + h);
+            }
+            if (!types.contains(blockType)) {
+                continue;
+            }
+            BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
+            if (evaluation != null && evaluation.isConfirmed()) {
+                // Historical reward reference: its height must stay.
+                continue;
+            }
+            refs.add(h);
+        }
+        return refs;
+    }
+
     private void confirmPredictionExecution(ServiceBaseConfirmation base, BlockWrap blockWrap, boolean confirmation,
-            BlockStoreInterface store) {
+            BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict) {
         if (!confirmation) {
             rollbackPredictionExecution(base, blockWrap, store);
             return;
@@ -214,12 +264,13 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                 if (b == null) continue;
                 if (b.getBlockType() == BlockType.BLOCKTYPE_CONTRACT_EVENT
                         || b.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
-                    BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
-                    if (evaluation == null || evaluation.getSolid() < 0) {
-                        // Vetoed (or unreadable) event: it may not execute.
+                    if (branchVetoed(h, referenceVerdict)) {
+                        // Vetoed by the confirming beacon's branch verdict: it
+                        // may not execute, regardless of this node's local row.
                         continue;
                     }
-                    if (evaluation.isConfirmed()) {
+                    BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(h);
+                    if (evaluation != null && evaluation.isConfirmed()) {
                         // Historical reward reference: its height must stay.
                         continue;
                     }
@@ -287,7 +338,7 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                             try {
                                 return exec.executeContract((ContractConnectSupport) serviceBase,
                                         base.getNetworkParameters(), blockWrap.getBlock(), store, contractid, prev,
-                                        e.getValue());
+                                        e.getValue(), referenceVerdict);
                             } catch (BlockStoreException ex) {
                                 throw new RuntimeException(ex);
                             }
@@ -318,12 +369,13 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                     // against an unaccepted event and spend its inputs.
                     boolean applicable = true;
                     for (Sha256Hash ref : p.result.getReferencedBlocks()) {
-                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
-                        if (evaluation == null || evaluation.getSolid() < 0) {
+                        if (branchVetoed(ref, referenceVerdict)) {
                             applicable = false;
                             break;
                         }
-                        if (!evaluation.isConfirmed() && !acceptedSet.contains(ref)) {
+                        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(ref);
+                        if (!acceptedSet.contains(ref)
+                                && (evaluation == null || !evaluation.isConfirmed())) {
                             applicable = false;
                             break;
                         }
@@ -339,7 +391,8 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
                             // Never rewrite a historical confirmation height.
                             continue;
                         }
-                        confirmContractEventTransaction(base, refBlock, true, chainlength, store, blockWrap.getBlockHash());
+                        confirmContractEventTransaction(base, refBlock, true, chainlength, store,
+                                blockWrap.getBlockHash(), referenceVerdict);
                     }
                     Sha256Hash resultKey = evmContractResultKey(blockWrap.getBlockHash(), p.contractid);
                     ContractBlockStore.of(store).insertContractResult(p.result, resultKey);
@@ -475,12 +528,14 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
         }
     }
 
-    private void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
-            long chainlength, BlockStoreInterface store, Sha256Hash confirmingBeacon) throws BlockStoreException {
+    void confirmContractEventTransaction(ServiceBaseConfirmation base, Block block, boolean confirm,
+            long chainlength, BlockStoreInterface store, Sha256Hash confirmingBeacon,
+            ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
         BlockEvaluation existing = store.getBlockEvaluationsByhashs(block.getHash());
-        if (existing != null && (existing.isConfirmed() || existing.getSolid() < 0)) {
-            // Already confirmed: preserve the original height. Vetoed: never
-            // spend/confirm its inputs through the prediction path.
+        if (branchVetoed(block.getHash(), referenceVerdict)
+                || (existing != null && existing.isConfirmed())) {
+            // Already confirmed: preserve the original height. Branch-vetoed:
+            // never spend/confirm its inputs. Local parking is not a veto.
             return;
         }
         if (confirm && block.getBlockType() == BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL) {
@@ -493,6 +548,19 @@ public class L1ContractExecutionConfirmation implements ContractExecutionExtensi
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         base.confirmTransaction(block, confirm, store, confirmingBeacon);
         base.evictTransactionsAndBlockEva(block, store);
+    }
+
+    /**
+     * The confirming beacon's branch-derived veto for {@code hash}: either
+     * rejected in this beacon's ordered verdict or already rejected on its
+     * reward ancestry. A node-local {@code solid < 0} parking flag is never
+     * consulted here.
+     */
+    private static boolean branchVetoed(Sha256Hash hash, ReferenceVerdicts.Result referenceVerdict) {
+        if (hash == null || referenceVerdict == null) {
+            return false;
+        }
+        return referenceVerdict.isVetoed(hash) || referenceVerdict.branchVetoed().contains(hash);
     }
 
     /**

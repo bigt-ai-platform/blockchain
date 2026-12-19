@@ -566,6 +566,16 @@ public interface BlockStoreInterface {
 	List<byte[]> blocksFromNonChainHeigth(long minHeight, long maxHeight, int limit) throws BlockStoreException;
 
 	/**
+	 * Cursor-paged bulk repair sweep over non-beacon blocks in
+	 * [minHeight, maxHeight] ordered by (height, hash). Only rows after the
+	 * {@code (afterHeight, afterHash)} cursor are returned, so more than
+	 * {@code limit} blocks at one height cannot be skipped by the client.
+	 * A {@code null}/empty {@code afterHash} compares by height alone.
+	 */
+	List<byte[]> blocksFromNonChainHeigth(long minHeight, long maxHeight, long afterHeight,
+			byte[] afterHash, int limit) throws BlockStoreException;
+
+	/**
 	 * Hashes of all non-chain blocks above {@code heigth} — the lean variant of
 	 * {@link #blocksFromNonChainHeigth(long)} for sweeps that only need
 	 * identities and fetch block bodies per candidate on demand. Avoids
@@ -1229,6 +1239,24 @@ public interface BlockStoreInterface {
 	 * on every node holding the branch.
 	 */
 	record OutputSpentStatus(boolean confirmed, Sha256Hash spenderBlockHash, long sourceChainlength) {
+	}
+
+	/**
+	 * Optional store capability: validation-time active-set reads that derive an
+	 * unconfirmed candidate parent's declared reference outcomes from its
+	 * confirmed ancestry, instead of using the strict confirmation-mode walk.
+	 * Confirmation keeps calling the plain active-set readers. Only the real
+	 * persistent stores implement this; lightweight fixture/mock stores keep the
+	 * plain behavior through the validation view fallback.
+	 */
+	interface ValidationAncestryReader {
+		List<StakeRecord> getActiveStakeDepositsOnAncestryForValidation(long currentEpoch,
+				Sha256Hash anchorHash, net.bigtai.server.service.base.ServiceBase base)
+				throws BlockStoreException;
+
+		List<StakeRecord> getActiveStakeDepositsOnAncestryAtPositionForValidation(long currentEpoch,
+				Sha256Hash anchorHash, long positionBoundOverride,
+				net.bigtai.server.service.base.ServiceBase base) throws BlockStoreException;
 	}
 
 }

@@ -51,6 +51,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.ServiceBase;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.service.base.handler.SolidityContext;
@@ -440,6 +441,79 @@ class PredictionEventAuthenticationTest {
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         executor.applyEvent(PredictionState.fresh(), splitCfg, events.get(0), payouts, 1, true);
         assertEquals(collateral, payouts.get(owner.toAddressString(params)).get("aa"));
+    }
+
+    @Test
+    void persistedCancellationUsesBranchVerdictNotLocalSolid() throws Exception {
+        PQKey owner = PQKey.createNew();
+        Script ownerScript = ScriptBuilder.createOutputScript(owner);
+        Sha256Hash prevTx = Sha256Hash.of("branch-verdict-cancel".getBytes(StandardCharsets.UTF_8));
+        BigInteger collateral = new BigInteger("10");
+        ContractEventInfo info = new ContractEventInfo();
+        info.setContractTokenid("contract");
+        info.setBeneficiaryAddress(owner.toAddressString(params));
+        info.setOfferTokenid("aa");
+        info.setOfferValue(collateral);
+        info.setOfferSystem("{\"action\":\"split\"}");
+        Block target = block(eventTransaction(owner, prevTx, ownerScript, true, info));
+        Block cancel = block(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+                cancelTransaction(owner, target.getHash()));
+        PredictionConfig splitCfg = new PredictionConfig("contract", new BigInteger("1000"), "aa", "bb", "cc",
+                "q?", 0, 100, 500, BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
+
+        for (boolean accepted : new boolean[] { true, false }) {
+            Sha256Hash rewardParent = Sha256Hash.of(("branch-verdict-" + accepted)
+                    .getBytes(StandardCharsets.UTF_8));
+            ContractBlockStore parked = cancelStore(ownerScript, prevTx, target, cancel, -1L);
+            ContractBlockStore solid = cancelStore(ownerScript, prevTx, target, cancel, 2L);
+            ReferenceVerdicts.Result parkedVerdict = branchVerdict(parked, cancel.getHash(), rewardParent,
+                    accepted);
+            ReferenceVerdicts.Result solidVerdict = branchVerdict(solid, cancel.getHash(), rewardParent,
+                    accepted);
+            assertEquals(accepted, parkedVerdict.isAccepted(cancel.getHash()));
+            assertEquals(accepted, solidVerdict.isAccepted(cancel.getHash()));
+            assertEquals(!accepted, parkedVerdict.isVetoed(cancel.getHash()));
+            assertEquals(!accepted, solidVerdict.isVetoed(cancel.getHash()));
+
+            List<Event> parkedEvents = executor.collect(supportFor(parked, target, cancel), parked,
+                    java.util.Set.of(target.getHash()), splitCfg, params, true, parkedVerdict);
+            List<Event> solidEvents = executor.collect(supportFor(solid, target, cancel), solid,
+                    java.util.Set.of(target.getHash()), splitCfg, params, true, solidVerdict);
+            assertEquals(1, parkedEvents.size());
+            assertEquals(1, solidEvents.size());
+            assertEquals(parkedEvents.get(0).action, solidEvents.get(0).action,
+                    "both stores must execute or skip the event identically");
+            assertEquals(accepted ? "cancel-refund" : "split", parkedEvents.get(0).action);
+        }
+    }
+
+    private ContractBlockStore cancelStore(Script ownerScript, Sha256Hash prevTx, Block target, Block cancel,
+            long solid) throws Exception {
+        ContractBlockStore store = mock(ContractBlockStore.class);
+        when(store.getTransactionOutput(any(), eq(prevTx), anyLong()))
+                .thenReturn(prevOut("addr", ownerScript, prevTx));
+        when(store.getContractEventCancelBlockHashes(target.getHash()))
+                .thenReturn(List.of(cancel.getHash()));
+        when(store.getBlockEvaluationsByhashs(cancel.getHash()))
+                .thenReturn(BlockEvaluation.build(cancel.getHash(), 0, 10, 0, 0, solid, true));
+        return store;
+    }
+
+    private ContractConnectSupport supportFor(BlockStoreInterface store, Block target, Block cancel)
+            throws Exception {
+        ContractConnectSupport support = mock(ContractConnectSupport.class);
+        when(support.getBlock(target.getHash(), store)).thenReturn(target);
+        when(support.getBlock(cancel.getHash(), store)).thenReturn(cancel);
+        return support;
+    }
+
+    private ReferenceVerdicts.Result branchVerdict(BlockStoreInterface store, Sha256Hash hash,
+            Sha256Hash rewardParent, boolean accepted) throws Exception {
+        String entry = (accepted ? "A|" : "L|") + hash + "\n";
+        String summaryKey = "sum|" + Utils.HEX.encode(rewardParent.getBytes());
+        when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE), eq(summaryKey)))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\n" + entry));
+        return ReferenceVerdicts.evaluate(10L, List.of(hash), store, null, rewardParent, rewardParent);
     }
 
     @Test

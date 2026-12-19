@@ -357,6 +357,23 @@ public class BlockService {
 		return GetBlockListResponse.create(store.blocksFromNonChainHeigth(cutoffHeight, maxHeight, limit));
 	}
 
+	/**
+	 * 2026-12-23 review item 23: cursor-paged form. {@code afterHeight < 0} starts
+	 * before the first row; a non-empty {@code afterHash} continues inside a
+	 * height with more blocks than the page limit.
+	 */
+	public GetBlockListResponse blocksFromNonChainHeigth(long cutoffHeight, long maxHeight,
+			Long afterHeight, String afterHash, int limit, BlockStoreInterface store)
+			throws BlockStoreException {
+		long after = afterHeight == null
+				? (cutoffHeight == Long.MIN_VALUE ? Long.MIN_VALUE : cutoffHeight - 1L)
+				: afterHeight;
+		byte[] hash = afterHash == null || afterHash.isEmpty()
+				? null : net.bigtai.core.Utils.HEX.decode(afterHash);
+		return GetBlockListResponse.create(
+				store.blocksFromNonChainHeigth(cutoffHeight, maxHeight, after, hash, limit));
+	}
+
 	/*
 	 * Block byte[] bytes
 	 */

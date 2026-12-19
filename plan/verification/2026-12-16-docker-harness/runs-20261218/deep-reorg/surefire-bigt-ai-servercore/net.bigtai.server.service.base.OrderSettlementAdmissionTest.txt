@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.service.base.OrderSettlementAdmissionTest
+-------------------------------------------------------------------------------
+Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in net.bigtai.server.service.base.OrderSettlementAdmissionTest

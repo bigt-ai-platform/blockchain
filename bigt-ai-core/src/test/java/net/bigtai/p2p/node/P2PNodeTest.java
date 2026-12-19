@@ -53,9 +53,11 @@ class P2PNodeTest {
         }
 
         volatile boolean acceptBlocks = true;
+        final AtomicInteger blockAttempts = new AtomicInteger();
 
         @Override
         public boolean onBlock(byte[] hash, byte[] bytes) {
+            blockAttempts.incrementAndGet();
             if (!acceptBlocks) {
                 return false;
             }
@@ -507,6 +509,40 @@ class P2PNodeTest {
             Thread.sleep(400);
             assertEquals(1, nodeA.peerCount());
             assertEquals(1, nodeB.peerCount());
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void rejectedInventoryIsNotRememberedAsAccepted() throws Exception {
+        RecordingListener server = new RecordingListener();
+        RecordingListener client = new RecordingListener();
+        client.acceptBlocks = false;
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), server);
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), client);
+        nodeA.start();
+        nodeB.start();
+        try {
+            nodeB.connect(nodeA.localAddress());
+            await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 1, 5_000);
+
+            byte[] block = "rejected-then-valid-block".getBytes();
+            byte[] hash = Sha256Hash.hashTwice(block);
+            server.servedBlocks.put(hex(hash), block);
+
+            nodeA.broadcastBlock(block);
+            await(() -> client.blockAttempts.get() >= 1, 5_000);
+            assertTrue(client.receivedBlocks.isEmpty());
+
+            // 2026-12-23 review item 28: the rejected delivery must not have
+            // poisoned knownInventory, so a later valid delivery is processed.
+            client.acceptBlocks = true;
+            nodeA.broadcastBlock(block);
+            await(() -> client.receivedBlocks.containsKey(hex(hash)), 5_000);
+            assertArrayEquals(block, client.receivedBlocks.get(hex(hash)));
         } finally {
             nodeA.stop();
             nodeB.stop();

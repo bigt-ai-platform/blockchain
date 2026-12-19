@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.store.PrunedAnchorSeedParityDbTest
+-------------------------------------------------------------------------------
+Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.792 s -- in net.bigtai.store.PrunedAnchorSeedParityDbTest

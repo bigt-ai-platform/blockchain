@@ -164,4 +164,35 @@ class LeakRevertRestoresBondTest {
                         && b.getAmount().equals(topUp)),
                 "the later top-up bond must survive the revert");
     }
+
+    @Test
+    void aCrashAfterTheRevertDeletesTheReplacementBondRetriesToCompletion() throws Exception {
+        casper.applyInactivityLeak(LeakBondFixture.LEAK_EPOCH, fixture.boundary, fixture.proxy());
+        assertTrue(fixture.isBurned(fixture.output(original.getBlockHash(), original.getTxHash(),
+                original.getOutputIndex())),
+                "precondition: the leak burned the original bond");
+
+        fixture.failAfterBondDelete = true;
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.revertInactivityLeak(fixture.boundary, fixture.proxy()),
+                "a failure after deleting the replacement bond aborts the unwind");
+        assertTrue(fixture.bondsOf(validator.getPubKey()).isEmpty(),
+                "precondition: the replacement bond row is already gone");
+
+        // A retry must recognize its own partially completed revert; the
+        // missing replacement row must not look like a newer leak superseding
+        // this mint (which used to defer forever).
+        casper.revertInactivityLeak(fixture.boundary, fixture.proxy());
+
+        assertEquals(bond, fixture.amount(validator.getPubKey()),
+                "the retried revert restores the exact pre-leak stake amount");
+        assertEquals(1, fixture.bondsOf(validator.getPubKey()).size());
+        assertEquals(original.getBlockHash(), fixture.bondsOf(validator.getPubKey()).get(0).getBlockHash());
+        assertFalse(fixture.output(original.getBlockHash(), original.getTxHash(),
+                original.getOutputIndex()).isSpent(),
+                "the original bond output is unspent again");
+        assertNull(fixture.pos.get(CasperService.LEAK_SERVICE + "/delta_"
+                + LeakBondFixture.LEAK_EPOCH + "_" + Utils.HEX.encode(validator.getPubKey())));
+    }
+
 }

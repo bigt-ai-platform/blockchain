@@ -549,8 +549,16 @@ public abstract class BaseDispatcherController implements DisposableBean {
 								: (String) request.get("maxHeight"));
 				int limit = Integer.parseInt(
 						request.get("limit") == null ? "500" : (String) request.get("limit"));
-				GetBlockListResponse response = this.blockService
-						.blocksFromNonChainHeigth(cutoffHeight, maxHeight, limit, store);
+				GetBlockListResponse response;
+				if (request.get("afterHeight") != null) {
+					Long afterHeight = Long.valueOf((String) request.get("afterHeight"));
+					String afterHash = (String) request.get("afterHash");
+					response = this.blockService.blocksFromNonChainHeigth(
+							cutoffHeight, maxHeight, afterHeight, afterHash, limit, store);
+				} else {
+					response = this.blockService
+							.blocksFromNonChainHeigth(cutoffHeight, maxHeight, limit, store);
+				}
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -909,9 +917,19 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	 */
 	private static final Set<ReqCmd> SENSITIVE_POS_COMMANDS = Set.of(
 			ReqCmd.stakeDeposit, ReqCmd.activateValidator, ReqCmd.processWithdrawal, ReqCmd.setValidatorKey);
+	/**
+	 * 2026-12-22 item 29: other state-changing admin commands were reachable
+	 * without the API key whenever {@code permissioned=false}. They mutate
+	 * access grants, subtangle permissions, or force a height adjustment, so
+	 * they use the same fail-closed credential gate.
+	 */
+	private static final Set<ReqCmd> SENSITIVE_ADMIN_COMMANDS = Set.of(
+			ReqCmd.regSubtangle, ReqCmd.updateSubtangle, ReqCmd.adjustHeight,
+			ReqCmd.addAccessGrant, ReqCmd.deleteAccessGrant);
 
 	private boolean isSensitivePosCommand(ReqCmd reqCmd) {
-		return SENSITIVE_POS_COMMANDS.contains(reqCmd);
+		return SENSITIVE_POS_COMMANDS.contains(reqCmd)
+				|| SENSITIVE_ADMIN_COMMANDS.contains(reqCmd);
 	}
 
 	/**

@@ -937,6 +937,7 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
             Block eventBeacon = beaconWithRefs(genesis, genesis.getHash(), eventChainlength,
                     java.util.Set.of(stake.getHash(), exit.getHash()));
             store.put(eventBeacon);
+            net.bigtai.server.service.BranchFactTestSupport.materializeSummary(eventBeacon, store);
             store.insertReward(eventBeacon.getHash(), genesis.getHash(), eventChainlength);
             store.updateRewardConfirmed(eventBeacon.getHash(), true);
             store.updateBlockEvaluationChainlength(eventBeacon.getHash(), eventChainlength);

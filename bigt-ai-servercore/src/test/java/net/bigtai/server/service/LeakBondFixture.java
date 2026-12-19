@@ -66,6 +66,8 @@ final class LeakBondFixture implements InvocationHandler {
 
     /** Fail the next mint (a crash between the burn and the replacement output). */
     boolean failNextMint;
+    /** Fail after the replacement bond row is deleted (a crash mid-revert). */
+    boolean failAfterBondDelete;
     int mintAttempts;
 
     LeakBondFixture() {
@@ -467,6 +469,10 @@ final class LeakBondFixture implements InvocationHandler {
                 bonds.removeIf(bond -> bond.getBlockHash().equals(arguments[0])
                         && bond.getTxHash().equals(arguments[1])
                         && bond.getOutputIndex() == (Long) arguments[2]);
+                if (failAfterBondDelete) {
+                    failAfterBondDelete = false;
+                    throw new IllegalStateException("injected post-delete revert failure");
+                }
                 return null;
             }
             case "deleteStakeBondsByPubkey": {

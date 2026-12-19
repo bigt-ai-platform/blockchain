@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.store.SlashConfirmingPositionTwoStoreDbTest
+-------------------------------------------------------------------------------
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.545 s -- in net.bigtai.store.SlashConfirmingPositionTwoStoreDbTest

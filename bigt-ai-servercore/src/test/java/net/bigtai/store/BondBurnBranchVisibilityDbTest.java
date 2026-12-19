@@ -29,6 +29,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.BranchFactTestSupport;
 
 /**
  * C2 (latest review): a burn is a fact of the branch that contains the burning
@@ -88,7 +89,9 @@ public class BondBurnBranchVisibilityDbTest {
         store.put(genesis);
         store.put(stake);
         store.put(branchA);
+        BranchFactTestSupport.materializeSummary(branchA, store);
         store.put(branchB);
+        BranchFactTestSupport.materializeSummary(branchB, store);
         StakeService.recordStakeConfirmation(stake, branchA, 5L, store);
         StakeService.recordStakeConfirmation(stake, branchB, 5L, store);
 
@@ -147,7 +150,9 @@ public class BondBurnBranchVisibilityDbTest {
         store.put(genesis);
         store.put(stake);
         store.put(early);
+        BranchFactTestSupport.materializeSummary(early, store);
         store.put(later);
+        BranchFactTestSupport.materializeSummary(later, store);
         StakeService.recordStakeConfirmation(stake, early, 5L, store);
 
         StakeBond bond = new StakeBond(stake.getHash(), stake.getTransactions().get(0).getHash(), 0,
@@ -185,8 +190,10 @@ public class BondBurnBranchVisibilityDbTest {
         store.put(genesis);
         store.put(stake);
         store.put(early);
+        BranchFactTestSupport.materializeSummary(early, store);
         store.put(slash);
         store.put(late);
+        BranchFactTestSupport.materializeSummary(late, store);
         StakeService.recordStakeConfirmation(stake, early, 5L, store);
 
         StakeBond bond = new StakeBond(stake.getHash(), stake.getTransactions().get(0).getHash(), 0,

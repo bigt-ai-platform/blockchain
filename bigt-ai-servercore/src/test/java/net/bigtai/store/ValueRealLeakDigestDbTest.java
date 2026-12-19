@@ -32,6 +32,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
+import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.CasperService;
 
 /**
@@ -248,6 +249,7 @@ public class ValueRealLeakDigestDbTest {
         rtx.setData(ri.toByteArray());
         boundary.addTransaction(rtx);
         store.put(boundary);
+        BranchFactTestSupport.materializeSummary(boundary, store);
         store.updateBlockEvaluationConfirmed(boundary.getHash(), true);
 
         StakeRecord deposit = new StakeRecord(pubkey, BOND, null);

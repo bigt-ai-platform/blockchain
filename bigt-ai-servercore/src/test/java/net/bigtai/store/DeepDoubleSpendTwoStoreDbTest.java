@@ -31,6 +31,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.service.base.SettlementReferences;
+import net.bigtai.server.service.BranchFactTestSupport;
 
 /**
  * N1/VAL-N12-R1 (2026-12-14 review): a spend older than the 40-beacon reward
@@ -184,6 +185,9 @@ public class DeepDoubleSpendTwoStoreDbTest {
     private void put(PostgreSQLFullBlockStore store, Block block, long chainlength, Sha256Hash prevReward,
             boolean confirmed) throws Exception {
         store.put(block);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            BranchFactTestSupport.materializeSummary(block, store);
+        }
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), confirmed);
         store.updateBlockEvaluationSolid(block.getHash(), 0);

@@ -30,6 +30,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.BranchFactTestSupport;
 
 /**
  * H12 (2026-12-01 review): a branch's election weight must be a pure function
@@ -103,6 +104,7 @@ public class SideBranchWeightDbTest {
             store.put(genesis);
             store.put(stake);
             store.put(anchor);
+            BranchFactTestSupport.materializeSummary(anchor, store);
             saveDeposit(store, stake, validator, StakeService.MIN_STAKE);
         }
 

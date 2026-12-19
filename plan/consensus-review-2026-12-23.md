@@ -1254,3 +1254,2181 @@ sequentially on the same final jar:
    and deep-reorg/partition Docker harness runs) remain unexecuted because
    this host lacks `/var/run/docker.sock` and `newuidmap`/`newgidmap`; they
    still require a Docker-capable host.
+
+## Follow-up review — 2026-12-16 (uncovered consensus paths)
+
+Audited the previously uncovered paths named in the "Not covered" section
+above against the production-shaped fixtures. Four concrete defects were
+reproduced and fixed; one suspected `processVote` defect was rejected after
+tracing the P2P relay contract.
+
+1. **Slashing offence epoch used the wall-clock slot module instead of the
+   chain target epoch (critical consensus/apply divergence):**
+   `StakeService.slashingAppliesOnBranch` and `applySlashing` derived the
+   offence epoch from `params.getEpochForSlot(att.getSlot())`, while
+   `ServiceBaseCheck` used the signed chain-domain `targetEpoch`. Production
+   slots are wall-clock epochs far ahead of `chainlength / slotsPerEpoch`, so
+   old evidence against a validator that exited or was slashed later looked
+   millions of epochs in the future: the reference verdict vetoed it and
+   confirmation consumed a no-op, or a later generation could satisfy the
+   too-high position. Fixed with shared
+   `StakeService.slashingAttestationOffenceEpoch(...)` used by the verifier,
+   reference verdict, and apply; the no-target same-slot fallback remains the
+   slashing container parent's chain epoch. Regression:
+   `SlashingChainEpochDomainDbTest` on PostgreSQL (`slotEpochOffset =
+   2_000_000`, evidence confirmed after an exit, assert reference applicable
+   and the live stake is slashed).
+
+2. **`checkSolidity` only stopped on a failed formal check, not a formal
+   deferral:** a formal `MissingPredecessor`/`MissingCalculation` result fell
+   through to transactional/full checks, unlike `checkChainSolidity`, which
+   already returned any non-success formal state. Changed to
+   `formalSolidityResult.notSuccessState()`. Regression:
+   `CheckSolidityFormalDeferralTest` (registered handler defers formally while
+   its full check would succeed; the deferral is returned).
+
+3. **Paged/unpaged sync validated after success and accepted unlinked pages:**
+   `fetchChainRangePageWithFallback` recorded `recordSuccess` before
+   validating the page, `fetchChainRangePaged` threw on an invalid/over-budget
+   page without recording failure or trying another peer, and
+   `isValidRangePage` accepted an isolated self-signed in-window beacon that
+   did not link to the local confirmed reward chain. `isValidRangePage` now
+   also requires local-chain linkage (current local reward hash, previous
+   local reward parent, genesis parent, a beacon from an earlier accepted
+   cursor page of the same dense walk, or a beacon from the preceding page
+   carried into the async prefetch context before that page is connected);
+   paged and unpaged fallbacks validate before `recordSuccess`, record
+   failures, try the next peer, and re-surface a dense error only after every
+   peer fails (preserving step/page halving). Errors that are local-store
+   transient failures are propagated rather than charged to a peer.
+   Regressions: `SyncPageLocalChainValidationTest`
+   (unlinked single beacon rejected, invalid paged response falls over and
+   quarantines, dense error falls over and quarantines, later cursor pages
+   link through accepted pages), plus existing `Sync*Test` classes.
+
+4. **Crash inside leak revert was permanently mistaken for a newer leak:**
+   `revertLeakBondSwap` deletes the replacement mint bond before restoring
+   the original bond, but the retry check used `leakMintSuperseded` (true when
+   the mint is missing) before knowing whether this same revert had already
+   removed it, so a crash/exception after that delete deferred forever. Added
+   a `brevert_<epoch>_<pubkey>` intent marker written before the destructive
+   revert and removed after completion; a present marker lets the idempotent
+   `revertLeakBondSwap` finish instead of treating its own deletion as a
+   newer leak. Regressions: `LeakRevertRestoresBondTest` (fixture crash after
+   `deleteStakeBond`) and `LeakTopUpSlashDbTest` (real PostgreSQL partial
+   revert via a throwing delegating store proxy, then successful retry).
+
+**Rejected candidate:** the early `return true` after `slashIfConflicting` in
+`CasperService.processVote` is intentional item-26 behavior. `P2PRelayService`
+caches/serves the signed bytes and dedups re-delivery when `processVote`
+returns true; falling through would let a conflicting/stale vote replace the
+validator's LMD latest vote or perform full reprocessing. No change was made.
+
+**Open item (not changed here):** `L0AnchorHandler.confirm` still records
+confirmation after five non-store anchor-confirm failures by quarantining the
+node-local bridge effect (plan item 10 / 12-21 item 23). This remains a
+bridge-policy decision for a deterministic non-store confirmation failure; it
+is recorded rather than changed because it touches L0 bridge confirmation
+behaviour and needs an explicit rule decision.
+
+Verification on this tree (final post-change gate):
+- `mvn -q -DskipTests package` — exit 0
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`
+- `mvn -B verify` — **BUILD SUCCESS**, all reactor modules
+  (`bigt-ai-core`, `bigt-ai-servercore`, `bigt-ai-bridge`, `layer0-server`,
+  `l1-order-server`, `l1-payment-server`, `l1-social-server`), with the new
+  regressions executed: `SlashingChainEpochDomainDbTest` (1/0/0/0),
+  `SyncPageLocalChainValidationTest` (4/0/0/0),
+  `CheckSolidityFormalDeferralTest` (1/0/0/0),
+  `LeakRevertRestoresBondTest` (5/0/0/0), `LeakTopUpSlashDbTest` (3/0/0/0).
+- Docker-only drills (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+  `leak-drill-5.sh`, full wall-clock leak and deep-reorg/partition harness)
+  remain unexecuted on this host (no `/var/run/docker.sock` / `newuidmap`).
+
+## Follow-up review — combined tree after `9ad0f2946` (2026-12-16)
+
+Baseline reviewed: `HEAD` `9ad0f2946a235aaa858ede3d0368f9b3b84ca838` plus the
+uncommitted follow-up diff present in the working tree (`CasperService`,
+`StakeService`, `SyncBlockService`, `ServiceBaseCheck`, leak fixtures/tests,
+`SlashingChainEpochDomainDbTest`, `SyncPageLocalChainValidationTest`,
+`CheckSolidityFormalDeferralTest`, and this record). The new shared paths
+(`ReferenceVerdicts`, `BranchFacts`, `AncestryFold`, vote fold,
+canonical beacon identity, RANDAO, sync and admission) were traced through
+proposer, verifier, confirmation, unwind, replay and pruned-store reads.
+Unrelated working-tree changes were left intact.
+
+### Findings fixed
+
+1. **High — missing RANDAO window ancestry silently changes the election seed**
+   (`RandaoService.electionSeedForAncestry`,
+   `RandaoService.blockAtOrBelowChainlength`, `RandaoService.rewardChainlength`).
+   A missing block between the fixed anchor and the vote window made the walk
+   return `null`, after which `seedForAncestry` fell back to the
+   chain-independent deterministic seed. A lagging/pruned node therefore
+   elected a different proposer than a full node instead of deferring.
+   **Scenario:** node misses one block inside `[B*S, (B+1)*S)`; proposer/verifier
+   on that node derives another seed. **Cost:** none beyond withholding a row
+   from that node. **Type:** local hardening (no rule change; the missing-state
+   deferral rule already applies everywhere else). **Fix:** missing predecessor
+   blocks in the fixed window now raise `TransientCheckException` from
+   `seedForAncestry`; the slashing-evidence-only `electionSeedForAncestry`
+   keeps its fail-closed `null` contract (`SlashingEvidenceSeedFallbackTest`),
+   and the chainlength reader no longer conflates a store read failure and a
+   malformed beacon with a valid fallback. **Regression:**
+   `RandaoSeedMissingBlockDefersTest`.
+
+2. **High — formal-solids store read failures became permanent Invalid**
+   (`ServiceBaseCheck.checkFormalBlockSolidity`,
+   `ServiceBaseCheck.checkExitSolidity`,
+   `ServiceBaseCheck.checkSlashingSolidity`). A plain `BlockStoreException`
+   from a handler, EXIT parent read, SLASHING applicability read or params read
+   was caught by the generic catch (or by the catch that returned `FailState`)
+   and turned into an Invalid verdict on one node only. **Scenario:** transient
+   DB failure during verification; node marks a valid block permanently invalid
+   and drops it while peers confirm it. **Cost:** none. **Type:** local
+   hardening. **Fix:** scans the cause chain with `isTransientFailure` before the
+   deterministic verdict path and returns the existing missing-dependency state
+   for plain store failures; explicit `BlockInvalidException` remains a
+   deterministic invalid verdict. **Regression:**
+   `StoreReadFailureDefersSolidityTest` (handler, EXIT full check, SLASHING).
+
+3. **Critical — declared-but-vetoed references still read as confirmed**
+   (`SettlementReferences.confirmedBlocksOnAncestry`,
+   `SettlementReferences.confirmationChainlengthOnAncestry`,
+   `SettlementReferences.AncestryIndex.build`,
+   `AncestryFold.walk`, `DatabaseFullBlockStore.getActiveStakeDepositsOnAncestryAtPosition`,
+   `BranchFacts.record`). The new veto model records a vetoed reference in
+   `refout` and confirmation does not confirm it, but ancestry readers still
+   read `Raw RewardInfo.getBlocks()` as membership and `BranchFacts.record`
+   stored all declared refs. **Scenario:** a beacon names conflicting anchor
+   copies; the verifier accepts one and vetoes the second. A later valid beacon
+   spending an output of the vetoed copy is rejected as conflicting with a
+   block that never confirmed (only on nodes still holding the body); a pruned
+   node reaches the other verdict, and branch folds record the vetoed block as
+   confirmed. **Cost:** none, no stake. **Type:** consensus implementation
+   inconsistency (enforces the already-recorded reference-verdict rule; no new
+   genesis rule). **Fix:** add `ReferenceVerdicts.acceptedReferencesOnBeacon`
+   (filters declared refs against the beacon's branch losing set, preserving
+   legacy fixtures with no summary), use it in every confirmed-ancestry reader,
+   and make `BranchFacts.record` store only accepted references. **Regression:**
+   `VetoedReferenceAncestryTest` (branch confirmed set, confirmation position,
+   `AncestryFold` body path, `BranchFacts` fact path).
+
+4. **High — vetoed wraps participated in the candidate-conflict gate**
+   (`ServiceVerifyReward.verifyRewardChainConfirmReferenced`). `allApprovedNewBlocks`
+   includes newly vetoed wraps so confirmation can run their durable-release
+   veto effects, but `anyCandidateConflicts` scanned the whole set. A beacon
+   whose two references share a conflict point (for example two anchor copies
+   reusing a fee outpoint) was therefore rejected as a whole even though the
+   shared reference loop had already deterministically accepted one and vetoed
+   the other. **Fix:** exclude vetoed wraps from `anyCandidateConflicts`; the
+   accepted/ordered verdict remains the authority.
+
+5. **Medium — local reconnect optimization quarantined undecided siblings**
+   (`ServiceVerifyReward.chainlengthGateRefuses` / `siblingSupersedes`). The
+   boolean collapsed `GhostService.AdoptDecision.UNKNOWN` into "not adopt", so a
+   local incomplete vote walk/read failure skipped the full connect path for a
+   candidate the fork choice could not decide. **Fix:** return the explicit
+   `AdoptDecision` from `siblingDecision`; only a positive `KEEP` short-circuits
+   a confirmed sibling.
+
+6. **Medium — reorg left reference summaries and rejected beacons could write
+   them early** (`ReferenceVerdicts.recordOutcomes`,
+   `StakeService.clearBranchEffectFactsForBeacon`). The beacon summary was
+   written before all reward/conflict checks, and unwind deleted branch facts
+   but not `refout` summary/outcome rows, leaving reorged state unlike a fresh
+   replay. **Fix:** record outcomes only after validation/enforcement, and clear
+   the beacon's summary and per-reference rows during unwind. **Regression:**
+   `VetoedReferenceAncestryTest.unwindingABeaconDropsItsReferenceOutcomeSummary`.
+
+7. **Medium — proposer epoch fee pool could silently underpay recorded
+   references** (`SlotService.proposeBeaconBlock`). The epoch-start proposer
+   summed fees by loading each referenced body and skipping `null`, while the
+   verifier used the shared verdict summary (including recorded accepted fees
+   on pruned nodes). **Fix:** use `proposalVerdict.feeSurplus(h)` first and fail
+   closed if neither the verdict nor the body can supply the fee, so proposer
+   construction and reward enforcement use the same predicate.
+
+### Verification
+
+- Targeted regressions (`RandaoSeedMissingBlockDefersTest`,
+  `SlashingEvidenceSeedFallbackTest`, `StoreReadFailureDefersSolidityTest`,
+  `VetoedReferenceAncestryTest`, `CheckSolidityFormalDeferralTest`,
+  `SyncPageLocalChainValidationTest`, and existing `Sync*Test` classes): PASS.
+  Each new test exercises the production call path (the real `RandaoService`
+  seed walk, real `ServiceBaseCheck` validation, real
+  `SettlementReferences`/`AncestryFold`/`BranchFacts` path, and the sync
+  validation/fallback path) with missing/read-failing or vetoed inputs.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 21:23 min:
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1017 / failsafe 15, 0 failures/errors,
+    0 skipped. New regressions executed with 0 failures:
+    `RandaoSeedMissingBlockDefersTest` (1),
+    `SlashingEvidenceSeedFallbackTest` (2),
+    `StoreReadFailureDefersSolidityTest` (3),
+    `VetoedReferenceAncestryTest` (3),
+    `CheckSolidityFormalDeferralTest` (1),
+    `SyncPageLocalChainValidationTest` (4),
+    plus existing `Sync*Test` classes. DB-backed tests also ran without
+    skips, including `SlashingChainEpochDomainDbTest` (1),
+    `LeakTopUpSlashDbTest` (3), `SyncRangePageSiblingDbTest` (2),
+    `ReStakeGenerationDbTest` (1), and `LeakRevertRestoresBondTest` (5).
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 9 / 1 skipped.
+  - `l1-order-server`: 203 / 3 tests, 0 failures/errors, 8 skipped / 0 skipped.
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node/adversarial drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) were not executed because
+  this host has no `/var/run/docker.sock` or `newuidmap`/`newgidmap`.
+
+## Final follow-up — 2026-12-17 (missing-summary fail-open and outcome atomicity)
+
+Closed the two concrete asymmetries from the current plan without changing any
+L0 acceptance rule:
+
+1. **Missing confirmed-beacon summary no longer fails open.**
+   `ReferenceVerdicts.acceptedReferencesOnBeacon` now defers when a confirmed
+   beacon's `refout` summary is absent or malformed; only the explicit
+   `acceptedReferencesOnBeaconLegacy` entry point (plus the explicit boolean
+   overload) keeps the historical "no recorded vetoes" behavior. The strict
+   parser rejects malformed/unknown summary lines instead of silently dropping
+   a losing entry. Production ancestry readers continue to use the strict
+   overload. Regression: `ReferenceSummaryMissingStateTest` removes a vetoed
+   beacon's summary and asserts `acceptedReferencesOnBeacon`,
+   `SettlementReferences.confirmedBlocksOnAncestry`,
+   `confirmationChainlengthOnAncestry` and `AncestryFold.walk` all defer;
+   explicit legacy selection still accepts, and a corrupt summary defers.
+
+2. **Unconfirmed candidate-parent fallback is no longer conflated with missing
+   confirmed state.** The pre-adoption body fallback in
+   `SettlementReferences.validateDeclared` and
+   `ServiceBaseCheck.checkRewardReferencedBlocks` is allowed only when the
+   branch parent is an unconfirmed candidate beacon that has no summary yet
+   (`ReferenceVerdicts.branchParentRequiresSummary`). A confirmed parent with a
+   missing summary defers. This keeps competing-branch sync/reorg validation
+   working while closing the confirmed-missing-summary hole.
+
+3. **Reference outcomes commit atomically with confirmation.**
+   `ServiceVerifyReward.verifyRewardChainConfirmReferenced` now owns a database
+   batch when its caller does not already own one (production connect/reorg
+   callers keep their enclosing transaction), and records accepted/rejected
+   outcomes only after the confirmation writes inside that same transaction.
+   A crash at any outcome row or summary write rolls back the beacon/reference
+   confirmation and leaves the branch summary absent; retrying converges to an
+   uninterrupted node's exact summary and outcome rows. Regression:
+   `ReferenceOutcomeAtomicityDbTest` on PostgreSQL injects failures after the
+   first outcome row and after the summary write, asserts no partial
+   confirmation/summary/rows survive, then retries and compares with a second
+   uninterrupted store.
+
+4. **Remaining confirmed-ancestry readers now filter vetoed references.**
+   `SlotService.previousEpochRewarded`, `ServiceBaseCheck.rewardSolidity`
+   previous-reward walk, `AncestryFold` seed/churn fallbacks, and the
+   `BlockStoreService` unwind ref-withdrawable scan now read accepted
+   references through the shared summary instead of raw `RewardInfo.blocks`.
+   `SlotReferenceResolvabilityTest` covers vetoed previous references and
+   missing-summary deferral; existing PostgreSQL fixtures materialize the
+   explicit per-beacon summary via `BranchFactTestSupport.materializeSummary`.
+
+No consensus rule changed: proposer/verifier continue to evaluate the same
+recorded reference verdict at the beacon's own chainlength. Verification on the
+final tree:
+
+- `mvn -q -DskipTests package` — exit 0
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (22:13 min), with
+  `ReferenceSummaryMissingStateTest` (2/0/0/0),
+  `ReferenceOutcomeAtomicityDbTest` (1/0/0/0), the extended
+  `SlotReferenceResolvabilityTest`, and all existing PostgreSQL-backed tests
+  executing without failures/errors.
+- Docker-only multi-node/adversarial drills remain unexecuted on this host
+  (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`); that gap is unchanged.
+
+## Latest review follow-up — 2026-12-17 (five post-review findings)
+
+Closed all five findings from the latest review without changing unrelated
+working-tree changes. One finding's fix is a rule change and is listed
+separately below.
+
+1. **High — empty or cleanly truncated reference summaries still failed open.**
+   `ReferenceVerdicts.parseSummary` now rejects null/empty summaries instead of
+   returning an empty losing set, and `recordOutcomes` writes an explicit
+   `B|1` framing header so an intentionally empty branch position is not
+   confused with a zero-byte/corrupt side row. Each new compact summary emits
+   `B|1`. For a beacon with declared references,
+   `acceptedReferencesOnBeacon` now requires every declared hash to appear in
+   the recorded accepted or losing set; a summary truncated at a line boundary
+   after only an `A|...` line is incomplete and defers. Explicit legacy
+   behaviour remains only on `acceptedReferencesOnBeaconLegacy`. Regressions in
+   `ReferenceSummaryMissingStateTest` exercise zero-byte and
+   line-truncated summaries through `ReferenceVerdicts`,
+   `SettlementReferences.confirmedBlocksOnAncestry`,
+   `confirmationChainlengthOnAncestry` and `AncestryFold.walk`.
+
+2. **High — activation deferral was swallowed during stake confirmation.**
+   `AncestryFold.activationFromWindow` no longer catches every exception from
+   `acceptedReferencesOnBeacon` and returns `-1`; missing/corrupt ancestry
+   summaries, missing ancestry blocks, unreadable positions and active-set read
+   failures propagate as retryable missing-state errors. `-1` is now only the
+   explicit “no transition in this window” result.
+   `StakeService.recordStakeConfirmation` derives activation BEFORE writing
+   either the confirmation ledger row or the activation fact, so a deferral
+   leaves no partial consensus-visible row. Regressions
+   `AncestryFoldTest.aMissing…/aTruncated…/aZeroByteStakeAncestrySummaryDefers…`
+   assert confirmation defers and neither confirmation nor activation rows are
+   written.
+
+3. **High — targetless slashing evidence took its offence position from the
+   container parent.** `StakeService.slashingAttestationOffenceEpoch` now
+   derives the offence epoch solely from the signed `targetEpoch` of both
+   attestations and returns `-1` for targetless evidence; it never reads
+   `SLASHING.prevBlockHash` or the container parent. The verifier rejects
+   targetless evidence as unpositionable (`BlockInvalidException`),
+   `slashingAppliesOnBranch` returns false (reference veto) and direct apply
+   consumes a deterministic no-op, never a slash. Regression
+   `ReStakeGenerationDbTest.targetlessEvidenceCannotUseTheContainerParentToSeizeAReStakedBond`
+   uses real PostgreSQL plus withdrawal/re-stake, attaches the old no-target
+   evidence container to the new tip, and asserts the new bond generation
+   survives unslashed. **Rule change (separate, awaiting explicit approval
+   before deployment to an existing L0 chain):** targetless attestation
+   evidence is no longer slashable by inheriting the container parent's chain
+   epoch; all nodes must run the same image and a fresh genesis (or an
+   explicitly coordinated upgrade with the rule approved) is required. This
+   tree remains pre-cut; no existing-chain activation height is introduced.
+
+4. **High — chain-independent RANDAO fallback was reachable.**
+   `RandaoService.seedForAncestry` is now a strictly chain-derived production
+   entry point: unavailable ancestry, missing reward-chainlength facts and any
+   path that cannot produce a chain seed throw `TransientCheckException`
+   instead of returning `deterministicEpochSeed`. The deterministic fallback
+   remains only behind the explicit legacy `selectionMixForSlot` bootstrap API
+   (no consensus caller). Regression
+   `RandaoSeedMissingBlockDefersTest.anAnchorWithoutARewardChainlengthFactDefersProposalAndVerification`
+   checks the strict seed entry, `SlotService.selectProposer` and
+   `ServiceBaseCheck.verifyProposerSignature` defer on an anchor with no reward
+   chainlength fact.
+
+5. **Medium — sync page validation accepted an unrelated local sibling as the
+   anchor for a forged covering run.** `SyncBlockService.isValidRangePage` now
+   tracks the specific linked run that covers every distinct in-window
+   chainlength and validates only that run's first beacon/parent against local
+   confirmed rows, the already-accepted cursor context, or genesis. A genuine
+   local sibling in a separate run no longer validates a forged self-signed
+   covering run. Regression
+   `SyncPageLocalChainValidationTest.aLocalSiblingDoesNotValidateAnUnrelatedSelfSignedCoveringRun`.
+
+Fixture updates: reference-summary fixtures that previously wrote zero-byte
+summaries now write the explicit `B|1` framing header (or a complete accepted
+set where the fixture beacon declares references). Existing `layer0-server`
+`PoSTest` legacy slashing fixtures now sign production-shaped attestations
+with a `targetEpoch` instead of targetless defaults; `PoSTest` and
+`ConsensusPhase0HarnessIT` withdrawal fixtures materialize the confirmed
+beacon's reference summary. The `FoldLedgerEquivalenceTwoStoreDbTest`
+incomplete-ancestry fixture writes its durable ledger row directly because
+confirmation activation now correctly defers on missing ancestry. No
+production unrelated working-tree change was reverted.
+
+### Verification on the final tree (2026-12-17)
+
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 21:41 min
+  (finished `2026-12-17T03:16:00+01:00` / 02:16:00 UTC). New/updated
+  regressions executed in the run: `ReferenceSummaryMissingStateTest`
+  (zero-byte and line-truncated summaries), `AncestryFoldTest` (missing,
+  truncated and zero-byte stake-ancestry summaries with no partial
+  confirmation/activation rows),
+  `ReStakeGenerationDbTest.targetlessEvidenceCannotUseTheContainerParentToSeizeAReStakedBond`
+  (real PostgreSQL withdrawal/re-stake, verifier Invalid, apply no-op, new
+  bond survives), `RandaoSeedMissingBlockDefersTest.anAnchorWithoutARewardChainlengthFactDefersProposalAndVerification`,
+  and `SyncPageLocalChainValidationTest.aLocalSiblingDoesNotValidateAnUnrelatedSelfSignedCoveringRun`.
+  PostgreSQL/multi-store tests executed without skips in the verified modules.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition harness) were not run because
+  this host has no `/var/run/docker.sock` or `newuidmap`/`newgidmap`, as in the
+  previous round.
+
+## Latest review follow-up — 2026-12-17 (summary checksum framing, activation body deferral, sync anchoring)
+
+Closed all three findings from the latest review without reverting or modifying
+unrelated working-tree changes:
+
+1. **High — line-boundary-truncated summaries still failed open in non-ancestry
+   parse paths.** Reference-outcome summaries now carry an explicit terminal
+   sentinel plus SHA-256 checksum covering the whole body
+   (`B|1` ... `E|<checksum>`). `ReferenceVerdicts.parseSummary` requires valid
+   framing and checksum on every parse path (`ReferenceConflicts`,
+   `recordOutcomes`, `acceptedReferencesOnBeacon`), so a prefix truncated at any
+   line boundary — after the header, winner/accepted lines, or inherited veto
+   entries — defers instead of dropping later losing entries. Production writes
+   via `recordOutcomes`; fixtures materialize the same format through
+   `ReferenceVerdicts.frameSummary`. Regression
+   `ReferenceSummaryMissingStateTest.aLineBoundaryTruncatedSummaryDefersChildVerificationAndOutcomeRecording`
+   truncates a confirmed parent summary after inherited W/A/F entries, verifies
+   a child declaring the previously vetoed reference defers through
+   `ReferenceVerdicts.evaluate`, and verifies `recordOutcomes` and
+   `acceptedReferencesOnBeacon` also defer without writing a child summary. No
+   block acceptance rule changed; pre-framed/corrupt side rows now defer rather
+   than being interpreted as complete summaries.
+
+2. **High — activation derivation treated missing block bodies as "no
+   transition".** `AncestryFold.activationFromWindow` now propagates a retryable
+   missing-state error when the stake body itself is missing/unreadable, and
+   when any accepted referenced block body in the transition window is
+   missing/unreadable. Only an explicitly established transition-free window
+   returns `-1`. Because `StakeService.recordStakeConfirmation` derives
+   activation before its writes, a deferral leaves no partial confirmation or
+   activation row. Regressions
+   `AncestryFoldTest.aMissingStakeBodyDefersConfirmationWithoutPartialFacts`
+   and `aMissingAcceptedReferenceStakeBodyDefersActivationWithoutPartialFacts`
+   remove the accepted STAKE body while retaining the beacon summary and assert
+   deferral with no partial facts.
+
+3. **Medium — sync anchoring could use genesis at an arbitrary chainlength or an
+   extraneous beacon from a previous page.** `coveringRunAnchoredToLocalChain`
+   now accepts genesis only for a chainlength-1 run against this node's confirmed
+   genesis parent at position 0; the public genesis hash no longer anchors a
+   forged covering run at another chainlength. Range validation now returns the
+   specific verified anchored covering run, and cursor paging records only that
+   run's beacons into the known-beacon context (never every in-window beacon on
+   the page). Regressions
+   `SyncPageLocalChainValidationTest.genesisAnchorsOnlyAChainlengthOneRunAgainstTheConfirmedGenesisParent`
+   and `anExtraneousForgedBeaconFromAnAcceptedPageCannotAnchorTheNextPage`
+   exercise the production page-validation and cursor-paging paths.
+
+### Verification on the final tree (2026-12-17)
+
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (21:57 min,
+  finished `2026-12-17T03:57:27+01:00`):
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1035 / failsafe 15, 0 failures/errors,
+    0 skipped. New/updated regressions passed:
+    `ReferenceSummaryMissingStateTest` (5),
+    `AncestryFoldTest` (10),
+    `SyncPageLocalChainValidationTest` (7),
+    and the PostgreSQL-backed `ReferenceOutcomeAtomicityDbTest` (1).
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 10 / 1 skipped.
+  - `l1-order-server`: 203 / 3 tests, 0 failures/errors, 8 skipped / 0 skipped.
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) were not run because this
+  host still has no `/var/run/docker.sock` or `newuidmap`/`newgidmap`; this gap
+  remains explicit.
+
+## Latest review follow-up — 2026-12-17 (ORDER omitted-reference summary accounting)
+
+Closed the outstanding High finding without reverting or modifying unrelated
+working-tree changes:
+
+- **High (ORDER/L1) — confirmation wrote a summary that omitted a declared
+  reference, permanently deferring ancestry readers.**
+  `ServiceVerifyReward.verifyRewardChainConfirmReferencedBody` now accounts for
+  every hash in the beacon's declared `RewardInfo.blocks` after the shared
+  reference verdict is evaluated. Declared hashes that ORDER selection omitted
+  (deferred for unconfirmed earlier funding, or already recorded losing) are
+  explicitly added to the result as losing/vetoed outcomes (without changing
+  the accepted/confirmation set) through the new
+  `ReferenceVerdicts.withUnexaminedDeclaredLosing`. The branch summary therefore
+  contains an explicit `L|` entry for every declared hash that was not accepted,
+  matching the completeness/checksum requirement of
+  `ReferenceVerdicts.acceptedReferencesOnBeacon` and every ancestry reader.
+  No block acceptance rule changed; confirmation still confirms only the
+  selected/accepted set and never confirms an omitted reference.
+
+  Regression: `OrderOmittedReferenceSummaryTest` extends the real L1-order
+  integration harness (real PostgreSQL store, `BlockSaveService` /
+  `BlockGraphService` confirm path). It creates a valid ORDER beacon declaring a
+  selected vetoed reference and an extra unfundable reference whose funding was
+  not confirmed by an earlier beacon, confirms the beacon, and asserts the
+  omitted reference is explicitly recorded losing (`recordedOnBranch().isVetoed`)
+  while `acceptedReferencesOnBeacon`, `confirmedBlocksOnAncestry` and
+  `AncestryFold.walk` all succeed instead of deferring. Before the fix the same
+  test failed at the explicit-losing assertion.
+
+### Verification on the final tree (2026-12-17)
+
+- Targeted regressions passed: `OrderOmittedReferenceSummaryTest` (1),
+  `OrderRecordedReferencePruneTest` (1), `ReferenceSummaryMissingStateTest` (5),
+  `ReferenceOutcomeAtomicityDbTest` (1), `VetoedReferenceAncestryTest` (3),
+  `SettlementReferencesTest` (21), `VetoReferenceParityIT` (3).
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (22:30 min):
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1035 / failsafe 15, 0 failures/errors,
+    0 skipped.
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 9 / 1 skipped.
+  - `l1-order-server`: 204 / 3 tests, 0 failures/errors, 8 skipped / 0 skipped
+    (including `OrderOmittedReferenceSummaryTest` 1).
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) remain unexecuted on this
+  host (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`); this gap remains
+  explicit.
+
+## Latest review follow-up — 2026-12-17 (ORDER deferred references, not vetoes)
+
+Closed the outstanding High finding without reverting or modifying unrelated
+working-tree changes:
+
+- **High (ORDER/L1) — funding-deferred declared references were persisted as
+  permanent vetoes and could never settle.** Reference outcomes now distinguish
+  an explicit deferred/unselected state (`D|` summary entries) from a veto
+  (`L|`). `ReferenceVerdicts.withUnexaminedDeclaredDeferred` (with the old
+  `withUnexaminedDeclaredLosing` retained only as a delegating alias) records
+  declared hashes omitted by ORDER selection as deferred without adding them to
+  `vetoed`, `branchVetoed`, or evaluated outcomes. Summary parsing/recording
+  carries deferred entries cumulatively, resolves them when a later beacon
+  accepts or vetoes the hash, and `acceptedReferencesOnBeacon` counts deferred
+  entries for completeness while returning neither deferred nor losing hashes.
+  `ReferenceConflicts` keeps deferred entries out of `branchVetoed` and
+  `acceptedOnAncestry`, so a later beacon can evaluate and accept the hash.
+  `ServiceVerifyReward`'s ORDER selection therefore treats a previously
+  deferred reference as selectable, while `checkReferencedBlockRequirements`
+  and `checkContainsNoRewardBlocks` no longer skip an omitted declared reference
+  as if it were vetoed. Branch-recorded callers that need decided-only verdicts
+  use `isDecided`/`allDecided`; `isRecorded`/`allRecorded` include deferrals.
+  No block acceptance rule changed.
+
+- Regression: `OrderDeferredReferenceSettlementTest` runs the real L1-order
+  Spring/PostgreSQL confirmation path. It creates a valid transfer `T` and a
+  valid `ORDER_OPEN` `O` spending `T`, declares both on one ORDER beacon `B1`,
+  asserts `T` confirms while `O` is explicitly deferred (not vetoed), then
+  declares `O` on `B2` after `T` is confirmed earlier and asserts `B2` confirms
+  and accepts `O` while resolving the deferral. `OrderOmittedReferenceSummaryTest`
+  now asserts the omitted reference is deferred rather than vetoed.
+  `DeferredReferenceSummaryTest` exercises the summary round-trip and later
+  selection/acceptance at unit level.
+
+### Verification on the final tree (2026-12-17)
+
+- Targeted: `DeferredReferenceSummaryTest`, `ReferenceSummaryMissingStateTest`,
+  `SettlementReferencesTest`, `PrunedRecordedReferenceVetoTest`,
+  `VetoedReferenceAncestryTest`, `OrderDeferredReferenceSettlementTest`,
+  `OrderOmittedReferenceSummaryTest`, `OrderRecordedReferencePruneTest`,
+  `VetoReferenceParityIT` — passed (0 failures/errors).
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (22:32 min):
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1036 / failsafe 15, 0 failures/errors,
+    0 skipped.
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 10 / 1 skipped.
+  - `l1-order-server`: 205 / 3 tests, 0 failures/errors, 8 skipped / 0 skipped
+    (including the new `OrderDeferredReferenceSettlementTest` 1).
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) remain unexecuted on this
+  host (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`); this gap remains
+  explicit.
+
+## Latest review follow-up — 2026-12-17 (epoch-start ORDER fee selection)
+
+Closed the outstanding High finding without reverting or modifying unrelated
+working-tree changes:
+
+- **High (ORDER/L1) — epoch-start validation computed fees from all declared
+  references instead of the accepted/deferred selection.** `SettlementReferences`
+  now exposes the shared beacon settlement helpers: `selectForBeacon` retains
+  recorded-accepted references and applies the funding-aware ORDER selection
+  only to the remaining unaccepted/unvetoed references (L0 keeps
+  `selectOldest`); `evaluateForBeacon` evaluates that selected set and records
+  every omitted declared hash as explicitly deferred; `resolveForBeacon`
+  composes both. `ServiceBaseCheck.rewardSolidity`, `ServiceVerifyReward` and
+  `SlotService` all use this shared path, so validation, proposal and
+  confirmation derive the same accepted set and fee total. A deferred dependent
+  reference is never accepted or counted in fees.
+- Regression: `OrderDeferredReferenceSettlementTest.epochStartBeaconPaysOnlyTheSelectedTransferFeeAndDefersDependentOrder`
+  runs the real L1-order Spring/PostgreSQL confirmation path on an epoch-start
+  ORDER beacon declaring transfer `T` and dependent order `O` funded by `T`,
+  paying only `T`'s fee. It was first run against the reviewed baseline (old
+  `rewardSolidity` evaluating the full declared set) and failed because the
+  beacon did not confirm; after the fix it confirms with `T` accepted and `O`
+  explicitly deferred, and a later beacon confirms `O`.
+- No block acceptance rule changed; the fix only aligns validation's fee set
+  with the selection rule already used by proposal and confirmation.
+
+### Verification on the final tree (2026-12-17)
+
+- Baseline reproduction: the new epoch-start regression fails on the old
+  `rewardSolidity` fee check (`expected: <true> but was: <false>` on beacon
+  confirmation) and passes with the shared selection helper.
+- Targeted regressions passed: `OrderDeferredReferenceSettlementTest` (2),
+  `OrderOmittedReferenceSummaryTest`, `OrderRecordedReferencePruneTest`,
+  `SettlementReferencesTest`, `DeferredReferenceSummaryTest`,
+  `ReferenceSummaryMissingStateTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 22:45 min:
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1036 / failsafe 15, 0 failures/errors,
+    0 skipped.
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 9 / 1 skipped.
+  - `l1-order-server`: surefire 206 / failsafe 3, 0 failures/errors,
+    8 / 0 skipped (including both `OrderDeferredReferenceSettlementTest`
+    methods and `VetoReferenceParityIT`).
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) remain unexecuted on this
+  host (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`); this gap remains
+  explicit.
+
+## Latest review follow-up — 2026-12-17 (epoch-start ORDER proposal reference bound)
+
+Closed the outstanding High finding without reverting or modifying unrelated
+working-tree changes:
+
+- **High (ORDER/L1) — epoch-start ORDER proposals could declare more than
+  `SettlementReferences.MAX_PER_CYCLE` references.** `selectForBeacon` retained
+  every recorded-accepted reference from the parent branch summary and then
+  appended up to `MAX_PER_CYCLE` newly selected references, with no bound on
+  the combined result. On an epoch-start slot the proposal sweep names
+  confirmed and unconfirmed candidates; more than 40 accepted candidates made
+  the proposed beacon declare an over-limit set, which validation and
+  confirmation reject (`Referenced block set exceeds the per-cycle limit`).
+  `selectForBeacon` now caps the combined result deterministically at
+  `MAX_PER_CYCLE`: if retained accepted references alone reach the limit, it
+  returns their hash-sorted prefix; otherwise new selections fill only the
+  remaining capacity in deterministic order. Declared validation/confirmation
+  sets that are already <= `MAX_PER_CYCLE` are unchanged, so no block
+  acceptance rule changed.
+- Regressions:
+  - `SettlementReferencesTest.selectForBeaconBoundsRetainedRecordedAcceptedReferences`
+    and `selectForBeaconFillsRemainingCapacityWithNewReferences` exercise the
+    unit-level bound, deterministic hash-prefix retention and remaining-slot
+    fill.
+  - `OrderEpochStartProposalReferenceBoundTest` drives the real
+    `SlotService.proposeBeaconBlock` production path on an epoch-start ORDER
+    slot with 45 valid fee-paying candidate blocks that are also recorded
+    accepted on the parent branch summary (46 swept references total). Before
+    the fix the combined selection exceeded the per-cycle limit; after the fix
+    the proposed beacon declares exactly 40 references, all drawn
+    deterministically from the retained accepted set.
+
+### Verification on the final tree (2026-12-17)
+
+- Targeted: `SettlementReferencesTest`, `OrderEpochStartProposalReferenceBoundTest`
+  — passed.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (22:44 min):
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1038 / failsafe 15, 0 failures/errors,
+    0 skipped.
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 10 / 1 skipped.
+  - `l1-order-server`: surefire 207 / failsafe 3, 0 failures/errors,
+    8 / 0 skipped (including the new
+    `OrderEpochStartProposalReferenceBoundTest`).
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining host gap: Docker-only multi-node partition/leak drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) remain unexecuted on this
+  host (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`); this gap remains
+  explicit.
+
+## Review follow-up — 2026-12-17 (initial implementation review)
+
+Reviewed the working-tree implementation above against the safety invariants
+and fixed six concrete defects without reverting unrelated changes:
+
+1. **High — unconfirmed candidate beacons hit the confirmed-summary gate.**
+   `ReferenceVerdicts` now distinguishes a confirmed beacon (missing/corrupt
+   summary still defers) from an unconfirmed candidate beacon (no summary
+   materialized yet: raw declared references are the branch-visible set) in
+   `ReferenceConflicts`, `recordOutcomes` and the ancestry-reader helper
+   `acceptedReferencesOnBranch`. GHOST active-set reads, ancestry folds,
+   `validateDeclared`/`confirmedBlocksOnAncestry` pre-adoption validation and
+   activation windows no longer defer every candidate child with
+   `MissingDependencyException`. Regression:
+   `ReferenceSummaryUnconfirmedFallbackTest` (unconfirmed candidate parent
+   evaluates/validates while a confirmed missing summary still defers).
+
+2. **High — deferred ORDER references were still loaded/validated as
+   references.** `ServiceVerifyReward.checkReferencedBlockRequirements` and
+   `checkContainsNoRewardBlocks` skipped vetoed/recorded references but not
+   explicitly deferred ones, so a missing or malformed deferred reference body
+   could defer or Invalid an otherwise valid beacon. Both loops now skip
+   `referenceVerdict.isDeferred(hash)` as well.
+
+3. **High — stake confirmation could permanently lose its activation fact on a
+   crash.** `StakeService.recordStakeConfirmation` wrote the confirmation row
+   before the activation facts, and an early return on an existing row skipped
+   activation repair. Activation facts are now written first, and an existing
+   confirmation row without its branch activation fact is repaired on retry.
+   Regression: `StakeConfirmationRecoveryTest` (injected crash after activation
+   then retry; pre-existing confirmation row without activation is repaired).
+
+4. **Medium — outcome recording wrote child rows before validating the parent
+   summary.** `ReferenceVerdicts.recordOutcomes` now parses/validates the parent
+   summary and builds the framed child summary before writing any per-outcome
+   row, so a corrupt/missing parent leaves no partial child outcome rows even
+   outside an enclosing transaction.
+
+5. **Medium — a wrapped deterministic `BlockInvalidException` could be
+   downgraded to a deferral in formal checks.** `checkFormalBlockSolidity` now
+   consults `isTransientFailure` before treating a checked store failure as
+   missing state; an explicit wrapped `BlockInvalidException` remains Invalid.
+   Regression: `StoreReadFailureDefersSolidityTest`
+   (`aWrappedDeterministicBlockInvalidIsNotDowngradedToADefault`).
+
+6. **Medium — paged sync accepted a lying preferred peer's empty page and had
+   no over-budget peer fallback.** Paged cursor fallback now tries remaining
+   requesters before accepting an empty page, remembers the serving peer, and
+   excludes peer pages that exceed the cumulative block/byte budget/retries the
+   same cursor with the next requester. Regression:
+   `SyncPageLocalChainValidationTest`
+   (`anEmptyPreferredPageFallsBackToAnHonestPeerInsteadOfEndingTheWalk`).
+
+### Verification on the final tree
+
+- Targeted regressions passed: `ReferenceSummaryUnconfirmedFallbackTest`,
+  `StakeConfirmationRecoveryTest`, `SyncPageLocalChainValidationTest`,
+  `StoreReadFailureDefersSolidityTest`, `ReferenceSummaryMissingStateTest`,
+  `AncestryFoldTest`, `ReferenceOutcomeAtomicityDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (18:29 min):
+  `bigt-ai-core`, `bigt-ai-servercore`, `bigt-ai-bridge`, `layer0-server`,
+  `l1-order-server`, `l1-payment-server`, `l1-social-server`.
+- Docker-only multi-node partition/leak drills remain unexecuted on this host
+  (no `/var/run/docker.sock` or `newuidmap`/`newgidmap`).
+
+## Latest review follow-up — 2026-12-17 (unconfirmed ancestry, deferred solidity, empty-page fallback)
+
+Closed all three findings from the latest review without reverting or modifying
+unrelated working-tree changes:
+
+1. **Critical — unconfirmed-parent fallback dropped confirmed-ancestor outcomes.**
+   `ReferenceVerdicts` now resolves a branch position through
+   `loadBranchSummary`: a beacon summary is authoritative, and an unconfirmed
+   candidate beacon without one walks its reward ancestry to the nearest beacon
+   with a materialized summary (or genesis) instead of treating the branch as
+   empty. `ReferenceConflicts`, `recordOutcomes` and the unconfirmed-branch
+   `acceptedReferencesOnBeacon` fallback all use that shared resolution, so
+   inherited accepted, vetoed, deferred and fee outcomes survive an
+   unconfirmed intermediate parent. Missing/corrupt confirmed summaries still
+   defer; cycles and malformed unconfirmed reward headers fail closed.
+   Regression `UnconfirmedParentAncestorVetoDbTest` drives the production
+   `ServiceVerifyReward.verifyRewardChainConfirmReferenced` path on real
+   PostgreSQL with a confirmed ancestor veto, an unconfirmed parent on node X
+   and a confirmed parent on node Y, and asserts the child does not accept the
+   vetoed hash and both nodes record the identical framed summary containing
+   the inherited accepted/vetoed/deferred/fee outcomes.
+
+2. **High — deferred references still underwent solidification and solidity
+   checks.** `ServiceVerifyReward` now solidifies only newly accepted
+   references (not recorded-accepted, vetoed or deferred references), and
+   `checkBeaconSolidity` excludes declared deferred/vetoed references from its
+   required set (while still keeping newly accepted references required). The
+   same selection-filtered solidification is applied in
+   `BlockStoreService.saveChainConnectedLocked`. Regression
+   `DeferredReferenceSolidityTest` drives the real L1 ORDER Spring/PostgreSQL
+   proposal/save/confirm path: B1 declares accepted `T` and deferred `O`
+   whose DAG dependency `S` is unavailable; `T` confirms, `O` is recorded
+   deferred; after `S` arrives and confirms on B2, B3 settles `O`.
+
+3. **High — a lying empty page hid another peer's dense/transport/invalid
+   failure.** `SyncBlockService.fetchChainRangePageWithFallbackValidated` now
+   returns an empty page only when every attempted requester returned empty
+   without any dense/transport/invalid/runtime failure. If an empty answer
+   coexists with a failure, the empty peer(s) are recorded as failed and the
+   dense/IO/protocol/runtime failure is surfaced so the caller shrinks the
+   step or retries. Regressions in `SyncPageLocalChainValidationTest` cover
+   preferred-empty plus honest `DENSE_PAGE` and preferred-empty plus honest
+   `IOException`.
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed: `UnconfirmedParentAncestorVetoDbTest`,
+  `DeferredReferenceSolidityTest`, `OrderDeferredReferenceSettlementTest`,
+  `OrderOmittedReferenceSummaryTest`, `OrderRecordedReferencePruneTest`,
+  `SyncPageLocalChainValidationTest`, `ReferenceSummaryUnconfirmedFallbackTest`,
+  `ReferenceSummaryMissingStateTest`, `DeferredReferenceSummaryTest`,
+  `VetoedReferenceAncestryTest`, `ReferenceOutcomeAtomicityDbTest`,
+  `SlashingChainEpochDomainDbTest`, `ValN2AcceptedSetTwoStoreDbTest`,
+  and related sync/reference/solidity suites.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (21:44 min).
+- Remaining gap: Docker-only multi-node partition/leak/drill harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition harness) still require a Docker host
+  with `/var/run/docker.sock` and `newuidmap`/`newgidmap`; this host has neither.
+
+## Latest review follow-up — 2026-12-17 (unconfirmed-parent outcomes, deferred validation, five-node harness)
+
+Closed all three findings from the latest review without reverting or modifying
+unrelated working-tree changes:
+
+1. **Critical — a child of an unconfirmed parent dropped the parent's own
+   reference outcomes.** `ReferenceVerdicts.loadBranchSummary` now DEFERS with
+   `MissingDependencyException` when an unconfirmed reward-parent beacon has
+   declared references (`RewardInfo.blocks` non-empty) and no materialized
+   outcome summary yet. It only skips an unconfirmed parent that declared no
+   references, which contributes no accepted/vetoed/deferred/fee outcomes and
+   therefore resolves exactly to its ancestor summary. `SettlementReferences.validateDeclared`
+   and `ServiceBaseCheck.checkRewardReferencedBlocks` no longer fall back to
+   body checks when that authoritative summary is missing. A node therefore
+   cannot confirm a child while the parent's own outcomes are unsettled and
+   later record a different summary from a node that had the parent confirmed.
+   Regression `UnconfirmedParentAncestorVetoDbTest.unconfirmedParentWithOwnOutcomesDefersChildUntilParentSummaryExists`
+   drives the production `ServiceVerifyReward.verifyRewardChainConfirmReferenced`
+   path on real PostgreSQL with an unconfirmed parent declaring accepted,
+   vetoed, deferred and fee-bearing references: the child confirmation throws
+   `MissingDependencyException` with no confirmed child/summary, while the
+   confirmed-parent node records the parent outcomes, and after the parent
+   summary becomes authoritative both nodes record byte-identical cumulative
+   summaries with the vetoed reference excluded from confirmation. The
+   unconfirmed-empty-parent case in `UnconfirmedParentAncestorVetoDbTest`
+   remains accepted, and `ReferenceSummaryUnconfirmedFallbackTest` now covers
+   both the raw candidate-membership fallback and the cumulative-position
+   deferral.
+
+2. **High — deferred references still stalled connect validation through
+   `SettlementReferences.validateDeclared`.** `ServiceBaseCheck.checkFullRewardSolidity`
+   now computes the shared beacon selection/verdict once and validates only
+   `refVerdict.accepted()`, reusing that verdict for fee recomputation;
+   `ServiceBaseCheck.checkRewardReferencedBlocks` also resolves the shared
+   selection/verdict and validates only accepted references, skips
+   deferred/vetoed bodies in its reference loop, and propagates the
+   authoritative-summary deferral instead of falling back to null. Deferred
+   references are never confirmed and cannot stall or invalidate a beacon
+   through an unavailable or unconfirmed source output.
+   Regressions in `DeferredReferenceSolidityTest` drive the real L1 ORDER
+   Spring/PostgreSQL `saveBlock`/`updateChain` path with accepted fee-paying
+   `T` plus deferred `O`: (a) `O` spends an outpoint whose source output is
+   completely unavailable, and (b) `O` spends an output of a stored but
+   unconfirmed source block not declared by the beacon. In both cases `B1`
+   confirms `T`, leaves `O` recorded deferred and not vetoed; the old
+   `validateDeclared(full declared)` path would respectively throw
+   `MissingDependencyException` (`getTransactionOutput == null`) or return
+   `false` -> Invalid.
+
+3. **Verification gap — five-node partition/reorg/reconnect harness.** The
+   local-process five-node production-parameter mesh drill
+   (`plan/verification/2026-12-16-production-mesh/run-local-mesh-drill.sh`) was
+   executed on the final jar (SHA-256
+   `6d7ebcceac024af1ca393a70ca5a5c948d97b1367a7253020c9d460642ee22fa`) with
+   production `Layer0Params` (Mainnet, 12s slots, 8-slot epochs) and five
+   independent PostgreSQL databases. Run `run-20261217T104242Z` exited 0 and
+   logged `PASS: local 5-node production-parameter mesh drill`:
+   - Stage 1 fresh mesh reached finalized epoch 2 / hash `bcbc371e…` at
+     chainlength 32 on all five nodes.
+   - Stage 2 `kill -9` node 3 and restart converged all five at chainlength 37
+     on `bcbc371e…`.
+   - Stage 3 2/5 outage advanced live nodes to chainlength 39 while the
+     finalized checkpoint stayed `bcbc371e…`.
+   - Stage 4 rejoin converged all five on finalized epoch 5 / hash
+     `2de8fad1…` / head `ebff3851…`.
+   - Stage 5 node-5 empty-database replay converged all five on the same
+     finalized epoch 5 / head with 5 deposits and 0 slashed validators.
+   - Stage 6 equal-length competing branches: common confirmed base
+     chainlength 61 / `f5f80405…`; isolated node 1 and node 2 each extended to
+     chainlength 62 with distinct hashes `da2177a0…` and `4f5e3c9a…`; healing
+     the full mesh converged all five on finalized epoch 6 / hash
+     `b2bf057d…` and head `3353b77c…` at chainlength 65, with 5 deposits and
+     0 slashed validators. Artifacts are retained under
+     `plan/verification/2026-12-16-production-mesh/run-20261217T104242Z/`.
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed: `UnconfirmedParentAncestorVetoDbTest` (2/0/0/0),
+  `ReferenceSummaryUnconfirmedFallbackTest` (2/0/0/0),
+  `DeferredReferenceSolidityTest` (3/0/0/0), `OrderDeferredReferenceSettlementTest`
+  (2/0/0/0), `OrderOmittedReferenceSummaryTest`, `OrderRecordedReferencePruneTest`,
+  `SettlementReferencesTest` (23/0/0/0), `ConflictingReferenceBranchScopeTest`
+  (6/0/0/0), `ReferenceSummaryMissingStateTest` (5/0/0/0),
+  `DeferredReferenceSummaryTest`, `VetoedReferenceAncestryTest` (3/0/0/0),
+  `ReferenceOutcomeAtomicityDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (21:52 min).
+- Five-node production-parameter mesh drill — **PASS** (exit 0), run
+  `run-20261217T104242Z` as detailed above.
+- Remaining gap: Docker-only harnesses (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `leak-drill-5.sh`, full wall-clock leak and
+  deep-reorg/partition Docker runs) remain unexecuted on this host because
+  `/var/run/docker.sock` and `newuidmap`/`newgidmap` are absent; they still
+  require a Docker-capable host.
+
+## Latest review follow-up — 2026-12-17 (unconfirmed-parent connect validation)
+
+Fixed one Critical consensus liveness defect in the current tree without
+reverting unrelated working-tree changes:
+
+- **Critical — a competing branch could not connect past its first
+  unconfirmed beacon when that beacon declared references.**
+  `ReferenceVerdicts` materializes branch outcomes only when a beacon confirms.
+  A child beacon whose `RewardInfo.prevRewardHash` names an unconfirmed parent
+  beacon failed `checkRewardReferencedBlocks` / `checkFullRewardSolidity` /
+  `saveChainConnectedLocked`'s solidify selection because
+  `recordedOnBranch`, `evaluate` and `acceptedReferencesOnBranch` treated the
+  absent parent summary as a missing dependency. That is correct for
+  confirmation, but connect validation runs **before** fork choice can adopt
+  the branch. A multi-block partition branch whose intermediate beacons
+  reference transaction blocks could therefore never have its second beacon
+  stored/connected: the parent cannot confirm until the branch wins, and the
+  child cannot connect until the parent confirms, so the branch never wins
+  (and its transactions/finality never reconcile).
+  - Fix: added explicit validation-mode branch reads
+    (`ReferenceVerdicts.recordedOnBranchForValidation`,
+    `evaluateForValidation`, `acceptedReferencesOnBranchForValidation`,
+    `SettlementReferences.resolveForValidation`,
+    `validateDeclaredForValidation`) that treat an unconfirmed candidate
+    beacon's own pending declared outcomes as not yet part of the confirmed
+    branch position and fall through to the nearest confirmed ancestor summary.
+    Connect validation and solidify selection in `ServiceBaseCheck`
+    (`rewardSolidity`, `checkRewardReferencedBlocks`, previous-epoch rewarded
+    walk) and `BlockStoreService.saveChainConnectedLocked` use these modes.
+    Confirmation, outcome recording, branch facts, proposal and all existing
+    strict readers stay on the strict path, so a child still cannot confirm
+    before its parent has an authoritative summary and is strictly
+    re-evaluated after the parent confirms.
+  - Regression: `UnconfirmedParentValidationDbTest` on real PostgreSQL stores a
+    confirmed genesis, an unconfirmed parent beacon declaring a referenced
+    block, and a child beacon extending it. It asserts strict
+    `recordedOnBranch`/`evaluate` still throw missing-dependency, while
+    validation-mode branch reads, `ServiceBaseCheck.checkRewardReferencedBlocks`
+    and `checkFullRewardSolidity` accept the child (connect validation) on the
+    real persistence path. The pre-fix tree fails the new assertions at the
+    strict parent-summary lookup in connect validation.
+
+### Verification on the final tree (2026-12-17)
+
+- Targeted regressions passed: `UnconfirmedParentValidationDbTest` (2/0/0/0),
+  `UnconfirmedParentAncestorVetoDbTest`, `UnconfirmedParentActiveSetRewardDbTest`,
+  `ReferenceSummaryMissingStateTest`, `ReferenceSummaryUnconfirmedFallbackTest`,
+  `DeferredReferenceSummaryTest`, `AncestryFoldTest`,
+  `ReferenceOutcomeAtomicityDbTest`, `SettlementReferencesTest`,
+  `PrunedRecordedReferenceVetoTest`, `ConflictingReferenceBranchScopeTest`,
+  `BranchDerivedReferenceMembershipTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (22:52 min):
+  - `bigt-ai-core`: 519 tests, 0 failures/errors, 8 skipped.
+  - `bigt-ai-servercore`: surefire 1052 / failsafe 15, 0 failures/errors,
+    0 skipped (including `UnconfirmedParentValidationDbTest` 2/0/0/0).
+  - `bigt-ai-bridge`: 25 tests, 0 failures/errors/skipped.
+  - `layer0-server`: 212 / 97 tests, 0 failures/errors, 10 / 1 skipped.
+  - `l1-order-server`: 210 / 3 tests, 0 failures/errors, 8 skipped / 0
+    skipped.
+  - `l1-payment-server`: 3 tests, 0 failures/errors/skipped.
+  - `l1-social-server`: 61 tests, 0 failures/errors/skipped.
+- Remaining gap: Docker-only multi-node harness drills
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted
+  on this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host. No new L0 rule or genesis change
+  was required for this validation-path deferral fix.
+
+## Latest review follow-up — 2026-12-17 (unconfirmed-parent outcome derivation, two-node regression)
+
+Closed both findings from the latest review without reverting or modifying
+unrelated working-tree changes:
+
+1. **Critical — validation skipped unconfirmed ancestors' reference outcomes.**
+   `ReferenceVerdicts.loadBranchSummary` now DERIVES an unconfirmed parent
+   beacon's own declared reference outcome in validation mode from its declared
+   set at the parent's own chainlength and its confirmed ancestry (recursively
+   for a chain of unconfirmed ancestors), using the same
+   `SettlementReferences.selectForBeaconForValidation` selection and
+   `ReferenceVerdicts.evaluateWithAncestry` predicate as proposal/confirmation.
+   The derived conflict winners, accepted/vetoed/deferred outcomes and fee
+   surpluses are folded into the cumulative branch state instead of skipping the
+   parent. The same derivation is used by
+   `ReferenceVerdicts.acceptedReferencesOnBranchForValidation`,
+   `SettlementReferences.resolveForValidation`,
+   `SettlementReferences.validateDeclaredForValidation` (including
+   `confirmedBlocksOnAncestry` / `confirmedOnAncestry` /
+   `fundingConfirmedOnAncestry` validation walks), and the validation-mode
+   ancestry index used by ORDER selection. All production callers now pass
+   their handler-aware `ServiceBase` (`ServiceBaseCheck` or a dedicated
+   `ServiceBaseCheck` in `BlockStoreService`), with a minimal fallback for
+   helper callers. Strict confirmation and outcome recording still DEFER when an
+   unconfirmed parent with declared references has no authoritative summary.
+   Unit regression: `UnconfirmedParentDerivedConflictTest` (unconfirmed parent
+   derives R1 accepted and vetoes conflicting R2 identically to the confirmed
+   parent summary).
+
+2. **High — regression did not exercise the production connect/confirmation
+   path.** Added `UnconfirmedParentConflictTwoNodeDbTest` on two independent
+   PostgreSQL databases. It drives the production `addFromSync` ->
+   `processChainConnected` -> `saveChainConnectedLocked` ->
+   `verifyRewardChainConfirmReferenced` path and a production
+   `BlockStoreService.adoptBranchInOwnedBatch` reorg:
+   - Node Y confirms parent P (which accepted fee-paying R1 and carries the
+     epoch-0 vote) through the production confirmation path.
+   - Node X confirms a higher-hash same-chainlength sibling Q first, then
+     connects P as an unconfirmed side-branch beacon.
+   - Child C is an epoch-start beacon that names conflicting fee-paying R2 and
+     pays R2's non-zero fee through the derived epoch reward split. Both the
+     shared validation verdicts and the production connect path reject C on both
+     nodes (`store.get(C) == null`), with P confirmed on Y and unconfirmed on X.
+   - A production reorg on Y onto same-chainlength replacement P2 unwinds P,
+     unconfirms R1, and removes P's `refout` summary and per-reference outcome
+     rows.
+
+The existing `UnconfirmedParentValidationDbTest` assertion was updated to the
+derived outcome (`P`'s accepted reference is derived, not skipped); strict
+parent-summary deferral tests remain unchanged.
+
+Verification (2026-12-17):
+
+- Targeted regressions passed: `UnconfirmedParentDerivedConflictTest`,
+  `UnconfirmedParentConflictTwoNodeDbTest`, `UnconfirmedParentValidationDbTest`,
+  `UnconfirmedParentAncestorVetoDbTest`,
+  `UnconfirmedParentActiveSetRewardDbTest`,
+  `ReferenceSummaryUnconfirmedFallbackTest`,
+  `ReferenceSummaryMissingStateTest`, `DeferredReferenceSummaryTest`,
+  `ReferenceOutcomeAtomicityDbTest`, `SettlementReferencesTest`,
+  `ConflictingReferenceBranchScopeTest`, `AncestryFoldTest`,
+  `BranchDerivedReferenceMembershipTest`, `PrunedRecordedReferenceVetoTest`,
+  `SlotReferenceResolvabilityTest`, `OrderEscrowFeeSurplusTest`.
+- L1 ORDER regressions passed: `OrderDeferredReferenceSettlementTest`,
+  `OrderOmittedReferenceSummaryTest`, `DeferredReferenceSolidityTest`,
+  `OrderRecordedReferencePruneTest`, `OrderGenesisBootstrapDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules (23:16 min):
+  `bigt-ai-core` 519 tests; `bigt-ai-servercore` surefire 1054 / failsafe 15
+  (including `UnconfirmedParentConflictTwoNodeDbTest` 1/0/0/0 and
+  `UnconfirmedParentDerivedConflictTest` 1/0/0/0); `bigt-ai-bridge` 25;
+  `layer0-server` 212 / 97; `l1-order-server` 210 / 3; `l1-payment-server` 3;
+  `l1-social-server` 61. No failures or errors; only pre-existing skips
+  (core 8, layer0 9+1, l1-order 8).
+- Remaining gap: Docker-only multi-node harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+  wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted on
+  this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host. No L0 rule or genesis change was
+  required: unconfirmed-parent outcomes are derived from the same chain facts
+  and predicate already used by confirmation.
+
+## Latest review follow-up — 2026-12-17 (validation-mode active-set/ancestry readers)
+
+Closed the remaining High finding without reverting or modifying unrelated
+working-tree changes:
+
+- **High — validation-mode derivation missed active-set/ancestry readers, so a
+  valid child still depended on whether its parent was locally confirmed.**
+  `ReferenceVerdicts` now exposes a per-call validation store view
+  (`validationView(store, base)`) and `BlockStoreInterface` adds the optional
+  `ValidationAncestryReader` capability, implemented by
+  `DatabaseFullBlockStore`. During connect/validation, `ServiceBaseCheck`
+  passes the validation view to reward checks, proposer/SlotData checks,
+  referenced-block checks and full solidity; fork-choice denominator/readers
+  (`BlockStoreService.forkChoiceDenominator`, `GhostService.branchStake`,
+  `ServiceVerifyReward.activeValidatorCount`) use the same view. The view
+  routes `getActiveStakeDepositsOnAncestry*` to validation-mode database reads,
+  and the shared verdict/ancestry readers (`ReferenceVerdicts`,
+  `SettlementReferences`, `AncestryFold` validation path) auto-detect the view
+  and derive an unconfirmed parent's declared outcomes from its confirmed
+  ancestry. Confirmation and outcome recording still use the plain store and
+  stay strict; strict/legacy ancestry-fact callers keep their existing
+  admission view. `DatabaseFullBlockStore.getActiveStakeDepositsOnAncestry*`
+  threads the validation context through ledger candidates, bond/exclusion
+  walks, activation and leak-boundary reads.
+- Regression: `UnconfirmedParentActiveSetRewardDbTest` now drives both the
+  `vetoed` (confirmed ancestor vetoes the parent's STAKE) and ORDER `deferred`
+  (unfunded STAKE) outcomes on two real PostgreSQL nodes. It asserts the
+  confirmation-mode reader still defers, the validation active-set read on the
+  unconfirmed-parent node equals the confirmed-parent node's set (STAKE
+  excluded), `AncestryFold.walk` validation agrees, and the production connect
+  validation method `checkChainSolidity` returns the same `Success` verdict on
+  both nodes (instead of `MissingCalculation` on the unconfirmed-parent node).
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed: `UnconfirmedParentActiveSetRewardDbTest`
+  (2/0/0/0), `UnconfirmedParentValidationDbTest` (2/0/0/0),
+  `UnconfirmedParentConflictTwoNodeDbTest` (1/0/0/0),
+  `UnconfirmedParentAncestorVetoDbTest` (2/0/0/0),
+  `UnconfirmedParentDerivedConflictTest`, `ReferenceSummaryUnconfirmedFallbackTest`,
+  `ReferenceSummaryMissingStateTest`, `DeferredReferenceSummaryTest`,
+  `ReferenceOutcomeAtomicityDbTest`, `VetoedReferenceAncestryTest`,
+  `AncestryFoldTest`, `BranchDerivedReferenceMembershipTest`,
+  `PrunedRecordedReferenceVetoTest`, `ConflictingReferenceBranchScopeTest`,
+  `SettlementReferencesTest`, `SlashingChainEpochDomainDbTest`,
+  `ValN2AcceptedSetTwoStoreDbTest`, `StakeActivationFactDbTest`,
+  `SlashingRefundLockOwnershipDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS** (23:32 min): `bigt-ai-core` 519 tests
+  (8 skipped); `bigt-ai-servercore` surefire 1054 + failsafe 15, 0 failures/
+  errors, 0 skipped; `bigt-ai-bridge` 25; `layer0-server` 212 / 97 (9 / 1
+  skipped); `l1-order-server` 210 / 3 (8 skipped); `l1-payment-server` 3;
+  `l1-social-server` 61. No L0 acceptance/finality/evidence/reward rule was
+  changed; the fix only makes validation-mode reads agree with the facts
+  confirmation already derives.
+- Remaining gap: Docker-only multi-node harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted
+  on this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host.
+
+## Latest review follow-up — 2026-12-17 (accepted lifecycle transitions on unconfirmed parent)
+
+Closed the remaining High finding without reverting or touching unrelated
+working-tree changes:
+
+- **High — validation-mode active-set reads still depended on confirmation-
+  applied lifecycle rows for an unconfirmed parent's accepted STAKE/EXIT/
+  SLASHING outcomes.**
+  - `AncestryFold.Derived` now carries the accepted branch lifecycle
+    (`LifecycleEvent`) and generation-scoped `isSlashedOnBranch` /
+    `isExitedOnBranch` predicates. `AncestryFold.derive` buckets STAKE/EXIT
+    transitions at the confirming beacon's chain epoch and derives the base
+    activation from that epoch (matching the live apply SX-1 path), so a
+    deposit confirmed by a later beacon does not inherit its submitter-chosen
+    parent epoch.
+  - `DatabaseFullBlockStore` validation-mode active-set reads compute the
+    validation-mode ancestry fold for an unconfirmed anchor beacon and
+    overlay its accepted stake generations (membership and activation) onto
+    the local/ledger candidates. Slash/exit exclusions then use the same
+    folded lifecycle predicates instead of only `posexit`/`posslash` rows.
+  - `StakeService.isSlashedOnAncestry` / `isExitedOnAncestry` validation-mode
+    reads derive the folded branch lifecycle when an unconfirmed anchor has
+    no confirmation ledger rows yet; minimal fixture stores without chain
+    configuration keep the prior capability behavior.
+  - `AncestryFold.branchDerivedActiveStore` delegates its local seed lookup to
+    the raw store under a validation view, preventing recursive re-entry while
+    the fold resolves release-finality ancestry.
+- Regression: `UnconfirmedParentLifecycleActiveSetDbTest` on two independent
+  PostgreSQL nodes covers (a) a new STAKE accepted by parent P and (b) an EXIT
+  and (c) a SLASHING accepted by P for an active validator, with P confirmed
+  on Y and unconfirmed on X. It asserts confirmation-mode strict deferral is
+  preserved where applicable, both nodes expose the same validation active set
+  and activation, direct `StakeService` validation predicates agree, and the
+  child validates identically through `ServiceBaseCheck.checkChainSolidity`.
+  Pre-fix all three tests failed on the active-set assertions; they pass after
+  the fix. `AncestryFoldReleaseFinalityTest`'s voter fixture was placed at its
+  documented epoch-0 confirmation position so it exercises the corrected
+  confirming-beacon activation rule.
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed: `UnconfirmedParentLifecycleActiveSetDbTest`
+  (3/0/0/0), `UnconfirmedParentActiveSetRewardDbTest` (2/0/0/0),
+  `UnconfirmedParentValidationDbTest` (2/0/0/0),
+  `UnconfirmedParentConflictTwoNodeDbTest` (1/0/0/0),
+  `UnconfirmedParentAncestorVetoDbTest` (2/0/0/0),
+  `UnconfirmedParentDerivedConflictTest`, `AncestryFoldTest`,
+  `AncestryFoldReleaseFinalityTest` (3/0/0/0),
+  `ChurnReplayEquivalenceDbTest`, `FoldLedgerEquivalenceTwoStoreDbTest`,
+  `FoldFirstActiveSetDbTest`, `StakeActivationFactDbTest`,
+  `DeepChainActivationFactDbTest`, `ReStakeGenerationDbTest`,
+  `SlashingChainEpochDomainDbTest`, `NoopSlashLifecycleFactTest`,
+  `ValN2AcceptedSetTwoStoreDbTest`, `PrunedAnchorSeedParityDbTest`,
+  `ReferenceSummaryMissingStateTest`, `ReferenceSummaryUnconfirmedFallbackTest`,
+  `DeferredReferenceSummaryTest`, `ReferenceOutcomeAtomicityDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS** (23:48 min): `bigt-ai-core` 519 tests (8
+  skipped); `bigt-ai-servercore` surefire 1057 + failsafe 15, 0 failures/
+  errors, 0 skipped; `bigt-ai-bridge` 25; `layer0-server` 212 / 97 (9 / 1
+  skipped); `l1-order-server` 210 / 3 (8 skipped); `l1-payment-server` 3;
+  `l1-social-server` 61.
+- Production-parameter 5-node local mesh drill — **PASS** (exit 0, production
+  `Layer0Params`, five independent PostgreSQL databases): fresh mesh finalized,
+  `kill -9`/restart converged, 2/5 partition advanced live heads without moving
+  finality, rejoin converged, fresh node-5 replay converged, and equal-length
+  competing branches healed to one finalized checkpoint with 5 deposits and 0
+  slashed validators.
+- No L0 acceptance/finality/evidence/reward/wire rule was changed; the fix
+  makes validation-mode reads derive the same lifecycle facts confirmation
+  already applies from genesis.
+- Remaining gap: Docker-only multi-node harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted
+  on this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host.
+
+## Latest review follow-up — 2026-12-17 (EXIT churn deferral in validation fold)
+
+Closed the remaining High finding without touching unrelated working-tree
+changes:
+
+- **High — validation-mode EXIT exclusion ignored the production churn cap.**
+  `AncestryFold.derive` now derives every transition's admitted apply epoch
+  through the same `AncestryChurnReplay` used for STAKE activations;
+  `AncestryChurnReplay.replay` returns the per-transition apply epochs alongside
+  activations. A churn-deferred EXIT's branch-effective position is the
+  deferred apply-epoch boundary (`appliedEpoch * slots - 1`), used by both the
+  `BranchGeneration` exit position and `LifecycleEvent` exclusion predicates.
+  The EXIT therefore remains in an unconfirmed parent's validation active set
+  and proposer election while production would still have it queued as
+  pending, and takes effect at the same boundary as the confirmed node's
+  pending apply. The original confirming-parent position is retained for the
+  withdrawal release schedule so deferred EXIT withdrawable semantics stay
+  aligned with production confirmation.
+- Regression: `UnconfirmedParentLifecycleActiveSetDbTest.churnDeferredExitMatchesConfirmedParentBeforeAndAfterDeferredApply`
+  runs two independent PostgreSQL nodes with two active validators and a parent
+  that accepts both EXITs under cap 1. On Y the parent is confirmed (one EXIT
+  admitted, the other pending); on X it is unconfirmed. It asserts equal active
+  sets, direct validation `isExitedOnAncestry` predicates, and child solidity
+  before the deferred apply; then advances one epoch with Q so Y drains the
+  pending EXIT and asserts equal active sets, historical-epoch reads, and child
+  validation after the deferred apply. Pre-fix the test fails at the
+  unconfirmed-parent active-set assertion because the fold excluded the
+  deferred validator immediately.
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed (50 tests): `UnconfirmedParentLifecycleActiveSetDbTest`
+  (4/0/0/0), `UnconfirmedParentActiveSetRewardDbTest`,
+  `UnconfirmedParentValidationDbTest`,
+  `UnconfirmedParentConflictTwoNodeDbTest`,
+  `UnconfirmedParentAncestorVetoDbTest`,
+  `UnconfirmedParentDerivedConflictTest`, `AncestryFoldTest`,
+  `AncestryFoldReleaseFinalityTest`, `AncestryChurnReplayTest`,
+  `ChurnReplayEquivalenceDbTest`, `FoldLedgerEquivalenceTwoStoreDbTest`,
+  `FoldFirstActiveSetDbTest`, `StakeActivationFactDbTest`,
+  `DeepChainActivationFactDbTest`, `ReStakeGenerationDbTest`,
+  `ValN2AcceptedSetTwoStoreDbTest`, `SlashingChainEpochDomainDbTest`,
+  `WithdrawalUnwindBranchDbTest`, `WithdrawalChurnConvergenceDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS** (22:51 min), all 8 reactor modules,
+  constructive and failsafe suites with 0 failures/errors.
+- No L0 acceptance/finality/evidence/reward/wire/genesis rule was changed; the
+  validation fold now matches the churn-deferral rule confirmation already
+  applies from genesis.
+- Remaining gap: Docker-only multi-node harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted
+  on this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host.
+
+## Latest review follow-up — 2026-12-17 (deferred EXIT durable posexit exclusion)
+
+Closed the remaining High finding without touching unrelated working-tree
+changes:
+
+- **High — deferred EXIT durable ledger disagreed with the validation fold at
+  historical anchors.** `PosTransitionService` now passes the deferred
+  apply-epoch boundary (`applyEpoch * slots - 1`) as the branch-effective
+  `posexit` exclusion position when a churn-deferred EXIT is finally applied,
+  while preserving the original confirming-parent position for the withdrawable
+  release epoch. `StakeService.applyExitConfirmed` records the branch and legacy
+  exit ledgers at that exclusion position; the non-deferred overload keeps the
+  original confirmation position.
+- Regression: `UnconfirmedParentLifecycleActiveSetDbTest.churnDeferredExitMatchesConfirmedParentBeforeAndAfterDeferredApply`
+  now also queries epoch 16 through the original accepting anchor P on both
+  nodes after Q drains the deferred EXIT, asserting equal active sets and that
+  only the churn-admitted EXIT excludes its validator. Pre-fix this assertion
+  failed because Y's durable `posexit` row was still at P's original parent
+  position while X's fold deferred the exclusion to the next epoch boundary.
+
+Verification on the final tree (2026-12-17):
+
+- Targeted regressions passed (48 tests) across the lifecycle/ancestry/churn/
+  withdrawal/retry suites, including `UnconfirmedParentLifecycleActiveSetDbTest`
+  (4/0/0/0).
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS** (23:21 min), all 8 reactor modules, 0
+  failures/errors.
+- Production-parameter 5-node local mesh drill — the earlier run
+  (`run-20261217T104242Z`) passed but predated this final source change and is
+  superseded by the current-tree rerun below.
+- No L0 acceptance/finality/evidence/reward/wire/genesis rule was changed; the
+  durable exclusion ledger now matches the churn-deferral rule the live path
+  and validation fold already applied from genesis.
+- Remaining gap: Docker-only multi-node harnesses
+  (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`,
+  full wall-clock leak and deep-reorg/partition Docker runs) remain unexecuted
+  on this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+  absent; they require a Docker-capable host.
+
+## Current-tree follow-up — 2026-12-17 (final-tree production mesh rerun)
+
+Closed the retained verification finding that the production-parameter mesh
+evidence predated the final deferred-EXIT source change.
+
+- Rebuilt the executable jar from the current working tree
+  (`mvn -q -DskipTests package -pl layer0-server -am`, exit 0;
+  `helper/check-layer-deps.sh` — `layer-dependency guard: OK`). Resulting jar
+  SHA-256: `adef6b1fee605f3bf6d6e710ec0814298fe7d02443f8dd84b71b96419c91b990`.
+- Ran the production-parameter 5-node local mesh drill sequentially afterwards:
+  `run-20261217T191336Z` (`2026-12-17T19:13:36Z`–`19:53:53Z`), exit 0,
+  `commands.log` records `PASS: local 5-node production-parameter mesh drill`.
+  All snapshots recorded 5 deposits, 0 slashed validators and total bond
+  `160000000000`:
+  - Stage 1 fresh mesh: finalized epoch 8 / `283ff7baa15c…` at chainlength 82
+    (snapshot head `d2595fae39af…`).
+  - Stage 2 `kill -9` node 3 + restart: all five converged on finalized epoch
+    8 / `283ff7baa15c…` at chainlength 84, head `ec00c5c6145a…`.
+  - Stage 3 2/5 outage: live nodes advanced chainlength 82 -> 86 while the
+    finalized checkpoint stayed `283ff7baa15c…` at epoch 8.
+  - Stage 4 rejoin: all five converged on finalized epoch 15 /
+    `026fab75930d…`, head `a9fadd0b1cc0…` at chainlength 137.
+  - Stage 5 node-5 empty-database replay: all five converged on the same
+    finalized epoch 15 / `026fab75930d…` (snapshot head `552b00478b81…` at
+    chainlength 149).
+  - Stage 6 equal-length competing branches: common confirmed base chainlength
+    150 / `3a11af12a029…`; isolated node 1 and node 2 extended to chainlength
+    151 with distinct heads `5f6e2c7ed1d2…` and `b6846756b027…`; full-mesh heal
+    converged all five on finalized epoch 18 / `9af594855df6…` / head
+    `04be037b9c83…` at chainlength 162. The final point-in-time snapshot had
+    all five on finalized epoch 18 / `9af594855df6…`, head `d0192412849b…` at
+    chainlength 163, 5 deposits and 0 slashed validators.
+- Artifacts retained under
+  `plan/verification/2026-12-16-production-mesh/run-20261217T191336Z/`.
+- The earlier `run-20261217T104242Z` artifacts are retained but marked
+  superseded in `plan/verification/2026-12-16-production-mesh/README.md`.
+- Docker-only harnesses remain unexecuted on this host (no Docker socket or
+  `newuidmap`/`newgidmap`).
+
+## Latest review follow-up — 2026-12-17 (initial-implementation review: validation/confirmation parity)
+
+Reviewed the working-tree implementation across reference verdicts, ancestry
+folds, validation-mode store views, lifecycle exclusions, sync fallbacks and
+leak unwind without reverting unrelated working-tree changes. Findings were
+reproduced test-first where they change consensus-visible reads; no L0
+acceptance, finality, evidence, reward, wire or genesis rule was changed.
+
+### Findings fixed
+
+1. **High — validation-mode active set skipped durable branch ledgers.**
+   `DatabaseFullBlockStore` used the validation fold INSTEAD of durable
+   `posslash`/`posexit` rows whenever the anchor was unconfirmed. Proposal
+   equivocation slashes (which the fold cannot represent) therefore excluded a
+   validator on the confirmed node but included it on an unconfirmed-parent
+   validation node. The active-set filter now combines both the validation fold
+   and the plain-store durable branch ledgers. Regression:
+   `UnconfirmedParentLifecycleActiveSetDbTest.ledgerOnlySlashOnConfirmedAncestorStillExcludesOnUnconfirmedParent`.
+
+2. **High — direct validation predicates resolved generations from local rows.**
+   `StakeService.isSlashedOnAncestry`/`isExitedOnAncestry` used the local
+   row's generation, so a branch-only/new generation (for example a genesis
+   seed re-stake accepted by an unconfirmed parent) reported not exited/slashed
+   while the confirmed node reported true. Validation mode now resolves the
+   branch's latest accepted generation from the fold before testing the
+   lifecycle predicate. Regression:
+   `UnconfirmedParentLifecycleActiveSetDbTest.seedReplacementAndExitOnUnconfirmedParentMatchConfirmedNode`.
+
+3. **High — validation active-set weights dropped accepted top-ups.**
+   The validation fold produced the summed bond amount, but the active-set loop
+   overwrote it with `branchBondAmount`, which only knows locally confirmed
+   bonds. Validation mode now keeps the folded accepted amount (when not using
+   a historical seed fallback). Regression:
+   `UnconfirmedParentLifecycleActiveSetDbTest.topUpAcceptedOnUnconfirmedParentMatchesConfirmedWeight`.
+
+4. **High — genesis-seed re-stake activation diverged on unconfirmed parents.**
+   `AncestryFold` and `StakeService.recordStakeConfirmation` applied the join
+   delay to a seed's first real STAKE, while live apply keeps seed activation
+   at epoch 0. Seed identity/replacement is now detected from the deterministic
+   genesis seed fact and seed activation stays 0 in the fold, confirmation fact
+   and validation overlay. Same regression as item 2 also asserts the
+   unconfirmed-parent active set and activation match the confirmed node.
+
+5. **High — strict plain-store fold accepted raw admission references.**
+   `AncestryFold.acceptedFactReferences` returned every declared reference of
+   an unconfirmed raw admission fact on plain stores. Strict reads now delegate
+   to `ReferenceVerdicts.acceptedReferencesOnBranch`, which defers on a missing
+   summary; validation-mode stores still derive the accepted subset from
+   confirmed ancestry. Regression:
+   `UnconfirmedParentLifecycleActiveSetDbTest.strictAncestryWalkDefersOnUnconfirmedRawFactReferences`.
+
+6. **High — derived validation lost accepted effects of unconfirmed parents.**
+   `ReferenceVerdicts.BranchState` retained accepted/vetoed/fee wins but not
+   the parent's accepted confirmation effects, so a child's stateful handler
+   pre-confirm check (stablecoin policy, security action/claim, token/order
+   state, spends) could not see an unconfirmed parent's accepted reference
+   effects. The branch state now carries cumulative effects and
+   `evaluateWithAncestry` merges them into the overlay; proxies wrapping a
+   validation view preserve the validation marker instead of falling back to
+   strict/raw reads.
+
+7. **High — confirmation-time `ServiceBaseCheck` calls auto-switched to
+   validation mode.** Public `ServiceBaseCheck` helpers wrap stores in a
+   validation view, so confirmation-side reference/beacon/authorization checks
+   could derive provisional outcomes instead of deferring. Added a call-scoped
+   strict store view used by `ServiceVerifyReward` confirmation checks; it
+   cannot be re-wrapped into validation mode.
+
+8. **High — undecided sibling fork choice became a fork-choice loss.**
+   `sameSlotGateEntry`/`sameChainlengthGateEntry` collapsed `siblingDecision`
+   `UNKNOWN` into `ForkChoiceLossException`. They now defer with a missing
+   dependency on `UNKNOWN`, preserve fork-choice loss only on `KEEP`, and
+   `activeValidatorCount` uses validation ancestry only for validation callers
+   while confirmation gates read strict counts.
+
+9. **High — mutable per-instance reference verdict in solidity check.**
+   Replaced `ServiceVerifyReward`'s volatile instance field with call-scoped
+   `ThreadLocal` state restored in `finally`; when no current verdict exists,
+   previously deferred references are no longer silently removed from the
+   required-solidity set.
+
+10. **High — interrupted leak revert could retry forever; stale marker
+    survived withdrawal.** `CasperService.revertInactivityLeak` now removes
+    `brevert_<epoch>_<pubkey>` only after the delta and done rows are removed,
+    and clears a stale marker on the withdrawn-row path.
+    Regressions: `LeakTopUpSlashDbTest`, `LeakRevertRestoresBondTest`.
+
+11. **High — connect solidification still touched unaccepted references.**
+    `BlockStoreService.saveChainConnectedLocked` now solidifies only
+    `resolveForValidation(...).verdict().accepted()` minus already-recorded
+    accepted references, matching confirmation for vetoed/deferred references
+    on both ORDER and L0 chains.
+
+12. **Medium — validation on-branch membership walk bypassed its view.**
+    `DatabaseFullBlockStore` now passes the per-call validation view (not raw
+    `this`) into `acceptedReferencesOnBranchForValidation`.
+
+13. **Medium — sync dense and over-budget signals could be hidden.**
+    Both paged/unpaged fallbacks now re-surface a dense error ahead of another
+    peer's generic failure so the caller can shrink the window; an over-budget
+    excluded peer can no longer turn another peer's empty page into silent
+    end-of-range progress.
+
+14. **Medium — evidence seed fail-open on missing short ancestry.**
+    `RandaoService.blockAtOrBelowChainlength` non-strict calls now return
+    `null` (not the short anchor) when the fixed reward parent is missing, and
+    strict mode defers on a missing/zero parent.
+
+15. **Medium — validation fold treated deterministic no-op slashes as
+    applied, and branch-vetoed declarations as deferred.**
+    Added `StakeService.slashingWouldApplyOnBranch` and used it in validation
+    folds for an undecided slashing outcome; `withUnexaminedDeclaredDeferred`
+    skips already branch-vetoed hashes. `BranchFacts.record` also retains
+    re-declared previously accepted references in the confirmed fact.
+
+16. **High — churn replay active count ignored slashes and exited seeds.**
+    `AncestryChurnReplay.replay` now accepts confirmed slash offences and
+    removes seed-only exits/slashes from the seed active count from their
+    effective epoch, and excludes slashed staked states from `activeAt`; the
+    fold passes event slashes into the replay. The deferred-EXIT cap boundary
+    now matches the confirmed active set on large validator sets; existing
+    `ChurnReplayEquivalenceDbTest` and churn/lifecycle suites remain green.
+
+### Regression tests added
+
+`UnconfirmedParentLifecycleActiveSetDbTest` on two independent PostgreSQL
+databases now includes:
+`ledgerOnlySlashOnConfirmedAncestorStillExcludesOnUnconfirmedParent`,
+`topUpAcceptedOnUnconfirmedParentMatchesConfirmedWeight`,
+`seedReplacementAndExitOnUnconfirmedParentMatchConfirmedNode`, and
+`strictAncestryWalkDefersOnUnconfirmedRawFactReferences`. Each of the four was
+run against the pre-fix tree and failed at the stated assertions before the
+production fixes were applied.
+
+### Known residual / deferred findings
+
+- **Pruned-anchor seed exit deferral:** the pruned seed reconstruction
+  (`readBranchSeedFacts`/`recordSeedEvent`) still records an EXIT at its
+  original confirming position rather than a churn-deferred apply boundary;
+  recorded as an open High item.
+- **Docker-only multi-node partition/leak/reorg drills:** still unexecuted on
+  this host (no Docker socket / `newuidmap`), unchanged from earlier rounds.
+
+### Verification on the final tree
+
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- Targeted PostgreSQL regressions — PASS:
+  `UnconfirmedParentLifecycleActiveSetDbTest` (8/0/0/0, including the four
+  new tests that failed on the pre-fix tree),
+  `UnconfirmedParentValidationDbTest`, `UnconfirmedParentConflictTwoNodeDbTest`,
+  `UnconfirmedParentAncestorVetoDbTest`, `UnconfirmedParentActiveSetRewardDbTest`,
+  `ChurnReplayEquivalenceDbTest`, `FoldFirstActiveSetDbTest`,
+  `StakeActivationFactDbTest`, `SlashingRefundLockOwnershipDbTest`,
+  `LeakTopUpSlashDbTest`, `LeakRevertRestoresBondTest`,
+  `RandaoSeedMissingBlockDefersTest`, `SyncPageLocalChainValidationTest`,
+  `ParallelBranchReconcileTest`, plus the full `bigt-ai-servercore` surefire
+  suite.
+- Full `mvn -B verify` — **BUILD SUCCESS**, final tree, all 8 reactor modules,
+  25:58 min (finished `2026-12-17T22:35:51+01:00`):
+  `bigt-ai-core`, `bigt-ai-servercore`, `bigt-ai-bridge`, `layer0-server`,
+  `l1-order-server`, `l1-payment-server`, `l1-social-server` all SUCCESS, no
+  failures or errors.
+- Not rerun in this review pass: the local-process production-parameter
+  five-node mesh drill and Docker-only partition/leak/deep-reorg harnesses
+  remain as recorded gaps (Docker socket/`newuidmap` absent; the mesh drill
+  predates this follow-up source change).
+
+### Cut recommendation
+
+**No-cut (pending follow-up).** The local hardening, validation/confirmation
+parity, lifecycle and reference-outcome fixes pass the complete Maven gate and
+targeted PostgreSQL regressions, but the open pruned-anchor seed exit-deferral
+finding (and the unrerun multi-node/Docker drills) must be closed and verified
+before cutting an L0 image. No L0 acceptance/finality/evidence/reward/wire/
+genesis rule was changed in this pass.
+
+## Latest review follow-up — 2026-12-17 (pruned seed churn deferral, missing SLASHING deferral, rule-change revert, final mesh)
+
+Closed all four findings from the latest review without reverting unrelated
+working-tree changes. No L0 acceptance/finality/evidence/reward/wire/genesis
+rule change remains in the cut image.
+
+1. **High — pruned-anchor seed EXIT reconstruction disagreed with the
+   churn-deferred fold.** `AncestryFold.readBranchSeedFacts` collected
+   confirmed lifecycle facts at their confirming position and applied
+   `position - 1` directly, bypassing `AncestryChurnReplay`. A seed EXIT that
+   exceeded the per-epoch churn cap was therefore excluded immediately on a
+   pruned-anchor read while the full/confirmed fold deferred it to the deferred
+   apply-epoch boundary.
+   - Fix: `readBranchSeedFacts` now collects the earliest lifecycle fact per
+     block, reconstructs the same STAKE/EXIT transition stream and applied
+     slash offences as `derive`, runs `AncestryChurnReplay.replay` with the
+     configured seed active count, and assigns a deferred EXIT the branch-
+     effective position `max(position - 1, appliedEpoch * slots - 1)` before
+     recording seed exclusion. Slash exclusion keeps `position - 1`.
+   - Regression: `PrunedAnchorSeedParityDbTest.churnDeferredSeedExitMatchesOnFullAndPrunedAnchors`
+     on real PostgreSQL configures two genesis seeds, confirms both EXITs
+     through `PosTransitionService.applyConfirmed` under cap 1, prunes the
+     confirmed anchor, and compares the full active set against
+     `AncestryFold.branchDerivedActiveStore`. Pre-fix the pruned read returned
+     0 active seeds while the full node returned 1; it now passes with equal
+     membership and surviving seed. Full class 4/0/0/0.
+
+2. **High — validation mode treated a missing SLASHING body as applied.**
+   `AncestryFold.slashEventApplied` returned `true` for validation stores when
+   `store.get(slashingHash)` was null and no applied/no-op outcome row existed.
+   An unconfirmed parent's accepted no-op SLASHING reference could therefore
+   exclude a live re-staked validator on the node missing the evidence body
+   while a node with the body kept it active.
+   - Fix: in validation mode a missing SLASHING body with no authoritative
+     applied/no-op outcome now throws `TransientCheckException` (defer); strict
+     legacy folds retain their prior provisional behavior.
+   - Regression: `UnconfirmedParentNoopSlashingDbTest.missingNoopSlashingBodyDefersInsteadOfExcludingTheLiveGeneration`
+     on two independent PostgreSQL databases builds a released first bond
+     generation plus a live re-staked generation, confirms a no-op SLASHING
+     reference on Y (asserting the recorded no-op outcome and that the live
+     generation stays active), blanks X's SLASHING body while keeping its
+     action/branch facts, and asserts the production validation active-set read
+     defers. Pre-fix it returned a speculative active set without throwing; it
+     now passes (1/0/0/0). Both new regressions failed on the pre-fix tree and
+     pass after the fixes.
+
+3. **High — unapproved targetless-slashing evidence-rule change.**
+   `ServiceBaseCheck.checkSlashingSolidity` rejected targetless attestation
+   proofs, changing which SLASHING blocks are valid without recorded user
+   approval or a fresh-genesis assessment.
+   - Resolution: reverted/held outside the cut image. `StakeService.slashingAttestationOffenceEpoch`
+     now restores the pre-existing no-target fallback to the slashing
+     container parent's chain epoch, and `ServiceBaseCheck` defers when the
+     parent epoch is unavailable instead of rejecting the proof. The
+     unapproved targetless-rejection regression was removed. The earlier
+     approved target-bearing chain-epoch derivation (`targetEpoch` instead of
+     wall-clock slot epoch) remains. No L0 evidence rule change is present in
+     this tree; if the targetless rejection is wanted later it still requires
+     explicit user approval and fresh-genesis/coordinated-upgrade assessment.
+
+4. **High — final-tree production mesh drill missing after source changes.**
+   - Verification: reran the gate and production-parameter five-node drill
+     sequentially on the exact final tree. `mvn -q -DskipTests package` exit 0;
+     `helper/check-layer-deps.sh` — `layer-dependency guard: OK`;
+     `mvn -B verify` — **BUILD SUCCESS**, all reactor modules, 0 failures/
+     errors, 23:48 min. Final jar SHA-256:
+     `1121242b549f3dca8cbdbc7a977097c72b2bf57f3f0ac03d73bb7d8bc20caeca`.
+     The drill (`run-20261217T223059Z`, production `Layer0Params`, five
+     independent PostgreSQL databases) exited 0 and logged
+     `PASS: local 5-node production-parameter mesh drill`: fresh finality
+     epoch 2 / `53e3d1b2…`; `kill -9` node 3 restart converged epoch 2; 2/5
+     outage advanced cl34 -> 36 with finality fixed; rejoin converged finalized
+     epoch 3 / `f27d0309…`; node-5 empty-db replay converged on the same epoch;
+     equal-length cl44 branches `d73b6ba9…` / `d944c9f5…` healed to finalized
+     epoch 4 / `33d55330…`; every snapshot had 5 deposits, 0 slashed, total
+     bond `160000000000`. Artifacts are retained in
+     `plan/verification/2026-12-16-production-mesh/run-20261217T223059Z/`
+     with refreshed `mvn-verify.log.gz` / `mvn-verify-summary.txt` and README
+     section.
+
+Targeted regression groups on the final tree also passed on real PostgreSQL,
+including `PrunedAnchorSeedParityDbTest` (4/0/0/0),
+`UnconfirmedParentLifecycleActiveSetDbTest` (8/0/0/0),
+`ChurnReplayEquivalenceDbTest`, `SlashingChainEpochDomainDbTest`,
+`ReStakeGenerationDbTest`, `AncestryFoldTest` and
+`PrunedAnchorSeedWeightTest`.
+
+Remaining residual risk: Docker-only multi-node harnesses
+(`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+wall-clock inactivity-leak and deep-reorg/partition runs) remain unexecuted on
+this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+absent; they require a Docker-capable host. No open Critical/High code finding
+remains.
+
+### Cut recommendation
+
+**Cut (with recorded Docker residual risk).** The two remaining code findings
+are fixed with database-backed regressions that failed before the change and
+pass after; the unapproved targetless evidence-rule change was reverted so the
+cut image carries no unapproved L0 rule change; the full Maven gate and the
+final-tree production-parameter five-node mesh drill pass. The Docker-only
+partition/leak harnesses remain the only unrun verification gap and must be
+executed on a Docker-capable host before any higher-assurance release beyond
+this pre-cut tree.
+
+## Latest review follow-up — 2026-12-18 (targetless SLASHING missing parent deferral)
+
+Closed the outstanding High finding without reverting or modifying unrelated
+working-tree changes and without changing any L0 evidence/acceptance rule:
+
+- **High — missing/pruned SLASHING container parent became a permanent veto or
+  no-op for targetless evidence.** `StakeService.slashingAttestationOffenceEpoch`
+  returned `-1` when the targetless fallback's container parent body was absent
+  or pruned. `slashingWouldApplyOnBranch` treated that as a deterministic
+  no-op (so a validation fold could keep a live generation active while a full
+  node applied the slash), `slashingAppliesOnBranch` returned false (so
+  `ReferenceVerdicts.preConfirmAllows` permanently vetoed the reference), and
+  direct apply called `consumeSlashNoOp` and recorded a terminal no-op outcome.
+  - Fix: the shared helper now throws `TransientCheckException` when the
+    targetless container parent is unavailable/missing/pruned or its chain
+    epoch cannot be derived, and never maps those states to `-1`. The
+    reference/fold callers propagate the deferral, and the apply path now
+    defers instead of consuming a no-op when an offence position is not
+    derivable. Target-bearing evidence still uses the signed `targetEpoch`
+    unchanged; the targetless fallback rule itself is preserved.
+  - Regression: `TargetlessSlashingMissingParentDbTest` on two independent
+    PostgreSQL databases (one full parent, one with the parent body blanked)
+    covers both the production `ServiceVerifyReward.verifyRewardChainConfirmReferenced`
+    reference-confirmation path and the `PosTransitionService.applyConfirmed`
+    apply path. It asserts `TransientCheckException` deferral with no
+    vetoed/partial summary, no terminal slash outcome/no-op row, no slash
+    ledger row, and validation-fold deferral; after restoring the parent body
+    both nodes confirm with identical accepted summaries and apply the slash.
+    Pre-fix both tests failed at the deferral assertions (the reference path
+    returned normally with a vetoed summary and the apply path consumed a
+    no-op); after the fix both pass (2/0/0/0).
+
+Verification on this follow-up tree:
+
+- Targeted PostgreSQL regressions passed: `TargetlessSlashingMissingParentDbTest`
+  (2/0/0/0), `SlashingChainEpochDomainDbTest`, `ReStakeGenerationDbTest`,
+  `ReleasedValidatorSlashIT`, `UnconfirmedParentNoopSlashingDbTest`,
+  `UnconfirmedParentLifecycleActiveSetDbTest`, `SlashingRefundLockOwnershipDbTest`,
+  `NoopSlashLifecycleFactTest`, `AncestryFoldTest`,
+  `StoreReadFailureDefersSolidityTest`, `SlashingHistoryEvidenceTest`,
+  `PrunedAnchorSeedParityDbTest`.
+- `mvn -q -DskipTests package` — exit 0.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 23:52 min
+  (finished `2026-12-18T00:27:35+01:00`), including
+  `TargetlessSlashingMissingParentDbTest` (2/0/0/0) and all existing
+  PostgreSQL-backed and integration suites with no failures/errors.
+- Not rerun for this incremental deferral-only change: the local-process
+  production-parameter five-node mesh drill and the Docker-only multi-node
+  partition/leak harnesses. The pre-existing Docker harness gap remains
+  unchanged (no `/var/run/docker.sock` or `newuidmap`/`newgidmap` on this
+  host).
+
+### Cut recommendation
+
+**Cut (with recorded mesh/Docker residual risk).** The outstanding High finding
+is closed with a two-store PostgreSQL regression that failed before the fix and
+passes after, the full Maven gate and layer-dependency guard pass, and no L0
+acceptance/evidence/genesis rule changed. The unrerun production-parameter mesh
+drill and Docker-only partition/leak harnesses remain the residual verification
+gap for a Docker-capable host.
+
+## Latest review follow-up — 2026-12-18 (validation-fold coverage, current-tree gate and mesh evidence)
+
+Closed all three findings from the latest review without reverting or modifying
+unrelated working-tree changes. This follow-up changes no production consensus
+code: it adds the missing database-backed validation-fold assertion, refreshes
+the retained gate/mesh evidence for the current tree, and makes the local
+fresh-mesh drill startup order deterministic.
+
+1. **Medium — `TargetlessSlashingMissingParentDbTest` did not reach
+   `AncestryFold.slashEventApplied` / `slashingWouldApplyOnBranch`.**
+   - Finding: the existing validation active-set call resolved the unconfirmed
+     confirming beacon through
+     `acceptedReferencesOnBranchForValidation` → `preConfirmAllows` →
+     `slashingAppliesOnBranch`, which threw before `AncestryFold.derive`
+     invoked `slashEventApplied`. A regression making
+     `slashingWouldApplyOnBranch` treat the missing parent as a deterministic
+     no-op could therefore leave the test green.
+   - Fix: added
+     `TargetlessSlashingMissingParentDbTest.validationFoldReachesSlashEventAppliedAndDefersOnMissingParent`.
+     It builds the same two-store chain, blanks the SLASHING container parent
+     body, materializes the unconfirmed confirming beacon's accepted branch
+     summary (so `acceptedReferencesOnBranchForValidation` resolves the
+     summary without calling `preConfirmAllows`), asserts
+     `StakeService.slashAppliedOnBranch` is null (no authoritative outcome),
+     then drives the production validation active-set read. That read reaches
+     `AncestryFold.walkFacts` → `slashEventApplied` →
+     `slashingWouldApplyOnBranch` and must throw `TransientCheckException`
+     with the missing-parent diagnostic. If `slashingWouldApplyOnBranch`
+     returned a deterministic `false` no-op for the missing parent, the fold
+     would return a speculative active set and the test would fail.
+   - Result: `TargetlessSlashingMissingParentDbTest` is 3/0/0/0 in the retained
+     full `mvn -B verify` run.
+
+2. **High — production-parameter mesh drill not rerun on the current tree.**
+   - Reran the local five-node drill sequentially after the full gate on the
+     exact gate-result jar: SHA-256
+     `57b51fc91000a3b1f40b96245dffc3d984d4c64dcf8751756f8f13965490ad04`.
+     Run `run-20261218T003522Z` exited 0 and logged
+     `PASS: local 5-node production-parameter mesh drill` (production
+     `Layer0Params`, five independent PostgreSQL databases, `-Dpos.warmupSlots=1`).
+     Stage 1 fresh finality epoch 1 / `3a4ff747c66a…` at cl24; stage 2
+     `kill -9` node 3 restart converged finalized epoch 1 / `3a4ff747c66a…`;
+     stage 3 2/5 outage advanced cl26→28 with finality unchanged; stage 4
+     rejoin converged finalized epoch 2 / `6cefe3ae7e1b…`; stage 5 node-5
+     empty-database replay converged on the same finalized epoch 2 and head
+     `a44b122c1716…`; stage 6 equal-length cl36 branches
+     `cbf9baf175b5…` / `c0b42ea17211…` healed to finalized epoch 5 /
+     `adc14e1b167e…`; every snapshot had 5 deposits, 0 slashed validators,
+     total bond `160000000000`.
+   - Harness-only startup-order fix: an earlier attempt on the same jar
+     (`run-20261218T000253Z`) failed stage 1 because node 5 (the warmup
+     proposer under `-Dpos.warmupSlots=1`) became ready and proposed before
+     the four attesting peers finished their readiness probe, leaving the
+     peers waiting on a confirmed length that needed their votes until the
+     30-minute readiness timeout. The harness now starts and waits for the
+     four attesters before starting node 5. No production Java, consensus
+     rule, or production `Layer0Params` changed. Artifacts are retained under
+     `run-20261218T003522Z/` and summarized in
+     `plan/verification/2026-12-16-production-mesh/README.md`.
+
+3. **High — retained verification evidence stale / did not identify current
+   tree.**
+   - Reran the full gate on the final tree: `mvn -q -DskipTests package`
+     exit 0 (started `2026-12-17T23:38:20Z`), `helper/check-layer-deps.sh` —
+     `layer-dependency guard: OK`, and `mvn -B verify` — **BUILD SUCCESS**,
+     all 8 reactor modules, 24:01 min (started `2026-12-17T23:38:39Z`,
+     finished `2026-12-18T01:02:42+01:00`). The retained
+     `plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz` is this
+     run and contains `TargetlessSlashingMissingParentDbTest` (3/0/0/0) and
+     `ProductionParamsConsensusIT` (1/0/0/0). `mvn-verify-summary.txt` and
+     `README.md` were refreshed with the matching jar SHA-256
+     `57b51fc9…` and `run-20261218T003522Z` results.
+
+Remaining residual risk: Docker-only multi-node harnesses
+(`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, full
+wall-clock inactivity-leak and deep-reorg/partition runs) remain unexecuted on
+this host because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are
+absent; they require a Docker-capable host.
+
+### Cut recommendation
+
+**Cut (with recorded Docker residual risk).** All latest review findings are
+closed: the validation-fold regression now reaches the claimed
+`slashEventApplied` path, the retained full Verify log/summary/README match
+the current tree and jar, and the production-parameter five-node drill passes
+sequentially after the gate on that exact jar. No L0 acceptance, evidence,
+finality, reward, wire, or genesis rule was changed in this follow-up. The
+Docker-only partition/leak/deep-reorg harnesses remain the only unrun
+verification gap and must run on a Docker-capable host before any
+higher-assurance release beyond this pre-cut tree.
+
+## Latest review follow-up — 2026-12-18 (residual local hardening: paging, P2P inventory/orphans, admin auth, fork-choice proposer, Kafka adverts)
+
+A read-only adversarial pass over the current working tree re-checked the
+residual list from this record (equal-length inside-epoch fork-choice tie
+behaviour, non-chain paging/truncation, admission/discovery bounds, earlier
+items 14/15/18/19/21/22/24/28/29/31, bridge items 20-22, unvalidated fetch
+paths, orphan-pool caps). The 2026-12-23 Critical/High rule changes remain
+unapproved and unchanged; the uncommitted follow-up work remains in place.
+Five local-hardening findings were accepted and fixed.
+
+| # | Severity | Location | Critique / scenario | Type | Fix | Regression |
+|---|---|---|---|---|---|---|
+| 1 | Medium | `DatabaseFullBlockStoreBase.blocksFromNonChainHeigth`, `BlockStoreInterface`, `BlockService`, `BaseDispatcherController`, `SyncBlockService.requestNonChainBlocks` | SQL ordered by height only while the client advanced `cutoffHeight=highest+1`, so more than one page of blocks at the same height was skipped. The method also caught `Exception` and returned a silent partial page, and had no byte budget. | Local hardening | Added `(height, hash)` cursor overload, stable `ORDER BY height ASC, hash ASC`, byte budget, SQL/closed-store error propagation, HTTP cursor parameters, and client cursor + legacy-peer fallback. | `NonChainPagingCursorDbTest` (cursor page reaches all 7 same-height rows; closed store throws `BlockStoreException`) |
+| 2 | Medium | `bigt-ai-core/.../P2PNode.receive`, `rememberOrphan`, `retryOrphans`, `acceptLoop` | `knownInventory` was populated before payload-cap/validation, so one rejected delivery permanently suppressed redelivery. Orphan pool had only a count cap (up to 16 MiB per block) and inbound connections had only a global cap; handshakes used an unbounded cached pool. | Local hardening | Add inventory only after acceptance; validate size first; add orphan byte budget, per-IP orphan cap, per-IP inbound peer cap, bounded handshake counter and bounded worker executor. | `P2PNodeTest.rejectedInventoryIsNotRememberedAsAccepted` |
+| 3 | Medium | `BaseDispatcherController.isSensitivePosCommand` / `SENSITIVE_ADMIN_COMMANDS` | `regSubtangle`, `updateSubtangle`, `adjustHeight`, `addAccessGrant` and `deleteAccessGrant` mutated node permissions/state without the fail-closed admin credential when `permissioned=false`. | Local hardening | Added the commands to the fail-closed credential set (loopback direct operator or `X-Api-Key`). Public block/tx submission (`batchBlock`) is deliberately unchanged to preserve mesh/bridge submission. | `AdminStakeAuthTest.mutatingAdminCommandsRequireTheAdminCredentialToo` |
+| 4 | Medium | `ServiceBaseConfirmation.addAllUnconfirmedBlocks` deadlock-break winner | Duplicate-conflict siblings were collected before chain/solidity checks; the deadlock-break selected the lowest hash without re-running the verifier-equivalent chain/solidity checks, so a rejected sibling could be named by an honest beacon. | Local hardening | Sort siblings and run `checkBestExecutionChain` + `checkReferencedBlockForSweep`, parking deterministic failures; fall back to `refs=0` when none pass. | Existing `SiblingBatchDeadlockIT` path; compile/package gate |
+| 5 | Medium | `KafkaSeedDiscovery.addDiscovered` / `addGossipAdvertised`, `GossipProtocol` `MSG_KAFKA_ADVERT` | Unauthenticated gossip could merge unbounded/arbitrary broker endpoints and eclipse a configured broker set. | Local hardening | Ignore gossip adverts when static config or trusted DNS seeds exist; validate `host[:port]` endpoints; cap message entries (16) and live broker set (64). | `KafkaSeedDiscoveryHardeningTest` |
+
+### Verification
+
+- Targeted tests on the modified tree:
+  - `bigt-ai-core`: `P2PNodeTest` passed.
+  - `bigt-ai-servercore`: `NonChainPagingCursorDbTest`, `AdminStakeAuthTest`,
+    `KafkaSeedDiscoveryHardeningTest` passed (9 tests, 0 failures).
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package`: exit 0.
+- `mvn -B verify`: **BUILD SUCCESS**, all 8 reactor modules (23:49 min,
+  finished `2026-12-18T13:30:22+01:00`). New suites included:
+  `P2PNodeTest` 15/0/0/0, `NonChainPagingCursorDbTest` 2/0/0/0,
+  `AdminStakeAuthTest` 5/0/0/0, `KafkaSeedDiscoveryHardeningTest` 2/0/0/0.
+  Jar SHA-256: `e81db612bf857e59580baf2718ca4e282c975e31310ae8da60692e04b8b153ab`.
+- Production-parameter five-node mesh drill (`run-20261218T123028Z`, exit 0,
+  `PASS: local 5-node production-parameter mesh drill`, production
+  `Layer0Params`, five independent PostgreSQL databases):
+  stage 1 fresh finality epoch 2 / `6ba123a5a8e6`; stage 2 `kill -9` node 3
+  restart converged finalized epoch 2; stage 3 2/5 outage advanced cl44 with
+  finality unchanged; stage 4 rejoin converged finalized epoch 7 /
+  `4a25da7b1344`; stage 5 fresh node-5 replay converged on epoch 7; stage 6
+  equal-length cl88 branches `5dbabf869f92` / `d896b5827a3d` healed all five
+  nodes on finalized epoch 9 / `5d6745bab45b`; every snapshot had 5 deposits,
+  0 slashed, total bond `160000000000`.
+- Docker-only harnesses (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+  `leak-drill-5.sh`, deep-reorg/partition runs) remain the recorded residual
+  host gap (`/var/run/docker.sock` and `newuidmap`/`newgidmap` absent).
+
+### Explicitly not changed (rule/design work requiring approval)
+
+- The 2026-12-23 Critical/High rule changes (beacon identity/encoding,
+  first-valid-vote rule, RANDAO seed boundary/proposer reveal, veto predicate,
+  released-validator evidence, withdrawal release chain fact, churn marker
+  lifecycle, EXIT churn exclusion semantics) are consensus-rule changes and
+  were not altered without explicit user approval and a fresh-genesis note.
+- Bridge items 12-20 20-22 (5-of-5 anchor signer keys, shared vault scripts,
+  burn/peg-out path) remain design/fresh-genesis work.
+- Earlier item 14 (node-local EXIT nonce / STAKE lifecycle) and item 15
+  (same-beacon blind spot / verification cost) were re-read and remain
+  classified as rule/design changes or accepted residual risk; no silent L0
+  acceptance/evidence/reward rule change was introduced here.
+
+## Latest review follow-up — 2026-12-18 (consensus findings C1-C7)
+
+Implemented the local deterministic fixes from the C1-C7 review and added
+regressions that exercise the real PostgreSQL/confirm paths where the defect
+is on that path. All unrelated working-tree changes were preserved. Phase 2
+approval-gated work (per-block proposer RANDAO reveal, bridge anchor
+rule/signers/vault, deeper ancestry/checkpoint-index changes) was not touched.
+No column/store-schema change and no L0/L1 boundary change was introduced.
+
+| ID | Fix | Regression / pre-fix defect evidence |
+|---|---|---|
+| C1 | `processWithdrawals` now derives `churnLimit(activeCount)` from the confirming branch's active set at each release epoch instead of `releaseCandidates.size()`, removes the `Long.MAX_VALUE` bypass, and caps replay of a recorded marker too. `processWithdrawalsForConfirmingBeacon` catches up from the earliest pending scheduled tranche to the requested epoch, so each epoch keeps its own churn-capped `relb_<branch>_<epoch>` marker and a finality jump cannot collapse several tranches into one epoch. | `WithdrawalChurnConvergenceDbTest.eachEpochReleasesAtMostChurnAndTheRemainderReleasesLater` (10 withdrawable rows, churn 4: 6/2/0 rows remain after epochs 10/11/12 and each marker has 4 entries), plus the existing two-store batch-shape and finality-jump tests. Pre-fix the direct path passed `churn = releaseCandidates.size()` and `cap = Long.MAX_VALUE`, so epoch 10 released all 10 overdue rows and recorded a 10-entry marker instead of 4. |
+| C2 | Removed the node-local `getAllStakeDeposits()` cleanup loop (`releaseStakeDeposit` / `restoreSeedReplacement`) from `processWithdrawals`. Withdrawal release now mutates only branch-derived release candidates; a losing/unconfirmed local row is never deactivated or restored by confirmation. The seed bootstrap guarantee remains branch-derived (the configured seed still counts from genesis facts when its replacement STAKE is off-branch). | `WithdrawalChurnConvergenceDbTest.aLocalUnconfirmedStakeRowDoesNotChangeConfirmState`: store X has a stale unconfirmed local STAKE row, store Y does not; both run `PosTransitionService.applyConfirmed` and end with identical branch active-set and bond digests, and store X's stale row keeps its original activation. Pre-fix the cleanup loop ran `releaseStakeDeposit` and changed that local row's `activated_epoch` to `-1`. `GenesisGateMatrixIT.aSeedRestakeThatNeverConfirmsFallsBackToTheSeed` was aligned to assert no local-row mutation while the configured seed remains active from genesis facts. |
+| C3 | `blockConfirmedOnSurvivingBranch` now propagates `BlockStoreException` and generic failures as `TransientCheckException`; only a positive ancestry result returns true. A missing/pruned ancestry block can no longer be read as "slash not on surviving branch". | `UnwindAncestryReadFailureDbTest`: seeds synthetic mint outputs and a refund lock for a SLASHING container, blanks an ancestry block body, and asserts `reconcileUnwoundBranchStakeState` throws `TransientCheckException` with both mint outputs and the lock byte-identical; restoring the body completes the unwind and removes them. Pre-fix the broad catch returned `false`, so `clearSlashingMintOutputs` deleted the outputs and lock. |
+| C4 | `branchHasLifecycleEvents`, `slashingWouldApplyOnBranch`, `slashingAppliesOnBranch`, `branchAnchorBefore`, and the legacy active-set fallback now map read/ancestry failures to `TransientCheckException` instead of deterministic false verdicts. Only explicitly malformed evidence parsing remains a deterministic `false` (already rejected by `checkSlashingSolidity`). | `SlashingApplicabilityReadFailureTest`: injects a generic `IllegalStateException` from `getRewardChainLength` and asserts both applicability helpers and `ReferenceVerdicts.preConfirmAllows` throw `TransientCheckException`. Pre-fix the generic catch returned `false` (`does not apply` / reference veto). Existing `StoreReadFailureDefersSolidityTest` and `TargetlessSlashingMissingParentDbTest` continue to cover the formal/validation-fold and missing-parent deferral paths. |
+| C5 | `firstValidVotes` now passes the caller-supplied `justified` set into `foldVotes` instead of `Set.of(0L)`. | `CasperFirstValidVotesTest`: a vote with target epoch 2 and justified source epoch 1 is selected when `justified={0,1}`, and not selected when only genesis is justified. Pre-fix the helper ignored `justified`, seeded only genesis, and returned no vote for the non-genesis source. |
+| C6 | `anchorOnConfirmingAncestry` now rejects a non-beacon reward ancestry with `VerificationException`, matching the production `ReferenceVerdicts` walk instead of treating it as same-branch conflict. | `AnchorCopyBranchTest.helperNonBeaconAnchorAncestryIsAlsoAnInvalidVerdict` alongside the existing production `ReferenceVerdicts` non-beacon test. Pre-fix the helper returned `true` for a non-beacon ancestry block. |
+| C7 | Replaced the 8 KiB total attestation cap with explicit field caps derived from the PQ wire sizes: `MAX_VALIDATOR_PUBKEY_BYTES` (prefixed dual KeyBundle), `MAX_SIGNATURE_BYTES` (canonical dual SignatureBundle), `MAX_RANDAO_FIELD_BYTES`, and a total with 256 bytes of framing headroom. Added the FIPS 204/205 signature-size constants and corrected `ML_DSA_87_PUBKEY_BYTES` to the real 2592-byte wire value. | `AttestationByteBoundsTest.realSignedAttestationsFitTheirExplicitFieldBounds`: signs with real `PQKey.createNewMLDSA()` and a real dual `PQKey.fromSeeds(...)`, asserts the dual bundle is >8 KiB and still within the explicit bounds (observed pubkey 2665/2665, signature 34427/34427, serialized 37300/37556). Pre-fix the dual bundle was rejected by the 8192-byte total cap. |
+
+Verification run on the final tree:
+
+- Targeted tests passed: `AttestationByteBoundsTest`, `CasperFirstValidVotesTest`,
+  `SlashingApplicabilityReadFailureTest`, `UnwindAncestryReadFailureDbTest`,
+  `WithdrawalChurnConvergenceDbTest`, `WithdrawalUnwindBranchDbTest`,
+  `BondReleaseFinalityHeightDbTest`, `WithdrawalBranchDeterminismDbTest`,
+  `WithdrawalChurnDeterminismTest`, `AnchorCopyBranchTest`,
+  `GenesisGateMatrixIT`, plus the broader consensus/targeted suite
+  (`TargetlessSlashingMissingParentDbTest`, `UnconfirmedParentNoopSlashingDbTest`,
+  `UnconfirmedParentLifecycleActiveSetDbTest`, `SlashingChainEpochDomainDbTest`,
+  `SlashingRefundLockOwnershipDbTest`, `PrunedAnchorSeedParityDbTest`,
+  `ChurnReplayEquivalenceDbTest`, `ReleasedValidatorSlashIT`,
+  `ReStakeGenerationDbTest`, `SlashingApplicabilityDbTest`, `AncestryFoldTest`,
+  `PrunedAnchorUnwindTest`, `StoreReadFailureDefersSolidityTest`,
+  `CasperSlashableVoteRelayTest`).
+- `mvn -q clean -DskipTests package` — pass.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- Full `mvn -B verify` on the final tree — `BUILD SUCCESS` (24:00 min; all modules succeeded: core, servercore, bridge, layer0-server, l1-order-server, l1-payment-server, l1-social-server; failures 0).
+- Residual risk: the local-only fixes were not accompanied by a fresh-genesis
+  rule note because they enforce the already-documented churn schedule and
+  tighten malformed/padding bounds rather than changing acceptance semantics;
+  Docker-only five-node harnesses (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`) remain unrun on this host (no Docker socket/namespaces).
+
+## Latest review follow-up — 2026-12-18 (proposer/verifier veto cap, fail-closed confirm/unwind, C3-C7 evidence)
+
+Implemented the outstanding C1-C7 review items in the working tree without
+reverting unrelated changes. No L0 acceptance, finality, evidence, reward, wire
+or genesis rule was changed; Phase-2 approval-gated work (a per-block proposer
+RANDAO reveal, bridge anchor/signer/vault redesign) was left untouched. No
+schema column or L0/L1 boundary change was introduced.
+
+| ID | Change | Regression / evidence |
+|---|---|---|
+| C1 | Added `SettlementReferences.resolveForProposal`: it repeatedly selects from the candidate pool, evaluates the shared ordered verdict, excludes vetoed candidates and refills the freed slots, so the ordered pre-confirm veto runs BEFORE the 40-reference cap. `SlotService.proposeBeaconBlock` now uses it for the declared proposal set; validation/confirmation keep using `resolveForBeacon` on the declared set, so accepted set and fee surplus match. Threaded the beacon chainlength and reward parent through the `ServiceBaseConfirmation.addAllUnconfirmedBlocks` sweep and its chainlength-aware hook. Removed the dead `ServiceBaseCheck.preConfirmAllows` helper that used the reference's own chainlength instead of the confirming beacon's. | `VetoedReferenceCapTest.moreThanFortyVetoedCandidatesAheadOfAValidCandidateDoNotStarveIt`: 45 vetoed candidates ranked ahead of one valid candidate; the valid candidate is selected, its fee surplus is 50, and proposal and verifier derive identical accepted sets and fee surplus. |
+| C2 | Confirmation/unwind now abort on non-deterministic failures instead of logging and continuing: `PosTransitionService.applyWithdrawals` generic failures, `applyUnconfirmed` leak-revert failures (including non-`BlockStoreException`), stake-confirmation clear failures, confirm-time inactivity-leak apply failures, pending transition read/verify/drop/clear failures, pending leak beacon reads; `StakeService.bondReleasedOnAncestry` generic ancestry failures now raise `TransientCheckException` instead of returning `false`. The deliberately durable transition retry path (tested by `TransitionRetryDurabilityTest`) is unchanged. | `ConsensusWriteFailureAbortsTest` (3): injected non-store leak revert, non-store withdrawal release and generic bond-release ancestry failures all abort. Existing `LeakDeferralOrderTest` (12), `TransitionRetryDurabilityTest` and `LeakFailureRetryTest` pass. |
+| C3 | No rule change was needed. Recorded the existing two-store PostgreSQL coverage for release/slash/exit equivalence and unwind: `ReleasedValidatorSlashIT` (two stores, no-op slash consumption and abandoned-branch mint removal), `WithdrawalChurnConvergenceDbTest` (two stores, batch-shape/finality-jump/local-unconfirmed-row convergence), `WithdrawalUnwindBranchDbTest` (confirm/unwind/reconfirm), `VoteFirstValidFoldIT`, `FoldLedgerEquivalenceTwoStoreDbTest`, `ValN2AcceptedSetTwoStoreDbTest`, `ChurnReplayEquivalenceDbTest` and `TwoNodeConvergenceDbTest`. | All named tests ran against PostgreSQL in the final `mvn -B verify` (0 failures/errors). |
+| C4 | Extended `ElectionSeedIndependentIT` with boundary offsets 0, 1 and 2 on two branches with different boundary parents, and a no-commitment fallback test across the same offsets/parents. The seed is invariant to the anchor and boundary parent and never equals the candidate block hash. The per-block proposer reveal remains an approval-gated Phase-2 rule change (not implemented here). | `ElectionSeedIndependentIT` 2/0/0/0 (PostgreSQL). Existing `RandaoBoundaryProposerCannotChooseSeedTest`, `RandaoSeedMissingBlockDefersTest`, `RandaoWithholdingEvidenceTest` pass. |
+| C5 | Added a real `ServiceBaseCheck.verifyProposerSignature` assertion for the padded-signature variant in `BeaconIdentityVariantIT` alongside the existing wire-byte/semantic-identity, store and non-minimal-header checks. | `BeaconIdentityVariantIT` 3/0/0/0 (PostgreSQL). |
+| C6 | No production change needed. `VoteFirstValidFoldIT` proves over two PostgreSQL stores that a later conflicting target copy cannot remove counted justified weight while remaining slash evidence; `CasperFirstValidVotesTest` covers the justified-source seed. | `VoteFirstValidFoldIT` 2/0/0/0; `CasperFirstValidVotesTest` passes. |
+| C7 | Added hostile-peer bounds regressions for the shared dispatcher and gossip listener: oversized HTTP body rejected before the handler, saturated request queue rejected without dispatch, per-IP gossip connection cap and release, total gossip connection cap across addresses. Existing sync dense-page typed error, local-chain page linkage, P2P inventory/orphan caps, admin credential and Kafka advert hardening tests continue to pass. | `DispatcherBoundsTest` 2/0/0/0; `GossipConnectionCapsTest` 2/0/0/0; `SyncPageLocalChainValidationTest`, `DensePageTypedErrorTest`, `SyncTargetSelectionTest`, `P2PNodeTest`, `AdminStakeAuthTest`, `KafkaSeedDiscoveryHardeningTest` pass. |
+
+### Verification
+
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package`: exit 0.
+- Targeted PostgreSQL-backed regressions on the final tree:
+  `ElectionSeedIndependentIT` (2/0/0/0), `BeaconIdentityVariantIT` (3/0/0/0),
+  `ReleasedValidatorSlashIT` (2/0/0/0), `VoteFirstValidFoldIT` (2/0/0/0),
+  `WithdrawalChurnConvergenceDbTest` (4/0/0/0),
+  `WithdrawalUnwindBranchDbTest` (1/0/0/0), `VetoedReferenceCapTest` (1/0/0/0),
+  `ConsensusWriteFailureAbortsTest` (3/0/0/0), `DispatcherBoundsTest` (2/0/0/0),
+  `GossipConnectionCapsTest` (2/0/0/0).
+- Full `mvn -B verify` on the final tree: **BUILD SUCCESS**, all 8 reactor
+  modules, 24:12 min (finished `2026-12-18T16:33:31+01:00`), failures 0,
+  errors 0. Executable jar SHA-256:
+  `cb303b911c8461ec2e87765ef1d42733d28979532463a5fa6996f4e652063d5a`.
+- Production-parameter local five-node mesh drill on the final jar:
+  `run-20261218T155816Z` (jar SHA-256
+  `cb303b911c8461ec2e87765ef1d42733d28979532463a5fa6996f4e652063d5a`,
+  `-Dpos.warmupSlots=1`, production `Layer0Params`, five independent
+  PostgreSQL databases) exited 0 and logged
+  `PASS: local 5-node production-parameter mesh drill`. Stage 1 fresh finality
+  reached epoch 1 / `0335daddc6fa…` at chainlength 32; stage 2 `kill -9` node 3
+  restart converged on finalized epoch 1; stage 3 2/5 outage advanced
+  chainlength 34 -> 36 with the finalized checkpoint unchanged; stage 4 rejoin
+  converged on finalized epoch 3 / `76557d2012a6…`; stage 5 fresh node-5
+  empty-database replay converged on finalized epoch 3 and the final snapshot
+  reached finalized epoch 5 / `368bd812ca9c…`; stage 6 equal-length chainlength
+  53 branches `3c85d3c0009b…` / `96a68f12d980…` healed all five nodes on
+  finalized epoch 5 / `368bd812ca9c…`. Every snapshot recorded 5 deposits,
+  0 slashed validators and total bond `160000000000`. Artifacts are retained in
+  `plan/verification/2026-12-16-production-mesh/run-20261218T155816Z/` and
+  `plan/verification/2026-12-16-production-mesh/README.md`.
+
+Residual gap: Docker-only harnesses (`helper/fulltest/run-tests.sh`,
+`fault-drill-5.sh`, `leak-drill-5.sh`, full wall-clock leak/deep-reorg drills)
+still require a Docker-capable host (`/var/run/docker.sock`,
+`newuidmap`/`newgidmap` absent here). The per-block proposer RANDAO reveal
+(decision 3) and bridge anchor/signer/vault redesign remain Phase-2
+approval-gated rule changes.
+
+## Latest review follow-up — 2026-12-18 (remaining critic hardening: duty fail-closed, rejected STAKE churn, walk bounds)
+
+Re-read the current tree after the C1-C7 follow-ups and implemented the
+local-hardening items among the six remaining critics. No L0 acceptance,
+evidence, finality, reward, wire, or genesis rule was changed; the working-tree
+changes present before this pass were preserved. Critic #1 (deferred EXIT
+withdrawable schedule) and the #6 design residuals remain Phase-2
+approval-gated and were **not** changed.
+
+| Critic | Finding / pre-fix defect | Fix | Regression / evidence |
+|---|---|---|---|
+| #4 High (local safety) | `ValidatorDutyService` defaulted `pos.duty.migrateLegacy=true`; with a missing per-key guard and a legacy `duty/attested` row, `reserveAttestation` seeded the guard with the candidate vote and signed, so a restored node could sign an already-signed/conflicting epoch. | Default is now fail-closed. Migration requires both `pos.duty.migrateLegacy=true` and an explicit operator floor `pos.duty.migrateLegacyFloorEpoch=<last-unknown-epoch>`; signing is refused unless the candidate target epoch is strictly above the floor. Missing/invalid floor or mismatch logs and refuses without writing the guard. `helper/prod/prod.md` updated. | `PosConsensusHardeningTest.legacyDutyMigrationFailsClosedWithoutAnExplicitFloor` and `explicitFloorAllowsLegacyMigrationAndInstallsThePerKeyGuard` (48/0/0/0 in class). Pre-fix the old migration test expected the first candidate to sign with no floor. |
+| #3 Medium-High | `applyStakeBlock` returned silently on rejected/malformed/spent/already-applied STAKEs, and `PosTransitionService.applyTransition` still wrote `STAKE|<applyEpoch>` (and the beacon marker), which `churnUsedByOthers` counts as a consumed join slot. | Added `applyStakeBlockChanged(...)` returning whether state changed (false on rejection, malformed data, non-accepted branch generation, spent bond, or idempotent replay); the existing `applyStakeBlock`/`applyStakeBlockOnBranch` void signatures remain as wrappers for binary/source compatibility. `applyTransition` uses the outcome and only writes the per-block/beacon markers when true; a no-op STAKE clears any stale pending retry and leaves the join slot free. | `RejectedStakeJoinSlotTest` (2/0/0/0): rejected STAKE writes no `x_`/beacon marker and `churnUsedByOthers` stays 0; an honest STAKE in the same epoch writes `BLOCKTYPE_STAKE|5` and consumes the slot; a malformed/empty STAKE reports false. `TransitionRetryDurabilityTest` (2/0/0/0) updated for the outcome override. |
+| #5 Medium-High | `L0AnchorHandler.anchorOnConfirmingAncestry` returned `false` when its 4096-step walk expired; `AncestryFold.activationFromWindow` returned a partial-window outcome at its 4096 cap; `DatabaseFullBlockStore`'s active-set ancestry walk broke at its cap and continued with an incomplete `onBranch` set. `ReferenceVerdicts.loadBranchSummary` already raised `MissingDependencyException`. | All remaining bounded walks now defer at the cap: anchor ancestry and stake-activation windows throw `TransientCheckException`; the active-set walk throws `TransientCheckException` when the cap is hit before all candidates are located. No false negative verdict or partial active set is returned. | `AnchorAncestryWalkBoundTest` (3/0/0/0): a 4097-beacon ancestry throws `TransientCheckException` (pre-fix returned false), an anchor found at step 4096 still resolves true, and a short chain without the anchor still resolves false. |
+| #2 High | The critic described missing withdrawal-release unwind. Re-reading the current tree shows this was already implemented before this pass: `PosTransitionService.applyUnconfirmed` calls `StakeService.reconcileUnwoundBranchStakeState`, replaying the surviving branch fold for the released validators and clearing the unconfirmed beacon's branch facts. | No new production change; verified the existing implementation and the existing PostgreSQL regressions rather than duplicating them. | `WithdrawalUnwindBranchDbTest` (1/0/0/0): confirm a releasing beacon deletes the bond/row and writes `relb_<beacon>_<epoch>`, unconfirm restores the exact pre-release row/bond/withdrawable epoch and removes `rel_<epoch>`, cursor, `weff_*` and `wep_*`, and reconfirm releases again. `WithdrawalChurnConvergenceDbTest` (4/0/0/0) covers two-store convergence and per-epoch churn markers. |
+| #1 High | Churn-deferred EXIT still anchors its withdrawable epoch to the original confirmation; fixing it changes L0 consensus semantics. | Not landed. Requires explicit user approval and a fresh-genesis note per AGENTS.md; the working-tree comment remains as documented. | N/A (approval-gated). |
+| #6 Design | Per-block proposer RANDAO reveal, bridge signer/vault/burn shape, node-local parking in confirm verdicts, Docker-only mesh/fault/leak drills. | Not landed; still approval-gated/design or host-gap items. | N/A. |
+
+### Verification (follow-up pass)
+
+- Targeted tests on the modified tree: `PosConsensusHardeningTest`
+  48/0/0/0, `RejectedStakeJoinSlotTest` 2/0/0/0,
+  `AnchorAncestryWalkBoundTest` 3/0/0/0, `TransitionRetryDurabilityTest`
+  2/0/0/0, `WithdrawalUnwindBranchDbTest` 1/0/0/0,
+  `WithdrawalChurnConvergenceDbTest` 4/0/0/0,
+  `ChurnCountsAppliedTransitionsTest` 2/0/0/0, `AncestryFoldTest` 10/0/0/0.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package`: exit 0.
+- Full `mvn -B clean verify` on the final tree: **BUILD SUCCESS**, all 8
+  reactor modules (`bigt-ai-servercore` 08:04, `layer0-server` 10:43,
+  `l1-order-server` 04:01, total 24:10 min, finished
+  `2026-12-18T18:02:07+01:00`), failures 0, errors 0.
+- Residual gap: Docker-only five-node/partition/leak harnesses remain
+  unexecuted on this host (`/var/run/docker.sock`, `newuidmap`/`newgidmap`
+  absent); #1 and the #6 design items remain pending explicit approval and a
+  fresh-genesis note.
+
+## Latest review follow-up — 2026-12-18 (C1/C2/H1/M1; R1 approval-gated)
+
+Implemented the local hardening and L1 parity findings in the current working
+tree without reverting unrelated changes. No L0 acceptance, finality, reward,
+wire, or genesis rule was changed. **R1 was not landed** because it changes L0
+exit economics/timing and requires explicit user approval plus a fresh-genesis
+(or explicitly designed activation) and coordinated-image note.
+
+| ID | Status | Change | Regression / pre-fix evidence |
+|---|---|---|---|
+| C1 | Fixed | `L0AnchorHandler` now separates deterministic validation failures (`BlockInvalidException`: malformed payloads, ownership proof, value conservation, multi-anchor, invalid anchor) from store I/O. `checkFull` returns `FailState` only for explicit invalid verdicts; plain `BlockStoreException` from store reads such as `getTransactionOutput` returns `MissingCalculation` (deferral). | `L0AnchorHandlerFailureClassificationTest` (3): injected `getTransactionOutput` `BlockStoreException` yields `MissingCalculation` (pre-fix `FailState`), zero-input value creation still `Invalid`, and a conserving block still `Success`. |
+| C2 | Fixed | Removed the bounded `ANCHOR_CONFIRM_FAILURES` quarantine-success path from `L0AnchorHandler.confirm`. Any non-store confirmation failure is logged and rethrown as `BlockStoreException`; the handler never records a successful confirmation without applying the anchor/bridge effect. | `AnchorConfirmRetryTest` (1, replaces the old quarantine test): six consecutive `confirmAnchor` failures all throw, no anchor record/peg-out is read or applied, and the next successful attempt reads the confirmed record and calls `processPegOut` exactly once. Pre-fix attempt 6 returned success without the peg-out. |
+| H1 | Fixed | Threaded the confirming beacon's branch-derived `ReferenceVerdicts.Result` through `ContractExecutionExtension` and `ContractExecutor` into `L1ContractExecutionConfirmation` and `PredictionContractExecutor`. Replaced raw `BlockEvaluation.getSolid() < 0` vetoes with the verdict's rejected / cumulative `branchVetoed` sets. Audited `l1-order-server/src/main`: no raw `getSolid() < 0` veto remains in L1 confirm settlement. Shared servercore/L0 helpers keep their existing behavior. | `BranchVerdictContractConfirmationTest` (2): two stores hold the same event with local `solid=-1` vs `solid=2`; with an accepted branch verdict both confirm, with a vetoed branch verdict both skip identical. `PredictionEventAuthenticationTest.persistedCancellationUsesBranchVerdictNotLocalSolid` covers the persisted-cancel path for both verdicts over two stores. Pre-fix the parked store skipped an accepted event and the solid store applied a vetoed one. |
+| M1 | Fixed | Deleted the dead local `anchorCopyOnSameBranch` / `anchorOnConfirmingAncestry` helper and its local anchor-table conflict walk. Tests now exercise the production `ReferenceVerdicts` conflict and branch-summary walk. | `AnchorCopyBranchTest` (2) keeps the production sibling/same-branch copy conflict checks; `AnchorAncestryWalkBoundTest` (3) now tests `ReferenceVerdicts.recordedOnBranch` directly: >4096-beacon ancestry defers, a summary within bound is used, and a short chain without a summary returns empty. |
+| R1 | Blocked on explicit approval | Not implemented. A churn-deferred EXIT still derives its withdrawable epoch from the original confirming beacon epoch. Changing it alters L0 exit timing/economics and requires a fresh genesis (or explicitly designed activation) plus coordinated images. | No regression landed; pre-fix behavior intentionally unchanged pending approval. Approval note: implement deferred-apply-epoch derivation consistently in `PosTransitionService`, pending-transition retry payload, `StakeService.applyExitConfirmed`, and `AncestryFold`, then add the two-EXIT churn-cap-1 two-store replay test. |
+
+### Verification on the final tree
+
+- Targeted regressions passed: `L0AnchorHandlerFailureClassificationTest`
+  3/0/0/0, `AnchorConfirmRetryTest` 1/0/0/0, `AnchorCopyBranchTest` 2/0/0/0,
+  `AnchorAncestryWalkBoundTest` 3/0/0/0, `BranchVerdictContractConfirmationTest`
+  2/0/0/0, `PredictionEventAuthenticationTest` 34/0/0/0.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package`: exit 0.
+- Full clean `mvn -B clean verify` on the final tree: **BUILD SUCCESS**, all 8
+  reactor modules, failures 0/errors 0, 23:40 min (finished
+  `2026-12-18T18:53:22+01:00`). Executable jar SHA-256:
+  `6f3bbcb43ad9189fd078ef30841f9414b4f09f0237d856ace44630cbaa29fc35`.
+- Production-parameter local five-node mesh drill:
+  `run-20261218T175346Z` on that jar exited 0 and logged
+  `PASS: local 5-node production-parameter mesh drill`. Stage 1 reached
+  finalized epoch 1 / `0e5119f3d9bd…` at chainlength 32. Stage 2 `kill -9` node
+  3 restart converged all five on finalized epoch 1 / `0e5119f3d9bd…` at
+  chainlength 34. Stage 3 2/5 outage advanced live chainlength 35 -> 37 while
+  the finalized checkpoint stayed `0e5119f3d9bd…`. Stage 4 rejoin converged on
+  finalized epoch 3 / `33d6642c5f77…` at chainlength 48. Stage 5 node-5
+  empty-database replay converged on finalized epoch 3 / `33d6642c5f77…` at
+  chainlength 53; `stage5-final` reached finalized epoch 5 /
+  `cc1c7e7582d9…` at chainlength 57. Stage 6 equal-length competing branches
+  (both chainlength 55, heads `8dc0a73dfb13…` / `da0c87883f25…`) healed all
+  five nodes on finalized epoch 5 / `cc1c7e7582d9…` at chainlength 56. Every
+  snapshot recorded 5 deposits, 0 slashed validators and total bond
+  `160000000000`. Artifacts are retained under
+  `plan/verification/2026-12-16-production-mesh/run-20261218T175346Z/`.
+- Remaining gap: Docker-only harnesses (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `leak-drill-5.sh`) remain unexecuted on this host
+  (`/var/run/docker.sock`, `newuidmap`/`newgidmap` absent). R1 remains
+  approval-gated and requires a fresh-genesis/coordinated-image note before
+  implementation.
+
+## Follow-up review completion - 2026-12-18 (H1 generic/EVM parity, failure propagation)
+
+Addressed the two remaining findings from the follow-up review. No L0
+acceptance, reward, finality, wire, or genesis rule changed.
+
+| ID | Status | Change | Regression |
+|---|---|---|---|
+| H1 remainder | Fixed | `confirmGenericContractExecution` and `confirmEVMExecution` no longer collect references through `dagBlockHashesFrom`, which skipped any block whose node-local `solid < 0`. Both now derive their reference set from the confirming beacon's recorded accepted set / shared `ReferenceVerdicts.Result`, filter out `branchVetoed` and deferred hashes, keep only the relevant block types, and skip already-confirmed historical references. The resulting set is passed unchanged to the executor. | `BranchVerdictContractConfirmationTest` extended to 7 tests: generic and EVM confirmations receive identical references on stores with local `solid=-1` vs `solid=2`; a branch-vetoed event is not executed by either store even when named in the recorded set. |
+| M1 remainder | Fixed | Removed the log-and-continue catch blocks in the generic contract and EVM confirmation paths. Runtime failures are rethrown and checked failures are wrapped, matching the prediction path, so a node cannot confirm a beacon without delivering the contract/EVM effect. Deterministic unsupported cases (absent executor / null result) still skip. | `genericContractConfirmationPropagatesStoreFailure` and `evmConfirmationPropagatesStoreFailure` inject a `BlockStoreException` and assert the confirmation throws. |
+| R1 | Blocked on explicit approval | Not implemented; remains approval-gated with a fresh-genesis / coordinated-image note as recorded above. | N/A |
+
+Notes:
+
+- `l1-evm-server` was removed earlier, but `bigt-ai-evm` and the EVM path in
+  `l1-contract-server` remain opt-in via the `contract` Maven profile, so the
+  EVM confirmation path was fixed alongside the generic path.
+- Targeted tests: `BranchVerdictContractConfirmationTest` 7/0/0/0,
+  `PredictionRollbackTest` 4/0/0/0, `PredictionEventAuthenticationTest`
+  34/0/0/0.
+- `mvn -q -DskipTests package` on the default reactor and
+  `helper/check-layer-deps.sh` passed. Full Docker-only mesh/fault/leak
+  harnesses remain unexecuted on this host.
+
+## Final review completion - 2026-12-18 (consensus review C1-C6 plan)
+
+Implemented the outstanding C1-C6 consensus review findings in the current
+working tree and kept all unrelated working-tree changes. C5 changes L0 exit
+timing and is therefore subject to the `AGENTS.md` fresh-genesis and
+coordinated-image constraints; it is not safe to apply to an existing chain
+without explicit approval.
+
+| ID | Status | Change | Regression / evidence |
+|---|---|---|---|
+| C1 | Fixed | `SlotService.proposeBeaconBlock` no longer reserves a hardcoded 16 KiB for the proposer signature. `fitSlotDataTransaction` trims attestations until the unsigned SlotData transaction fits `MAX_TX_BYTES - AttestationData.MAX_SIGNATURE_BYTES`, matching the verifier's largest accepted canonical PQ signature bundle. | `SlotServiceProposerBudgetTest`: maximum-size attestations plus a maximum canonical signature bundle fit the transaction cap, and the signed beacon stays within bounds. |
+| C2 | Fixed | `KeyBundle.deserialize` is now canonical like `SignatureBundle.deserialize`: exact current bundle version, no trailing bytes, unique known algorithms, sorted entries, and a serialize/parse byte round-trip check. | `KeyBundleCanonicalTest` (6 tests): canonical round-trip, trailing bytes, duplicate algorithm, unknown algorithm, older version, and unsorted entries. |
+| C3 | Fixed | Beacon identity no longer hashes the unused header `proposerKeyBundle` / `proposerSignatureBundle` fields. `Block.calculateBeaconHeaderHash` omits them and `verifyHeader` rejects a beacon that carries them, so one semantic beacon has one identity. | `BeaconIdentityTest.unusedHeaderProposerFieldsDoNotCreateABeaconIdentityVariant`, plus existing `BeaconIdentityVariantIT` (3/0/0/0 in the targeted run). |
+| C4 | Fixed | `AttestationData.withinByteBounds` now accepts each RANDAO commitment/reveal only when absent or exactly 32 bytes. Proposer embedding and verifier paths share the same predicate. | `AttestationByteBoundsTest.randaoFieldsAreAbsentOrExactly32Bytes`: absent and 32-byte fields pass; 0, 1, 31, and 33 byte fields fail. |
+| C5 | Fixed (approval/fresh-genesis required) | Deferred EXIT withdrawable epoch now follows the branch-effective exit position at the churn-deferred apply-epoch boundary in `PosTransitionService`, `StakeService`, and `AncestryFold`, rather than the original confirming beacon epoch. Pending-transition replay and branch facts carry the same boundary. | `WithdrawalChurnConvergenceDbTest`, `WithdrawalChurnDeterminismTest`, and `BondReleaseFinalityHeightDbTest` were aligned with the exit-admission schedule: one exit admitted per epoch, deferred exits release at the following epoch boundary, and both PostgreSQL stores agree. This is an L0 rule change and requires explicit approval plus a fresh genesis and one coordinated image. |
+| C6 | Fixed | Bounded ancestry walks resolve long chains as deterministic bounded segments in `AncestryFold` (both fact-chain and body walks), merging confirmed sets and lifecycle facts segment by segment. Truly missing state still fails closed with `TransientCheckException`; no partial timeout verdict is returned. | `AncestryFoldTest.deepChainBeyondTheWalkCapResolvesInSegments` walks `MAX_ANCESTRY_WALK + 32` beacons to genesis; missing, truncated, and zero-byte ancestry summaries defer confirmation without writing partial stake facts. |
+
+Additional test-stability fix found during the final verification: `BranchFacts.record`
+keeps an existing confirmed branch fact when a pending-drain/empty apply call
+passes no accepted blocks, preventing an already-confirmed fact from being
+overwritten by an empty reference set.
+
+### Verification on the final tree
+
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- Targeted regressions among `SlotServiceProposerBudgetTest`,
+  `KeyBundleCanonicalTest`, `AttestationByteBoundsTest`, `BeaconIdentityTest`,
+  `AncestryFoldTest`, `WithdrawalChurnDeterminismTest`,
+  `WithdrawalChurnConvergenceDbTest`, `UnconfirmedParentLifecycleActiveSetDbTest`,
+  and `BeaconIdentityVariantIT`: all passed.
+- Full `mvn -B verify`: **BUILD SUCCESS**, all 8 reactor modules, failures 0,
+  errors 0, 25:20 min (finished `2026-12-18T20:57:03+01:00`). Executable jar
+  SHA-256: `4c6dc4e0dfd1d53e65ba3b4d9035ad4d50eff71ebd260a97144cb0ec96cd0ab5`.
+- Local production-parameter five-node mesh drill on that jar
+  (`plan/verification/2026-12-16-production-mesh/run-final-c1c6-20261218T195706Z`):
+  stages 1-5 passed. Stage 1 reached chainlength 32 / finalized epoch 1 on all
+  five nodes; stage 2 `kill -9` node-3 restart converged at chainlength 34 /
+  finalized epoch 1; stage 3 2/5 outage advanced live nodes to chainlength 37
+  while finality stayed at epoch 1; stage 4 rejoin converged all five at
+  chainlength 48 / finalized epoch 4; stage 5 node-5 empty-database replay
+  converged all five at chainlength 52 / finalized epoch 4. Stage 6 built two
+  equal-length branch heads at chainlength 53 (`b93e5a30...` and `813b763d...`)
+  above common base `53f17081...`.
+- Stage 6 heal did **not** complete on this final tree. Node 5 refused to sign
+  after the database clone:
+  `ValidatorDutyService ... Refusing to sign: legacy duty history requires
+  explicit migration ... for validator 050101010a2013e1...`. With one validator
+  abstaining, epoch-6+ votes reached only 96b-128b of the required 160b, so
+  finality stayed at epoch 4 while blocks kept advancing. The drill was
+  cancelled; there is no `PASS` line for this run. The failure is the
+  fail-closed legacy duty migration path interacting with the local
+  `copy-keep-duty` / fresh-replay harness setup, not a C1-C6 regression in
+  block acceptance. The earlier run in this record (`run-20261218T175346Z`)
+  passed stage 6 on jar `6f3bbcb4...`; that jar predates the duty-migration
+  fail-closed hardening.
+- Release-gate gap remains: Docker-only harnesses (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `leak-drill-5.sh`, full fault/leak/deep-reorg drills)
+  are unexecuted on this host (`/var/run/docker.sock`, `newuidmap`/`newgidmap`
+  absent), and the local stage-6 duty-guard restoration issue must be resolved
+  or documented for operator restores before cut. C5 additionally requires
+  explicit approval, a fresh genesis, and one coordinated image for every node.
+
+## Final release-gate closure — 2026-12-19
+
+This section supersedes the earlier `Verification on the final tree` and
+`Release-gate gap remains` notes above. Final-tree state after the review
+follow-ups:
+
+- Retained: C1 (`SlotService` proposer signature budget), C2 canonical
+  `KeyBundle`, C6 segmented deep-ancestry resolution (`AncestryFold` /
+  `AncestryCheckpointIndex`), and the other review fixes in the working tree.
+- Not applied: the approval-gated C3/C4/C5 production acceptance/economics
+  changes; they remain reverted to HEAD. C5 in particular still needs explicit
+  approval, a fresh genesis, and one coordinated image.
+- Sync hardening added during the release gate:
+  `SyncBlockService.coveringRunAnchoredToLocalChain` validates a peer range
+  page against the local confirmed chain, using a bounded reward-ancestry walk
+  to a locally confirmed common ancestor, and rejects unknown or wrong-length
+  parents. A follow-up `rangeSyncStart` starts range sync at the local
+  finalized checkpoint so a node on a short divergent branch whose sibling
+  parent is not stored locally still validates and ingests the peer page and
+  switches forks. `SyncPageLocalChainValidationTest` has 12 passing tests
+  covering the stale-branch anchor, negative parent cases, and the
+  finalized-anchor start.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- Full `mvn -B verify` on the final tree: **BUILD SUCCESS**, exit 0, 25:58 min,
+  finished `2026-12-19T04:55:17+01:00`; failures 0, errors 0. Modules:
+  `bigt-ai-core` 527 (8 skipped), `bigt-ai-servercore` 1096 surefire + 16
+  failsafe, `bigt-ai-bridge` 25, `layer0-server` 218 surefire + 97 failsafe
+  (9 / 1 skipped), `l1-order-server` 218 + 3 (8 skipped),
+  `l1-payment-server` 3, `l1-social-server` 61. Executable jar SHA-256
+  `d1936ec2d4d93d2cf9f13199b6be104b0d41455477d0ef3c85693d4cedea3b8d`.
+- Production-parameter five-node local mesh drill on that exact jar
+  (`run-final-20261219T025630Z`): exit 0, `PASS: local 5-node
+  production-parameter mesh drill`. Fresh finality reached epoch 2 at
+  chainlength 32; kill -9 restart converged at chainlength 39; 2/5 outage kept
+  finality unchanged while live nodes advanced 39 -> 41; rejoin converged on
+  finalized epoch 3 at chainlength 48; empty-DB replay converged at chainlength
+  52 and stage5-final reached epoch 5 at chainlength 65; equal-length competing
+  branches at chainlength 53 healed all five on finalized epoch 5 at
+  chainlength 64. Every snapshot had 5 deposits, 0 slashed validators and total
+  bond `160000000000`. Node logs show the finalized-anchor range-sync path in
+  use during convergence.
+- Docker harness evidence under
+  `plan/verification/2026-12-16-docker-harness/runs-20261218/`:
+  `run-tests` PASS (218 tests / 0 failures / 0 errors / 9 skipped, 29 reports);
+  `fault-drill-5` PASS (pre-outage finalized epoch 3 at cl 163, 2/5 outage
+  stayed unfinalized while live nodes advanced 165 -> 166, rejoin converged
+  epoch 5 at cl 248); `deep-reorg` PASS (targeted layer0 reorg/restart ITs and
+  servercore DB tests; final-tree rerun log retained); and the final
+  production-profile `leak-drill-5` PASS (exit 0) on image
+  `layer0-server:review-2026-12-19-anchorfix`: pre-outage finalized epoch 1 at
+  cl 24, 2/5 offline leak restored finality epoch 1 -> 22 while they stayed
+  offline, total stake drained 160000000000 -> 140104690344, the three live
+  nodes agreed on finalized `3e71f0deb67ce3b4...`, and rejoin converged all
+  five on finalized epoch 23 /
+  `374d206e496768d8ca1cbf9ad63b608f93b4946b794f151cd7150bd9e2970c30`
+  at chainlength 206-207 (5 deposits, 0 slashed, stake sum 140104690344 on all
+  five databases).
+- The final leak harness keeps the default 150-attempt pre-outage wait and adds
+  an optional `PRE_FINALITY_ATTEMPTS` override; the production run used 300 on
+  this host. Retained failure attempts (3600 s leak timeout and the pre-outage
+  node-5 fork that motivated `rangeSyncStart`) are documented alongside the
+  passing evidence in the Docker harness README.
+
+All review findings and release-gate runs are complete for the final tree;
+C3/C4/C5 remain the only intentionally unapplied, approval-gated changes.

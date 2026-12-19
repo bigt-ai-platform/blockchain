@@ -8,6 +8,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -40,4 +41,18 @@ public interface ContractExecutor {
 	ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
 			Block block, BlockStoreInterface blockStore, String contractid, Contractresult prevHash,
 			Set<Sha256Hash> referencedblocks) throws BlockStoreException;
+
+	/**
+	 * Branch-verdict variant: {@code referenceVerdict} is the confirming
+	 * beacon's shared accepted/vetoed/deferred verdict. Implementations that
+	 * inspect referenced events must derive vetoes from it (and its cumulative
+	 * {@code branchVetoed} set), never from a node-local evaluation flag.
+	 */
+	default ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
+			Block block, BlockStoreInterface blockStore, String contractid, Contractresult prevHash,
+			Set<Sha256Hash> referencedblocks, ReferenceVerdicts.Result referenceVerdict)
+			throws BlockStoreException {
+		return executeContract(support, networkParameters, block, blockStore, contractid, prevHash,
+				referencedblocks);
+	}
 }

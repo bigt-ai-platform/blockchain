@@ -34,6 +34,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.BranchFactTestSupport;
 
 /**
  * N4 (2026-11-30 review), against a REAL PostgreSQL store: the empty-snapshot
@@ -113,6 +114,7 @@ public class AnchorStakeReadDbTest {
             store.put(stake1);
             store.put(stake2);
             store.put(anchor);
+            BranchFactTestSupport.materializeSummary(anchor, store);
             saveDeposit(store, stake1, first);
             saveDeposit(store, stake2, second);
         }
@@ -148,6 +150,7 @@ public class AnchorStakeReadDbTest {
             store.put(genesis);
             store.put(onBranchStake);
             store.put(anchor);
+            BranchFactTestSupport.materializeSummary(anchor, store);
             store.put(siblingStake);
             saveDeposit(store, onBranchStake, onBranch);
             saveDeposit(store, siblingStake, sibling);
@@ -182,6 +185,7 @@ public class AnchorStakeReadDbTest {
             store.put(stake1);
             store.put(stake2);
             store.put(anchor);
+            BranchFactTestSupport.materializeSummary(anchor, store);
             saveDeposit(store, stake1, first);
             saveDeposit(store, stake2, second);
         }
@@ -219,7 +223,9 @@ public class AnchorStakeReadDbTest {
             store.put(genesis);
             store.put(stake1);
             store.put(anchor);
+            BranchFactTestSupport.materializeSummary(anchor, store);
             store.put(side);
+            BranchFactTestSupport.materializeSummary(side, store);
             saveDeposit(store, stake1, first);
             markConfirmed(store, genesis, stake1, anchor, side);
             // Confirmed on both branches, but the side branch also slashed it.
@@ -263,8 +269,11 @@ public class AnchorStakeReadDbTest {
             store.put(genesis);
             store.put(stake);
             store.put(beforeConfirmation);
+            BranchFactTestSupport.materializeSummary(beforeConfirmation, store);
             store.put(confirming);
+            BranchFactTestSupport.materializeSummary(confirming, store);
             store.put(sibling);
+            BranchFactTestSupport.materializeSummary(sibling, store);
             markConfirmed(store, genesis);
             // The confirming beacon is the branch-keyed fact, recorded exactly
             // as the confirm vehicle records it.

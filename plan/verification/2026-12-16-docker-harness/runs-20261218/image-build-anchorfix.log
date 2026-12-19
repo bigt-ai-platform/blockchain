@@ -1,0 +1,44 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.37kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre-jammy
+#2 ...
+
+#3 [auth] library/eclipse-temurin:pull token for registry-1.docker.io
+#3 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre-jammy
+#2 DONE 0.8s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 2B done
+#4 DONE 0.0s
+
+#5 [1/5] FROM docker.io/library/eclipse-temurin:25-jre-jammy@sha256:61902da0fe68cdaaf5f17c467b2caefad3fe5c82c8de7bc5a994b6d3cb32c9d0
+#5 DONE 0.0s
+
+#6 [internal] load build context
+#6 transferring context: 173.58MB 0.8s done
+#6 DONE 0.8s
+
+#7 [2/5] RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigtai
+#7 CACHED
+
+#8 [3/5] WORKDIR /app
+#8 CACHED
+
+#9 [4/5] COPY --chown=bigtai:bigtai target/layer0-server-0.6.120-exec.jar app.jar
+#9 DONE 2.4s
+
+#10 [5/5] RUN mkdir -p /app/logs && chown bigtai:bigtai /app/logs
+#10 DONE 0.4s
+
+#11 exporting to image
+#11 exporting layers
+#11 exporting layers 0.6s done
+#11 writing image sha256:0bfe3b8fea1e818375b83da021519c8eb107ab1dceccb92b4a5e5489779afe4e 0.0s done
+#11 naming to docker.io/library/layer0-server:review-2026-12-19-anchorfix 0.0s done
+#11 DONE 0.7s

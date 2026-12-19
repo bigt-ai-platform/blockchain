@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.store.CheckpointIndexDeepAncestryDbTest
+-------------------------------------------------------------------------------
+Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 62.25 s -- in net.bigtai.store.CheckpointIndexDeepAncestryDbTest

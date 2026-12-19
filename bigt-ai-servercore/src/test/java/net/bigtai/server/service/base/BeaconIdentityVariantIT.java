@@ -124,6 +124,11 @@ public class BeaconIdentityVariantIT {
         assertFalse(PQScriptUtils.verifyPQ(key.getPubKey(),
                 SlotDataCodec.of(badCopy).getProposerSignature(), commitment));
 
+        // The production beacon verifier rejects the padded copy through its
+        // canonical SlotData/transaction check (before any election lookup).
+        assertFalse(new net.bigtai.server.service.base.ServiceBaseCheck(null, params, null, null)
+                .verifyProposerSignature(badCopy, store),
+                "the real beacon verifier must reject a non-canonical padded signature");
         // A signature-level rejection is cached by wire bytes, not semantic ID.
         BlockStoreService.markRejected(badCopy, store, "bad signature");
         assertTrue(BlockStoreService.isRejected(badCopy, store));

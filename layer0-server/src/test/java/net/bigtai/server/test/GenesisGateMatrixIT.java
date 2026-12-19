@@ -391,11 +391,17 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         store.updateBlockEvaluationConfirmed(confirming.getHash(), false);
         stakeService.processWithdrawalsForConfirmingBeacon(epochOne + 10_000, confirming, store);
 
-        StakeRecord restored = store.getStakeDeposit(GENESIS_VALIDATOR.getPubKey());
-        assertNotNull(restored, "an unconfirmed STAKE must not deactivate the genesis seed");
-        assertNull(restored.getBlockHash(), "the seed row is restored, not released");
-        assertEquals(StakeService.MIN_STAKE, restored.getAmount());
-        assertEquals(0L, restored.getActivatedEpoch());
+        StakeRecord untouched = store.getStakeDeposit(GENESIS_VALIDATOR.getPubKey());
+        assertNotNull(untouched, "an unconfirmed STAKE must not deactivate the genesis seed");
+        assertEquals(stake.getHash(), untouched.getBlockHash(),
+                "withdrawal processing must not mutate node-local stake rows");
+        // The seed remains active from the configured genesis fact even though
+        // its replacement STAKE is on a losing/unconfirmed branch.
+        java.util.List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(
+                epochOne + 10_000, confirming.getHash());
+        assertTrue(active.stream().anyMatch(r -> r != null && r.getPubkey() != null
+                        && java.util.Arrays.equals(r.getPubkey(), GENESIS_VALIDATOR.getPubKey())),
+                "the configured genesis seed must stay active from genesis facts");
     }
 
     /**
@@ -451,6 +457,7 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
         store.put(b);
         store.insertReward(b.getHash(), parent.getHash(), chainlength);
         store.updateRewardConfirmed(b.getHash(), true);
+        net.bigtai.server.service.BranchFactTestSupport.materializeSummary(b, store);
         cacheBlockService.evictMaxConfirmedReward();
         return b;
     }

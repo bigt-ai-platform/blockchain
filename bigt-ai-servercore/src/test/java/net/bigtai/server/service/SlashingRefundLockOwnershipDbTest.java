@@ -327,6 +327,17 @@ public class SlashingRefundLockOwnershipDbTest {
         store.updateBlockEvaluationSolid(block.getHash(), 0);
         store.insertReward(block.getHash(), prevReward, chainlength);
         store.updateRewardConfirmed(block.getHash(), true);
+        List<Block> accepted = new ArrayList<>();
+        RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+        if (ri != null && ri.getBlocks() != null) {
+            for (Sha256Hash hash : ri.getBlocks()) {
+                Block ref = store.get(hash);
+                if (ref != null) {
+                    accepted.add(ref);
+                }
+            }
+        }
+        BranchFactTestSupport.recordConfirmed(block, accepted, store);
     }
 
     private void putSlashing(PostgreSQLFullBlockStore store, Block block, long chainlength)

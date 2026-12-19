@@ -1912,10 +1912,35 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// Solidify referenced blocks
 			RewardInfo currRewardInfo = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
 
+			// Solidify only the references the shared selection will actually
+			// settle; a declared-but-deferred reference may have an unavailable
+			// dependency and must not affect this beacon's solidity.
+			RewardInfo solidifyInfo = currRewardInfo;
+			if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					&& currRewardInfo.getBlocks() != null
+					&& !currRewardInfo.getBlocks().isEmpty()
+					&& currRewardInfo.getPrevRewardHash() != null) {
+				net.bigtai.server.service.base.ServiceBaseCheck referenceBase =
+						new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
+								networkParameters, cacheBlockService, jsonmapper);
+				net.bigtai.server.service.base.ReferenceVerdicts.BranchRecorded recorded =
+						net.bigtai.server.service.base.ReferenceVerdicts.recordedOnBranchForValidation(
+								store, currRewardInfo.getPrevRewardHash(), referenceBase);
+				net.bigtai.server.service.base.SettlementReferences.BeaconSettlement settlement =
+						net.bigtai.server.service.base.SettlementReferences.resolveForValidation(
+								currRewardInfo.getBlocks(), networkParameters.orderSettlementChain(),
+								currRewardInfo.getChainlength(), currRewardInfo.getPrevRewardHash(),
+								store, referenceBase, recorded);
+				java.util.Set<Sha256Hash> solidifyHashes = new java.util.LinkedHashSet<>(
+						settlement.verdict().accepted());
+				solidifyHashes.removeIf(recorded::isAccepted);
+				solidifyInfo = ServiceBaseConnect.rewardInfoWithBlocks(currRewardInfo, solidifyHashes);
+			}
+
 			// Solidify referenced blocks
 			try {
 				new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-						.solidifyBlocks(currRewardInfo, store);
+						.solidifyBlocks(solidifyInfo, store);
 			} catch (MissingDependencyException e) {
 				// Propagate so the queue wrapper keeps this beacon for retry once
 				// the missing referenced blocks have synced.
@@ -3424,7 +3449,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// differs between nodes and made the supermajority threshold
 			// node-local). Count only keys with non-zero weight: a zero-weight
 			// key must not raise the bar.
-			java.util.List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
+			BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
+					.validationView(store, null);
+			java.util.List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
 			long count = 0L;
 			if (active != null) {
 				for (StakeRecord r : active) {
@@ -4066,7 +4093,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (ri == null || ri.getBlocks() == null) {
 			return;
 		}
-		for (Sha256Hash referenced : ri.getBlocks()) {
+		for (Sha256Hash referenced : net.bigtai.server.service.base.ReferenceVerdicts
+				.acceptedReferencesOnBranch(blockStore, beacon.getHash(), ri.getBlocks())) {
 			Block refBlock = blockStore.get(referenced);
 			if (refBlock == null) {
 				continue;
@@ -4137,7 +4165,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 				net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
 						.parseChecked(beacon.getTransactions().get(0).getData());
-				if (ri != null && ri.getBlocks() != null && ri.getBlocks().contains(target)) {
+				if (ri != null && ri.getBlocks() != null && ri.getBlocks().contains(target)
+						&& net.bigtai.server.service.base.ReferenceVerdicts
+								.acceptedReferencesOnBranch(blockStore, cursor, ri.getBlocks())
+								.contains(target)) {
 					return beacon;
 				}
 				cursor = ri != null ? ri.getPrevRewardHash() : null;

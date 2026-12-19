@@ -19,7 +19,9 @@ import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.script.Script;
 import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.server.data.SolidityState;
@@ -47,11 +49,28 @@ public class L0AnchorHandler implements BlockTypeHandler {
                     ? ctx.base().getNetworkParameters().getSlotsPerEpoch() : 0L;
             validateCrosstangle(ctx.block(), ctx.store(), slotsPerEpoch);
             return SolidityState.getSuccessState();
+        } catch (BlockInvalidException e) {
+            // An explicit deterministic validation failure is a verdict on the
+            // block (malformed payload, bad ownership proof, value creation,
+            // invalid anchor). Never reached for store I/O.
+            logger.warn("CROSSTANGLE validation rejected for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.getFailState();
+        } catch (VerificationException e) {
+            if (e instanceof VerificationException.MissingDependencyException) {
+                logger.warn("CROSSTANGLE validation deferred for {}: {}", ctx.blockHash(), e.getMessage());
+                return SolidityState.fromMissingCalculation(ctx.block() != null
+                        ? ctx.block().getPrevBlockHash() : null);
+            }
+            logger.warn("CROSSTANGLE validation failed for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.getFailState();
         } catch (net.bigtai.server.data.TransientCheckException
-                | net.bigtai.exception.VerificationException.MissingDependencyException e) {
+                | BlockStoreException e) {
             // VAL-6 (review 2026-12-05): missing chain data is a deferral, not a
             // verdict. Mapping it to FailState silently dropped the CROSSTANGLE
             // on this node while peers accepted the beacons that reference it.
+            // Plain BlockStoreException here is a store read failure (for
+            // example getTransactionOutput); deterministic validation failures
+            // throw BlockInvalidException.
             logger.warn("CROSSTANGLE validation deferred for {}: {}", ctx.blockHash(), e.getMessage());
             return SolidityState.fromMissingCalculation(ctx.block() != null
                     ? ctx.block().getPrevBlockHash() : null);
@@ -100,10 +119,15 @@ public class L0AnchorHandler implements BlockTypeHandler {
                             "CROSSTANGLE input UTXO not found: " + in.getOutpoint());
                 }
                 if (prevOut.getScript() == null || in.getScriptSig() == null) {
-                    throw new BlockStoreException("CROSSTANGLE input has no script or scriptSig");
+                    throw new BlockInvalidException("CROSSTANGLE input has no script or scriptSig");
                 }
                 // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
-                in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+                try {
+                    in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+                } catch (Exception e) {
+                    throw new BlockInvalidException(
+                            "CROSSTANGLE input ownership proof failed: " + in.getOutpoint(), e);
+                }
                 // Bonded stake outputs are locked until a withdrawal mechanism
                 // exists; a cross-chain message must not be able to move them.
                 // F8 (2026-12-04 review): the lock is a function of the block's
@@ -115,7 +139,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                     if (net.bigtai.server.service.StakeService.isGuardedBondOutputAtPosition(
                             in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
                             in.getOutpoint().getIndex(), store, slotsPerEpoch, spendEpoch, block)) {
-                        throw new BlockStoreException(
+                        throw new BlockInvalidException(
                                 "CROSSTANGLE cannot spend a bonded stake output: " + in.getOutpoint());
                     }
                 }
@@ -125,13 +149,13 @@ public class L0AnchorHandler implements BlockTypeHandler {
             for (TransactionOutput out : tx.getOutputs()) {
                 Coin coin = out.getValue();
                 if (coin.signum() < 0) {
-                    throw new BlockStoreException("CROSSTANGLE output value is negative");
+                    throw new BlockInvalidException("CROSSTANGLE output value is negative");
                 }
                 valueOut.merge(Utils.HEX.encode(coin.getTokenid()), coin, Coin::add);
             }
             // No zero-input value creation (the unauthenticated arbitrary-mint vector).
             if (tx.getInputs().isEmpty() && valueOut.values().stream().anyMatch(c -> c.signum() > 0)) {
-                throw new BlockStoreException("CROSSTANGLE tx creates value from nothing");
+                throw new BlockInvalidException("CROSSTANGLE tx creates value from nothing");
             }
             // PER-TOKEN value conservation: a cross-chain message moves value, it
             // does not mint it. Summing raw amounts across tokens would let a tx
@@ -139,7 +163,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
             for (Map.Entry<String, Coin> entry : valueOut.entrySet()) {
                 Coin inCoin = valueIn.get(entry.getKey());
                 if (inCoin == null || inCoin.compareTo(entry.getValue()) != 0) {
-                    throw new BlockStoreException("CROSSTANGLE tx does not conserve value for token "
+                    throw new BlockInvalidException("CROSSTANGLE tx does not conserve value for token "
                             + entry.getKey() + ": in=" + (inCoin == null ? 0 : inCoin.getValue())
                             + " out=" + entry.getValue().getValue());
                 }
@@ -147,7 +171,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
             for (Map.Entry<String, Coin> entry : valueIn.entrySet()) {
                 Coin outCoin = valueOut.get(entry.getKey());
                 if (outCoin == null || outCoin.compareTo(entry.getValue()) != 0) {
-                    throw new BlockStoreException("CROSSTANGLE tx does not conserve value for token "
+                    throw new BlockInvalidException("CROSSTANGLE tx does not conserve value for token "
                             + entry.getKey() + ": in=" + entry.getValue().getValue()
                             + " out=" + (outCoin == null ? 0 : outCoin.getValue()));
                 }
@@ -160,14 +184,24 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 if (anchors > 1) {
                     // V4: reject before parsing/verifying any of them, so a
                     // two-anchor block costs zero signature checks.
-                    throw new BlockStoreException("CROSSTANGLE block carries more than one LayerAnchor");
+                    throw new BlockInvalidException("CROSSTANGLE block carries more than one LayerAnchor");
                 }
             }
         }
         for (Transaction tx : block.getTransactions()) {
             if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
-                LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
-                anchorService.validateAnchor(anchor);
+                LayerAnchor anchor;
+                try {
+                    anchor = LayerAnchor.parseCanonical(tx.getData());
+                } catch (Exception e) {
+                    throw new BlockInvalidException("CROSSTANGLE anchor payload is malformed", e);
+                }
+                try {
+                    anchorService.validateAnchor(anchor);
+                } catch (Exception e) {
+                    throw new BlockInvalidException("CROSSTANGLE anchor validation failed: "
+                            + e.getMessage(), e);
+                }
                 // 2026-12-23 review item 10: the copy/conflict verdict is NOT
                 // decided here from this node's local anchor table. It is a
                 // reference-order conflict resolved in ReferenceVerdicts
@@ -175,103 +209,6 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 // node reaches the same verdict with different local rows.
             }
         }
-    }
-
-    /**
-     * True when another recorded anchor at one of this block's anchor heights
-     * is on the SAME branch (its containing block is an ancestor of, or shares
-     * the parent beacon with, this block). A sibling-branch record is not a
-     * conflict: the node must still follow a reorg to it.
-     */
-    static boolean anchorCopyOnSameBranch(Block candidate,
-            java.util.List<net.bigtai.server.data.AnchorRecord> records, BlockStoreInterface store)
-            throws BlockStoreException {
-        if (candidate == null || records == null || records.isEmpty()) {
-            return false;
-        }
-        java.util.Set<Long> heights = new java.util.HashSet<>();
-        for (Transaction tx : candidate.getTransactions()) {
-            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
-                try {
-                    heights.add(LayerAnchor.parseCanonical(tx.getData()).getL1Height());
-                } catch (Exception e) {
-                    throw new BlockStoreException("anchor payload is unreadable", e);
-                }
-            }
-        }
-        Sha256Hash newParent = candidate.getPrevBlockHash();
-        if (newParent == null) {
-            return false;
-        }
-        for (net.bigtai.server.data.AnchorRecord record : records) {
-            if (record == null || record.getBlockHash() == null
-                    || record.getBlockHash().equals(candidate.getHash())
-                    || !heights.contains(record.getL1Height())) {
-                continue;
-            }
-            Block recorded = store.get(record.getBlockHash());
-            if (recorded == null) {
-                continue; // cannot prove the branch; do not block a reorg to it
-            }
-            // 2026-12-22 review item 3: resolve the branch on the CONFIRMING
-            // beacon's reward ancestry, never the block's submitter-chosen DAG
-            // parent. The recorded anchor is on this branch when an ancestor
-            // beacon of the candidate names it in its reference set.
-            if (anchorOnConfirmingAncestry(store, newParent, record.getBlockHash())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Bounded per-block retry ledger for a deterministically failing anchor. */
-    private static final java.util.concurrent.ConcurrentHashMap<Sha256Hash, Integer> ANCHOR_CONFIRM_FAILURES =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final int MAX_ANCHOR_CONFIRM_RETRIES = 5;
-
-    /**
-     * True when the reward ancestry rooted at {@code startBeacon} (the
-     * candidate's parent) contains {@code anchorBlockHash} in some beacon's
-     * reference set. Bounded walk; a missing intermediate block defers.
-     */
-    private static boolean anchorOnConfirmingAncestry(BlockStoreInterface store, Sha256Hash startBeacon,
-            Sha256Hash anchorBlockHash) throws BlockStoreException {
-        Sha256Hash cursor = startBeacon;
-        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
-        int steps = 0;
-        while (cursor != null && visited.add(cursor) && steps++ < 4096) {
-            if (cursor.equals(anchorBlockHash)) {
-                return true;
-            }
-            Block b = store.get(cursor);
-            if (b == null) {
-                if (steps == 1) {
-                    return false;
-                }
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "anchor ancestry block is unavailable: " + cursor);
-            }
-            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                return false;
-            }
-            if (b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-                // A deterministic non-beacon parent is a rejection, not a
-                // retryable deferral that could wedge the node forever.
-                return true;
-            }
-            net.bigtai.core.RewardInfo ri;
-            try {
-                ri = new net.bigtai.core.RewardInfo().parseChecked(b.getTransactions().get(0).getData());
-            } catch (Exception e) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "anchor ancestry reward header is unreadable at " + cursor, e);
-            }
-            if (ri.getBlocks() != null && ri.getBlocks().contains(anchorBlockHash)) {
-                return true;
-            }
-            cursor = ri.getPrevRewardHash();
-        }
-        return false;
     }
 
     /**
@@ -316,7 +253,6 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 anchorService.processReceivedAnchor(ctx.block(), ctx.store());
             }
             anchorService.confirmAnchor(ctx.block(), ctx.confirmation(), ctx.store());
-            ANCHOR_CONFIRM_FAILURES.remove(ctx.blockHash());
             if (ctx.confirmation()) {
                 // Settle the peg-out ONLY on actual chain confirmation — not at
                 // save time — so a reorged (unconfirmed) anchor can never release
@@ -330,25 +266,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
         } catch (BlockStoreException e) {
             throw e;
         } catch (Exception e) {
-            // 2026-12-19 review: swallowing a non-store failure let this node
-            // confirm the anchor without recording it (and without the peg-out),
-            // while its peers recorded it. A failed confirmation is not a
-            // verdict: surface it as retryable so the block is re-evaluated.
+            // A failed confirmation is not a verdict: surface it as retryable
+            // so the block is re-evaluated. Never quarantine-and-record: that
+            // node would report the anchor confirmed without its bridge effect
+            // while peers applied it, diverging from the mesh.
             logger.error("Failed to process anchor at confirmation", e);
-            int attempts = ANCHOR_CONFIRM_FAILURES.merge(ctx.blockHash(), 1, Integer::sum);
-            if (attempts > MAX_ANCHOR_CONFIRM_RETRIES) {
-                // 2026-12-21 review item 23: an anchor that fails deterministically
-                // on THIS node retried forever. Quarantine it (bounded map) and
-                // record the confirmation without the bridge effect instead of
-                // wedging the confirm loop; a restart/reorg re-arms it.
-                if (ANCHOR_CONFIRM_FAILURES.size() > 8192) {
-                    ANCHOR_CONFIRM_FAILURES.clear();
-                    ANCHOR_CONFIRM_FAILURES.put(ctx.blockHash(), attempts);
-                }
-                logger.error("Anchor confirmation for {} failed {} times; quarantining this node's "
-                        + "anchor effect", ctx.blockHash(), attempts);
-                return;
-            }
             throw new BlockStoreException("anchor confirmation failed", e);
         }
     }

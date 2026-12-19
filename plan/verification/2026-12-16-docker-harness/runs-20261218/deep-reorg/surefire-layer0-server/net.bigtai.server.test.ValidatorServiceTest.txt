@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.test.ValidatorServiceTest
+-------------------------------------------------------------------------------
+Tests run: 25, Failures: 0, Errors: 0, Skipped: 6, Time elapsed: 21.31 s -- in net.bigtai.server.test.ValidatorServiceTest

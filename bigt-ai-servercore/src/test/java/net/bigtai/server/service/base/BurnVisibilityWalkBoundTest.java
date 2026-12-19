@@ -62,7 +62,7 @@ class BurnVisibilityWalkBoundTest {
         }
 
         AtomicInteger reads = new AtomicInteger();
-        BlockStoreInterface store = countingStore(blocks, reads);
+        BlockStoreInterface store = countingStore(blocks, reads, candidate.getHash());
 
         // The candidate was confirmed by the tip beacon (chainlength length).
         assertTrue(SettlementReferences.confirmedOnAncestry(candidate.getHash(), last.getHash(),
@@ -80,7 +80,8 @@ class BurnVisibilityWalkBoundTest {
         assertEquals(true, bounded < unbounded);
     }
 
-    private static BlockStoreInterface countingStore(Map<Sha256Hash, Block> blocks, AtomicInteger reads) {
+    private static BlockStoreInterface countingStore(Map<Sha256Hash, Block> blocks, AtomicInteger reads,
+            Sha256Hash confirmedHash) {
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BurnVisibilityWalkBoundTest.class.getClassLoader(),
                 new Class<?>[] { BlockStoreInterface.class },
@@ -89,6 +90,9 @@ class BurnVisibilityWalkBoundTest {
                         case "get":
                             reads.incrementAndGet();
                             return blocks.get(args[0]);
+                        case "getPosState":
+                            return net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(
+                                    "B|1\nA|" + confirmedHash + "\n");
                         case "toString":
                             return "counting-store";
                         case "hashCode":

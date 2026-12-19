@@ -7,6 +7,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 
 /** Chain-module hook for contract/EVM/prediction confirmation on a beacon. */
@@ -14,6 +15,17 @@ public interface ContractExecutionExtension {
 
     void confirmContractExecution(ServiceBaseConfirmation base, BlockWrap block, boolean confirmation,
             BlockStoreInterface store) throws BlockStoreException;
+
+    /**
+     * Confirmation variant carrying the ONE branch-derived reference verdict
+     * for the confirming beacon. Contract/prediction settlement must use this
+     * verdict (never this node's local {@code solid < 0} parking flag) to
+     * decide whether a referenced event is accepted or vetoed.
+     */
+    default void confirmContractExecution(ServiceBaseConfirmation base, BlockWrap block, boolean confirmation,
+            BlockStoreInterface store, ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
+        confirmContractExecution(base, block, confirmation, store);
+    }
 
     /**
      * Conflict dependency for a {@code CONTRACTEXECUTE} conflict point. The

@@ -751,12 +751,16 @@ public class PoSTest extends AbstractIntegrationTest {
 
         AttestationData att1 = new AttestationData();
         att1.setSlot(5);
+        att1.setSourceEpoch(0);
+        att1.setTargetEpoch(1);
         att1.setBeaconBlockHash(Sha256Hash.of("headA".getBytes()));
         att1.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att1);
 
         AttestationData att2 = new AttestationData();
         att2.setSlot(5);
+        att2.setSourceEpoch(0);
+        att2.setTargetEpoch(1);
         att2.setBeaconBlockHash(Sha256Hash.of("headB".getBytes()));
         att2.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att2);
@@ -890,12 +894,16 @@ public class PoSTest extends AbstractIntegrationTest {
 
         AttestationData att1 = new AttestationData();
         att1.setSlot(5);
+        att1.setSourceEpoch(0);
+        att1.setTargetEpoch(1);
         att1.setBeaconBlockHash(Sha256Hash.of("seedheadA".getBytes()));
         att1.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att1);
 
         AttestationData att2 = new AttestationData();
         att2.setSlot(5);
+        att2.setSourceEpoch(0);
+        att2.setTargetEpoch(1);
         att2.setBeaconBlockHash(Sha256Hash.of("seedheadB".getBytes()));
         att2.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att2);
@@ -1016,12 +1024,16 @@ public class PoSTest extends AbstractIntegrationTest {
 
         AttestationData att1 = new AttestationData();
         att1.setSlot(5);
+        att1.setSourceEpoch(0);
+        att1.setTargetEpoch(1);
         att1.setBeaconBlockHash(Sha256Hash.of("headA".getBytes()));
         att1.setValidatorPubkey(key.getPubKey());
         signAttestation(key, att1);
 
         AttestationData att2 = new AttestationData();
         att2.setSlot(5);
+        att2.setSourceEpoch(0);
+        att2.setTargetEpoch(1);
         att2.setBeaconBlockHash(Sha256Hash.of("headB".getBytes()));
         att2.setValidatorPubkey(key.getPubKey());
         signAttestation(key, att2);
@@ -1566,6 +1578,7 @@ public class PoSTest extends AbstractIntegrationTest {
         Block eventBeacon = testBeacon(genesis, genesis.getHash(), eventChainlength,
                 java.util.Set.of(stake.getHash(), exit.getHash()));
         store.put(eventBeacon);
+        net.bigtai.server.service.BranchFactTestSupport.materializeSummary(eventBeacon, store);
         store.insertReward(eventBeacon.getHash(), genesis.getHash(), eventChainlength);
         store.updateRewardConfirmed(eventBeacon.getHash(), true);
         store.updateBlockEvaluationChainlength(eventBeacon.getHash(), eventChainlength);

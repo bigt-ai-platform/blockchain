@@ -240,6 +240,22 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			+ "FROM blocks WHERE height >= ? AND height <= ? AND solid > -1 "
 			+ "AND blocktype <> 'BLOCKTYPE_BEACON' order by height asc limit ?";
 
+	/**
+	 * 2026-12-23 review item 23: stable (height, hash) cursor order for the
+	 * paged sweep. Ordering by height alone made the client's "highest + 1"
+	 * cursor skip every block at that height beyond the page limit.
+	 */
+	protected final String SELECT_NONCHAIN_BLOCKS_PAGED_SQL = "SELECT hash, block, height "
+			+ "FROM blocks WHERE height >= ? AND height <= ? AND solid > -1 "
+			+ "AND blocktype <> 'BLOCKTYPE_BEACON' "
+			+ "AND (height > ? OR (height = ? AND hash > ?)) "
+			+ "ORDER BY height ASC, hash ASC LIMIT ?";
+	/** Height-only cursor variant (no hash at the cursor position). */
+	protected final String SELECT_NONCHAIN_BLOCKS_PAGED_HEIGHT_SQL = "SELECT hash, block, height "
+			+ "FROM blocks WHERE height >= ? AND height <= ? AND solid > -1 "
+			+ "AND blocktype <> 'BLOCKTYPE_BEACON' AND height > ? "
+			+ "ORDER BY height ASC, hash ASC LIMIT ?";
+
 	// Boundary contract: checkRewardReferencedBlocks (ServiceBaseCheck) REJECTS
 	// any referenced block with height <= cutoff, and dagBlockHashesFrom skips
 	// at-or-below-cutoff blocks too. A block whose height EQUALS the cutoff must
@@ -1136,36 +1152,101 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
-	public List<byte[]> blocksFromNonChainHeigth(long heigth) {
+	public List<byte[]> blocksFromNonChainHeigth(long heigth) throws BlockStoreException {
 		return blocksFromNonChainHeigth(heigth, Long.MAX_VALUE, Integer.MAX_VALUE);
 	}
 
 	@Override
-	public List<byte[]> blocksFromNonChainHeigth(long heigth, long maxHeight, int limit) {
-		List<byte[]> re = new ArrayList<>();
+	public List<byte[]> blocksFromNonChainHeigth(long heigth, long maxHeight, int limit)
+			throws BlockStoreException {
+		long initialAfter = heigth == Long.MIN_VALUE ? Long.MIN_VALUE : heigth - 1L;
+		return blocksFromNonChainHeigth(heigth, maxHeight, initialAfter, null, limit);
+	}
 
+	@Override
+	public List<byte[]> blocksFromNonChainHeigth(long minHeight, long maxHeight, long afterHeight,
+			byte[] afterHash, int limit) throws BlockStoreException {
 		// Bulk repair for a lagging node: serve every non-beacon block above
 		// its cutoff, CONNECTED or not. The previous chainlength = -1 filter
 		// made this endpoint useless on healthy peers (they have no unconnected
 		// blocks left), so a node behind the mesh could never pull the
 		// referenced transfer blocks its queued beacons depend on. Paged so a
 		// full catch-up never overflows JSON string limits in one response.
-		try (PreparedStatement s = getConnection().prepareStatement(SELECT_NONCHAIN_BLOCKS_PAGE_SQL)) {
-			s.setLong(1, heigth);
-			s.setLong(2, maxHeight);
-			s.setInt(3, limit);
-			ResultSet results = s.executeQuery();
-			while (results.next()) {
-				byte[] raw = results.getBytes("block");
-				if (!isPrunedBytes(raw)) {
-					re.add(raw);
-				}
-			}
-			return re;
-		} catch (Exception ex) {
-			log.warn("", ex);
+		if (maxHeight < minHeight) {
+			return new ArrayList<>();
 		}
-
+		if (limit <= 0) {
+			throw new net.bigtai.exception.BlockStoreException(
+					new IllegalArgumentException("invalid page limit " + limit));
+		}
+		limit = Math.min(limit, (int) MAX_CHAINLENGTH_RANGE);
+		List<byte[]> re = new ArrayList<>();
+		long pageBytes = 0L;
+		long cursorHeight = afterHeight;
+		byte[] cursorHash = afterHash;
+		// A page can consist solely of pruned rows (the SQL LIMIT counts them).
+		// Advance internally a bounded number of times so a pruned page is not
+		// mistaken for the end of the sweep.
+		for (int attempt = 0; attempt < 64; attempt++) {
+			boolean sawRow = false;
+			long lastSeenHeight = Long.MIN_VALUE;
+			byte[] lastSeenHash = null;
+			boolean hashCursor = cursorHash != null && cursorHash.length > 0;
+			String sql = hashCursor ? SELECT_NONCHAIN_BLOCKS_PAGED_SQL
+					: SELECT_NONCHAIN_BLOCKS_PAGED_HEIGHT_SQL;
+			try {
+				Connection connection = getConnection();
+				if (connection == null) {
+					throw new net.bigtai.exception.BlockStoreException(
+							"store connection is not available");
+				}
+				try (PreparedStatement s = connection.prepareStatement(sql)) {
+					s.setLong(1, minHeight);
+					s.setLong(2, maxHeight);
+					s.setLong(3, cursorHeight);
+					if (hashCursor) {
+						s.setLong(4, cursorHeight);
+						s.setBytes(5, cursorHash);
+						s.setInt(6, limit);
+					} else {
+						s.setInt(4, limit);
+					}
+					ResultSet results = s.executeQuery();
+					while (results.next()) {
+						sawRow = true;
+						lastSeenHeight = results.getLong("height");
+						lastSeenHash = results.getBytes("hash");
+						byte[] raw = results.getBytes("block");
+						if (isPrunedBytes(raw)) {
+							continue;
+						}
+						if (!re.isEmpty() && pageBytes + raw.length > MAX_PAGE_BYTES) {
+							return re;
+						}
+						re.add(raw);
+						pageBytes += raw.length;
+						if (raw.length >= MAX_PAGE_BYTES) {
+							return re;
+						}
+					}
+				}
+			} catch (net.bigtai.exception.BlockStoreException ex) {
+				throw ex;
+			} catch (Exception ex) {
+				throw new net.bigtai.exception.BlockStoreException(ex);
+			}
+			if (!re.isEmpty() || !sawRow) {
+				return re;
+			}
+			// Every row in this page was pruned; continue after the last row.
+			if (lastSeenHeight == cursorHeight && lastSeenHash != null
+					&& cursorHash != null
+					&& java.util.Arrays.compareUnsigned(lastSeenHash, cursorHash) <= 0) {
+				return re;
+			}
+			cursorHeight = lastSeenHeight;
+			cursorHash = lastSeenHash;
+		}
 		return re;
 	}
 

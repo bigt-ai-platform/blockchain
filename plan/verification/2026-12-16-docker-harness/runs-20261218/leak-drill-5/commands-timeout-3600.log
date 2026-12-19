@@ -1,0 +1,108 @@
+[1;33m[INFO][0m starting 5-node L0 mesh (image layer0-server:review-2026-12-19-syncfix)
+ Network fulltest_l0-test-net Creating 
+ Network fulltest_l0-test-net Created 
+ Container l0-pg-1 Creating 
+ Container l0-pg-4 Creating 
+ Container l0-pg-0 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-pg-1 Created 
+ Container l0-svr-1 Creating 
+ Container l0-pg-0 Created 
+ Container l0-svr-0 Creating 
+ Container l0-pg-4 Created 
+ Container l0-svr-4 Creating 
+ Container l0-pg-3 Created 
+ Container l0-svr-3 Creating 
+ Container l0-pg-2 Created 
+ Container l0-svr-2 Creating 
+ Container l0-svr-1 Created 
+ Container l0-svr-3 Created 
+ Container l0-svr-0 Created 
+ Container l0-svr-4 Created 
+ Container l0-svr-2 Created 
+ Container l0-pg-0 Starting 
+ Container l0-pg-4 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-1 Starting 
+ Container l0-pg-0 Started 
+ Container l0-pg-0 Waiting 
+ Container l0-pg-4 Started 
+ Container l0-pg-4 Waiting 
+ Container l0-pg-2 Started 
+ Container l0-pg-2 Waiting 
+ Container l0-pg-3 Started 
+ Container l0-pg-3 Waiting 
+ Container l0-pg-1 Started 
+ Container l0-pg-1 Waiting 
+ Container l0-pg-2 Healthy 
+ Container l0-svr-2 Starting 
+ Container l0-svr-2 Started 
+ Container l0-pg-3 Healthy 
+ Container l0-svr-3 Starting 
+ Container l0-svr-3 Started 
+ Container l0-pg-1 Healthy 
+ Container l0-svr-1 Starting 
+ Container l0-svr-1 Started 
+ Container l0-pg-0 Healthy 
+ Container l0-svr-0 Starting 
+ Container l0-pg-4 Healthy 
+ Container l0-svr-4 Starting 
+ Container l0-svr-0 Started 
+ Container l0-svr-4 Started 
+[0;32m[OK][0m server :8081 ready
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[0;32m[OK][0m server :8084 ready
+[0;32m[OK][0m server :8085 ready
+[1;33m[INFO][0m chainlength: :8081=0 :8082=0 :8083=0 :8084=0 :8085=0 
+[1;33m[INFO][0m chainlength: :8081=0 :8082=0 :8083=0 :8084=0 :8085=0 
+[1;33m[INFO][0m chainlength: :8081=1 :8082=1 :8083=1 :8084=1 :8085=1 
+[1;33m[INFO][0m chainlength: :8081=4 :8082=4 :8083=4 :8084=4 :8085=4 
+[1;33m[INFO][0m waiting for a finalized epoch on every node
+[0;32m[OK][0m pre-outage: cl=24 finalizedEpoch=1 finalized=bcd112a279ae21cf...
+[1;33m[INFO][0m stopping l0-svr-1 and l0-svr-2 (2/5 = 40% of the stake); keeping them offline
+[1;33m[INFO][0m waiting up to 3600s for the leak to restore finality (offline validators stay down)
+:8081=1 :8084=1 :8085=1 [30m2026-12-19T03:06:10,901[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:10,911[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 189 of 190 from http://l0-svr-3:8084 (0 s)
+[30m2026-12-19T03:06:10,916[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 20 ms.
+[30m2026-12-19T03:06:12,900[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:12,900[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:12,914[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 189 of 190 from http://l0-svr-3:8084 (0 s)
+[30m2026-12-19T03:06:12,917[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 19 ms.
+[30m2026-12-19T03:06:14,898[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:14,899[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:14,910[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 189 of 190 from http://l0-svr-3:8084 (0 s)
+[30m2026-12-19T03:06:14,913[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 16 ms.
+[30m2026-12-19T03:06:16,039[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=2 total=5 candStake=0/143435860310 curStake=64000000000/140104690344 forkOrder=false → adopt=false
+[30m2026-12-19T03:06:16,132[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=3 total=5 candStake=0/147018629214 curStake=96000000000/140104690344 forkOrder=false → adopt=false
+[30m2026-12-19T03:06:16,899[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:16,900[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:16,909[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 189 of 190 from http://l0-svr-3:8084 (0 s)
+[30m2026-12-19T03:06:16,912[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 15 ms.
+[30m2026-12-19T03:06:18,905[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:18,906[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:18,911[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 8 ms.
+[30m2026-12-19T03:06:20,899[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:20,901[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:20,907[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 9 ms.
+[30m2026-12-19T03:06:22,902[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:22,904[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:22,910[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 11 ms.
+[30m2026-12-19T03:06:24,908[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:24,912[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:24,928[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 27 ms.
+[30m2026-12-19T03:06:26,909[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:26,913[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:26,930[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 28 ms.
+[30m2026-12-19T03:06:28,911[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:28,915[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:28,934[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 31 ms.
+[30m2026-12-19T03:06:30,902[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:06:30,903[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-19T03:06:30,908[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 7 ms.
+[30m2026-12-19T03:06:31,394[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=2 total=5 candStake=0/143435860310 curStake=64000000000/140104690344 forkOrder=false → adopt=false
+[30m2026-12-19T03:06:31,481[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=3 total=5 candStake=0/147018629214 curStake=96000000000/140104690344 forkOrder=false → adopt=false
+[0;31m[FAIL][0m finality did not resume via the inactivity leak within 3600s while >1/3 stayed offline
+[1;33m[INFO][0m KEEP_MESH=1: leaving the mesh up for inspection

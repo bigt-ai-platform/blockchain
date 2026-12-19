@@ -1,0 +1,29 @@
+[2026-12-18T22:49:39Z] jar=/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar
+[2026-12-18T22:49:40Z] sha256=0a7003532f3f9c2ee69152881bea275464ae4f8a38dfd44b7bb6d92900729aa7
+[2026-12-18T22:49:40Z] run_dir=/home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-final-c1c6-reverts-20261218T225500Z
+[2026-12-18T22:49:40Z] docker socket check: present
+[2026-12-18T22:49:40Z] resetting PostgreSQL databases l0_verify_20261216_1 l0_verify_20261216_2 l0_verify_20261216_3 l0_verify_20261216_4 l0_verify_20261216_5
+[2026-12-18T22:49:43Z] === stage 1: fresh 5-node mesh ===
+[2026-12-18T22:49:43Z] starting node-1 port=28081 db=l0_verify_20261216_1 gossip=29093 phase=stage1-start
+[2026-12-18T22:49:43Z] starting node-2 port=28082 db=l0_verify_20261216_2 gossip=29094 phase=stage1-start
+[2026-12-18T22:49:43Z] starting node-3 port=28083 db=l0_verify_20261216_3 gossip=29095 phase=stage1-start
+[2026-12-18T22:49:43Z] starting node-4 port=28084 db=l0_verify_20261216_4 gossip=29096 phase=stage1-start
+[2026-12-18T22:50:04Z] node-1 API ready
+[2026-12-18T22:50:06Z] node-2 API ready
+[2026-12-18T22:50:06Z] node-3 API ready
+[2026-12-18T22:50:06Z] node-4 API ready
+[2026-12-18T22:50:06Z] starting node-5 port=28085 db=l0_verify_20261216_5 gossip=29097 phase=stage1-start
+[2026-12-18T22:50:07Z] node-1 API ready
+[2026-12-18T22:50:07Z] node-2 API ready
+[2026-12-18T22:50:07Z] node-3 API ready
+[2026-12-18T22:50:07Z] node-4 API ready
+[2026-12-18T22:50:16Z] node-5 API ready
+[2026-12-18T22:50:16Z] waiting for finalized epoch >= 1: n1=cl0/ep0 n2=cl0/ep0 n3=cl0/ep0 n4=cl0/ep0 n5=cl-1/ep-1
+[2026-12-18T22:51:18Z] waiting for finalized epoch >= 1: n1=cl0/ep0 n2=cl0/ep0 n3=cl0/ep0 n4=cl0/ep0 n5=cl0/ep0
+[2026-12-18T22:52:20Z] waiting for finalized epoch >= 1: n1=cl4/ep0 n2=cl4/ep0 n3=cl4/ep0 n4=cl4/ep0 n5=cl4/ep0
+[2026-12-18T22:53:22Z] waiting for finalized epoch >= 1: n1=cl9/ep0 n2=cl9/ep0 n3=cl9/ep0 n4=cl9/ep0 n5=cl9/ep0
+[2026-12-18T22:54:24Z] waiting for finalized epoch >= 1: n1=cl14/ep0 n2=cl14/ep0 n3=cl14/ep0 n4=cl14/ep0 n5=cl14/ep0
+[2026-12-18T22:55:27Z] waiting for finalized epoch >= 1: n1=cl19/ep0 n2=cl19/ep0 n3=cl19/ep0 n4=cl19/ep0 n5=cl19/ep0
+[2026-12-18T22:56:27Z] waiting for finalized epoch >= 1: n1=cl24/ep0 n2=cl24/ep0 n3=cl24/ep0 n4=cl24/ep0 n5=cl24/ep0
+[2026-12-18T22:57:32Z] waiting for finalized epoch >= 1: n1=cl30/ep0 n2=cl30/ep0 n3=cl30/ep0 n4=cl30/ep0 n5=cl30/ep0
+[2026-12-18T22:58:36Z] waiting for finalized epoch >= 1: n1=cl35/ep0 n2=cl35/ep0 n3=cl35/ep0 n4=cl35/ep0 n5=cl35/ep0

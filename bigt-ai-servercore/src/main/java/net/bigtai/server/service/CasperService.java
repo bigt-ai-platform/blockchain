@@ -1648,9 +1648,10 @@ public class CasperService {
         // be slashed.
         if (slashIfConflicting(att, vkey, store)) {
             // 2026-12-21 review item 26: the vote is slashable, not invalid. It
-            // is valid evidence and must still be cached/relayed, or a peer's
-            // honest relay of the same signed vote is re-processed (and the
-            // slashing proof may never reach other nodes).
+            // is valid evidence and must still be accepted by the P2P relay
+            // (which caches/serves the signed bytes and dedups re-delivery)
+            // without letting a conflicting slot replace the validator's LMD
+            // latest vote or being re-verified as a fresh vote.
             return true;
         }
 
@@ -2870,6 +2871,19 @@ public class CasperService {
                     scan.complete = false; // cycle: not a chain ancestry we can trust
                     break;
                 }
+                // Durable finalized-checkpoint shortcut: the checkpoint
+                // snapshot recorded the chain-derived finality result for its
+                // own ancestry, so a mature chain stops at a checkpoint
+                // interval instead of hitting the block-step cap.
+                AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
+                if (checkpoint != null) {
+                    scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch,
+                            checkpoint.highestFinalizedEpoch());
+                    if (!checkpoint.finalityComplete()) {
+                        scan.complete = false;
+                    }
+                    break;
+                }
                 if (steps++ >= EVER_FINALIZED_MAX_STEPS) {
                     scan.complete = false; // cap hit with ancestry still uncovered
                     scan.truncatedAtCap = true;
@@ -2933,7 +2947,8 @@ public class CasperService {
                 cursor = ri.getPrevRewardHash();
             }
             if (scan.included.isEmpty()) {
-                return new AncestryFinality(-1L, scan.complete, scan.truncatedAtCap);
+                return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete,
+                        scan.truncatedAtCap);
             }
             Map<Long, Set<String>> equivocators = chainEquivocators(scan.included);
             java.util.TreeSet<Long> candidates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
@@ -2956,8 +2971,9 @@ public class CasperService {
                 }
                 if (isEpochFinalized(epoch, source, target, beaconHash, beaconChainlength,
                         slotsPerEpoch, scan.included, equivocators, store)) {
-                    scan.highestFinalizedEpoch = epoch;
-                    return new AncestryFinality(epoch, scan.complete, scan.truncatedAtCap);
+                    scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch, epoch);
+                    return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete,
+                            scan.truncatedAtCap);
                 }
             }
             return new AncestryFinality(scan.highestFinalizedEpoch, scan.complete, scan.truncatedAtCap);
@@ -4782,7 +4798,7 @@ public class CasperService {
         if (excluded != null && !excluded.isEmpty()) {
             extra.put(targetEpoch, excluded);
         }
-        VoteFoldResult fold = foldVotes(ordered, Set.of(0L), ancestryTip, ancestryChainlength,
+        VoteFoldResult fold = foldVotes(ordered, justified, ancestryTip, ancestryChainlength,
                 slotsPerEpoch, store, extra,
                 boundaries == null ? new HashMap<>() : boundaries);
         Map<String, AttestationData> out = new java.util.LinkedHashMap<>();
@@ -6219,25 +6235,43 @@ public class CasperService {
                 if (v == null) {
                     // Withdrawn: the (already reduced) value has left. Never
                     // resurrect the original full-value bond for a row that no
-                    // longer exists — that would create value.
+                    // longer exists — that would create value. Drop any stale
+                    // revert-intent marker from an earlier interrupted unwind.
                     log.info("Reorg: leak epoch {} for {} cannot restore a withdrawn bond",
                             epoch, pubkeyHex);
-                } else if (swap != null && swap.valueReal()
-                        && leakMintSuperseded(store.getStakeBondByOutput(swap.mintBlockHash, swap.mintTxHash,
-                                LEAK_MINT_OUTPUT_INDEX))) {
-                    // LK-N5 (2026-12-13 review): now that leaks and transitions
-                    // are reverted in one descending stream, a newer leak cannot
-                    // supersede this mint. If it does, the unwind is not the
-                    // exact inverse of apply: abort instead of skipping the
-                    // restore and deleting the delta rows (which split the UTXO
-                    // set from every peer).
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "leak epoch " + epoch + " for " + pubkeyHex
-                                    + " is superseded by a newer leak during an unwind");
+                    store.deletePosState(LEAK_SERVICE, "brevert_" + epoch + "_" + pubkeyHex);
                 } else {
+                    boolean valueRealSwap = swap != null && swap.valueReal();
+                    String bondRevertKey = "brevert_" + epoch + "_" + pubkeyHex;
+                    if (valueRealSwap) {
+                        byte[] bondRevert = store.getPosState(LEAK_SERVICE, bondRevertKey);
+                        if (bondRevert == null
+                                && leakMintSuperseded(store.getStakeBondByOutput(swap.mintBlockHash,
+                                        swap.mintTxHash, LEAK_MINT_OUTPUT_INDEX))) {
+                            // LK-N5 (2026-12-13 review): now that leaks and
+                            // transitions are reverted in one descending stream,
+                            // a newer leak cannot supersede this mint. If it
+                            // does, the unwind is not the exact inverse of
+                            // apply: abort instead of skipping the restore and
+                            // deleting the delta rows (which split the UTXO set
+                            // from every peer).
+                            throw new net.bigtai.server.data.TransientCheckException(
+                                    "leak epoch " + epoch + " for " + pubkeyHex
+                                            + " is superseded by a newer leak during an unwind");
+                        }
+                        // Intent before the destructive bond delete: a crash
+                        // after revertLeakBondSwap removes the mint row must
+                        // not make the retry mistake our own cancellation for
+                        // a superseding newer leak.
+                        if (bondRevert == null) {
+                            store.savePosState(LEAK_SERVICE, bondRevertKey, new byte[] { 1 });
+                        }
+                    }
                     // H3: restore the bonded value FIRST (idempotent), then
                     // credit the recorded weight delta exactly once.
-                    revertLeakBondSwap(swap, store);
+                    if (valueRealSwap) {
+                        revertLeakBondSwap(swap, store);
+                    }
                     if (landed) {
                         String revertKey = "revert_" + epoch + "_" + pubkeyHex;
                         byte[] pending = store.getPosState(LEAK_SERVICE, revertKey);
@@ -6271,6 +6305,15 @@ public class CasperService {
                 }
                 store.deletePosState(LEAK_SERVICE, e.getKey());
                 store.deletePosState(LEAK_SERVICE, doneKey);
+                if (v != null) {
+                    boolean valueRealSwap = swap != null && swap.valueReal();
+                    if (valueRealSwap) {
+                        // Delete the intent marker only after the delta/done rows
+                        // it protects are gone, so a crash anywhere earlier can
+                        // finish idempotently instead of looking superseded.
+                        store.deletePosState(LEAK_SERVICE, "brevert_" + epoch + "_" + pubkeyHex);
+                    }
+                }
             }
             store.deletePosState(LEAK_SERVICE, appliedKey);
             store.deletePosState(LEAK_SERVICE, "leakb_" + epoch);

@@ -660,6 +660,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				cacheBlockService, jsonmapper).checkReferencedBlockSolidity(block, store);
 	}
 
+	/**
+	 * Chainlength- and branch-aware sweep hook. The proposal resolves the full
+	 * ordered verdict through {@link net.bigtai.server.service.base.SettlementReferences#resolveForProposal}
+	 * before the per-cycle cap; this overload exists so a subclass/proposal can
+	 * consume the beacon's own chainlength and reward parent without changing
+	 * the per-candidate structural contract.
+	 */
+	protected SolidityState checkReferencedBlockForSweep(Block block, long beaconChainlength,
+			Sha256Hash rewardParent, BlockStoreInterface store) throws BlockStoreException {
+		return checkReferencedBlockForSweep(block, store);
+	}
+
 	private long nextBeaconChainlengthForSweep(BlockStoreInterface store) {
 		try {
 			net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
@@ -729,23 +741,31 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced)
 			throws BlockStoreException {
 		addAllUnconfirmedBlocks(blocks, cutoffheight, blocktypes, checkChainlength, store, alreadyReferenced,
-				nextBeaconChainlengthForSweep(store));
+				nextBeaconChainlengthForSweep(store), null);
 	}
 
 	public void addAllUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
 			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced,
 			long beaconChainlength)
 			throws BlockStoreException {
+		addAllUnconfirmedBlocks(blocks, cutoffheight, blocktypes, checkChainlength, store, alreadyReferenced,
+				beaconChainlength, null);
+	}
+
+	public void addAllUnconfirmedBlocks(Set<BlockWrap> blocks, long cutoffheight, List<BlockType> blocktypes,
+			boolean checkChainlength, BlockStoreInterface store, Set<Sha256Hash> alreadyReferenced,
+			long beaconChainlength, Sha256Hash rewardParent)
+			throws BlockStoreException {
 		if (!Boolean.parseBoolean(System.getProperty("pos.referenceAllBlocks", "true"))) {
 			return;
 		}
 		addAllUnconfirmedBlocksInternal(blocks, cutoffheight, blocktypes, checkChainlength, store,
-				alreadyReferenced);
+				alreadyReferenced, beaconChainlength, rewardParent);
 	}
 
 	private void addAllUnconfirmedBlocksInternal(Set<BlockWrap> blocks, long cutoffheight,
 			List<BlockType> blocktypes, boolean checkChainlength, BlockStoreInterface store,
-			Set<Sha256Hash> alreadyReferenced)
+			Set<Sha256Hash> alreadyReferenced, long beaconChainlength, Sha256Hash rewardParent)
 			throws BlockStoreException {
 		if (!Boolean.parseBoolean(System.getProperty("pos.referenceAllBlocks", "true"))) {
 			return;
@@ -964,7 +984,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 					// state (missing dependency) is NOT a verdict: keep the
 					// reference and let the beacon defer, exactly as before.
 					try {
-						SolidityState referencedState = checkReferencedBlockForSweep(wrap.getBlock(), store);
+						SolidityState referencedState = checkReferencedBlockForSweep(wrap.getBlock(),
+								beaconChainlength, rewardParent, store);
 						if (referencedState != null && referencedState.notSuccessState()) {
 							// 2026-12-21 review item 2: a NOT-SUCCESS reference is
 							// not a verdict. The verifier defers such a beacon, so
@@ -1022,7 +1043,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// are never collected (they can never be validly referenced).
 		if (newRefs == 0 && !conflictingSiblings.isEmpty()) {
 			BlockWrap winner = null;
-			for (BlockWrap cw : conflictingSiblings) {
+			// 2026-12-22 item 22: the deadlock-break winner must pass the same
+			// verifier-equivalent checks as a normal candidate. Duplicate
+			// siblings skipped the chain/solidity checks above, so picking the
+			// lowest hash unconditionally could reference a block the verifier
+			// rejects and freeze the head. If every sibling fails, refs=0 is
+			// still a valid beacon.
+			java.util.List<BlockWrap> orderedSiblings = new java.util.ArrayList<>(conflictingSiblings);
+			orderedSiblings.sort(java.util.Comparator.comparing(BlockWrap::getBlockHash));
+			for (BlockWrap cw : orderedSiblings) {
 				// NEVER reference a block at/below the cutoff. The beacon is
 				// rejected by checkRewardReferencedBlocks ("Referenced blocks are
 				// below cutoff height"), so EVERY proposed beacon fails and the
@@ -1033,9 +1062,46 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				if (cw.getBlock().getHeight() <= cutoffheight) {
 					continue;
 				}
-				if (winner == null || cw.getBlockHash().compareTo(winner.getBlockHash()) < 0) {
-					winner = cw;
+				if (checkChainlength) {
+					try {
+						if (!checkBestExecutionChain(cw.getBlock(), store)) {
+							skipChain++;
+							continue;
+						}
+					} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+						skipTransient++;
+						logger.debug("deadlock-break skipped {} after a retryable chain read",
+								cw.getBlockHash(), e);
+						continue;
+					}
 				}
+				try {
+					SolidityState referencedState = checkReferencedBlockForSweep(cw.getBlock(),
+							beaconChainlength, rewardParent, store);
+					if (referencedState != null && referencedState.notSuccessState()) {
+						skipUnproven++;
+						if (referencedState.isFailState()) {
+							parkRejected(cw.getBlockHash(), store);
+						}
+						continue;
+					}
+				} catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+					skipTransient++;
+					logger.debug("deadlock-break skipped {} after a retryable referenced-block read",
+							cw.getBlockHash(), e);
+					continue;
+				} catch (net.bigtai.exception.VerificationException e) {
+					if (e instanceof net.bigtai.exception.VerificationException
+							.MissingDependencyException) {
+						skipTransient++;
+					} else {
+						skipInvalid++;
+						parkRejected(cw.getBlockHash(), store);
+					}
+					continue;
+				}
+				winner = cw;
+				break;
 			}
 			if (winner != null) {
 				blocks.add(winner);
@@ -2637,7 +2703,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			ContractExecutionExtensionRegistry.get()
 					.ifPresent(ext -> {
 						try {
-							ext.confirmContractExecution(this, block, confirmation, blockStore);
+							ext.confirmContractExecution(this, block, confirmation, blockStore, activeVerdict);
 						} catch (BlockStoreException e) {
 							throw new RuntimeException(e);
 						}

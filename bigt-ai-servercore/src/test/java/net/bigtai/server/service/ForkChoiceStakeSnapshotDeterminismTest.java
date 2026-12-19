@@ -106,6 +106,7 @@ class ForkChoiceStakeSnapshotDeterminismTest {
             store.put(genesis);
             store.put(stake);
             store.put(tip);
+            BranchFactTestSupport.materializeSummary(tip, store);
             saveDeposit(store, stake, validator, StakeService.MIN_STAKE);
         }
 

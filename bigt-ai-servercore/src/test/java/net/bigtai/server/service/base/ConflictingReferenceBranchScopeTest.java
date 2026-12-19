@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -50,6 +51,8 @@ class ConflictingReferenceBranchScopeTest {
         Block anchor = beacon("anchor", genesis.getHash(), 10L, Set.of(sourceBlock));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
+        stubBeaconSummary(store, anchor);
         UTXO spent = spentBy(spender);
         when(store.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(spent);
@@ -79,6 +82,8 @@ class ConflictingReferenceBranchScopeTest {
         Block anchor = beacon("anchor", genesis.getHash(), 10L, Set.of(spender.getHash()));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
+        stubBeaconSummary(store, anchor);
         // The local spender row may name something else (a competing branch),
         // but the ancestry content still proves the spend.
         UTXO unspent = unspent();
@@ -103,6 +108,8 @@ class ConflictingReferenceBranchScopeTest {
         Block anchor = beacon("anchor-local", genesis.getHash(), 10L, Set.of(spender.getHash()));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
+        stubBeaconSummary(store, anchor);
         UTXO spent = spentBy(spender);
         when(store.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(store.getBlockWrap(spender.getHash())).thenReturn(wrap(spender));
@@ -121,6 +128,7 @@ class ConflictingReferenceBranchScopeTest {
         Block first = referencingBlock("first", outpoint);
         Block second = referencingBlock("second", outpoint);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
         when(store.getBlockWrap(first.getHash())).thenReturn(wrap(first));
         when(store.getBlockWrap(second.getHash())).thenReturn(wrap(second));
 
@@ -135,6 +143,7 @@ class ConflictingReferenceBranchScopeTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block anchor = beacon("anchor-burn", genesis.getHash(), 10L, new HashSet<>());
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
         UTXO burned = burned();
         when(store.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(store.getTransactionOutput(eq(sourceBlock), eq(sourceTx), eq(0L))).thenReturn(burned);
@@ -159,6 +168,7 @@ class ConflictingReferenceBranchScopeTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block anchor = beacon("anchor-missing", genesis.getHash(), 10L, new HashSet<>());
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        stubSummary(store);
         when(store.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(store.getTransactionOutput(any(), any(), eq(0L))).thenReturn(null);
         when(store.get(anchor.getHash())).thenReturn(anchor);
@@ -170,6 +180,7 @@ class ConflictingReferenceBranchScopeTest {
                         anchor.getHash(), null, store));
 
         BlockStoreInterface failing = mock(BlockStoreInterface.class);
+        stubSummary(failing);
         when(failing.getBlockWrap(referenced.getHash())).thenReturn(wrap(referenced));
         when(failing.getTransactionOutput(any(), any(), eq(0L))).thenThrow(new BlockStoreException("down"));
         when(failing.get(anchor.getHash())).thenReturn(anchor);
@@ -177,6 +188,24 @@ class ConflictingReferenceBranchScopeTest {
         assertThrows(BlockStoreException.class,
                 () -> SettlementReferences.validateDeclared(Set.of(referenced.getHash()),
                         anchor.getHash(), null, failing));
+    }
+
+    private static void stubSummary(BlockStoreInterface store) throws Exception {
+        when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE), anyString()))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\n"));
+    }
+
+    private static void stubBeaconSummary(BlockStoreInterface store, Block beacon) throws Exception {
+        RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+        StringBuilder sb = new StringBuilder("B|1\n");
+        if (ri != null && ri.getBlocks() != null) {
+            for (Sha256Hash ref : ri.getBlocks()) {
+                sb.append("A|").append(ref).append('\n');
+            }
+        }
+        when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE),
+                eq("sum|" + net.bigtai.core.Utils.HEX.encode(beacon.getHash().getBytes()))))
+                .thenReturn(ReferenceVerdicts.frameSummary(sb.toString()));
     }
 
     /** A non-beacon placeholder for a stored funding block. */

@@ -89,7 +89,8 @@ wait_chain 5 "${PORTS[@]}" || fail "chain did not advance to cl 5 on every node"
 
 info "waiting for a finalized epoch on every node"
 fin_ready=0
-for _ in $(seq 1 150); do
+PRE_FINALITY_ATTEMPTS="${PRE_FINALITY_ATTEMPTS:-150}"
+for _ in $(seq 1 "${PRE_FINALITY_ATTEMPTS}"); do
     ok=1
     for port in "${PORTS[@]}"; do
         ep=$(finality "$port" | awk '{print $2}')

@@ -40,6 +40,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.utils.Json;
 
 /**
@@ -215,6 +216,7 @@ public class SlashConfirmingPositionTwoStoreDbTest {
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         store.put(block);
+        BranchFactTestSupport.materializeSummary(block, store);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.insertReward(block.getHash(), parent.getHash(), chainlength);
@@ -234,6 +236,7 @@ public class SlashConfirmingPositionTwoStoreDbTest {
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         store.put(block);
+        BranchFactTestSupport.materializeSummary(block, store);
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.insertReward(block.getHash(), parent.getHash(), chainlength);

@@ -167,6 +167,9 @@ public class ChurnReplayEquivalenceDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            BranchFactTestSupport.materializeSummary(block, store);
+        }
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength, Set<Sha256Hash> refs) {

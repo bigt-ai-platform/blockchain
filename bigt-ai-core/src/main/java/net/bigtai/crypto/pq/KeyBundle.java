@@ -105,6 +105,7 @@ public final class KeyBundle {
      * Deserialize from the canonical form.
      */
     public static KeyBundle deserialize(byte[] bytes) {
+        if (bytes == null) throw new IllegalArgumentException("missing key bundle");
         if (bytes.length < 2) throw new IllegalArgumentException("too short");
         int version = bytes[0] & 0xFF;
         int count = bytes[1] & 0xFF;
@@ -119,10 +120,30 @@ public final class KeyBundle {
             offset += length;
             entries.add(new Entry(algorithm, pk));
         }
-        // Re-sort to canonical order in case the serialized form wasn't sorted
-        if (version > PQConstants.BUNDLE_VERSION)
+        // 2026-12-18 review C2: match SignatureBundle's canonical parser.
+        // Trailing bytes, duplicate/unknown algorithms, an unsorted entry list
+        // or an older version would give the same semantic key multiple wire
+        // encodings (and therefore multiple addresses/transaction identities).
+        if (offset != bytes.length) {
+            throw new IllegalArgumentException("trailing bytes after key bundle");
+        }
+        if (version != PQConstants.BUNDLE_VERSION)
             throw new IllegalArgumentException("unsupported bundle version: " + version);
-        return new KeyBundle(version, entries);
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        for (Entry entry : entries) {
+            if (!seen.add(entry.algorithm)) {
+                throw new IllegalArgumentException("duplicate key algorithm " + entry.algorithm);
+            }
+            if (entry.algorithm != PQConstants.ALG_ML_DSA_87
+                    && entry.algorithm != PQConstants.ALG_SLH_DSA_SHA2_256S) {
+                throw new IllegalArgumentException("unknown key algorithm " + entry.algorithm);
+            }
+        }
+        KeyBundle bundle = new KeyBundle(version, entries);
+        if (!Arrays.equals(bundle.serialize(), bytes)) {
+            throw new IllegalArgumentException("non-canonical key bundle");
+        }
+        return bundle;
     }
 
     @Override

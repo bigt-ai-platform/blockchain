@@ -1,0 +1,500 @@
+[30m2026-12-19T03:27:12,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:12,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:12,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:12,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:12,205[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 50 ms.
+[30m2026-12-19T03:27:14,159[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:14,161[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:14,165[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:14,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:14,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:14,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:14,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:14,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:14,212[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 57 ms.
+[30m2026-12-19T03:27:16,162[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:16,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:16,164[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:16,164[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:16,165[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:16,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:16,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:16,168[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:16,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:27:18,159[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:18,161[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:18,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:18,168[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:18,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:18,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:18,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:18,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:18,205[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 49 ms.
+[30m2026-12-19T03:27:20,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:20,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:20,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:20,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:20,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:20,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:20,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:20,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:20,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 52 ms.
+[30m2026-12-19T03:27:22,160[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:22,162[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:22,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:22,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:22,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:22,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:22,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:22,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:22,213[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 56 ms.
+[30m2026-12-19T03:27:22,809[m [32mINFO  [m[[1;34mrequester-seed-discovery[m] [1;33mn.b.s.s.RequesterSeedDiscovery[m: Requester discovery: 4 endpoint(s) known
+[30m2026-12-19T03:27:24,161[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:24,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:24,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:24,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:24,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:24,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:24,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:24,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:24,214[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 57 ms.
+[30m2026-12-19T03:27:26,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:26,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:26,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:26,170[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:26,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:26,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:26,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:26,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:26,214[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 49 ms.
+[30m2026-12-19T03:27:28,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:28,165[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:28,170[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:28,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:28,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:28,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:28,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:28,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:28,223[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 65 ms.
+[30m2026-12-19T03:27:29,228[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon propose diag: slot=22062895 refs=0 sweep=4ms trunk=2ms branch=0ms allUnconfirmed=2ms addAllUnconfirmed=true
+[30m2026-12-19T03:27:29,286[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon block proposed at slot 22062895 by validator 0 (epoch 2757861, chainlength 28)
+[30m2026-12-19T03:27:29,893[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-19T03:27:30,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:30,170[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:30,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:30,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:30,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:30,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:30,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:30,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:30,207[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 47 ms.
+[30m2026-12-19T03:27:30,300[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=5ms
+[30m2026-12-19T03:27:30,312[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=4ms
+[30m2026-12-19T03:27:30,497[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 603 ms.
+[30m2026-12-19T03:27:32,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:32,168[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:32,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:32,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:32,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:32,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:32,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:32,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:32,211[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 50 ms.
+[30m2026-12-19T03:27:34,160[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:34,161[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:34,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:34,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:34,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:34,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:34,168[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:34,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:34,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 21 ms.
+[30m2026-12-19T03:27:36,160[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:36,161[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:36,162[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:36,163[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:36,164[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:36,164[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:36,165[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:36,166[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:36,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:27:38,167[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:38,168[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:38,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:38,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:38,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:38,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:38,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:38,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:38,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 18 ms.
+[30m2026-12-19T03:27:40,161[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-19T03:27:40,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:40,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:40,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:40,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:40,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:40,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:40,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:40,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:40,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 26 ms.
+[30m2026-12-19T03:27:41,235[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.ValidatorDutyService[m: Abstaining from attestation slot 22062896: the epoch 1-3 link conflicts with the last signed record (regression or boundary/source change by a reorg) — waiting for the chain to advance
+[30m2026-12-19T03:27:42,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:42,170[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:42,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:42,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:42,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:42,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:42,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:42,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:42,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 19 ms.
+[30m2026-12-19T03:27:44,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:44,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:44,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:44,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:44,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:44,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:44,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:44,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:44,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 24 ms.
+[30m2026-12-19T03:27:46,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:46,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:46,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:46,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:46,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:46,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:46,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:46,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:46,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 29 ms.
+[30m2026-12-19T03:27:48,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:48,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:48,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:48,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:48,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:48,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:48,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:48,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:48,242[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-0:8081 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:48,269[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-1:8082 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:48,295[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-2:8083 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:48,317[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-3:8084 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:48,322[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 149 ms.
+[30m2026-12-19T03:27:50,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:50,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:50,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:50,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:50,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:50,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:50,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:50,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:50,222[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-0:8081 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:50,231[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-1:8082 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:50,237[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-2:8083 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:50,244[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-3:8084 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:50,248[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 76 ms.
+[30m2026-12-19T03:27:52,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:52,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:52,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:52,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:52,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:52,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:52,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:52,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:52,242[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-0:8081 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:52,263[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-1:8082 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:52,288[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-2:8083 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:52,317[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-3:8084 returned an invalid page for range 28..1027; trying next peer
+[30m2026-12-19T03:27:52,323[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 151 ms.
+[30m2026-12-19T03:27:54,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:54,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:54,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:54,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:54,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:54,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:54,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:54,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:54,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:27:56,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:56,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:56,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:56,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:56,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:56,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:56,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:56,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:56,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 15 ms.
+[30m2026-12-19T03:27:58,171[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:58,172[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:27:58,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:58,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:27:58,174[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:58,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:27:58,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:58,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:27:58,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 15 ms.
+[30m2026-12-19T03:28:00,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:00,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:00,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:00,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:00,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:00,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:00,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:00,202[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:00,234[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 61 ms.
+[30m2026-12-19T03:28:02,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:02,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:02,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:02,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:02,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:02,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:02,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:02,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:02,232[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 58 ms.
+[30m2026-12-19T03:28:04,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:04,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:04,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:04,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:04,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:04,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:04,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:04,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:04,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:28:05,242[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon propose diag: slot=22062898 refs=0 sweep=4ms trunk=2ms branch=0ms allUnconfirmed=2ms addAllUnconfirmed=true
+[30m2026-12-19T03:28:05,308[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon block proposed at slot 22062898 by validator 0 (epoch 2757862, chainlength 29)
+[30m2026-12-19T03:28:05,996[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-19T03:28:06,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:06,173[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:06,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:06,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:06,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:06,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:06,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:06,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:06,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 21 ms.
+[30m2026-12-19T03:28:06,386[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=3ms
+[30m2026-12-19T03:28:06,398[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=4ms
+[30m2026-12-19T03:28:06,503[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 506 ms.
+[30m2026-12-19T03:28:08,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:08,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:08,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:08,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:08,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:08,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:08,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:08,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:08,233[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 58 ms.
+[30m2026-12-19T03:28:10,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:10,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:10,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:10,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:10,201[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:10,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:10,205[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:10,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:10,219[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 43 ms.
+[30m2026-12-19T03:28:12,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:12,175[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:12,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:12,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:12,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:12,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:12,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:12,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:12,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 16 ms.
+[30m2026-12-19T03:28:14,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:14,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:14,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:14,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:14,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:14,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:14,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:14,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:14,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 21 ms.
+[30m2026-12-19T03:28:16,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:16,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:16,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:16,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:16,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:16,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:16,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:16,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:16,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 32 ms.
+[30m2026-12-19T03:28:18,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:18,176[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:18,177[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:18,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:18,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:18,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:18,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:18,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:18,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 18 ms.
+[30m2026-12-19T03:28:20,181[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:20,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:20,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:20,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:20,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:20,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:20,204[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:20,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:20,244[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 67 ms.
+[30m2026-12-19T03:28:22,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:22,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:22,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:22,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:22,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:22,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:22,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:22,202[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:22,234[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 56 ms.
+[30m2026-12-19T03:28:22,809[m [32mINFO  [m[[1;34mrequester-seed-discovery[m] [1;33mn.b.s.s.RequesterSeedDiscovery[m: Requester discovery: 4 endpoint(s) known
+[30m2026-12-19T03:28:24,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:24,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:24,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:24,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:24,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:24,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:24,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:24,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:24,244[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 66 ms.
+[30m2026-12-19T03:28:26,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:26,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:26,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:26,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:26,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:26,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:26,201[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:26,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:26,222[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 43 ms.
+[30m2026-12-19T03:28:28,178[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:28,179[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:28,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:28,180[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:28,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:28,182[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:28,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:28,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:28,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:28:30,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:30,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:30,201[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:30,202[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:30,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:30,210[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:30,212[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:30,214[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:30,262[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 69 ms.
+[30m2026-12-19T03:28:32,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:32,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:32,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:32,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:32,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:32,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:32,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:32,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:32,211[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:28:34,183[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:34,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:34,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:34,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:34,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:34,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:34,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:34,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:34,209[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 27 ms.
+[30m2026-12-19T03:28:36,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:36,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:36,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:36,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:36,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:36,204[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:36,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:36,211[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:36,236[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 51 ms.
+[30m2026-12-19T03:28:38,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:38,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:38,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:38,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:38,200[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:38,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:38,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:38,209[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:38,249[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 64 ms.
+[30m2026-12-19T03:28:40,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:40,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:40,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:40,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:40,195[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:40,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:40,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:40,205[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:40,220[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 36 ms.
+[30m2026-12-19T03:28:42,184[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:42,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:42,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:42,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:42,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:42,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:42,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:42,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:42,201[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:28:44,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:44,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:44,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:44,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:44,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:44,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:44,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:44,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:44,201[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 17 ms.
+[30m2026-12-19T03:28:46,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:46,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:46,196[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:46,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:46,204[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:46,207[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:46,210[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:46,212[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:46,229[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 43 ms.
+[30m2026-12-19T03:28:48,185[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:48,186[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:48,187[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:48,188[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:48,189[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:48,190[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:48,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:48,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:48,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 18 ms.
+[30m2026-12-19T03:28:50,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:50,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:50,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:50,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:50,206[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:50,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:50,213[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:50,214[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:50,229[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 42 ms.
+[30m2026-12-19T03:28:52,191[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:52,193[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:52,197[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:52,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:52,202[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:52,205[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:52,209[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:52,210[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:52,254[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-0:8081 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:52,272[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-1:8082 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:52,282[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-2:8083 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:52,288[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-3:8084 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:52,294[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 106 ms.
+[30m2026-12-19T03:28:54,192[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:54,194[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-0:8081
+[30m2026-12-19T03:28:54,198[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:54,199[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-1:8082
+[30m2026-12-19T03:28:54,203[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:54,204[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-2:8083
+[30m2026-12-19T03:28:54,208[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 1 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:54,210[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 2 size 0 from http://l0-svr-3:8084
+[30m2026-12-19T03:28:54,251[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-0:8081 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:54,279[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-1:8082 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:54,292[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-2:8083 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:54,300[m [33mWARN  [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer http://l0-svr-3:8084 returned an invalid page for range 29..1028; trying next peer
+[30m2026-12-19T03:28:54,304[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 116 ms.

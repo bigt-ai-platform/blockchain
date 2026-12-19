@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.service.base.BeaconIdentityVariantIT
+-------------------------------------------------------------------------------
+Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.529 s -- in net.bigtai.server.service.base.BeaconIdentityVariantIT

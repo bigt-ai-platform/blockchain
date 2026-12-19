@@ -35,10 +35,10 @@ class ConfirmationPositionOnAncestryTest {
         Block anchor = beacon(params, genesis, 4 * slots, refs);
 
         assertEquals(4 * slots, SettlementReferences.confirmationChainlengthOnAncestry(
-                container, anchor.getHash(), store(genesis, anchor)),
+                container, anchor.getHash(), store(genesis, anchor, container)),
                 "the confirming beacon's own chainlength is the release position");
         assertEquals(-1, SettlementReferences.confirmationChainlengthOnAncestry(
-                Sha256Hash.of("other-container".getBytes()), anchor.getHash(), store(genesis, anchor)),
+                Sha256Hash.of("other-container".getBytes()), anchor.getHash(), store(genesis, anchor, container)),
                 "an unconfirmed container has no position on this ancestry");
     }
 
@@ -52,7 +52,7 @@ class ConfirmationPositionOnAncestryTest {
         return b;
     }
 
-    private static net.bigtai.store.BlockStoreInterface store(Block genesis, Block anchor) {
+    private static net.bigtai.store.BlockStoreInterface store(Block genesis, Block anchor, Sha256Hash container) {
         return (net.bigtai.store.BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
                 ConfirmationPositionOnAncestryTest.class.getClassLoader(),
                 new Class<?>[] { net.bigtai.store.BlockStoreInterface.class },
@@ -65,6 +65,13 @@ class ConfirmationPositionOnAncestryTest {
                             return genesis;
                         }
                         return null;
+                    }
+                    if (method.getName().equals("getPosState")
+                            && "refout".equals(args[0])
+                            && ("sum|" + net.bigtai.core.Utils.HEX.encode(anchor.getHash().getBytes()))
+                                    .equals(args[1])) {
+                        return net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(
+                                "B|1\nA|" + container + "\n");
                     }
                     if (method.getName().equals("toString")) {
                         return "confirmation-position-store";

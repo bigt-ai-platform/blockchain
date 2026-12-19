@@ -99,24 +99,33 @@ public class DbAdmin {
                             + " WHERE datname = '" + dst + "' AND pid <> pg_backend_pid()");
                     s.execute("DROP DATABASE IF EXISTS \"" + dst + "\"");
                     s.execute("CREATE DATABASE \"" + dst + "\" WITH TEMPLATE \"" + src + "\"");
-                    if (keepDuty && !dutyRows.isEmpty()) {
+                    if (keepDuty) {
                         try (Connection d = DriverManager.getConnection(base + dst, user, password);
                                 Statement ds = d.createStatement()) {
+                            // Always clear the template's duty rows first. If the
+                            // destination had no duty rows of its own (for
+                            // example a validator that had not signed yet), the
+                            // source's legacy `attested` row would otherwise be
+                            // left behind under this key's database and the
+                            // fail-closed legacy-migration guard would refuse
+                            // every signature.
                             ds.execute("DELETE FROM pos_state WHERE service = 'duty'");
-                            try (PreparedStatement ins = d.prepareStatement(
-                                    "INSERT INTO pos_state (service, key, value, service_key_md5) VALUES (?, ?, ?, ?)")) {
-                                for (Object[] row : dutyRows) {
-                                    ins.setString(1, (String) row[0]);
-                                    ins.setString(2, (String) row[1]);
-                                    if (row[2] == null) {
-                                        ins.setNull(3, java.sql.Types.VARBINARY);
-                                    } else {
-                                        ins.setBytes(3, (byte[]) row[2]);
+                            if (!dutyRows.isEmpty()) {
+                                try (PreparedStatement ins = d.prepareStatement(
+                                        "INSERT INTO pos_state (service, key, value, service_key_md5) VALUES (?, ?, ?, ?)")) {
+                                    for (Object[] row : dutyRows) {
+                                        ins.setString(1, (String) row[0]);
+                                        ins.setString(2, (String) row[1]);
+                                        if (row[2] == null) {
+                                            ins.setNull(3, java.sql.Types.VARBINARY);
+                                        } else {
+                                            ins.setBytes(3, (byte[]) row[2]);
+                                        }
+                                        ins.setObject(4, java.util.UUID.fromString((String) row[3]));
+                                        ins.addBatch();
                                     }
-                                    ins.setObject(4, java.util.UUID.fromString((String) row[3]));
-                                    ins.addBatch();
+                                    ins.executeBatch();
                                 }
-                                ins.executeBatch();
                             }
                         }
                     }

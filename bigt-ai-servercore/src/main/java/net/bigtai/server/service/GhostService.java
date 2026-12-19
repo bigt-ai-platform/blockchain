@@ -1153,7 +1153,12 @@ public class GhostService {
                 // caller cannot establish a majority and does not adopt).
                 return new BranchStake(weights, total);
             }
-            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, tip);
+            // Fork-choice weighing is validation-time: derive unconfirmed
+            // candidate parents' outcomes instead of depending on local
+            // confirmation state.
+            BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
+                    .validationView(store, null);
+            List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
             if (active != null) {
                 for (StakeRecord record : active) {
                     if (record == null || record.getPubkey() == null) {

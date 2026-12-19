@@ -1,6 +1,7 @@
 package net.bigtai.server.service.base;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -56,6 +57,232 @@ public final class SettlementReferences {
     private SettlementReferences() {
     }
 
+    /** The selected references and the shared verdict for one beacon. */
+    public static final class BeaconSettlement {
+        private final List<Sha256Hash> selectedReferences;
+        private final ReferenceVerdicts.Result verdict;
+
+        BeaconSettlement(List<Sha256Hash> selectedReferences, ReferenceVerdicts.Result verdict) {
+            this.selectedReferences = java.util.Collections.unmodifiableList(
+                    new ArrayList<>(selectedReferences == null ? List.of() : selectedReferences));
+            this.verdict = verdict;
+        }
+
+        public List<Sha256Hash> selectedReferences() {
+            return selectedReferences;
+        }
+
+        public ReferenceVerdicts.Result verdict() {
+            return verdict;
+        }
+    }
+
+    /**
+     * Select the references a beacon will evaluate and confirm from the declared
+     * (or candidate) set. An ORDER chain retains references already recorded
+     * accepted on the beacon's branch and selects only the remaining
+     * unaccepted/unvetoed references with the funding-aware rule; L0 keeps the
+     * historical oldest-first selection. One implementation is shared by
+     * proposal, validation and confirmation so all three derive the same fee
+     * set and the same accepted/deferred split.
+     */
+    public static List<Sha256Hash> selectForBeacon(Set<Sha256Hash> declared, boolean orderSettlement,
+            long beaconChainlength, Sha256Hash rewardParent, BlockStoreInterface store,
+            ReferenceVerdicts.BranchRecorded recorded) throws BlockStoreException {
+        return selectForBeacon(declared, orderSettlement, beaconChainlength, rewardParent, store,
+                recorded, false, null);
+    }
+
+    /** Validation-time selection with the handler base for derived ancestry. */
+    public static List<Sha256Hash> selectForBeaconForValidation(Set<Sha256Hash> declared,
+            boolean orderSettlement, long beaconChainlength, Sha256Hash rewardParent,
+            BlockStoreInterface store, ReferenceVerdicts.BranchRecorded recorded, ServiceBase base)
+            throws BlockStoreException {
+        return selectForBeacon(declared, orderSettlement, beaconChainlength, rewardParent, store,
+                recorded, true, base);
+    }
+
+    private static List<Sha256Hash> selectForBeacon(Set<Sha256Hash> declared, boolean orderSettlement,
+            long beaconChainlength, Sha256Hash rewardParent, BlockStoreInterface store,
+            ReferenceVerdicts.BranchRecorded recorded, boolean allowUnconfirmedParent,
+            ServiceBase base) throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
+        if (declared == null || declared.isEmpty()) {
+            return List.of();
+        }
+        if (!orderSettlement) {
+            return selectOldest(declared, store);
+        }
+        ReferenceVerdicts.BranchRecorded branchRecorded = recorded != null
+                ? recorded
+                : (allowUnconfirmedParent
+                        ? ReferenceVerdicts.recordedOnBranchForValidation(store, rewardParent, base)
+                        : ReferenceVerdicts.recordedOnBranch(store, rewardParent));
+        Set<Sha256Hash> selectable = new LinkedHashSet<>();
+        List<Sha256Hash> retainedRecordedAccepted = new ArrayList<>();
+        for (Sha256Hash hash : declared) {
+            if (hash == null) {
+                continue;
+            }
+            if (branchRecorded.isAccepted(hash)) {
+                // A recorded accepted reference named again by this beacon
+                // remains part of the accepted set (and its fee is still
+                // enforced), but it is not re-selected or re-confirmed.
+                retainedRecordedAccepted.add(hash);
+            } else if (!branchRecorded.isVetoed(hash)) {
+                selectable.add(hash);
+            }
+        }
+        retainedRecordedAccepted.sort(BY_HASH);
+        if (retainedRecordedAccepted.size() >= MAX_PER_CYCLE) {
+            // The proposal sweep can name an unbounded candidate set on an
+            // epoch-start beacon and retain every previously accepted
+            // reference. Validation/confirmation reject any declared set above
+            // MAX_PER_CYCLE, so keep only the deterministic hash prefix of the
+            // retained references and never overflow the beacon.
+            return new ArrayList<>(retainedRecordedAccepted.subList(0, MAX_PER_CYCLE));
+        }
+        LinkedHashSet<Sha256Hash> settlement = new LinkedHashSet<>(retainedRecordedAccepted);
+        List<Sha256Hash> newlySelected = select(selectable, store, beaconChainlength, rewardParent,
+                base, allowUnconfirmedParent);
+        for (Sha256Hash hash : newlySelected) {
+            if (settlement.size() >= MAX_PER_CYCLE) {
+                break;
+            }
+            settlement.add(hash);
+        }
+        return new ArrayList<>(settlement);
+    }
+
+    /**
+     * Evaluate the selected references with the one shared verdict and account
+     * for every declared hash selection omitted as explicitly deferred (never
+     * accepted, never vetoed). Confirmation records that result; validation and
+     * proposal consume the same accepted set, excluding deferred references from
+     * their fee total.
+     */
+    public static ReferenceVerdicts.Result evaluateForBeacon(Collection<Sha256Hash> selected,
+            Collection<Sha256Hash> declared, long beaconChainlength, Sha256Hash rewardParent,
+            BlockStoreInterface store, ServiceBase base) throws BlockStoreException {
+        return evaluateForBeacon(selected, declared, beaconChainlength, rewardParent, store, base,
+                false);
+    }
+
+    private static ReferenceVerdicts.Result evaluateForBeacon(Collection<Sha256Hash> selected,
+            Collection<Sha256Hash> declared, long beaconChainlength, Sha256Hash rewardParent,
+            BlockStoreInterface store, ServiceBase base, boolean allowUnconfirmedParent)
+            throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
+        ReferenceVerdicts.Result verdict = allowUnconfirmedParent
+                ? ReferenceVerdicts.evaluateForValidation(beaconChainlength, selected, store, base,
+                        rewardParent, rewardParent)
+                : ReferenceVerdicts.evaluate(beaconChainlength, selected, store, base, rewardParent,
+                        rewardParent);
+        return ReferenceVerdicts.withUnexaminedDeclaredDeferred(verdict, declared);
+    }
+
+    /** Compose selection and evaluation for callers with no extra selected-set filter. */
+    public static BeaconSettlement resolveForBeacon(Set<Sha256Hash> declared, boolean orderSettlement,
+            long beaconChainlength, Sha256Hash rewardParent, BlockStoreInterface store,
+            ServiceBase base, ReferenceVerdicts.BranchRecorded recorded) throws BlockStoreException {
+        return resolveForBeacon(declared, orderSettlement, beaconChainlength, rewardParent, store,
+                base, recorded, false);
+    }
+
+    /**
+     * Validation-time composition for a candidate block that may extend an
+     * unconfirmed candidate parent beacon. The parent's own declared references
+     * are derived deterministically from its confirmed ancestry; confirmation
+     * still uses {@link #resolveForBeacon} and defers until the parent summary
+     * exists.
+     */
+    public static BeaconSettlement resolveForValidation(Set<Sha256Hash> declared,
+            boolean orderSettlement, long beaconChainlength, Sha256Hash rewardParent,
+            BlockStoreInterface store, ServiceBase base, ReferenceVerdicts.BranchRecorded recorded)
+            throws BlockStoreException {
+        return resolveForBeacon(declared, orderSettlement, beaconChainlength, rewardParent, store,
+                base, recorded, true);
+    }
+
+    private static BeaconSettlement resolveForBeacon(Set<Sha256Hash> declared, boolean orderSettlement,
+            long beaconChainlength, Sha256Hash rewardParent, BlockStoreInterface store,
+            ServiceBase base, ReferenceVerdicts.BranchRecorded recorded,
+            boolean allowUnconfirmedParent) throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
+        List<Sha256Hash> selected = selectForBeacon(declared, orderSettlement, beaconChainlength,
+                rewardParent, store, recorded, allowUnconfirmedParent, base);
+        ReferenceVerdicts.Result verdict = evaluateForBeacon(selected, declared, beaconChainlength,
+                rewardParent, store, base, allowUnconfirmedParent);
+        return new BeaconSettlement(selected, verdict);
+    }
+
+    /**
+     * Proposal-time selection and verdict for a candidate pool, applying the
+     * ordered pre-confirm veto BEFORE the per-cycle reference cap.
+     *
+     * <p>{@link #selectForBeacon} takes at most {@value #MAX_PER_CYCLE}
+     * candidates by rank. Evaluating that bounded set afterwards lets vetoed
+     * candidates consume every slot and starve a valid candidate behind them.
+     * The proposal therefore repeatedly selects from the remaining pool,
+     * evaluates the shared verdict, removes the vetoed candidates, and fills
+     * the freed slots. Validation and confirmation still consume the beacon's
+     * declared set through {@link #resolveForBeacon}, so all three derive the
+     * same accepted set and fee.
+     */
+    public static BeaconSettlement resolveForProposal(Set<Sha256Hash> candidates,
+            boolean orderSettlement, long beaconChainlength, Sha256Hash rewardParent,
+            BlockStoreInterface store, ServiceBase base, ReferenceVerdicts.BranchRecorded recorded)
+            throws BlockStoreException {
+        boolean allowUnconfirmedParent = ReferenceVerdicts.isValidationView(store);
+        if (allowUnconfirmedParent && base == null) {
+            base = ReferenceVerdicts.validationBaseOf(store);
+        }
+        if (candidates == null || candidates.isEmpty()) {
+            ReferenceVerdicts.Result empty = evaluateForBeacon(List.of(), List.of(),
+                    beaconChainlength, rewardParent, store, base, allowUnconfirmedParent);
+            return new BeaconSettlement(List.of(), empty);
+        }
+        LinkedHashSet<Sha256Hash> rejected = new LinkedHashSet<>();
+        while (true) {
+            Set<Sha256Hash> pool = new LinkedHashSet<>(candidates);
+            pool.removeAll(rejected);
+            List<Sha256Hash> selected = selectForBeacon(pool, orderSettlement, beaconChainlength,
+                    rewardParent, store, recorded, allowUnconfirmedParent, base);
+            if (selected.isEmpty()) {
+                ReferenceVerdicts.Result empty = evaluateForBeacon(List.of(), List.of(),
+                        beaconChainlength, rewardParent, store, base, allowUnconfirmedParent);
+                return new BeaconSettlement(List.of(), empty);
+            }
+            ReferenceVerdicts.Result verdict = evaluateForBeacon(selected, selected,
+                    beaconChainlength, rewardParent, store, base, allowUnconfirmedParent);
+            LinkedHashSet<Sha256Hash> newlyRejected = new LinkedHashSet<>();
+            for (Sha256Hash hash : selected) {
+                if (!verdict.isAccepted(hash)) {
+                    newlyRejected.add(hash);
+                }
+            }
+            if (newlyRejected.isEmpty()) {
+                return new BeaconSettlement(new ArrayList<>(verdict.accepted()), verdict);
+            }
+            rejected.addAll(newlyRejected);
+        }
+    }
+
     /**
      * C1 (2026-12-06 review): validate the DECLARED reference set without
      * consulting node-local reachability. A beacon must not be marked Invalid
@@ -84,6 +311,32 @@ public final class SettlementReferences {
      */
     public static boolean validateDeclared(Set<Sha256Hash> declared, Sha256Hash beaconPrevRewardHash,
             Sha256Hash beaconHash, BlockStoreInterface store) throws BlockStoreException {
+        return validateDeclared(declared, beaconPrevRewardHash, beaconHash, store, false, null);
+    }
+
+    /** Validation-time variant for a candidate extending an unconfirmed parent. */
+    public static boolean validateDeclaredForValidation(Set<Sha256Hash> declared,
+            Sha256Hash beaconPrevRewardHash, Sha256Hash beaconHash, BlockStoreInterface store)
+            throws BlockStoreException {
+        return validateDeclared(declared, beaconPrevRewardHash, beaconHash, store, true, null);
+    }
+
+    /** Validation-time variant carrying the handler base for derived ancestry. */
+    public static boolean validateDeclaredForValidation(Set<Sha256Hash> declared,
+            Sha256Hash beaconPrevRewardHash, Sha256Hash beaconHash, BlockStoreInterface store,
+            ServiceBase base) throws BlockStoreException {
+        return validateDeclared(declared, beaconPrevRewardHash, beaconHash, store, true, base);
+    }
+
+    private static boolean validateDeclared(Set<Sha256Hash> declared, Sha256Hash beaconPrevRewardHash,
+            Sha256Hash beaconHash, BlockStoreInterface store, boolean allowUnconfirmedParent,
+            ServiceBase base) throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
         if (declared == null || declared.isEmpty()) {
             return true;
         }
@@ -94,19 +347,19 @@ public final class SettlementReferences {
         Map<Sha256Hash, Block> byHash = new HashMap<>();
         // Load branch-recorded outcomes BEFORE any body read so a recorded
         // accepted/vetoed reference is never loaded through getBlockWrap on a
-        // pruned node. A missing summary falls back to the historical body
-        // validation path.
-        ReferenceVerdicts.BranchRecorded recorded;
-        try {
-            recorded = ReferenceVerdicts.recordedOnBranch(store, beaconPrevRewardHash);
-        } catch (VerificationException.MissingDependencyException e) {
-            recorded = null;
-        }
+        // pruned node. Strict confirmation treats a missing summary at a
+        // confirmed parent, or an unconfirmed parent with declared references,
+        // as missing state and DEFERS. Validation derives an unconfirmed
+        // parent's own outcomes from its confirmed ancestry so the candidate
+        // sees the same branch position as a node where the parent is confirmed.
+        ReferenceVerdicts.BranchRecorded recorded = allowUnconfirmedParent
+                ? ReferenceVerdicts.recordedOnBranchForValidation(store, beaconPrevRewardHash, base)
+                : ReferenceVerdicts.recordedOnBranch(store, beaconPrevRewardHash);
         for (Sha256Hash hash : declared) {
             if (hash == null) {
                 return false;
             }
-            if (recorded != null && recorded.isRecorded(hash)) {
+            if (recorded != null && recorded.isDecided(hash)) {
                 continue;
             }
             BlockWrap wrap = store.getBlockWrap(hash);
@@ -164,7 +417,7 @@ public final class SettlementReferences {
         // window settlement references live in (above the CHAINLENGTH_CUTOFF
         // height cutoff), so validation stays O(window), not O(history).
         Set<Sha256Hash> confirmedOnAncestry = confirmedBlocksOnAncestry(beaconPrevRewardHash, store,
-                NetworkParameters.CHAINLENGTH_CUTOFF);
+                NetworkParameters.CHAINLENGTH_CUTOFF, -1L, base, allowUnconfirmedParent);
 
         Map<TransactionOutPoint, Boolean> burnChecked = new HashMap<>();
         for (Map.Entry<TransactionOutPoint, Sha256Hash> entry : claimed.entrySet()) {
@@ -189,7 +442,7 @@ public final class SettlementReferences {
             if (fundingBlock != null && !fundingBlock.equals(referenced)
                     && !declared.contains(fundingBlock)
                     && !fundingConfirmedOnAncestry(fundingBlock, beaconPrevRewardHash,
-                            store)) {
+                            store, base, allowUnconfirmedParent)) {
                 return false;
             }
             Sha256Hash spender = output.getSpenderBlockHash();
@@ -230,7 +483,8 @@ public final class SettlementReferences {
                     throw new VerificationException.MissingDependencyException(
                             "spend-index row has no confirming beacon for " + outpoint);
                 }
-                if (confirmedOnAncestry(idxEntry.confirmingBeaconHash(), beaconPrevRewardHash, store)) {
+                if (confirmedOnAncestry(idxEntry.confirmingBeaconHash(), beaconPrevRewardHash, -1L,
+                        store, base, allowUnconfirmedParent)) {
                     return false;
                 }
             }
@@ -291,7 +545,8 @@ public final class SettlementReferences {
      * state, and that defers instead of guessing.</p>
      */
     private static boolean fundingConfirmedOnAncestry(Sha256Hash sourceHash, Sha256Hash anchorHash,
-            BlockStoreInterface store) throws BlockStoreException {
+            BlockStoreInterface store, ServiceBase base, boolean allowUnconfirmedParent)
+            throws BlockStoreException {
         if (sourceHash == null || anchorHash == null) {
             return false;
         }
@@ -304,7 +559,8 @@ public final class SettlementReferences {
         //    A beacon on this anchor's reward ancestry proves the source is a
         //    chain fact here; a beacon on a competing branch does not.
         Sha256Hash confirmingBeacon = store.getConfirmingBeacon(sourceHash);
-        if (confirmingBeacon != null && confirmedOnAncestry(confirmingBeacon, anchorHash, store)) {
+        if (confirmingBeacon != null && confirmedOnAncestry(confirmingBeacon, anchorHash, -1L, store,
+                base, allowUnconfirmedParent)) {
             return true;
         }
 
@@ -325,7 +581,8 @@ public final class SettlementReferences {
         }
         try {
             if (confirmedOnAncestry(sourceHash, anchorHash,
-                    fundingPosition >= 0 ? fundingPosition : -1L, store)) {
+                    fundingPosition >= 0 ? fundingPosition : -1L, store, base,
+                    allowUnconfirmedParent)) {
                 return true;
             }
         } catch (VerificationException.MissingDependencyException e) {
@@ -417,6 +674,21 @@ public final class SettlementReferences {
      */
     public static boolean confirmedOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
             long stopBelowChainlength, BlockStoreInterface store) throws BlockStoreException {
+        boolean allowUnconfirmedParent = ReferenceVerdicts.isValidationView(store);
+        ServiceBase base = allowUnconfirmedParent ? ReferenceVerdicts.validationBaseOf(store) : null;
+        return confirmedOnAncestry(blockHash, anchorHash, stopBelowChainlength, store, base,
+                allowUnconfirmedParent);
+    }
+
+    private static boolean confirmedOnAncestry(Sha256Hash blockHash, Sha256Hash anchorHash,
+            long stopBelowChainlength, BlockStoreInterface store, ServiceBase base,
+            boolean allowUnconfirmedParent) throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
         if (blockHash == null || anchorHash == null || store == null) {
             return false;
         }
@@ -451,8 +723,8 @@ public final class SettlementReferences {
         if (candidate.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
             return beaconOnAncestry(blockHash, anchorHash, stopBelowChainlength, store);
         }
-        return confirmedBlocksOnAncestry(anchorHash, store, Integer.MAX_VALUE, stopBelowChainlength)
-                .contains(blockHash);
+        return confirmedBlocksOnAncestry(anchorHash, store, Integer.MAX_VALUE, stopBelowChainlength,
+                base, allowUnconfirmedParent).contains(blockHash);
     }
 
     /**
@@ -479,6 +751,8 @@ public final class SettlementReferences {
         }
         Sha256Hash cursor = anchorHash;
         Set<Sha256Hash> visited = new LinkedHashSet<>();
+        boolean allowUnconfirmedParent = ReferenceVerdicts.isValidationView(store);
+        ServiceBase base = allowUnconfirmedParent ? ReferenceVerdicts.validationBaseOf(store) : null;
         while (cursor != null && visited.add(cursor)) {
             Block beacon = store.get(cursor);
             if (beacon == null) {
@@ -499,8 +773,12 @@ public final class SettlementReferences {
                 throw new VerificationException.MissingDependencyException(
                         "reward ancestry header unreadable " + cursor);
             }
-            if (blockHash.equals(cursor)
-                    || (reward.getBlocks() != null && reward.getBlocks().contains(blockHash))) {
+            if (blockHash.equals(cursor)) {
+                return reward.getChainlength();
+            }
+            if (reward.getBlocks() != null && reward.getBlocks().contains(blockHash)
+                    && acceptedReferencesForWalk(store, cursor, reward.getBlocks(), base,
+                            allowUnconfirmedParent).contains(blockHash)) {
                 return reward.getChainlength();
             }
             if (blockPosition >= 0 && reward.getChainlength() >= 0 && reward.getChainlength() <= blockPosition) {
@@ -531,6 +809,21 @@ public final class SettlementReferences {
      */
     public static Set<Sha256Hash> confirmedBlocksOnAncestry(Sha256Hash anchorHash, BlockStoreInterface store,
             int maxBeacons, long stopBelowChainlength) throws BlockStoreException {
+        boolean allowUnconfirmedParent = ReferenceVerdicts.isValidationView(store);
+        ServiceBase base = allowUnconfirmedParent ? ReferenceVerdicts.validationBaseOf(store) : null;
+        return confirmedBlocksOnAncestry(anchorHash, store, maxBeacons, stopBelowChainlength, base,
+                allowUnconfirmedParent);
+    }
+
+    private static Set<Sha256Hash> confirmedBlocksOnAncestry(Sha256Hash anchorHash,
+            BlockStoreInterface store, int maxBeacons, long stopBelowChainlength, ServiceBase base,
+            boolean allowUnconfirmedParent) throws BlockStoreException {
+        if (!allowUnconfirmedParent && ReferenceVerdicts.isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = ReferenceVerdicts.validationBaseOf(store);
+            }
+        }
         Set<Sha256Hash> confirmed = new LinkedHashSet<>();
         if (anchorHash == null || store == null || maxBeacons <= 0) {
             return confirmed;
@@ -566,7 +859,8 @@ public final class SettlementReferences {
             // Only blocks this ancestry CONFIRMED. The beacon itself is not a
             // settlement reference (beacon-on-ancestry has its own walk).
             if (reward.getBlocks() != null) {
-                confirmed.addAll(reward.getBlocks());
+                confirmed.addAll(acceptedReferencesForWalk(store, cursor, reward.getBlocks(),
+                        base, allowUnconfirmedParent));
             }
             cursor = reward.getPrevRewardHash();
         }
@@ -746,6 +1040,12 @@ public final class SettlementReferences {
      */
     public static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store, long beaconChainlength,
             Sha256Hash anchorHash) throws BlockStoreException {
+        return select(refs, store, beaconChainlength, anchorHash, null, false);
+    }
+
+    private static List<Sha256Hash> select(Set<Sha256Hash> refs, BlockStoreInterface store,
+            long beaconChainlength, Sha256Hash anchorHash, ServiceBase base,
+            boolean allowUnconfirmedParent) throws BlockStoreException {
         if (refs == null || refs.isEmpty()) {
             return List.of();
         }
@@ -755,7 +1055,8 @@ public final class SettlementReferences {
         LinkedHashSet<Sha256Hash> accepted = new LinkedHashSet<>();
         Caches caches = new Caches();
         AncestryIndex ancestry = anchorHash == null ? null
-                : AncestryIndex.build(anchorHash, store, NetworkParameters.CHAINLENGTH_CUTOFF);
+                : AncestryIndex.build(anchorHash, store, NetworkParameters.CHAINLENGTH_CUTOFF,
+                        base, allowUnconfirmedParent);
 
         // Walk references in deterministic hash order and take eligible blocks
         // until the bound is full. A deferred order does NOT consume a slot:
@@ -895,6 +1196,11 @@ public final class SettlementReferences {
 
         static AncestryIndex build(Sha256Hash anchorHash, BlockStoreInterface store, int maxBeacons)
                 throws BlockStoreException {
+            return build(anchorHash, store, maxBeacons, null, false);
+        }
+
+        static AncestryIndex build(Sha256Hash anchorHash, BlockStoreInterface store, int maxBeacons,
+                ServiceBase base, boolean allowUnconfirmedParent) throws BlockStoreException {
             Map<Sha256Hash, Long> confirmedAt = new HashMap<>();
             if (anchorHash == null || store == null || maxBeacons <= 0) {
                 return new AncestryIndex(confirmedAt);
@@ -931,16 +1237,24 @@ public final class SettlementReferences {
                 long at = reward.getChainlength();
                 confirmedAt.merge(cursor, at, Math::min);
                 if (reward.getBlocks() != null) {
-                    for (Sha256Hash block : reward.getBlocks()) {
-                        if (block != null) {
-                            confirmedAt.merge(block, at, Math::min);
-                        }
+                    for (Sha256Hash block : acceptedReferencesForWalk(store, cursor,
+                            reward.getBlocks(), base, allowUnconfirmedParent)) {
+                        confirmedAt.merge(block, at, Math::min);
                     }
                 }
                 cursor = reward.getPrevRewardHash();
             }
             return new AncestryIndex(confirmedAt);
         }
+    }
+
+    private static Set<Sha256Hash> acceptedReferencesForWalk(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared, ServiceBase base,
+            boolean allowUnconfirmedParent) throws BlockStoreException {
+        return allowUnconfirmedParent
+                ? ReferenceVerdicts.acceptedReferencesOnBranchForValidation(store, beaconHash,
+                        declared, base)
+                : ReferenceVerdicts.acceptedReferencesOnBranch(store, beaconHash, declared);
     }
 
     /** Per-selection read caches: one DB read per hash, never a re-rank. */

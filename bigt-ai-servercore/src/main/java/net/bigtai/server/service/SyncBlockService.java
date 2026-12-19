@@ -671,18 +671,47 @@ public class SyncBlockService {
 	 */
 	List<Block> fetchChainRangePaged(long start, long end, String peer)
 			throws IOException, ProtocolException {
+		return fetchChainRangePaged(start, end, peer, null);
+	}
+
+	List<Block> fetchChainRangePaged(long start, long end, String peer, BlockStoreInterface store)
+			throws IOException, ProtocolException {
+		return fetchChainRangePaged(start, end, peer, store, null);
+	}
+
+	List<Block> fetchChainRangePaged(long start, long end, String peer, BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> seedKnownBeacons)
+			throws IOException, ProtocolException {
+		return fetchChainRangePagedValidated(start, end, peer, store, seedKnownBeacons).blocks;
+	}
+
+	private ValidatedPage fetchChainRangePagedValidated(long start, long end, String peer,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> seedKnownBeacons)
+			throws IOException, ProtocolException {
 		List<Block> all = new ArrayList<>();
+		List<PageLink> coveringRun = new ArrayList<>();
 		long afterHeight = -1L;
 		String afterHash = null;
 		java.util.Set<String> seen = new java.util.HashSet<>();
+		java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons = new java.util.HashMap<>();
+		if (seedKnownBeacons != null) {
+			for (java.util.Map.Entry<Long, java.util.Set<Sha256Hash>> e : seedKnownBeacons.entrySet()) {
+				if (e.getKey() != null && e.getValue() != null) {
+					knownBeacons.put(e.getKey(), new java.util.HashSet<>(e.getValue()));
+				}
+			}
+		}
 		int pages = 0;
 		int pageLimit = syncPageLimit();
 		long totalBytes = 0L;
+		java.util.Set<String> excludedPeers = new java.util.HashSet<>();
+		IOException overBudgetFailure = null;
 		while (true) {
-			List<Block> chunk;
+			ValidatedPage chunkPage;
 			try {
-				chunk = fetchChainRangePageWithFallback(start, end, afterHeight, afterHash,
-						pageLimit, peer);
+				chunkPage = fetchChainRangePageWithFallbackValidated(start, end, afterHeight,
+						afterHash, pageLimit, peer, store, knownBeacons, excludedPeers);
 			} catch (IOException e) {
 				if (!isResponseCapFailure(e) || pageLimit <= 1) {
 					throw e;
@@ -692,29 +721,57 @@ public class SyncBlockService {
 				pageLimit = Math.max(1, pageLimit / 2);
 				continue;
 			}
+			List<Block> chunk = chunkPage.blocks;
 			if (chunk.isEmpty()) {
+				if (overBudgetFailure != null) {
+					// A peer that was excluded for an over-budget page at this
+					// cursor cannot turn another peer's empty answer into a
+					// silent end-of-range; surface the budget failure instead.
+					throw overBudgetFailure;
+				}
 				break;
 			}
+			// Validate the page and the cumulative budget BEFORE remembering its
+			// covering run or appending any block. An over-budget peer is a peer
+			// failure and falls through to the next requester for the SAME cursor.
+			java.util.List<Block> newBlocks = new ArrayList<>();
+			long newBytes = 0L;
+			for (Block block : chunk) {
+				if (!seen.contains(block.getHash().toString())) {
+					newBlocks.add(block);
+					newBytes += block.getMessageSize();
+				}
+			}
+			if (all.size() + newBlocks.size() > MAX_DENSE_BLOCKS
+					|| totalBytes + newBytes > MAX_DENSE_BYTES) {
+				String badPeer = chunkPage.sourcePeer;
+				IOException budgetFailure = new IOException("dense chainlength window "
+						+ start + ".." + end + " exceeded the block/byte budget");
+				if (badPeer == null || !excludedPeers.add(badPeer)) {
+					throw budgetFailure;
+				}
+				overBudgetFailure = budgetFailure;
+				syncPeerFailures.recordFailure(badPeer, System.currentTimeMillis());
+				log.warn("sync peer {} returned an over-budget page for range {}..{}; trying next peer",
+						badPeer, start, end);
+				continue;
+			}
+			overBudgetFailure = null;
 			pages++;
 			if (pages > MAX_DENSE_PAGES) {
 				throw new IOException("dense chainlength window " + start + ".." + end
 						+ " exceeded " + MAX_DENSE_PAGES + " pages");
 			}
-			// 2026-12-22 item 4: every page must be a valid linked run, and the
-			// total size is bounded. A peer that serves advancing junk cannot grow
-			// the list until the heap is gone.
-			if (!isValidRangePage(chunk, start, end)) {
-				throw new IOException("invalid paged response from " + peer);
-			}
-			for (Block block : chunk) {
+			// The fallback already validated this page and recorded a peer
+			// failure before returning. Remember ONLY the specific anchored
+			// covering run for the next cursor page's local-link context.
+			rememberCoveringRunBeacons(chunkPage.coveringRun, knownBeacons);
+			coveringRun.addAll(chunkPage.coveringRun);
+			for (Block block : newBlocks) {
 				if (seen.add(block.getHash().toString())) {
 					all.add(block);
 					totalBytes += block.getMessageSize();
 				}
-			}
-			if (all.size() > MAX_DENSE_BLOCKS || totalBytes > MAX_DENSE_BYTES) {
-				throw new IOException("dense chainlength window " + start + ".." + end
-						+ " exceeded the block/byte budget");
 			}
 			boolean advanced = false;
 			Block lastBlock = null;
@@ -738,12 +795,52 @@ public class SyncBlockService {
 			}
 		}
 		Collections.sort(all, new SortbyBlock());
-		return all;
+		return new ValidatedPage(all, coveringRun);
 	}
 
 	/** One cursor page from the preferred peer, then every other known requester. */
 	List<Block> fetchChainRangePageWithFallback(long start, long end, long afterHeight,
 			String afterHash, int limit, String preferred) throws IOException, ProtocolException {
+		return fetchChainRangePageWithFallback(start, end, afterHeight, afterHash, limit,
+				preferred, null);
+	}
+
+	/**
+	 * One cursor page from the preferred peer, then every other known requester.
+	 * A structurally invalid or locally-unlinked page is a peer failure and
+	 * falls through to the next requester; success is recorded only for a page
+	 * the caller may actually ingest.
+	 */
+	List<Block> fetchChainRangePageWithFallback(long start, long end, long afterHeight,
+			String afterHash, int limit, String preferred, BlockStoreInterface store)
+			throws IOException, ProtocolException {
+		return fetchChainRangePageWithFallback(start, end, afterHeight, afterHash, limit,
+				preferred, store, null);
+	}
+
+	List<Block> fetchChainRangePageWithFallback(long start, long end, long afterHeight,
+			String afterHash, int limit, String preferred, BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons)
+			throws IOException, ProtocolException {
+		return fetchChainRangePageWithFallbackValidated(start, end, afterHeight, afterHash,
+				limit, preferred, store, knownBeacons).blocks;
+	}
+
+	private ValidatedPage fetchChainRangePageWithFallbackValidated(long start, long end,
+			long afterHeight, String afterHash, int limit, String preferred,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons)
+			throws IOException, ProtocolException {
+		return fetchChainRangePageWithFallbackValidated(start, end, afterHeight, afterHash, limit,
+				preferred, store, knownBeacons, java.util.Set.of());
+	}
+
+	private ValidatedPage fetchChainRangePageWithFallbackValidated(long start, long end,
+			long afterHeight, String afterHash, int limit, String preferred,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons,
+			java.util.Set<String> excludedPeers)
+			throws IOException, ProtocolException {
 		List<String> candidates = new ArrayList<>();
 		if (preferred != null && !preferred.trim().isEmpty()) {
 			candidates.add(preferred);
@@ -762,15 +859,37 @@ public class SyncBlockService {
 		IOException lastIo = null;
 		ProtocolException lastProtocol = null;
 		RuntimeException lastRuntime = null;
+		RuntimeException lastDense = null;
+		List<String> emptyCandidates = new ArrayList<>();
+		boolean sawEmpty = false;
 		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
+			if (excludedPeers != null && excludedPeers.contains(candidate)) {
+				continue;
+			}
 			if (syncPeerFailures.shouldSkip(candidate, now)) {
 				continue;
 			}
 			try {
 				List<Block> page = fetchChainRangePage(start, end, candidate, afterHeight, afterHash, limit);
+				if (page == null || page.isEmpty()) {
+					// A peer may legitimately report the end of the cursor, but
+					// a lying preferred peer must not hide a non-empty page on
+					// another requester. Try the rest before accepting empty.
+					sawEmpty = true;
+					emptyCandidates.add(candidate);
+					continue;
+				}
+				PageValidation validation = validateRangePage(page, start, end, store, knownBeacons);
+				if (!validation.valid) {
+					log.warn("sync peer {} returned an invalid paged response for range {}..{}; "
+							+ "trying next peer", candidate, start, end);
+					syncPeerFailures.recordFailure(candidate, now);
+					lastIo = new IOException("invalid paged response from " + candidate);
+					continue;
+				}
 				syncPeerFailures.recordSuccess(candidate);
-				return page;
+				return new ValidatedPage(page, validation.coveringRun, candidate);
 			} catch (IOException e) {
 				if (isResponseCapFailure(e)) {
 					throw e; // a page-size signal for the caller, not a peer fault
@@ -781,12 +900,41 @@ public class SyncBlockService {
 				syncPeerFailures.recordFailure(candidate, now);
 				lastProtocol = e;
 			} catch (RuntimeException e) {
-				if (isDensePageFailure(e) || isResponseCapFailure(e)) {
+				if (e instanceof net.bigtai.server.data.TransientCheckException) {
 					throw e;
+				}
+				if (isResponseCapFailure(e)) {
+					throw e; // page-size signal, not a peer fault
+				}
+				if (isDensePageFailure(e)) {
+					// A lying peer can report a dense page; record the failure and
+					// try the next requester. The dense error is re-surfaced after
+					// every peer fails so the caller can shrink the step/page.
+					syncPeerFailures.recordFailure(candidate, now);
+					lastDense = e;
+					continue;
 				}
 				syncPeerFailures.recordFailure(candidate, now);
 				lastRuntime = e;
 			}
+		}
+		boolean otherFailure = lastIo != null || lastProtocol != null
+				|| lastRuntime != null || lastDense != null;
+		if (sawEmpty && !otherFailure) {
+			// Every attempted requester explicitly reported end-of-cursor.
+			return new ValidatedPage(List.of(), List.of(), null);
+		}
+		if (otherFailure && sawEmpty) {
+			// An empty response cannot hide another peer's dense/transport
+			// failure at the same cursor: record the empty answer(s) as failed
+			// attempts and surface the real failure so the caller shrinks the
+			// step or retries instead of treating the range as fully synced.
+			for (String emptyPeer : emptyCandidates) {
+				syncPeerFailures.recordFailure(emptyPeer, now);
+			}
+		}
+		if (lastDense != null) {
+			throw lastDense;
 		}
 		if (lastIo != null) {
 			throw lastIo;
@@ -898,22 +1046,68 @@ public class SyncBlockService {
 		// init sync stuck at cl=3 and prod laggards could not rejoin.
 		final int PAGE_LIMIT = 300;
 		final int MAX_PAGES = 500;
-		long pageFrom = Math.max(0, cutoffHeight);
+		long minHeight = Math.max(0, cutoffHeight);
+		long afterHeight = minHeight == Long.MIN_VALUE ? Long.MIN_VALUE : minHeight - 1L;
+		String afterHash = null;
+		boolean cursorMode = true;
+		long pageFrom = minHeight;
 		for (int page = 0; page < MAX_PAGES; page++) {
 			HashMap<String, String> requestParam = new HashMap<String, String>();
-			requestParam.put("cutoffHeight", pageFrom + "");
+			requestParam.put("cutoffHeight", (cursorMode ? minHeight : pageFrom) + "");
 			requestParam.put("maxHeight", String.valueOf(Long.MAX_VALUE));
 			requestParam.put("limit", PAGE_LIMIT + "");
+			if (cursorMode) {
+				requestParam.put("afterHeight", Long.toString(afterHeight));
+				if (afterHash != null) {
+					requestParam.put("afterHash", afterHash);
+				}
+			}
 			byte[] response = OkHttp3Util.postString(s.trim() + "/" + ReqCmd.blocksFromNonChainHeight,
 					Json.jsonmapper().writeValueAsString(requestParam));
 			GetBlockListResponse blockbytelist = Json.jsonmapper().readValue(response, GetBlockListResponse.class);
-			log.info("non-chain sync page {} size {} from {}", page + 1, blockbytelist.getBlockbytelist().size(), s);
-			if (blockbytelist.getBlockbytelist().isEmpty()) {
+			List<byte[]> rawPage = blockbytelist.getBlockbytelist();
+			log.info("non-chain sync page {} size {} from {}", page + 1,
+					rawPage == null ? 0 : rawPage.size(), s);
+			if (rawPage == null || rawPage.isEmpty()) {
 				break;
 			}
 			List<Block> sortedBlocks = new ArrayList<Block>();
-			for (byte[] data : blockbytelist.getBlockbytelist()) {
+			for (byte[] data : rawPage) {
 				sortedBlocks.add(networkParameters.getDefaultSerializer().makeBlock(data));
+			}
+			// 2026-12-23 review item 23: the cursor is (height, hash), so a
+			// height with more blocks than the page limit is never skipped.
+			// If an older peer ignores the cursor and repeats the first page,
+			// fall back to the legacy height-only cursor instead of looping.
+			Block cursorMax = null;
+			boolean cursorViolated = false;
+			long maxSeenHeight = Long.MIN_VALUE;
+			for (Block block : sortedBlocks) {
+				maxSeenHeight = Math.max(maxSeenHeight, block.getHeight());
+				String hashHex = block.getHashAsString();
+				if (cursorMode) {
+					if (block.getHeight() < afterHeight
+							|| (block.getHeight() == afterHeight && afterHash != null
+									&& hashHex.compareTo(afterHash) <= 0)) {
+						cursorViolated = true;
+						break;
+					}
+				}
+				if (cursorMax == null || block.getHeight() > cursorMax.getHeight()
+						|| (block.getHeight() == cursorMax.getHeight()
+								&& hashHex.compareTo(cursorMax.getHashAsString()) > 0)) {
+					cursorMax = block;
+				}
+			}
+			if (cursorViolated) {
+				// Peer does not understand the cursor: switch to the legacy
+				// ascending-height advance and skip this repeated page.
+				cursorMode = false;
+				if (maxSeenHeight == Long.MAX_VALUE) {
+					break;
+				}
+				pageFrom = maxSeenHeight + 1;
+				continue;
 			}
 			Collections.sort(sortedBlocks, new SortbyBlock());
 			for (Block block : sortedBlocks) {
@@ -932,12 +1126,27 @@ public class SyncBlockService {
 					blockgraph.addBlock(block, true, store);
 				}
 			}
-			long highest = sortedBlocks.get(sortedBlocks.size() - 1).getHeight();
-			long nextFrom = highest + 1;
-			if (nextFrom <= pageFrom) {
-				break; // no forward progress possible
+			if (cursorMode) {
+				if (cursorMax == null) {
+					break;
+				}
+				long nextHeight = cursorMax.getHeight();
+				String nextHash = cursorMax.getHashAsString();
+				if (nextHeight == afterHeight && nextHash.equals(afterHash)) {
+					break;
+				}
+				afterHeight = nextHeight;
+				afterHash = nextHash;
+			} else {
+				if (maxSeenHeight == Long.MAX_VALUE) {
+					break;
+				}
+				long nextFrom = maxSeenHeight + 1;
+				if (nextFrom <= pageFrom) {
+					break; // no forward progress possible
+				}
+				pageFrom = nextFrom;
 			}
-			pageFrom = nextFrom;
 		}
 
 	}
@@ -2363,7 +2572,14 @@ public class SyncBlockService {
 			log.debug(" start sync remote ChainLength: " + myLength + " to: " + remoteLength
 					+ " ghostPreferred=" + ghostPreferred);
 
-			long first = Math.min(myLength, remoteLength);
+			long localMin = Math.min(myLength, remoteLength);
+			long first = rangeSyncStart(myLength, remoteLength,
+					localFinalizedChainlength(store));
+			if (first < localMin) {
+				log.info("range sync from {} starts at local finalized chainlength {} instead of {} "
+						+ "(local head {}) to recover a divergent local branch",
+						aMaxConfirmedReward.server, first, localMin, myLength);
+			}
 			long last = Math.max(myLength, remoteLength);
 			if (last - first > MAX_SYNC_RANGE) {
 				log.warn("Capping sync range from {}: {}..{} exceeds {}; continuing next pass",
@@ -2375,12 +2591,18 @@ public class SyncBlockService {
 			// Pipeline: the next page is fetched and its beacon crypto prewarmed
 			// while this page connects. Both stages are serial otherwise, and
 			// connect leaves the crypto cores idle (and vice versa).
-			java.util.concurrent.CompletableFuture<List<Block>> next = fetchAndPrewarmAsync(first, step, server);
+			// The next page is prefetched before the current page is stored or
+			// connected. It must be allowed to link to the beacon at the end of
+			// the page(s) already accepted in this walk, not only to rows this
+			// node has already confirmed locally.
+			java.util.Map<Long, java.util.Set<Sha256Hash>> acceptedBeacons = new java.util.HashMap<>();
+			java.util.concurrent.CompletableFuture<ValidatedPage> next =
+					fetchAndPrewarmAsync(first, step, server, store, acceptedBeacons);
 			for (long i = first; i <= last;) {
 				Stopwatch watch = Stopwatch.createStarted();
-				List<Block> page;
+				ValidatedPage fetched;
 				try {
-					page = next.join();
+					fetched = next.join();
 				} catch (java.util.concurrent.CompletionException e) {
 					Throwable cause = e.getCause() != null ? e.getCause() : e;
 					if (isDensePageFailure(cause)) {
@@ -2390,7 +2612,7 @@ public class SyncBlockService {
 							step = halveSyncStep(step);
 							log.warn("sync page {}..{} from {} is too dense; retrying with step {}",
 									i, i + step - 1, server, step);
-							next = fetchAndPrewarmAsync(i, step, server);
+							next = fetchAndPrewarmAsync(i, step, server, store, acceptedBeacons);
 							continue;
 						}
 						// 2026-12-20 review item 17: a single chainlength window
@@ -2398,12 +2620,17 @@ public class SyncBlockService {
 						// cursor instead of failing forever on that chainlength.
 						log.warn("sync page {}..{} from {} exceeds the server page cap; paging by height",
 								i, i, server);
-						page = fetchChainRangePaged(i, i, server);
+						fetched = fetchChainRangePagedValidated(i, i, server, store, acceptedBeacons);
 					} else {
 						throw cause instanceof Exception ? (Exception) cause : e;
 					}
 				}
-				next = i + step <= last ? fetchAndPrewarmAsync(i + step, step, server) : null;
+				List<Block> page = fetched.blocks;
+				java.util.Map<Long, java.util.Set<Sha256Hash>> nextContext =
+						copyBeaconContext(acceptedBeacons);
+				rememberCoveringRunBeacons(fetched.coveringRun, nextContext);
+				next = i + step <= last
+						? fetchAndPrewarmAsync(i + step, step, server, store, nextContext) : null;
 				try {
 					addRangeFromSync(page, server, store);
 				} catch (Exception e) {
@@ -2414,11 +2641,12 @@ public class SyncBlockService {
 						step = halveSyncStep(step);
 						log.warn("sync page {}..{} from {} is too dense while storing; retrying with step {}",
 								i, i + step - 1, server, step);
-						next = fetchAndPrewarmAsync(i, step, server);
+						next = fetchAndPrewarmAsync(i, step, server, store, acceptedBeacons);
 						continue;
 					}
 					throw e;
 				}
+				rememberCoveringRunBeacons(fetched.coveringRun, acceptedBeacons);
 				if (initsync) {
 					// Fetch the referenced (parallel / non-canonical) blocks the
 					// just-queued beacons depend on BEFORE connecting. A beacon's
@@ -2453,23 +2681,88 @@ public class SyncBlockService {
 		// log.debug(" finish sync " + aMaxConfirmedReward.server + " ");
 	}
 
+	/**
+	 * First chainlength of a range sync. A local node that proposed a competing
+	 * beacon at the frontier can diverge below {@code min(myLength, remoteLength)}:
+	 * the peer's first page then starts at a sibling whose parent is not stored
+	 * locally, so the local-chain page anchor cannot validate it. The local
+	 * finalized checkpoint is immutable and shared with every peer that passed
+	 * the finalized-conflict guard, so starting the walk there always reaches a
+	 * locally confirmed ancestor and lets fork sync switch branches.
+	 */
+	static long rangeSyncStart(long myLength, long remoteLength, long finalizedLength) {
+		long first = Math.min(myLength, remoteLength);
+		if (finalizedLength >= 0 && finalizedLength < first) {
+			return finalizedLength;
+		}
+		return first;
+	}
+
+	/** Local finalized reward-chain position, or -1 when it is not derivable. */
+	private long localFinalizedChainlength(BlockStoreInterface store) {
+		if (store == null || casperServiceProvider == null) {
+			return -1L;
+		}
+		try {
+			net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+			if (casper == null) {
+				return -1L;
+			}
+			net.bigtai.server.service.CasperService.Checkpoint finalized =
+					casper.getLastFinalizedCheckpoint(store);
+			if (finalized == null || finalized.getBlockHash() == null) {
+				return -1L;
+			}
+			return store.getRewardChainLength(finalized.getBlockHash());
+		} catch (Exception e) {
+			log.debug("local finalized chainlength unavailable for range sync: {}", e.getMessage());
+			return -1L;
+		}
+	}
+
 	private final ExecutorService prefetchExecutor = Executors.newSingleThreadExecutor(r -> {
 		Thread t = new Thread(r, "sync-prefetch");
 		t.setDaemon(true);
 		return t;
 	});
 
-	private java.util.concurrent.CompletableFuture<List<Block>> fetchAndPrewarmAsync(long start, int step,
+	private java.util.concurrent.CompletableFuture<ValidatedPage> fetchAndPrewarmAsync(long start, int step,
 			String server) {
+		return fetchAndPrewarmAsync(start, step, server, null);
+	}
+
+	private java.util.concurrent.CompletableFuture<ValidatedPage> fetchAndPrewarmAsync(long start, int step,
+			String server, BlockStoreInterface store) {
+		return fetchAndPrewarmAsync(start, step, server, store, null);
+	}
+
+	private java.util.concurrent.CompletableFuture<ValidatedPage> fetchAndPrewarmAsync(long start, int step,
+			String server, BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons) {
+		java.util.Map<Long, java.util.Set<Sha256Hash>> context = copyBeaconContext(knownBeacons);
 		return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
 			try {
-				List<Block> page = fetchChainRangeWithFallback(start, start + step - 1, server);
-				prewarmRange(page);
+				ValidatedPage page = fetchChainRangeWithFallbackValidated(start, start + step - 1,
+						server, store, context);
+				prewarmRange(page.blocks);
 				return page;
 			} catch (Exception e) {
 				throw new java.util.concurrent.CompletionException(e);
 			}
 		}, prefetchExecutor);
+	}
+
+	private static java.util.Map<Long, java.util.Set<Sha256Hash>> copyBeaconContext(
+			java.util.Map<Long, java.util.Set<Sha256Hash>> source) {
+		java.util.Map<Long, java.util.Set<Sha256Hash>> copy = new java.util.HashMap<>();
+		if (source != null) {
+			for (java.util.Map.Entry<Long, java.util.Set<Sha256Hash>> e : source.entrySet()) {
+				if (e.getKey() != null && e.getValue() != null) {
+					copy.put(e.getKey(), new java.util.HashSet<>(e.getValue()));
+				}
+			}
+		}
+		return copy;
 	}
 
 	/**
@@ -2480,6 +2773,25 @@ public class SyncBlockService {
 	 * wedge the range. Only when every requester fails is the error surfaced.
 	 */
 	List<Block> fetchChainRangeWithFallback(long start, long end, String preferred)
+			throws IOException, ProtocolException {
+		return fetchChainRangeWithFallback(start, end, preferred, null);
+	}
+
+	List<Block> fetchChainRangeWithFallback(long start, long end, String preferred,
+			BlockStoreInterface store) throws IOException, ProtocolException {
+		return fetchChainRangeWithFallback(start, end, preferred, store, null);
+	}
+
+	List<Block> fetchChainRangeWithFallback(long start, long end, String preferred,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons)
+			throws IOException, ProtocolException {
+		return fetchChainRangeWithFallbackValidated(start, end, preferred, store, knownBeacons).blocks;
+	}
+
+	private ValidatedPage fetchChainRangeWithFallbackValidated(long start, long end,
+			String preferred, BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons)
 			throws IOException, ProtocolException {
 		List<String> candidates = new ArrayList<>();
 		if (preferred != null && !preferred.trim().isEmpty()) {
@@ -2497,11 +2809,12 @@ public class SyncBlockService {
 			log.debug("requester list unavailable for sync fallback: {}", e.getMessage());
 		}
 		if (candidates.isEmpty()) {
-			return fetchChainRange(start, end, preferred);
+			return new ValidatedPage(fetchChainRange(start, end, preferred), List.of());
 		}
 		IOException lastIo = null;
 		ProtocolException lastProtocol = null;
 		RuntimeException lastRuntime = null;
+		RuntimeException lastDense = null;
 		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
 			if (syncPeerFailures.shouldSkip(candidate, now)) {
@@ -2514,7 +2827,8 @@ public class SyncBlockService {
 				// before storing it. The page itself may contain genesis and
 				// non-beacon blocks by contract; a stale/foreign beacon page must
 				// not poison the sync or pass as progress.
-				if (!page.isEmpty() && !isValidRangePage(page, start, end)) {
+				PageValidation validation = validateRangePage(page, start, end, store, knownBeacons);
+				if (!page.isEmpty() && !validation.valid) {
 					log.warn("sync peer {} returned an invalid page for range {}..{}; trying next peer",
 							candidate, start, end);
 					syncPeerFailures.recordFailure(candidate, now);
@@ -2523,7 +2837,8 @@ public class SyncBlockService {
 				}
 				if (!page.isEmpty() || start > end) {
 					syncPeerFailures.recordSuccess(candidate);
-					return page;
+					return new ValidatedPage(page,
+							validation.valid ? validation.coveringRun : List.of());
 				}
 				syncPeerFailures.recordFailure(candidate, now);
 				log.warn("sync peer {} returned an empty page for range {}..{}; trying next peer",
@@ -2535,20 +2850,28 @@ public class SyncBlockService {
 				syncPeerFailures.recordFailure(candidate, now);
 				lastProtocol = e;
 			} catch (RuntimeException e) {
+				if (e instanceof net.bigtai.server.data.TransientCheckException) {
+					throw e;
+				}
 				// 2026-12-20 review item 14: OkHttp3Util turns a non-2xx response
 				// and a server ERROR ENVELOPE into a RuntimeException. Catching
 				// only IOException/ProtocolException let one peer's error reply
 				// abort the whole fallback and skip quarantine, so range sync
-				// stalled on the preferred peer. A dense-page error is DIFFERENT:
-				// it is a real server condition and the caller must see it to
-				// halve the step (that path used to work only because of this
-				// bug). Record the peer and try the next one otherwise.
+				// stalled on the preferred peer. 2026-12-23 item 13: a dense
+				// error also records the failure and tries the next peer first;
+				// if every peer fails with dense, rethrow it so the caller can
+				// halve the step / switch to cursor paging.
 				if (isDensePageFailure(e)) {
-					throw e;
+					syncPeerFailures.recordFailure(candidate, now);
+					lastDense = e;
+					continue;
 				}
 				syncPeerFailures.recordFailure(candidate, now);
 				lastRuntime = e;
 			}
+		}
+		if (lastDense != null) {
+			throw lastDense;
 		}
 		if (lastIo != null) {
 			throw lastIo;
@@ -2583,29 +2906,55 @@ public class SyncBlockService {
 	 * hold. A page with no in-window beacon is not progress.
 	 */
 	static boolean isValidRangePage(List<Block> page, long start, long end) {
+		return isValidRangePage(page, start, end, null);
+	}
+
+	/**
+	 * Structural validation plus, when a local store is supplied, a link to
+	 * the local confirmed reward chain: an in-window beacon must be a block the
+	 * local chain already holds at its chainlength, or its reward parent must
+	 * be the local block at the previous chainlength (genesis at chainlength 1
+	 * only, and only against the confirmed genesis parent at position 0).
+	 * This rejects a peer's isolated self-signed beacon inside the window,
+	 * which otherwise earned success with no usable progress.
+	 */
+	static boolean isValidRangePage(List<Block> page, long start, long end,
+			BlockStoreInterface store) {
+		return isValidRangePage(page, start, end, store, null);
+	}
+
+	static boolean isValidRangePage(List<Block> page, long start, long end,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons) {
+		return validateRangePage(page, start, end, store, knownBeacons).valid;
+	}
+
+	private static PageValidation validateRangePage(List<Block> page, long start, long end,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons) {
 		if (page == null || page.isEmpty()) {
-			return true;
+			return PageValidation.VALID_EMPTY;
 		}
 		// chainlength -> (block hash, previous reward hash)
 		java.util.TreeMap<Long, List<Sha256Hash[]>> byLength = new java.util.TreeMap<>();
 		for (Block block : page) {
 			if (block == null) {
-				return false;
+				return PageValidation.INVALID;
 			}
 			if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 				continue;
 			}
 			if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
-				return false;
+				return PageValidation.INVALID;
 			}
 			RewardInfo reward;
 			try {
 				reward = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
 			} catch (Exception e) {
-				return false;
+				return PageValidation.INVALID;
 			}
 			if (reward == null) {
-				return false;
+				return PageValidation.INVALID;
 			}
 			long chainlength = reward.getChainlength();
 			if (chainlength < start || chainlength > end) {
@@ -2615,32 +2964,217 @@ public class SyncBlockService {
 					.add(new Sha256Hash[] { block.getHash(), reward.getPrevRewardHash() });
 		}
 		if (byLength.isEmpty()) {
-			return false; // a page with no in-window beacon is not progress
+			return PageValidation.INVALID; // a page with no in-window beacon is not progress
 		}
 		// Longest linked run over consecutive chainlengths. A run may restart at
 		// any length (a sibling that does not link is simply not part of it).
-		java.util.Map<Sha256Hash, Integer> previousRuns = new java.util.HashMap<>();
+		java.util.Map<Long, java.util.Map<Sha256Hash, PageLink>> runsByLength =
+				new java.util.HashMap<>();
+		java.util.Map<Sha256Hash, PageLink> previousLinks = null;
 		Long previousLength = null;
 		int best = 0;
 		for (java.util.Map.Entry<Long, List<Sha256Hash[]>> entry : byLength.entrySet()) {
 			boolean contiguous = previousLength != null && entry.getKey() == previousLength + 1;
-			java.util.Map<Sha256Hash, Integer> currentRuns = new java.util.HashMap<>();
+			java.util.Map<Sha256Hash, PageLink> currentLinks = new java.util.HashMap<>();
 			for (Sha256Hash[] link : entry.getValue()) {
-				int run = 1;
-				if (contiguous && link[1] != null) {
-					Integer previous = previousRuns.get(link[1]);
+				if (link == null || link[0] == null) {
+					continue;
+				}
+				PageLink node = new PageLink(entry.getKey(), link[0], link[1]);
+				if (contiguous && link[1] != null && previousLinks != null) {
+					PageLink previous = previousLinks.get(link[1]);
 					if (previous != null) {
-						run = previous + 1;
+						node.previous = previous;
+						node.runLength = previous.runLength + 1;
 					}
 				}
-				currentRuns.merge(link[0], run, Math::max);
-				best = Math.max(best, run);
+				PageLink existing = currentLinks.get(node.hash);
+				if (existing == null || node.runLength > existing.runLength) {
+					currentLinks.put(node.hash, node);
+				}
+				best = Math.max(best, node.runLength);
 			}
-			previousRuns = currentRuns;
+			runsByLength.put(entry.getKey(), currentLinks);
+			previousLinks = currentLinks;
 			previousLength = entry.getKey();
 		}
 		// One linked beacon per distinct in-window chainlength is the honest page.
-		return best >= byLength.size();
+		if (best < byLength.size()) {
+			return PageValidation.INVALID;
+		}
+		if (store == null) {
+			return PageValidation.VALID_NO_LOCAL_ANCHOR;
+		}
+		java.util.Map<Sha256Hash, PageLink> lastLinks = runsByLength.get(byLength.lastKey());
+		List<List<PageLink>> candidates = new ArrayList<>();
+		if (lastLinks != null) {
+			for (PageLink runEnd : lastLinks.values()) {
+				if (runEnd.runLength < byLength.size()) {
+					continue;
+				}
+				List<PageLink> run = new ArrayList<>();
+				for (PageLink cursor = runEnd; cursor != null; cursor = cursor.previous) {
+					run.add(cursor);
+				}
+				java.util.Collections.reverse(run);
+				if (run.size() == byLength.size()) {
+					candidates.add(run);
+				}
+			}
+		}
+		candidates.sort(java.util.Comparator.comparing(run -> run.get(0).hash.toString()));
+		for (List<PageLink> run : candidates) {
+			if (coveringRunAnchoredToLocalChain(run, store, knownBeacons)) {
+				return new PageValidation(true, run);
+			}
+		}
+		return PageValidation.INVALID;
+	}
+
+	/** Validation result plus the exact anchored covering run that justified it. */
+	private static final class PageValidation {
+		static final PageValidation INVALID = new PageValidation(false, List.of());
+		static final PageValidation VALID_EMPTY = new PageValidation(true, List.of());
+		static final PageValidation VALID_NO_LOCAL_ANCHOR = new PageValidation(true, List.of());
+		final boolean valid;
+		final List<PageLink> coveringRun;
+
+		PageValidation(boolean valid, List<PageLink> coveringRun) {
+			this.valid = valid;
+			this.coveringRun = coveringRun;
+		}
+	}
+
+	/** One validated page (or paged window), its covering run and the serving peer. */
+	private static final class ValidatedPage {
+		final List<Block> blocks;
+		final List<PageLink> coveringRun;
+		final String sourcePeer;
+
+		ValidatedPage(List<Block> blocks, List<PageLink> coveringRun) {
+			this(blocks, coveringRun, null);
+		}
+
+		ValidatedPage(List<Block> blocks, List<PageLink> coveringRun, String sourcePeer) {
+			this.blocks = blocks;
+			this.coveringRun = coveringRun == null ? List.of() : coveringRun;
+			this.sourcePeer = sourcePeer;
+		}
+	}
+
+	/** One beacon at an in-window chainlength and the best linked run ending at it. */
+	private static final class PageLink {
+		final long chainlength;
+		final Sha256Hash hash;
+		final Sha256Hash prevRewardHash;
+		PageLink previous;
+		int runLength = 1;
+
+		PageLink(long chainlength, Sha256Hash hash, Sha256Hash prevRewardHash) {
+			this.chainlength = chainlength;
+			this.hash = hash;
+			this.prevRewardHash = prevRewardHash;
+		}
+	}
+
+	/**
+	 * Record ONLY the beacons of the verified anchored covering run for later
+	 * cursor pages. Extraneous in-window beacons from the same accepted page
+	 * (siblings or forged runs outside the covering run) must never become
+	 * valid anchors for a subsequent page.
+	 */
+	private static void rememberCoveringRunBeacons(List<PageLink> coveringRun,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons) {
+		if (coveringRun == null || knownBeacons == null) {
+			return;
+		}
+		for (PageLink link : coveringRun) {
+			if (link == null || link.hash == null) {
+				continue;
+			}
+			knownBeacons.computeIfAbsent(link.chainlength, k -> new java.util.HashSet<>())
+					.add(link.hash);
+		}
+	}
+
+	/**
+	 * Only the specific linked run that establishes range coverage may anchor
+	 * the page. A genuine local sibling elsewhere in the page (an unrelated,
+	 * unlinked run) must not validate a forged self-signed covering run.
+	 */
+	private static boolean coveringRunAnchoredToLocalChain(
+			List<PageLink> run,
+			BlockStoreInterface store,
+			java.util.Map<Long, java.util.Set<Sha256Hash>> knownBeacons) {
+		try {
+			PageLink first = run.get(0);
+			long chainlength = first.chainlength;
+			TXReward localAt = store.getRewardConfirmedAtHeight(chainlength);
+			TXReward localPrev = chainlength > 0
+					? store.getRewardConfirmedAtHeight(chainlength - 1) : null;
+			java.util.Set<Sha256Hash> knownAt = knownBeacons != null
+					? knownBeacons.get(chainlength) : null;
+			java.util.Set<Sha256Hash> knownPrev = knownBeacons != null && chainlength > 0
+					? knownBeacons.get(chainlength - 1) : null;
+			// The run starts at an already-local/accepted beacon, or its first
+			// parent is the local/accepted block immediately before the window.
+			if (localAt != null && localAt.getBlockHash() != null
+					&& localAt.getBlockHash().equals(first.hash)) {
+				return true;
+			}
+			if (knownAt != null && knownAt.contains(first.hash)) {
+				return true;
+			}
+			if (localPrev != null && localPrev.getBlockHash() != null
+					&& localPrev.getBlockHash().equals(first.prevRewardHash)) {
+				return true;
+			}
+			if (knownPrev != null && first.prevRewardHash != null
+					&& knownPrev.contains(first.prevRewardHash)) {
+				return true;
+			}
+			// A stale local branch can diverge below the page start while this
+			// node already stores the peer's canonical blocks as unconfirmed
+			// siblings. Walk the page's reward ancestry back (bounded) and
+			// anchor only if it reaches a block on this node's confirmed chain
+			// at the same chainlength, so fork sync can switch branches while
+			// an unrelated or forged parent still does not anchor the run.
+			if (chainlength > 1L && first.prevRewardHash != null) {
+				Sha256Hash cursor = first.prevRewardHash;
+				long length = chainlength - 1;
+				for (int steps = 0; cursor != null && length >= 0 && steps < 1024;
+						steps++, length--) {
+					TXReward localAtLength = store.getRewardConfirmedAtHeight(length);
+					if (localAtLength != null && localAtLength.getBlockHash() != null
+							&& localAtLength.getBlockHash().equals(cursor)) {
+						return true;
+					}
+					Sha256Hash parent = store.getRewardPrevBlockHash(cursor);
+					if (parent == null || parent.equals(cursor)) {
+						break;
+					}
+					cursor = parent;
+				}
+			}
+			// A public genesis hash must not anchor an arbitrary in-window
+			// chainlength. Genesis anchors only a chainlength-1 run, and only
+			// when it is THIS node's confirmed genesis parent at position 0.
+			if (chainlength == 1L && first.prevRewardHash != null
+					&& localPrev != null && localPrev.getBlockHash() != null
+					&& localPrev.getBlockHash().equals(first.prevRewardHash)) {
+				Block parent = store.get(first.prevRewardHash);
+				if (parent != null && parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+						&& parent.getHash().equals(localPrev.getBlockHash())) {
+					return true;
+				}
+			}
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"sync page local-chain link is not decidable", e);
+		}
+		return false;
 	}
 
 	/**

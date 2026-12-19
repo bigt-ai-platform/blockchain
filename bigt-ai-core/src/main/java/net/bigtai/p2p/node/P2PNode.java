@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -50,8 +51,18 @@ public final class P2PNode {
     private static final int OUTBOX_CAPACITY = 20_000;
     private static final int KNOWN_INVENTORY_LIMIT = 200_000;
     private static final int ORPHAN_LIMIT = 5_000;
+    /** 2026-12-23 review (orphan-pool cap): bytes and per-IP entries too, not just count. */
+    private static final long ORPHAN_MAX_BYTES =
+            Long.getLong("p2p.orphanMaxBytes", 32L << 20);
+    private static final int ORPHAN_MAX_PER_IP =
+            Integer.getInteger("p2p.orphanMaxPerIp", 512);
     private static final int ORPHAN_MAX_ATTEMPTS = 30;
     private static final long ORPHAN_MAX_AGE_MS = 10 * 60_000L;
+    /** Inbound connection / handshake bounds so a single host cannot exhaust sockets/threads. */
+    private static final int MAX_PEERS_PER_IP =
+            Integer.getInteger("p2p.maxPeersPerIp", 64);
+    private static final int MAX_INBOUND_HANDSHAKES =
+            Integer.getInteger("p2p.maxInboundHandshakes", 128);
     private static final long CONNECT_TIMEOUT_MS = 5_000;
     private static final int HANDSHAKE_TIMEOUT_MS = 15_000;
     /** Retry backoff for an unreachable address: 30s, 1m, 2m ... capped at 30m. */
@@ -81,6 +92,11 @@ public final class P2PNode {
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
     private final Set<String> knownInventory = ConcurrentHashMap.newKeySet();
     private final Map<String, Orphan> orphanPool = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong orphanBytes =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final Map<String, java.util.concurrent.atomic.AtomicInteger> orphanPerIp =
+            new ConcurrentHashMap<>();
+    private final AtomicInteger inboundHandshakes = new AtomicInteger();
     private final AtomicBoolean running = new AtomicBoolean();
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2,
             runnable -> {
@@ -89,11 +105,12 @@ public final class P2PNode {
                 return thread;
             });
     private final java.util.concurrent.ExecutorService workers =
-            Executors.newCachedThreadPool(runnable -> {
+            new java.util.concurrent.ThreadPoolExecutor(0, 256, 60L, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(512), runnable -> {
                 Thread thread = new Thread(runnable, "p2p-worker");
                 thread.setDaemon(true);
                 return thread;
-            });
+            }, new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     private volatile ServerSocket server;
     private volatile int boundPort = -1;
@@ -385,28 +402,50 @@ public final class P2PNode {
         while (running.get()) {
             try {
                 Socket socket = server.accept();
-                if (peers.size() >= config.maxPeers()) {
+                String ip = socket.getInetAddress() == null
+                        ? "" : socket.getInetAddress().getHostAddress();
+                if (peers.size() >= config.maxPeers()
+                        || inboundHandshakes.get() >= MAX_INBOUND_HANDSHAKES
+                        || peersFromIp(ip) >= MAX_PEERS_PER_IP) {
                     closeQuietly(socket);
                     continue;
                 }
-                workers.execute(() -> {
-                    try {
-                        establish(socket, remoteAddress(socket), true);
-                    } catch (IOException e) {
-                        closeQuietly(socket);
-                        if (isSelfConnection(e)) {
-                            LOG.fine("inbound self-connection rejected");
-                        } else {
-                            LOG.log(Level.WARNING, "inbound handshake failed: " + e.getMessage());
+                inboundHandshakes.incrementAndGet();
+                try {
+                    workers.execute(() -> {
+                        try {
+                            establish(socket, remoteAddress(socket), true);
+                        } catch (IOException e) {
+                            closeQuietly(socket);
+                            if (isSelfConnection(e)) {
+                                LOG.fine("inbound self-connection rejected");
+                            } else {
+                                LOG.log(Level.WARNING, "inbound handshake failed: " + e.getMessage());
+                            }
+                        } finally {
+                            inboundHandshakes.decrementAndGet();
                         }
-                    }
-                });
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    inboundHandshakes.decrementAndGet();
+                    closeQuietly(socket);
+                }
             } catch (IOException e) {
                 if (running.get()) {
                     LOG.log(Level.WARNING, "accept failed: " + e.getMessage());
                 }
             }
         }
+    }
+
+    private int peersFromIp(String ip) {
+        int count = 0;
+        for (Peer peer : peers) {
+            if (peer.inbound && ip.equals(peer.remoteAddress.hostString())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private void connectLoop() {
@@ -421,7 +460,11 @@ public final class P2PNode {
                 continue;
             }
             if (isDialable(address, now) && !isConnected(address)) {
-                workers.execute(() -> connect(address));
+                try {
+                    workers.execute(() -> connect(address));
+                } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                    LOG.fine("connect worker saturated; retrying later");
+                }
             }
         }
     }
@@ -622,14 +665,15 @@ public final class P2PNode {
             return;
         }
         String key = inventoryKey(type, hash);
-        if (knownInventory.size() > KNOWN_INVENTORY_LIMIT) {
-            knownInventory.clear();
-        }
-        if (!knownInventory.add(key)) {
-            return;
-        }
+        // 2026-12-23 review item 28: never poison the accepted-inventory set
+        // with an oversized or listener-rejected payload. Otherwise one bad
+        // payload permanently suppresses the later valid object and every
+        // re-delivery is dropped as a duplicate.
         if (!payloadWithinCap(type, payload.length)) {
             LOG.log(Level.FINE, "dropping oversized " + key + " (" + payload.length + " bytes)");
+            return;
+        }
+        if (knownInventory.contains(key)) {
             return;
         }
         boolean accepted = true;
@@ -649,7 +693,8 @@ public final class P2PNode {
             if (accepted) {
                 retryOrphans();
             } else {
-                rememberOrphan(key, payload);
+                rememberOrphan(key, payload,
+                        peer.remoteAddress == null ? "" : peer.remoteAddress.hostString());
             }
         }
         // Multi-hop relay: only an ACCEPTED object is propagated. Relaying a
@@ -658,6 +703,10 @@ public final class P2PNode {
         if (!accepted) {
             return;
         }
+        if (knownInventory.size() > KNOWN_INVENTORY_LIMIT) {
+            knownInventory.clear();
+        }
+        knownInventory.add(key);
         P2PMessage inv = P2PMessage.inv(List.of(new InventoryItem(type, hash)));
         for (Peer other : peers) {
             if (other != peer) {
@@ -684,21 +733,65 @@ public final class P2PNode {
         return cap == 0 || length <= cap;
     }
 
-    private void rememberOrphan(String key, byte[] payload) {
-        if (orphanPool.size() >= ORPHAN_LIMIT) {
-            String oldest = null;
-            long oldestTime = Long.MAX_VALUE;
-            for (Map.Entry<String, Orphan> entry : orphanPool.entrySet()) {
-                if (entry.getValue().receivedAt < oldestTime) {
-                    oldestTime = entry.getValue().receivedAt;
-                    oldest = entry.getKey();
-                }
+    private void rememberOrphan(String key, byte[] payload, String sourceIp) {
+        if (payload == null || payload.length > ORPHAN_MAX_BYTES) {
+            return;
+        }
+        String ip = sourceIp == null ? "" : sourceIp;
+        synchronized (orphanPool) {
+            if (orphanPool.containsKey(key)) {
+                return;
             }
-            if (oldest != null) {
-                orphanPool.remove(oldest);
+            while (orphanPool.size() >= ORPHAN_LIMIT
+                    || orphanBytes.get() + payload.length > ORPHAN_MAX_BYTES
+                    || orphanCountForIp(ip) >= ORPHAN_MAX_PER_IP) {
+                boolean perIpFull = orphanCountForIp(ip) >= ORPHAN_MAX_PER_IP;
+                String evict = oldestOrphanKey(perIpFull ? ip : null);
+                if (evict == null) {
+                    // Cannot make room for this payload; keep it out of the pool.
+                    if (orphanPool.isEmpty() || orphanBytes.get() + payload.length > ORPHAN_MAX_BYTES) {
+                        return;
+                    }
+                    break;
+                }
+                removeOrphan(evict);
+            }
+            Orphan orphan = new Orphan(payload, System.currentTimeMillis(), ip);
+            if (orphanPool.putIfAbsent(key, orphan) == null) {
+                orphanBytes.addAndGet(payload.length);
+                orphanPerIp.computeIfAbsent(ip,
+                        ignored -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
             }
         }
-        orphanPool.putIfAbsent(key, new Orphan(payload, System.currentTimeMillis()));
+    }
+
+    private int orphanCountForIp(String ip) {
+        java.util.concurrent.atomic.AtomicInteger c = orphanPerIp.get(ip);
+        return c == null ? 0 : c.get();
+    }
+
+    private String oldestOrphanKey(String onlyIp) {
+        String oldest = null;
+        long oldestTime = Long.MAX_VALUE;
+        for (Map.Entry<String, Orphan> entry : orphanPool.entrySet()) {
+            if (onlyIp != null && !onlyIp.equals(entry.getValue().sourceIp)) {
+                continue;
+            }
+            if (entry.getValue().receivedAt < oldestTime) {
+                oldestTime = entry.getValue().receivedAt;
+                oldest = entry.getKey();
+            }
+        }
+        return oldest;
+    }
+
+    private void removeOrphan(String key) {
+        Orphan removed = orphanPool.remove(key);
+        if (removed != null) {
+            orphanBytes.addAndGet(-removed.payload.length);
+            orphanPerIp.computeIfPresent(removed.sourceIp,
+                    (k, v) -> v.decrementAndGet() <= 0 ? null : v);
+        }
     }
 
     /** Re-offer buffered blocks after a new block lands (Bitcoin's orphan pool). */
@@ -712,13 +805,21 @@ public final class P2PNode {
             Orphan orphan = entry.getValue();
             orphan.attempts++;
             if (orphan.attempts > ORPHAN_MAX_ATTEMPTS || now - orphan.receivedAt > ORPHAN_MAX_AGE_MS) {
-                orphanPool.remove(key, orphan);
+                synchronized (orphanPool) {
+                    if (orphanPool.get(key) == orphan) {
+                        removeOrphan(key);
+                    }
+                }
                 continue;
             }
             try {
                 byte[] hash = hashCodec.blockHash(orphan.payload);
                 if (listener.onBlock(hash, orphan.payload)) {
-                    orphanPool.remove(key, orphan);
+                    synchronized (orphanPool) {
+                        if (orphanPool.get(key) == orphan) {
+                            removeOrphan(key);
+                        }
+                    }
                 }
             } catch (Exception e) {
                 LOG.log(Level.FINE, "orphan retry failed: " + e.getMessage());
@@ -729,11 +830,13 @@ public final class P2PNode {
     private static final class Orphan {
         private final byte[] payload;
         private final long receivedAt;
+        private final String sourceIp;
         private int attempts;
 
-        private Orphan(byte[] payload, long receivedAt) {
+        private Orphan(byte[] payload, long receivedAt, String sourceIp) {
             this.payload = payload;
             this.receivedAt = receivedAt;
+            this.sourceIp = sourceIp;
         }
     }
 

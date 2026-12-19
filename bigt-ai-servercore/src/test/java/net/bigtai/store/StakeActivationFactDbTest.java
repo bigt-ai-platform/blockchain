@@ -140,6 +140,8 @@ public class StakeActivationFactDbTest {
         Block confirming = beacon(beacon, beacon.getHash(), 65L,
                 java.util.Set.of(stakeA.getHash(), stakeB.getHash()));
         put(confirming, 65);
+        net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(confirming,
+                List.of(stakeA, stakeB), store);
         net.bigtai.server.service.AncestryFold fold = net.bigtai.server.service.AncestryFold.walk(
                 confirming.getHash(), 65L, store, params);
         Map<String, StakeRecord> folded = fold.stakeDeposits(store, params);

@@ -95,11 +95,20 @@ public class ElectionSeedIndependentIT {
         assertArrayEquals(seedA, seedB,
                 "changing the candidate/boundary block and its parent above the fixed window must not move the seed");
 
-        // Varying the anchor chainlength offset within the same chain epoch.
-        long offsetAnchorCl = 6L * spe - 1L;
-        Block offsetAnchor = store.get(findAt(anchorA, offsetAnchorCl).getHash());
-        byte[] offsetSeed = RandaoService.seedForAncestry(offsetAnchor, slot, spe, store);
-        assertArrayEquals(seedA, offsetSeed, "boundary chainlength offset must not select another seed");
+        // Varying the anchor chainlength offset within the same chain epoch
+        // (boundary offsets 0, 1 and 2) must not select another seed, on either
+        // branch with a different boundary parent.
+        for (long offset = 0; offset <= 2; offset++) {
+            long anchorCl = (5L * spe - 1L) + 1L + offset;
+            Block offsetA = store.get(findAt(anchorA, anchorCl).getHash());
+            Block offsetB = store.get(findAt(anchorB, anchorCl).getHash());
+            assertNotEquals(offsetA.getHash(), offsetB.getHash(),
+                    "precondition: the two anchors differ at offset " + offset);
+            assertArrayEquals(seedA, RandaoService.seedForAncestry(offsetA, slot, spe, store),
+                    "boundary offset " + offset + " on branch A must use the fixed seed");
+            assertArrayEquals(seedA, RandaoService.seedForAncestry(offsetB, slot, spe, store),
+                    "boundary offset " + offset + " with a different boundary parent must use the fixed seed");
+        }
 
         // Skipped slots within the epoch keep the fixed chain-axis seed.
         byte[] skipped = RandaoService.seedForAncestry(anchorA, slot + 5L, spe, store);
@@ -118,6 +127,39 @@ public class ElectionSeedIndependentIT {
         byte[] otherSeed = RandaoService.seedForAncestry(otherAnchor, slot, spe, store);
         assertNotEquals(Sha256Hash.wrap(seedA), Sha256Hash.wrap(otherSeed),
                 "a different reveal at the last eligible position changes the seed");
+    }
+
+    @Test
+    public void noCommitmentFallbackIsInvariantAcrossOffsetsAndBoundaryParents() throws Exception {
+        long top = 5L * spe - 1L;
+        Block prefixTip = putPlainPrefix(top);
+        Block anchorA = extend(prefixTip, top + 1, 6L * spe, 505);
+        Block anchorB = extend(prefixTip, top + 1, 6L * spe, 606);
+        long slot = 6L * spe + 1L;
+        byte[] seed = RandaoService.seedForAncestry(anchorA, slot, spe, store);
+        for (long offset = 0; offset <= 2; offset++) {
+            long anchorCl = top + 1L + offset;
+            Block offsetA = store.get(findAt(anchorA, anchorCl).getHash());
+            Block offsetB = store.get(findAt(anchorB, anchorCl).getHash());
+            assertNotEquals(offsetA.getHash(), offsetB.getHash(),
+                    "precondition: the boundary parents differ at offset " + offset);
+            assertArrayEquals(seed, RandaoService.seedForAncestry(offsetA, slot, spe, store),
+                    "no-commitment fallback offset " + offset + " must be chain-fixed");
+            assertArrayEquals(seed, RandaoService.seedForAncestry(offsetB, slot, spe, store),
+                    "the boundary parent must not move the no-commitment fallback at offset " + offset);
+            assertNotEquals(offsetA.getHash(), Sha256Hash.wrap(seed),
+                    "the seed must never be the candidate block hash");
+        }
+    }
+
+    private Block putPlainPrefix(long top) throws Exception {
+        Block prev = genesis;
+        for (long cl = 1; cl <= top; cl++) {
+            Block b = beacon(prev, cl, new ArrayList<>(), (int) (cl + 7700));
+            store.put(b);
+            prev = b;
+        }
+        return prev;
     }
 
     private Block findAt(Block tip, long chainlength) throws Exception {

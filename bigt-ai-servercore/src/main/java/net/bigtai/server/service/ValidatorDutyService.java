@@ -382,9 +382,35 @@ public class ValidatorDutyService {
         return perKeyRecord == null && legacyRecord != null;
     }
 
-    /** {@code pos.duty.migrateLegacy=false} keeps the old refuse-and-page behaviour. */
-    private static final boolean MIGRATE_LEGACY_DUTY = !"false"
-            .equalsIgnoreCase(System.getProperty("pos.duty.migrateLegacy", "true"));
+    /**
+     * Legacy duty migration fails closed by default. An operator restoring a
+     * node from a peer must opt in with {@code pos.duty.migrateLegacy=true} and
+     * supply {@code pos.duty.migrateLegacyFloorEpoch=<epoch>}; signing is only
+     * allowed for a candidate target epoch strictly above that floor. Without
+     * both, the node refuses to sign rather than seed the guard with a vote
+     * that may already have been signed on another branch.
+     */
+    static boolean legacyDutyMigrationEnabled() {
+        return "true".equalsIgnoreCase(System.getProperty("pos.duty.migrateLegacy", "false"));
+    }
+
+    /**
+     * The operator-supplied signing floor for legacy migration: the last epoch
+     * whose signing history is unknown/unsafe. Returns a negative value when the
+     * property is absent or malformed, which must refuse the migration.
+     */
+    static long legacyDutyMigrationFloorEpoch() {
+        String raw = System.getProperty("pos.duty.migrateLegacyFloorEpoch");
+        if (raw == null || raw.trim().isEmpty()) {
+            return -1L;
+        }
+        try {
+            long value = Long.parseLong(raw.trim());
+            return value >= 0 ? value : -1L;
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+    }
 
     synchronized boolean reserveAttestation(AttestationData att, BlockStoreInterface store) {
         if (att == null || att.getValidatorPubkey() == null || att.getValidatorPubkey().length == 0
@@ -398,17 +424,34 @@ public class ValidatorDutyService {
             byte[] saved = store.getPosState("duty", key);
             byte[] legacy = saved == null ? store.getPosState("duty", "attested") : null;
             if (needsLegacyDutyMigration(saved, legacy)) {
-                if (!MIGRATE_LEGACY_DUTY) {
-                    log.error("Refusing to sign: legacy duty history requires epoch-level signing-history migration"
-                            + " (pos.duty.migrateLegacy=false)");
+                if (!legacyDutyMigrationEnabled()) {
+                    log.error("Refusing to sign: legacy duty history requires explicit migration"
+                            + " (set pos.duty.migrateLegacy=true and pos.duty.migrateLegacyFloorEpoch)"
+                            + " for validator {}", shortPubkey(att.getValidatorPubkey()));
+                    return false;
+                }
+                long floorEpoch = legacyDutyMigrationFloorEpoch();
+                if (floorEpoch < 0) {
+                    log.error("Refusing to sign: legacy duty migration requires an operator-supplied"
+                            + " floor epoch (pos.duty.migrateLegacyFloorEpoch) for validator {}",
+                            shortPubkey(att.getValidatorPubkey()));
+                    return false;
+                }
+                if (att.getTargetEpoch() <= floorEpoch) {
+                    log.error("Refusing to sign: legacy duty migration floor epoch {} is not below"
+                            + " candidate target epoch {} for validator {}", floorEpoch,
+                            att.getTargetEpoch(), shortPubkey(att.getValidatorPubkey()));
                     return false;
                 }
                 // Seed THIS key's guard with the candidate vote and sign it: the
                 // legacy row (another key's, or a pre-migration one) is replaced
-                // by a per-validator, monotonic record. The discontinuity is
-                // logged so the operator can audit it.
-                log.warn("Migrating legacy duty history for validator {}: legacy={} -> signing targetEpoch={} slot={}",
+                // by a per-validator, monotonic record above the operator's
+                // floor. The discontinuity is logged so the operator can audit
+                // it.
+                log.warn("Migrating legacy duty history for validator {} above floor {}: legacy={}"
+                                + " -> signing targetEpoch={} slot={}",
                         shortPubkey(att.getValidatorPubkey()),
+                        floorEpoch,
                         new String(legacy, java.nio.charset.StandardCharsets.UTF_8),
                         att.getTargetEpoch(), att.getSlot());
                 store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));

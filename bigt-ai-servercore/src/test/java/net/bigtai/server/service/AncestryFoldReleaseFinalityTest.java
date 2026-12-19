@@ -118,7 +118,7 @@ class AncestryFoldReleaseFinalityTest {
         // The voter stake is confirmed at an earlier position so it is
         // unconditionally the epoch-0 churn admission and active by epoch 4
         // regardless of key/hash ordering.
-        long voterChainlength = 3L * S;
+        long voterChainlength = 1L; // epoch-0 confirmation position
         List<Sha256Hash> b0Refs = voterStake == null ? List.of() : List.of(voterStake.getHash());
         Block b0 = beacon(genesis, genesis.getHash(), voterChainlength,
                 b0Refs, new ArrayList<>(), 40);

@@ -193,12 +193,8 @@ public class TransitionRetryDurabilityTest {
     /** Fails the transition once, as a broken store/service would. */
     private static final class FailingStakeService extends StakeService {
         @Override
-        public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
-            throw new IllegalStateException("simulated PoS transition failure");
-        }
-
-        @Override
-        public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride,
+        public boolean applyStakeBlockChanged(Block block, BlockStoreInterface store,
+                long activationEpochOverride,
                 Block confirmingBeacon) throws Exception {
             throw new IllegalStateException("simulated PoS transition failure");
         }

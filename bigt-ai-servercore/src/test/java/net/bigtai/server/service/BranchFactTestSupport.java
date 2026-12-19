@@ -26,8 +26,73 @@ public final class BranchFactTestSupport {
     private BranchFactTestSupport() {
     }
 
+
+    /**
+     * Materialize the branch reference summary a confirmed beacon carries in
+     * production, accepting every declared reference. Fixtures that manually
+     * put a beacon should call this so strict missing-summary readers see the
+     * explicit branch position rather than deferring.
+     */
+    public static void materializeSummary(Block beacon, BlockStoreInterface store) {
+        if (beacon == null || store == null || beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON
+                || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()
+                || beacon.getTransactions().get(0).getData() == null) {
+            return;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            Set<Sha256Hash> refs = new HashSet<>();
+            if (ri != null && ri.getBlocks() != null) {
+                for (Sha256Hash h : ri.getBlocks()) {
+                    if (h != null) {
+                        refs.add(h);
+                    }
+                }
+            }
+            StringBuilder sb = new StringBuilder("B|1\n");
+            refs.stream().sorted().forEach(h -> sb.append("A|").append(h).append('\n'));
+            store.savePosState(net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
+                    "sum|" + Utils.HEX.encode(beacon.getHash().getBytes()),
+                    net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(sb.toString()));
+        } catch (Exception ignore) {
+            // Best-effort fixture helper.
+        }
+    }
+
     public static void recordConfirmed(Block beacon, Collection<Block> accepted, BlockStoreInterface store) {
         BranchFacts.record(beacon, accepted, store);
+        // Materialize the explicit branch reference summary the production
+        // confirmation path writes for every confirmed beacon. Missing-summary
+        // readers now defer rather than treating absence as "all accepted".
+        try {
+            Set<Sha256Hash> acceptedHashes = new HashSet<>();
+            if (accepted != null) {
+                for (Block b : accepted) {
+                    if (b != null && b.getHash() != null) {
+                        acceptedHashes.add(b.getHash());
+                    }
+                }
+            }
+            Set<Sha256Hash> losing = new HashSet<>();
+            if (beacon != null && beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()) {
+                RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+                if (ri != null && ri.getBlocks() != null) {
+                    for (Sha256Hash h : ri.getBlocks()) {
+                        if (h != null && !acceptedHashes.contains(h)) {
+                            losing.add(h);
+                        }
+                    }
+                }
+            }
+            StringBuilder sb = new StringBuilder("B|1\n");
+            acceptedHashes.stream().sorted().forEach(h -> sb.append("A|").append(h).append('\n'));
+            losing.stream().sorted().forEach(h -> sb.append("L|").append(h).append('\n'));
+            store.savePosState(net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
+                    "sum|" + Utils.HEX.encode(beacon.getHash().getBytes()),
+                    net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(sb.toString()));
+        } catch (Exception ignore) {
+            // minimal fixture stores without pos_state keep legacy fixture shape
+        }
     }
 
     public static Block stakeBlock(NetworkParameters params, Block parent, PQKey depositor, BigInteger amount,

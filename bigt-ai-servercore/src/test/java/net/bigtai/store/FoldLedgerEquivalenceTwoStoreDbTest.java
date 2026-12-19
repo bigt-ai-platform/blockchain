@@ -173,9 +173,19 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         Block confirming = beacon(depositParent, prevReward, 100L, Set.of(stake.getHash()));
         putBoth(confirming, 100);
 
-        // A real confirming node writes the branch-keyed confirmation.
-        StakeService.recordStakeConfirmation(stake, confirming, 100L, storeX);
-        StakeService.recordStakeConfirmation(stake, confirming, 100L, storeY);
+        // A real confirming node writes the branch-keyed confirmation. The
+        // incomplete-ancestry fixture writes the durable ledger row directly:
+        // confirmation activation derivation now correctly defers on missing
+        // ancestry, while the read-side fallback under test remains valid.
+        if (completeAncestry) {
+            StakeService.recordStakeConfirmation(stake, confirming, 100L, storeX);
+            StakeService.recordStakeConfirmation(stake, confirming, 100L, storeY);
+        } else {
+            byte[] position = "100".getBytes(StandardCharsets.UTF_8);
+            String confirmationKey = stake.getHash().toString() + ":" + confirming.getHash();
+            storeX.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, confirmationKey, position);
+            storeY.savePosState(StakeService.STAKE_CONFIRMATION_SERVICE, confirmationKey, position);
+        }
         // X applied the deposit; Y did not.
         stakeService.applyStakeBlock(stake, storeX);
 
@@ -217,6 +227,9 @@ public class FoldLedgerEquivalenceTwoStoreDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            net.bigtai.server.service.BranchFactTestSupport.materializeSummary(block, store);
+        }
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength, Set<Sha256Hash> refs) {

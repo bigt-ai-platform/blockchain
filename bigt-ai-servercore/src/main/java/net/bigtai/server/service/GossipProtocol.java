@@ -262,7 +262,7 @@ public class GossipProtocol implements DisposableBean {
                             .readValue(data, java.util.Map.class);
                     Object brokers = adv.get("brokers");
                     if (brokers instanceof List<?> list && !list.isEmpty()) {
-                        kafkaSeedDiscovery.addDiscovered(list.toArray(new String[0]));
+                        kafkaSeedDiscovery.addGossipAdvertised(list.toArray(new String[0]));
                         log.debug("learned Kafka brokers from advert: {}", brokers);
                     }
                 }

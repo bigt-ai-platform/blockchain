@@ -85,6 +85,7 @@ public class ReStakeHistoricalWeightStoreDbTest {
         store.put(anchor);
         store.updateBlockEvaluationChainlength(anchor.getHash(), 640);
         store.updateBlockEvaluationConfirmed(anchor.getHash(), true);
+        net.bigtai.server.service.BranchFactTestSupport.materializeSummary(anchor, store);
 
         store.put(stake);
         store.updateBlockEvaluationChainlength(stake.getHash(), 320);

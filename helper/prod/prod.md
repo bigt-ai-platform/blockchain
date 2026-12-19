@@ -32,20 +32,21 @@ mining.
   `supermajority=false`** means a validator stopped attesting while blocks kept
   being produced (chainlength advances, `justifiedEpoch` does not). Check its
   log for `ValidatorDutyService`:
-  - `Refusing to sign: legacy duty history requires epoch-level signing-history
-    migration` — the node has the pre-per-validator `duty/attested` row but no
+  - `Refusing to sign: legacy duty history requires explicit migration` — the
+    node has the pre-per-validator `duty/attested` row but no
     `duty/attestation_guard_<pubkey>` record. A node whose database was restored
-    from a peer is exactly that shape (the peer's legacy row, not its own guard),
-    so it silently never signs again. Since 0.6.95 the guard seeds itself from
-    the first candidate vote and signs (`pos.duty.migrateLegacy=false` restores
-    the old refuse-forever behaviour); the seeded epochs are logged at WARN for
-    audit. Confirm recovery with `POST /getOptimisticFinality`
+    from a peer is exactly that shape (the peer's legacy row, not its own guard).
+    Migration now fails closed: set `pos.duty.migrateLegacy=true` **and**
+    `pos.duty.migrateLegacyFloorEpoch=<last-unknown-epoch>`; signing resumes only
+    for a candidate target epoch strictly above that operator-supplied floor and
+    the seeded epoch is logged at WARN for audit. Confirm recovery with `POST /getOptimisticFinality`
     (`headVoteWeight` back to `totalStake`, justified/finalized epochs advancing).
   - `Refusing conflicting attestation` — real slashing protection; do not delete
     the guard records, investigate the chain the key already signed for.
 - Restoring a node's database from a peer keeps the chain consistent but resets
-  that node's own duty history; expect one migration WARN per validator key
-  after such a restore.
+  that node's own duty history. After such a restore, choose a floor epoch above
+  any epoch that key may already have signed, enable the migration, and expect
+  one migration WARN per validator key.
 - **One L0 node forked (spread > 8, different head hash) and cannot recover.**
   A node that missed blocks usually reorgs back on its own; when it loops on
   `BlockStoreService: Beacon isDirectlyMissing (… MissingPredecessor…)` without

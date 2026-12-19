@@ -109,6 +109,16 @@ public final class PosTransitionService {
         // position here so the ancestry reader has a positive confirmation fact.
         // It is never written from a mere connect.
         long confirmingPosition = confirmingBeacon != null ? chainlengthOf(confirmingBeacon, store) : -1L;
+        if (confirmingBeacon != null && confirmingPosition >= 0) {
+            // 2026-12-18 review C6: persist a durable checkpoint snapshot and
+            // branch index at fixed chainlength intervals (and the branch
+            // pointer for every confirmed beacon) so deep active-set/reference
+            // walks terminate at a finalized checkpoint instead of deferring.
+            // Best effort: the branch facts recorded above stay authoritative.
+            net.bigtai.server.service.AncestryCheckpointIndex.recordConfirmedBeacon(
+                    confirmingBeacon, confirmingPosition, withdrawalEpochLimit,
+                    slotsPerEpoch, store);
+        }
         for (net.bigtai.server.core.BlockWrap wrap : blocks) {
             Block confirmed = wrap != null ? wrap.getBlock() : null;
             if (confirmed == null || confirmed.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
@@ -246,17 +256,13 @@ public final class PosTransitionService {
                     // weights different from every peer for good.
                     throw e;
                 } catch (Exception e) {
-                    if (e instanceof net.bigtai.exception.BlockStoreException) {
-                        // F2/S5 (2026-12-05 review): a store failure may have
-                        // written only part of the revert. Abort the unwind so
-                        // the retry sees the same half-applied state and can
-                        // complete it, rather than committing the partial revert.
-                        throw new net.bigtai.server.data.TransientCheckException(
-                                "unconfirm-time inactivity-leak revert failed in the store for "
-                                        + block.getHashAsString(), e);
-                    }
-                    log.warn("Skipping unconfirm-time inactivity-leak revert for {}: {}",
-                            block.getHashAsString(), e.getMessage());
+                    // C2: any revert failure may have written only part of the
+                    // revert. Abort the unwind so the retry sees the same
+                    // half-applied state and can complete it, rather than
+                    // committing a partial revert on one node.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "unconfirm-time inactivity-leak revert failed for "
+                                    + block.getHashAsString(), e);
                 }
             }
             if (block.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
@@ -265,8 +271,9 @@ public final class PosTransitionService {
                         StakeService.clearStakeConfirmation(block.getHash(), store);
                     }
                 } catch (Exception e) {
-                    log.debug("Could not clear stake confirmation for {}: {}",
-                            block.getHashAsString(), e.getMessage());
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "could not clear stake confirmation for "
+                                    + block.getHashAsString(), e);
                 }
             }
             if (!appliesAt(block)) {
@@ -407,8 +414,10 @@ public final class PosTransitionService {
                 throw new net.bigtai.server.data.TransientCheckException(
                         "withdrawal processing failed in the store at chain epoch " + epoch, e);
             }
-            // Idempotent: re-executed by the next confirm batch.
-            log.warn("Withdrawal processing failed at chain epoch {}: {}", epoch, e.getMessage());
+            // C2: any non-missing, non-store failure may have partially
+            // released rows; abort so the retry converges with every peer.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal processing failed at chain epoch " + epoch, e);
         }
     }
 
@@ -521,9 +530,12 @@ public final class PosTransitionService {
                 } catch (net.bigtai.server.data.TransientCheckException e) {
                     throw e;
                 } catch (Exception e) {
-                    // Idempotent: the next confirm batch retries the same epoch.
-                    log.warn("Skipping confirm-time inactivity leak for epoch {}: {}",
-                            op.leakEpoch, e.getMessage());
+                    // C2: a failed/partial leak write must abort the
+                    // confirmation so the retry applies the same epoch state
+                    // on every node.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "confirm-time inactivity leak failed for epoch "
+                                    + op.leakEpoch, e);
                 }
                 continue;
             }
@@ -590,8 +602,8 @@ public final class PosTransitionService {
                     beacon = store.get(net.bigtai.core.Sha256Hash.wrap(beaconBytes));
                 }
             } catch (Exception e) {
-                log.warn("Could not load pending PoS transition {}: {}", entry.getKey(), e.getMessage());
-                continue;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "could not load pending PoS transition " + entry.getKey(), e);
             }
             boolean staleBeacon = block == null || beacon == null;
             if (block != null && beacon != null) {
@@ -602,9 +614,10 @@ public final class PosTransitionService {
                     staleBeacon = !stillConfirmed(block, store)
                             || !stillConfirmed(beacon, store);
                 } catch (Exception e) {
-                    // Unreadable chain state: keep the row for a later retry.
-                    log.warn("Could not verify pending PoS transition {}: {}", entry.getKey(), e.getMessage());
-                    continue;
+                    // C2: unreadable chain state aborts the batch so the retry
+                    // sees the same pending row.
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "could not verify pending PoS transition " + entry.getKey(), e);
                 }
             }
             if (block == null || staleBeacon || !appliesAt(block)) {
@@ -614,7 +627,8 @@ public final class PosTransitionService {
                 try {
                     store.deletePosState(SERVICE, entry.getKey());
                 } catch (Exception e) {
-                    log.warn("Could not drop stale pending transition {}: {}", entry.getKey(), e.getMessage());
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "could not drop stale pending transition " + entry.getKey(), e);
                 }
                 continue;
             }
@@ -743,7 +757,8 @@ public final class PosTransitionService {
         try {
             store.deletePosState(SERVICE, pendingKey(block, confirmingBeacon));
         } catch (Exception e) {
-            log.debug("Could not clear pending PoS transition {}: {}", block.getHashAsString(), e.getMessage());
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "could not clear pending PoS transition " + block.getHashAsString(), e);
         }
     }
 
@@ -773,8 +788,9 @@ public final class PosTransitionService {
                 Block beacon;
                 try {
                     beacon = store.get(net.bigtai.core.Sha256Hash.wrap(e.getValue()));
-                } catch (Exception ignore) {
-                    beacon = null;
+                } catch (Exception e2) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "pending inactivity leak beacon is not readable for epoch " + epoch, e2);
                 }
                 if (beacon == null) {
                     continue;
@@ -944,7 +960,7 @@ public final class PosTransitionService {
         return churnUsedByOthers(block, epoch, slotsPerEpoch, store) - churnCap(active);
     }
 
-    private static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
+    static void applyTransition(StakeService stakeService, Block block, long chainEpoch,
             long confirmingChainEpoch, long slotsPerEpoch, Block confirmingBeacon, boolean deferred,
             BlockStoreInterface store) {
         if (!appliesAt(block)) {
@@ -1002,6 +1018,7 @@ public final class PosTransitionService {
                         applyEpoch, block.getHashAsString(), applyEpoch + 1);
                 return;
             }
+            boolean changed = true;
             switch (block.getBlockType()) {
                 case BLOCKTYPE_STAKE:
                     // SX-1: the activation epoch runs from the chain-derived
@@ -1010,7 +1027,8 @@ public final class PosTransitionService {
                     // immediate activation so the first validators can start.
                     long stakeActivation = applyEpoch <= 0 ? 0L
                             : applyEpoch + net.bigtai.server.service.StakeService.activationDelayEpochs();
-                    stakeService.applyStakeBlockOnBranch(block, store, stakeActivation, confirmingBeacon);
+                    changed = stakeService.applyStakeBlockChanged(block, store, stakeActivation,
+                            confirmingBeacon);
                     // The confirmation ledger is written by applyConfirmed for
                     // every confirmed STAKE block, independent of this gate.
                     break;
@@ -1054,6 +1072,16 @@ public final class PosTransitionService {
                     break;
                 default:
                     return;
+            }
+            if (!changed) {
+                // 2026-12-18 review: a STAKE rejected/dropped at apply must not
+                // write the per-block applied marker, because churnUsedByOthers
+                // counts that marker as a consumed join slot. Drop any stale
+                // retry row and leave the epoch's slot available.
+                log.info("STAKE {} applied no state change; not consuming a join slot",
+                        block.getHashAsString());
+                clearPendingTransition(block, confirmingBeacon, store);
+                return;
             }
             // H5: carry the APPLY epoch on the per-block marker so the churn cap
             // counts applied transitions per apply-epoch, not confirming
@@ -1269,12 +1297,12 @@ public final class PosTransitionService {
     }
 
     /** Per-block applied marker (idempotency + direct unwind). */
-    private static String key(Block block) {
+    static String key(Block block) {
         return "x_" + Utils.HEX.encode(block.getHash().getBytes());
     }
 
     /** Per-(confirming beacon, transition block) marker for referenced transitions. */
-    private static String beaconKey(Block beacon, Block block) {
+    static String beaconKey(Block beacon, Block block) {
         return beaconPrefix(beacon) + Utils.HEX.encode(block.getHash().getBytes());
     }
 

@@ -57,6 +57,127 @@ public final class ReferenceVerdicts {
     private ReferenceVerdicts() {
     }
 
+    /**
+     * Per-call validation-mode view of a store. Connect/validation passes this
+     * view to active-set, ancestry and reference readers so an unconfirmed
+     * candidate parent's own declared outcomes are derived from its confirmed
+     * ancestry instead of deferring (or falling back to raw declared hashes).
+     * Confirmation keeps using the plain store and stays strict. The view is a
+     * wrapper object, never node-local or global state.
+     */
+    private interface ValidationView {
+        ServiceBase validationBase();
+        BlockStoreInterface rawStore();
+    }
+
+    /**
+     * Marker for call-scoped strict confirmation stores. The public
+     * ServiceBaseCheck entry points auto-wrap a plain store in a validation
+     * view; a strict view opts out so confirmation-time checks never derive
+     * provisional unconfirmed-parent outcomes, even through those helpers.
+     */
+    private interface StrictView {
+    }
+
+    /**
+     * Wrap {@code store} so a confirmation-time ServiceBaseCheck call cannot
+     * silently switch it into validation-mode ancestry derivation. Any
+     * validation view is unwrapped to its plain store first.
+     */
+    public static BlockStoreInterface strictView(BlockStoreInterface store) {
+        if (store == null) {
+            return null;
+        }
+        BlockStoreInterface delegate = store instanceof ValidationView view
+                ? view.rawStore() : store;
+        if (delegate instanceof StrictView) {
+            return delegate;
+        }
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BlockStoreInterface.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class, StrictView.class },
+                (proxy, method, args) -> {
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause() == null ? e : e.getCause();
+                    }
+                });
+    }
+
+    /** Wrap {@code store} so ancestry/active-set readers derive unconfirmed parents. */
+    public static BlockStoreInterface validationView(BlockStoreInterface store, ServiceBase base) {
+        if (store == null) {
+            return null;
+        }
+        if (store instanceof StrictView) {
+            return store;
+        }
+        BlockStoreInterface raw = store;
+        ServiceBase inheritedBase = null;
+        if (store instanceof ValidationView existing) {
+            inheritedBase = existing.validationBase();
+            if (base == null || base == inheritedBase) {
+                return store;
+            }
+            raw = existing.rawStore();
+        }
+        final BlockStoreInterface delegate = raw;
+        final ServiceBase effectiveBase = base != null ? base : inheritedBase;
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BlockStoreInterface.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class, ValidationView.class },
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == ValidationView.class) {
+                        if ("validationBase".equals(method.getName())) {
+                            return effectiveBase;
+                        }
+                        if ("rawStore".equals(method.getName())) {
+                            return delegate;
+                        }
+                    }
+                    String name = method.getName();
+                    if ("getActiveStakeDepositsOnAncestry".equals(name)
+                            && delegate instanceof BlockStoreInterface.ValidationAncestryReader reader
+                            && args != null && args.length == 2) {
+                        return reader.getActiveStakeDepositsOnAncestryForValidation(
+                                ((Number) args[0]).longValue(), (Sha256Hash) args[1], effectiveBase);
+                    }
+                    if ("getActiveStakeDepositsOnAncestryAtPosition".equals(name)
+                            && delegate instanceof BlockStoreInterface.ValidationAncestryReader reader
+                            && args != null && args.length == 3) {
+                        return reader.getActiveStakeDepositsOnAncestryAtPositionForValidation(
+                                ((Number) args[0]).longValue(), (Sha256Hash) args[1],
+                                ((Number) args[2]).longValue(), effectiveBase);
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause() == null ? e : e.getCause();
+                    }
+                });
+    }
+
+    /** True when {@code store} is a per-call validation-mode view. */
+    static boolean isValidationView(BlockStoreInterface store) {
+        return store instanceof ValidationView;
+    }
+
+    /** The plain store underneath a validation view, or {@code store} itself. */
+    public static BlockStoreInterface rawStore(BlockStoreInterface store) {
+        return store instanceof ValidationView view ? view.rawStore() : store;
+    }
+
+    /** Public marker query for readers outside this class. */
+    public static boolean isValidationStore(BlockStoreInterface store) {
+        return store instanceof ValidationView;
+    }
+
+    /** Base carried by a validation view, or null for a plain store. */
+    static ServiceBase validationBaseOf(BlockStoreInterface store) {
+        return store instanceof ValidationView view ? view.validationBase() : null;
+    }
+
     private record OutpointKey(Sha256Hash blockHash, Sha256Hash txHash, long index) {
         static OutpointKey of(TransactionOutPoint op) {
             return new OutpointKey(op.getBlockHash(), op.getTxHash(), op.getIndex());
@@ -93,17 +214,35 @@ public final class ReferenceVerdicts {
         private final List<Outcome> outcomes;
         private final Set<Sha256Hash> branchVetoed;
         private final Map<Sha256Hash, java.math.BigInteger> feeSurplus;
+        private final Set<Sha256Hash> deferred;
+        private final Effects branchEffects;
 
         Result(long beaconChainlength, List<Sha256Hash> ordered, Set<Sha256Hash> accepted,
                 Set<Sha256Hash> vetoed, List<Effect> effects, List<Outcome> outcomes,
                 Set<Sha256Hash> branchVetoed) {
             this(beaconChainlength, ordered, accepted, vetoed, effects, outcomes, branchVetoed,
-                    Collections.emptyMap());
+                    Collections.emptyMap(), Collections.emptySet(), null);
         }
 
         Result(long beaconChainlength, List<Sha256Hash> ordered, Set<Sha256Hash> accepted,
                 Set<Sha256Hash> vetoed, List<Effect> effects, List<Outcome> outcomes,
                 Set<Sha256Hash> branchVetoed, Map<Sha256Hash, java.math.BigInteger> feeSurplus) {
+            this(beaconChainlength, ordered, accepted, vetoed, effects, outcomes, branchVetoed,
+                    feeSurplus, Collections.emptySet(), null);
+        }
+
+        Result(long beaconChainlength, List<Sha256Hash> ordered, Set<Sha256Hash> accepted,
+                Set<Sha256Hash> vetoed, List<Effect> effects, List<Outcome> outcomes,
+                Set<Sha256Hash> branchVetoed, Map<Sha256Hash, java.math.BigInteger> feeSurplus,
+                Set<Sha256Hash> deferred) {
+            this(beaconChainlength, ordered, accepted, vetoed, effects, outcomes, branchVetoed,
+                    feeSurplus, deferred, null);
+        }
+
+        Result(long beaconChainlength, List<Sha256Hash> ordered, Set<Sha256Hash> accepted,
+                Set<Sha256Hash> vetoed, List<Effect> effects, List<Outcome> outcomes,
+                Set<Sha256Hash> branchVetoed, Map<Sha256Hash, java.math.BigInteger> feeSurplus,
+                Set<Sha256Hash> deferred, Effects branchEffects) {
             this.beaconChainlength = beaconChainlength;
             this.ordered = Collections.unmodifiableList(ordered);
             this.accepted = Collections.unmodifiableSet(accepted);
@@ -113,6 +252,13 @@ public final class ReferenceVerdicts {
             this.branchVetoed = Collections.unmodifiableSet(branchVetoed);
             this.feeSurplus = Collections.unmodifiableMap(
                     feeSurplus == null ? Collections.emptyMap() : feeSurplus);
+            this.deferred = Collections.unmodifiableSet(
+                    deferred == null ? Collections.emptySet() : deferred);
+            this.branchEffects = branchEffects;
+        }
+
+        Effects branchEffects() {
+            return branchEffects;
         }
 
         public long beaconChainlength() { return beaconChainlength; }
@@ -129,6 +275,52 @@ public final class ReferenceVerdicts {
         }
         public boolean isAccepted(Sha256Hash hash) { return accepted.contains(hash); }
         public boolean isVetoed(Sha256Hash hash) { return vetoed.contains(hash); }
+        public Set<Sha256Hash> deferred() { return deferred; }
+        public boolean isDeferred(Sha256Hash hash) { return deferred.contains(hash); }
+    }
+
+    /**
+     * Account for declared references that selection omitted before evaluation
+     * (ORDER funding deferral / historical recorded losing references) as
+     * explicitly deferred/unselected on this beacon. They are NOT confirmed
+     * and they are NOT vetoed: a deferred reference may be selected and
+     * confirmed by a later beacon once its funding was confirmed earlier. The
+     * branch summary still carries an explicit {@code D|} entry for every
+     * declared hash, so completeness checks do not defer forever, while
+     * conflict resolution and ORDER selection do not treat deferral as a veto.
+     */
+    public static Result withUnexaminedDeclaredDeferred(Result result, Collection<Sha256Hash> declared) {
+        if (result == null || declared == null || declared.isEmpty()) {
+            return result;
+        }
+        List<Sha256Hash> missing = new ArrayList<>();
+        Set<Sha256Hash> seen = new HashSet<>();
+        for (Sha256Hash hash : declared) {
+            if (hash != null && !result.wasEvaluated(hash) && !result.isDeferred(hash)
+                    && !result.branchVetoed().contains(hash) && seen.add(hash)) {
+                missing.add(hash);
+            }
+        }
+        if (missing.isEmpty()) {
+            return result;
+        }
+        missing.sort(Comparison::compareHash);
+        List<Sha256Hash> ordered = new ArrayList<>(result.ordered());
+        Set<Sha256Hash> deferred = new LinkedHashSet<>(result.deferred());
+        for (Sha256Hash hash : missing) {
+            ordered.add(hash);
+            deferred.add(hash);
+        }
+        Map<Sha256Hash, java.math.BigInteger> fees = new LinkedHashMap<>(result.feeSurpluses());
+        return new Result(result.beaconChainlength(), ordered, new LinkedHashSet<>(result.accepted()),
+                new LinkedHashSet<>(result.vetoed()), result.effects(), new ArrayList<>(result.outcomes()),
+                new LinkedHashSet<>(result.branchVetoed()), fees, deferred, result.branchEffects());
+    }
+
+    /** @deprecated use {@link #withUnexaminedDeclaredDeferred}; kept as an alias. */
+    @Deprecated
+    public static Result withUnexaminedDeclaredLosing(Result result, Collection<Sha256Hash> declared) {
+        return withUnexaminedDeclaredDeferred(result, declared);
     }
 
     /** pos_state service: branch-indexed reference outcomes keyed by confirming beacon. */
@@ -142,12 +334,19 @@ public final class ReferenceVerdicts {
     public static final class BranchRecorded {
         private final Set<Sha256Hash> accepted;
         private final Set<Sha256Hash> vetoed;
+        private final Set<Sha256Hash> deferred;
 
         BranchRecorded(Set<Sha256Hash> accepted, Set<Sha256Hash> vetoed) {
+            this(accepted, vetoed, Set.of());
+        }
+
+        BranchRecorded(Set<Sha256Hash> accepted, Set<Sha256Hash> vetoed, Set<Sha256Hash> deferred) {
             this.accepted = Collections.unmodifiableSet(new LinkedHashSet<>(
                     accepted == null ? Set.of() : accepted));
             this.vetoed = Collections.unmodifiableSet(new LinkedHashSet<>(
                     vetoed == null ? Set.of() : vetoed));
+            this.deferred = Collections.unmodifiableSet(new LinkedHashSet<>(
+                    deferred == null ? Set.of() : deferred));
         }
 
         public boolean isAccepted(Sha256Hash hash) {
@@ -158,8 +357,18 @@ public final class ReferenceVerdicts {
             return hash != null && vetoed.contains(hash);
         }
 
-        public boolean isRecorded(Sha256Hash hash) {
+        public boolean isDeferred(Sha256Hash hash) {
+            return hash != null && deferred.contains(hash);
+        }
+
+        /** A final accepted/vetoed verdict (excludes still-deferred references). */
+        public boolean isDecided(Sha256Hash hash) {
             return isAccepted(hash) || isVetoed(hash);
+        }
+
+        /** Any explicit recorded outcome: accepted, vetoed, or deferred. */
+        public boolean isRecorded(Sha256Hash hash) {
+            return isDecided(hash) || isDeferred(hash);
         }
 
         public Set<Sha256Hash> accepted() {
@@ -170,9 +379,22 @@ public final class ReferenceVerdicts {
             return vetoed;
         }
 
+        public Set<Sha256Hash> deferred() {
+            return deferred;
+        }
+
+        /** Accepted/vetoed verdicts only; deferred references are still open. */
+        public Set<Sha256Hash> allDecided() {
+            Set<Sha256Hash> all = new LinkedHashSet<>(accepted);
+            all.addAll(vetoed);
+            return Collections.unmodifiableSet(all);
+        }
+
+        /** Every recorded outcome, including deferrals. */
         public Set<Sha256Hash> allRecorded() {
             Set<Sha256Hash> all = new LinkedHashSet<>(accepted);
             all.addAll(vetoed);
+            all.addAll(deferred);
             return Collections.unmodifiableSet(all);
         }
     }
@@ -180,12 +402,74 @@ public final class ReferenceVerdicts {
     /** Load the branch-recorded reference outcomes at {@code rewardParent}. */
     public static BranchRecorded recordedOnBranch(BlockStoreInterface store, Sha256Hash rewardParent)
             throws BlockStoreException {
+        return recordedOnBranch(store, rewardParent, isValidationView(store), validationBaseOf(store));
+    }
+
+    /**
+     * Branch outcomes for CONNECT/VALIDATION of a candidate block whose reward
+     * parent may still be an unconfirmed candidate beacon. An unconfirmed
+     * parent's own declared references are derived deterministically at the
+     * parent's chainlength from its confirmed ancestry, using the same verdict
+     * predicate as proposal and confirmation, so a node where the parent is
+     * confirmed and a node where it is still unconfirmed agree on the child.
+     * Confirmation and outcome recording remain strict
+     * ({@link #recordedOnBranch}) and defer until the parent summary is
+     * authoritative.
+     */
+    public static BranchRecorded recordedOnBranchForValidation(BlockStoreInterface store,
+            Sha256Hash rewardParent) throws BlockStoreException {
+        return recordedOnBranch(store, rewardParent, true, null);
+    }
+
+    /** Validation variant carrying the handler base needed to derive outcomes. */
+    public static BranchRecorded recordedOnBranchForValidation(BlockStoreInterface store,
+            Sha256Hash rewardParent, ServiceBase base) throws BlockStoreException {
+        return recordedOnBranch(store, rewardParent, true, base);
+    }
+
+    private static BranchRecorded recordedOnBranch(BlockStoreInterface store, Sha256Hash rewardParent,
+            boolean allowUnconfirmedParent, ServiceBase base) throws BlockStoreException {
         if (store == null || rewardParent == null) {
             return new BranchRecorded(Set.of(), Set.of());
         }
-        ReferenceConflicts conflicts = new ReferenceConflicts(store, null, rewardParent);
+        if (!allowUnconfirmedParent && isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = validationBaseOf(store);
+            }
+        }
+        ServiceBase effectiveBase = allowUnconfirmedParent
+                ? validationBase(store, base) : base;
+        ReferenceConflicts conflicts = new ReferenceConflicts(store, effectiveBase, rewardParent,
+                allowUnconfirmedParent);
         conflicts.preload();
-        return new BranchRecorded(conflicts.acceptedOnAncestry, conflicts.branchVetoed);
+        return new BranchRecorded(conflicts.acceptedOnAncestry, conflicts.branchVetoed,
+                conflicts.deferredOnAncestry);
+    }
+
+    /**
+     * Handler-aware base for validation-mode derivation. Production callers pass
+     * their existing service; helper callers without one get a minimal check
+     * service carrying the globally registered layer handlers so conflict keys
+     * and pre-confirm predicates are still evaluated.
+     */
+    static ServiceBase validationBase(BlockStoreInterface store, ServiceBase base) {
+        if (base != null) {
+            return base;
+        }
+        ServiceBase viewBase = validationBaseOf(store);
+        if (viewBase != null) {
+            return viewBase;
+        }
+        try {
+            net.bigtai.params.NetworkParameters params = store == null ? null : store.getParams();
+            if (params != null) {
+                return new ServiceBaseCheck(null, params, null, null);
+            }
+        } catch (Exception ignored) {
+            // fall through to no base (minimal fixture store)
+        }
+        return null;
     }
 
     private static String keyHash(String key) {
@@ -203,6 +487,236 @@ public final class ReferenceVerdicts {
 
     private static String summaryKey(Sha256Hash beacon) {
         return SUMMARY_PREFIX + Utils.HEX.encode(beacon.getBytes());
+    }
+
+    /** Bound for following unconfirmed candidate reward parents to a summary. */
+    private static final int MAX_BRANCH_ANCESTOR_WALK = 4096;
+
+    /** Cumulative branch outcome state at one reward-chain position. */
+    private static final class BranchState {
+        final Map<String, Sha256Hash> winners = new LinkedHashMap<>();
+        final Set<Sha256Hash> accepted = new LinkedHashSet<>();
+        final Set<Sha256Hash> losing = new LinkedHashSet<>();
+        final Map<Sha256Hash, java.math.BigInteger> fees = new LinkedHashMap<>();
+        final Set<Sha256Hash> deferred = new LinkedHashSet<>();
+        final Effects cumulativeEffects = new Effects(-1L);
+
+        BranchRecorded recorded() {
+            return new BranchRecorded(accepted, losing, deferred);
+        }
+
+        void merge(Result result) {
+            if (result == null) {
+                return;
+            }
+            if (result.branchEffects() != null) {
+                cumulativeEffects.mergeFrom(result.branchEffects());
+            }
+            for (Outcome outcome : result.outcomes()) {
+                if (outcome == null || outcome.blockHash() == null) {
+                    continue;
+                }
+                if (outcome.accepted()) {
+                    accepted.add(outcome.blockHash());
+                    deferred.remove(outcome.blockHash());
+                    if (outcome.conflictKey() != null) {
+                        winners.put(keyHash(outcome.conflictKey()), outcome.blockHash());
+                    }
+                } else {
+                    losing.add(outcome.blockHash());
+                    deferred.remove(outcome.blockHash());
+                }
+            }
+            losing.addAll(result.branchVetoed());
+            accepted.addAll(result.accepted());
+            deferred.addAll(result.deferred());
+            deferred.removeAll(accepted);
+            deferred.removeAll(losing);
+            fees.putAll(result.feeSurpluses());
+        }
+    }
+
+    private record PendingBeacon(Sha256Hash hash, net.bigtai.core.RewardInfo reward) {
+    }
+
+    /**
+     * Load the cumulative reference outcomes at {@code startPosition}. A beacon
+     * whose outcome summary has been materialized is authoritative. An
+     * unconfirmed candidate beacon has no summary yet: in validation mode its
+     * own declared references are derived deterministically at its chainlength
+     * from its confirmed ancestry (recursively for a chain of unconfirmed
+     * ancestors) using the same selection and verdict predicate as
+     * confirmation, instead of skipping its pending outcomes. In strict mode an
+     * unconfirmed parent with declared references still DEFERS until its
+     * summary is authoritative. Genesis is the explicit empty branch position.
+     */
+    private static void loadBranchSummary(BlockStoreInterface store, Sha256Hash startPosition,
+            BranchState state, ServiceBase base, boolean allowUnconfirmedParent)
+            throws BlockStoreException {
+        if (startPosition == null || Sha256Hash.ZERO_HASH.equals(startPosition) || store == null) {
+            return;
+        }
+        Set<Sha256Hash> visited = new HashSet<>();
+        List<PendingBeacon> pending = new ArrayList<>();
+        Sha256Hash cursor = startPosition;
+        int segmentSteps = 0;
+        int segments = 0;
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
+            if (!visited.add(cursor)) {
+                throw new VerificationException(
+                        "reference branch reward ancestry has a cycle at " + cursor);
+            }
+            if (segmentSteps >= MAX_BRANCH_ANCESTOR_WALK) {
+                segmentSteps = 0;
+                if (++segments >= 64) {
+                    throw new VerificationException.MissingDependencyException(
+                            "reference branch reward ancestry exceeds segmented walk budget at " + cursor);
+                }
+            }
+            segmentSteps++;
+            byte[] summary;
+            try {
+                summary = store.getPosState(OUTCOME_SERVICE, summaryKey(cursor));
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "reference branch summary is unreadable at " + cursor, e);
+            }
+            if (summary == null) {
+                // Durable finalized-checkpoint shortcut: a checkpoint snapshot
+                // stores the cumulative branch outcome summary at its exact
+                // beacon, so a deep confirmed ancestry needs at most one
+                // checkpoint interval of walking instead of the full history.
+                summary = net.bigtai.server.service.AncestryCheckpointIndex
+                        .outcomeSummary(store, cursor);
+            }
+            if (summary != null) {
+                parseSummary(new String(summary, java.nio.charset.StandardCharsets.UTF_8),
+                        state.winners, state.accepted, state.losing, state.fees, state.deferred);
+                break;
+            }
+            Block block;
+            try {
+                block = store.get(cursor);
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "reference branch parent is unreadable at " + cursor, e);
+            }
+            if (block == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reference branch summary is missing at parent " + cursor);
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break; // genesis is the explicit empty branch position
+            }
+            if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                throw new VerificationException(
+                        "anchor reward ancestry reaches a non-beacon parent: " + cursor
+                                + " type=" + block.getBlockType());
+            }
+            boolean confirmed;
+            try {
+                confirmed = store.getRewardConfirmed(cursor);
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "reference branch parent confirmation is unreadable at " + cursor, e);
+            }
+            if (confirmed) {
+                // Every confirmed beacon materializes its branch summary. A
+                // missing row is missing state, never a trigger to drop its
+                // cumulative outcomes and rescan the chain.
+                throw new VerificationException.MissingDependencyException(
+                        "reference branch summary is missing at parent beacon " + cursor);
+            }
+            // An unconfirmed candidate beacon has not materialized a summary
+            // yet; fold its reward parent position instead of returning empty.
+            net.bigtai.core.RewardInfo parentReward;
+            try {
+                if (block.getTransactions() == null || block.getTransactions().isEmpty()
+                        || block.getTransactions().get(0) == null
+                        || block.getTransactions().get(0).getData() == null) {
+                    throw new IllegalArgumentException("missing reward transaction");
+                }
+                parentReward = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new VerificationException(
+                        "reference branch parent reward header is malformed at " + cursor, e);
+            }
+            if (!allowUnconfirmedParent) {
+                if (parentReward.getBlocks() != null && !parentReward.getBlocks().isEmpty()) {
+                    throw new VerificationException.MissingDependencyException(
+                            "reference branch parent beacon " + cursor
+                                    + " is unconfirmed and has unsettled reference outcomes");
+                }
+                cursor = parentReward.getPrevRewardHash();
+                continue;
+            }
+            // Validation mode: remember the unconfirmed beacon's own declared
+            // references and derive them once its ancestry state is loaded.
+            if (parentReward.getBlocks() != null && !parentReward.getBlocks().isEmpty()) {
+                pending.add(new PendingBeacon(cursor, parentReward));
+            }
+            cursor = parentReward.getPrevRewardHash();
+        }
+        // Apply unconfirmed ancestors from oldest to newest, each against the
+        // cumulative state at its own reward parent. The derived outcome is the
+        // same predicate proposal and confirmation consume, so a node where the
+        // parent is confirmed and a node where it is unconfirmed agree.
+        for (int i = pending.size() - 1; i >= 0; i--) {
+            PendingBeacon beacon = pending.get(i);
+            state.merge(deriveUnconfirmedOutcome(store, beacon.reward(), state, base));
+        }
+    }
+
+    private static Result deriveUnconfirmedOutcome(BlockStoreInterface store,
+            net.bigtai.core.RewardInfo reward, BranchState ancestry, ServiceBase base)
+            throws BlockStoreException {
+        Set<Sha256Hash> declared = reward.getBlocks() == null
+                ? Set.of() : new LinkedHashSet<>(reward.getBlocks());
+        long chainlength = reward.getChainlength();
+        if (declared.isEmpty()) {
+            return new Result(chainlength, List.of(), new LinkedHashSet<>(),
+                    new LinkedHashSet<>(), List.of(), List.of(), new LinkedHashSet<>());
+        }
+        Sha256Hash prev = reward.getPrevRewardHash();
+        boolean orderSettlement = orderSettlementChain(store, base);
+        List<Sha256Hash> selected = SettlementReferences.selectForBeaconForValidation(declared,
+                orderSettlement, chainlength, prev, store, ancestry.recorded(), base);
+        Result verdict = evaluateWithAncestry(chainlength, selected, store, base, prev, prev, ancestry);
+        return withUnexaminedDeclaredDeferred(verdict, declared);
+    }
+
+    private static Result deriveUnconfirmedBeaconOutcome(BlockStoreInterface store, Block beacon,
+            ServiceBase base) throws BlockStoreException {
+        net.bigtai.core.RewardInfo reward;
+        try {
+            if (beacon.getTransactions() == null || beacon.getTransactions().isEmpty()
+                    || beacon.getTransactions().get(0) == null
+                    || beacon.getTransactions().get(0).getData() == null) {
+                throw new IllegalArgumentException("missing reward transaction");
+            }
+            reward = new net.bigtai.core.RewardInfo()
+                    .parseChecked(beacon.getTransactions().get(0).getData());
+        } catch (Exception e) {
+            throw new VerificationException(
+                    "reference branch beacon reward header is malformed at "
+                            + beacon.getHash(), e);
+        }
+        BranchState ancestry = new BranchState();
+        loadBranchSummary(store, reward.getPrevRewardHash(), ancestry, base, true);
+        return deriveUnconfirmedOutcome(store, reward, ancestry, base);
+    }
+
+    private static boolean orderSettlementChain(BlockStoreInterface store, ServiceBase base) {
+        if (base != null && base.getNetworkParameters() != null) {
+            return base.getNetworkParameters().orderSettlementChain();
+        }
+        try {
+            net.bigtai.params.NetworkParameters params = store == null ? null : store.getParams();
+            return params != null && params.orderSettlementChain();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static Sha256Hash rewardParentOf(Sha256Hash beaconHash, BlockStoreInterface store) {
@@ -245,64 +759,21 @@ public final class ReferenceVerdicts {
             return;
         }
         try {
-            for (Outcome outcome : result.outcomes()) {
-                if (outcome == null || outcome.blockHash() == null) {
-                    continue;
-                }
-                String kh = keyHash(outcome.conflictKey());
-                String key = outcomeKey(beacon, outcome.accepted() ? "W" : "L", kh, outcome.blockHash());
-                try {
-                    store.savePosState(OUTCOME_SERVICE, key, outcome.blockHash().getBytes());
-                } catch (UnsupportedOperationException unsupported) {
-                    return;
-                }
-            }
-            Map<String, Sha256Hash> winners = new LinkedHashMap<>();
-            Set<Sha256Hash> accepted = new LinkedHashSet<>();
-            Set<Sha256Hash> losing = new LinkedHashSet<>();
-            Map<Sha256Hash, java.math.BigInteger> fees = new LinkedHashMap<>();
+            BranchState state = new BranchState();
             Sha256Hash parent = knownRewardParent != null ? knownRewardParent
                     : rewardParentOf(beacon, store);
             if (parent != null && !Sha256Hash.ZERO_HASH.equals(parent)) {
-                byte[] parentSummary = store.getPosState(OUTCOME_SERVICE, summaryKey(parent));
-                if (parentSummary != null) {
-                    parseSummary(new String(parentSummary, java.nio.charset.StandardCharsets.UTF_8),
-                            winners, accepted, losing, fees);
-                } else {
-                    Block parentBlock = store.get(parent);
-                    if (parentBlock == null) {
-                        throw new VerificationException.MissingDependencyException(
-                                "reference branch summary is missing at parent " + parent);
-                    }
-                    if (parentBlock.getBlockType() != BlockType.BLOCKTYPE_INITIAL) {
-                        if (parentBlock.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-                            throw new VerificationException(
-                                    "anchor reward ancestry reaches a non-beacon parent: " + parent
-                                            + " type=" + parentBlock.getBlockType());
-                        }
-                        throw new VerificationException.MissingDependencyException(
-                                "reference branch summary is missing at parent beacon " + parent);
-                    }
-                    // A genesis parent has an explicit empty branch position.
-                }
+                loadBranchSummary(store, parent, state, null, false);
             }
-            for (Outcome outcome : result.outcomes()) {
-                if (outcome == null || outcome.blockHash() == null) {
-                    continue;
-                }
-                if (outcome.accepted()) {
-                    accepted.add(outcome.blockHash());
-                    if (outcome.conflictKey() != null) {
-                        winners.put(keyHash(outcome.conflictKey()), outcome.blockHash());
-                    }
-                } else {
-                    losing.add(outcome.blockHash());
-                }
-            }
-            losing.addAll(result.branchVetoed());
-            accepted.addAll(result.accepted());
-            fees.putAll(result.feeSurpluses());
-            StringBuilder sb = new StringBuilder();
+            state.merge(result);
+            Map<String, Sha256Hash> winners = state.winners;
+            Set<Sha256Hash> accepted = state.accepted;
+            Set<Sha256Hash> losing = state.losing;
+            Set<Sha256Hash> deferred = state.deferred;
+            Map<Sha256Hash, java.math.BigInteger> fees = state.fees;
+            // Explicit framing header: makes an intentionally empty branch
+            // position distinguishable from a zero-byte/truncated side row.
+            StringBuilder sb = new StringBuilder("B|1\n");
             for (Map.Entry<String, Sha256Hash> e : winners.entrySet()) {
                 sb.append("W|").append(e.getKey()).append('|').append(e.getValue()).append('\n');
             }
@@ -324,12 +795,52 @@ public final class ReferenceVerdicts {
             for (Sha256Hash h : sortedLosing) {
                 sb.append("L|").append(h).append('\n');
             }
-            store.savePosState(OUTCOME_SERVICE, summaryKey(beacon),
-                    sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.util.List<Sha256Hash> sortedDeferred = new ArrayList<>(deferred);
+            sortedDeferred.sort(Comparison::compareHash);
+            for (Sha256Hash h : sortedDeferred) {
+                sb.append("D|").append(h).append('\n');
+            }
+            byte[] framedSummary = frameSummary(sb.toString());
+            // Only start writing after the entire result (including the parent
+            // summary) has validated, so a missing/corrupt parent leaves no
+            // partial child rows even outside an enclosing transaction.
+            for (Outcome outcome : result.outcomes()) {
+                if (outcome == null || outcome.blockHash() == null) {
+                    continue;
+                }
+                String kh = keyHash(outcome.conflictKey());
+                String key = outcomeKey(beacon, outcome.accepted() ? "W" : "L", kh, outcome.blockHash());
+                try {
+                    store.savePosState(OUTCOME_SERVICE, key, outcome.blockHash().getBytes());
+                } catch (UnsupportedOperationException unsupported) {
+                    return;
+                }
+            }
+            store.savePosState(OUTCOME_SERVICE, summaryKey(beacon), framedSummary);
+        } catch (TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             throw new TransientCheckException(
                     "reference outcomes could not be recorded for beacon " + beacon, e);
         }
+    }
+
+    /**
+     * Frame a summary body ({@code B|1\n} plus entry lines) with a terminal
+     * sentinel and a checksum over every byte of the body. A line-boundary
+     * truncation can never look like a complete summary because the terminal
+     * line or the checksum no longer matches. Exposed so fixtures write the
+     * same format as production.
+     */
+    public static byte[] frameSummary(String body) {
+        if (body == null || !body.startsWith("B|1\n")) {
+            throw new IllegalArgumentException("summary body must start with B|1");
+        }
+        String normalized = body.endsWith("\n") ? body : body + "\n";
+        byte[] payload = normalized.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String checksum = Utils.HEX.encode(Sha256Hash.hash(payload));
+        return (normalized + "E|" + checksum + "\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static final class Comparison {
@@ -340,16 +851,65 @@ public final class ReferenceVerdicts {
 
     private static void parseSummary(String text, Map<String, Sha256Hash> winners,
             Set<Sha256Hash> accepted, Set<Sha256Hash> losing) {
-        parseSummary(text, winners, accepted, losing, new HashMap<>());
+        parseSummary(text, winners, accepted, losing, new HashMap<>(), new HashSet<>());
     }
 
     private static void parseSummary(String text, Map<String, Sha256Hash> winners,
             Set<Sha256Hash> accepted, Set<Sha256Hash> losing,
             Map<Sha256Hash, java.math.BigInteger> fees) {
+        parseSummary(text, winners, accepted, losing, fees, new HashSet<>());
+    }
+
+    private static void parseSummary(String text, Map<String, Sha256Hash> winners,
+            Set<Sha256Hash> accepted, Set<Sha256Hash> losing,
+            Map<Sha256Hash, java.math.BigInteger> fees, Set<Sha256Hash> deferred) {
         if (text == null || text.isEmpty()) {
-            return;
+            throw new TransientCheckException(
+                    "reference branch summary is empty");
         }
-        for (String line : text.split("\n")) {
+        // Every parse path requires the terminal sentinel and the checksum of
+        // the whole body. Truncation at ANY line boundary, or a stale pre-frame
+        // row, therefore defers instead of silently dropping later entries.
+        if (!text.endsWith("\n")) {
+            throw new TransientCheckException(
+                    "reference branch summary is not terminated");
+        }
+        String[] allLines = text.split("\n", -1);
+        if (allLines.length < 3 || !allLines[allLines.length - 1].isEmpty()) {
+            throw new TransientCheckException(
+                    "reference branch summary has no terminal sentinel");
+        }
+        String endLine = allLines[allLines.length - 2];
+        if (!endLine.startsWith("E|")) {
+            throw new TransientCheckException(
+                    "reference branch summary has no terminal sentinel");
+        }
+        String checksum = endLine.substring(2);
+        if (checksum.length() != 64) {
+            throw new TransientCheckException(
+                    "reference branch summary checksum is malformed");
+        }
+        String suffix = endLine + "\n";
+        int endIndex = text.length() - suffix.length();
+        if (endIndex < 0) {
+            throw new TransientCheckException(
+                    "reference branch summary framing is malformed");
+        }
+        String body = text.substring(0, endIndex);
+        String expected = Utils.HEX.encode(Sha256Hash.hash(
+                body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        if (!expected.equals(checksum)) {
+            throw new TransientCheckException(
+                    "reference branch summary checksum does not match");
+        }
+        String[] lines = body.split("\n", -1);
+        if (lines.length < 2 || !"B|1".equals(lines[0])
+                || !lines[lines.length - 1].isEmpty()) {
+            throw new TransientCheckException(
+                    "reference branch summary framing is malformed");
+        }
+        for (int i = 1; i < lines.length - 1; i++) {
+            String line = lines[i];
             if (line.isEmpty()) {
                 continue;
             }
@@ -365,10 +925,265 @@ public final class ReferenceVerdicts {
                     fees.put(Sha256Hash.wrap(parts[1]), new java.math.BigInteger(parts[2]));
                 } else if ("L".equals(parts[0]) && parts.length >= 2) {
                     losing.add(Sha256Hash.wrap(parts[1]));
+                } else if ("D".equals(parts[0]) && parts.length >= 2) {
+                    deferred.add(Sha256Hash.wrap(parts[1]));
+                } else {
+                    throw new IllegalArgumentException("unknown or truncated summary entry");
                 }
-            } catch (Exception ignore) {
-                // malformed summary line: skip
+            } catch (Exception malformed) {
+                // A corrupted side row must never look like an empty losing set
+                // (which would turn every recorded veto back into acceptance).
+                throw new TransientCheckException(
+                        "reference branch summary is malformed", malformed);
             }
+        }
+        // Accepted/vetoed are final decisions and take precedence over an
+        // inherited deferral for the same hash.
+        deferred.removeAll(accepted);
+        deferred.removeAll(losing);
+    }
+
+    /**
+     * True when the branch parent requires a materialized outcome summary:
+     * genesis does not, an unconfirmed candidate beacon on a branch being
+     * validated before adoption does not, and a confirmed beacon (or a missing
+     * parent block / non-beacon ancestor) does. Only the unconfirmed-candidate
+     * case may fall back to body validation; a missing summary at a confirmed
+     * parent is missing chain state and must defer.
+     */
+    public static boolean branchParentRequiresSummary(BlockStoreInterface store, Sha256Hash rewardParent)
+            throws BlockStoreException {
+        if (rewardParent == null || Sha256Hash.ZERO_HASH.equals(rewardParent)) {
+            return false;
+        }
+        Block parent;
+        try {
+            parent = store.get(rewardParent);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "reference branch parent is unreadable at " + rewardParent, e);
+        }
+        if (parent == null) {
+            return true; // missing parent block is never treated as an empty position
+        }
+        if (parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            return false;
+        }
+        if (parent.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+            return true;
+        }
+        try {
+            return store.getRewardConfirmed(rewardParent);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "reference branch parent confirmation is unreadable at " + rewardParent, e);
+        }
+    }
+
+    /**
+     * The declared references of {@code beaconHash} that were actually ACCEPTED
+     * on its branch. The branch summary recorded at confirmation carries the
+     * cumulative losing set; a reference listed in RewardInfo but vetoed by the
+     * shared verdict must never be treated as confirmed by ancestry readers.
+     *
+     * <p>A missing or unreadable summary is missing chain state and DEFERS. It
+     * is never inferred to mean "all declared references were accepted". Only
+     * the explicit {@link #acceptedReferencesOnBeaconLegacy} entry point (for
+     * pre-summary fixtures/tools) keeps the historical fail-open behavior.</p>
+     */
+    public static Set<Sha256Hash> acceptedReferencesOnBeacon(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared) throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared, false, false, null);
+    }
+
+    /**
+     * An ancestry reader walking beacons on a branch (GHOST head accounting,
+     * reward/active-set reads, ancestry folds, activation windows).
+     *
+     * <p>Every beacon with declared references must have its authoritative
+     * outcome summary before its declared references may be counted as
+     * confirmed. An unconfirmed beacon with declared references has not
+     * materialized its accepted/vetoed/deferred outcomes yet, so returning its
+     * raw {@code RewardInfo.blocks} would let a vetoed or deferred
+     * STAKE/SLASHING/EXIT leak into a child's active set and reward split while
+     * a node that has the parent confirmed excludes it. Such a beacon DEFERS.
+     * A beacon with no declared references contributes no outcomes and is
+     * skipped safely. This method deliberately has no raw-declared fallback.</p>
+     */
+    public static Set<Sha256Hash> acceptedReferencesOnBranch(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared) throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared, false, false, null);
+    }
+
+    /**
+     * Validation-time ancestry read: an unconfirmed candidate beacon with
+     * declared references derives its own outcome deterministically from its
+     * confirmed ancestry (same predicate as confirmation) instead of skipping
+     * the declared set. Confirmed beacons with missing/corrupt summaries still
+     * defer. Confirmation and reward enforcement use the strict reader.
+     */
+    public static Set<Sha256Hash> acceptedReferencesOnBranchForValidation(
+            BlockStoreInterface store, Sha256Hash beaconHash, Collection<Sha256Hash> declared)
+            throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared, false, true, null);
+    }
+
+    /** Validation-time ancestry read with the handler base for derivation. */
+    public static Set<Sha256Hash> acceptedReferencesOnBranchForValidation(
+            BlockStoreInterface store, Sha256Hash beaconHash, Collection<Sha256Hash> declared,
+            ServiceBase base) throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared, false, true, base);
+    }
+
+    /**
+     * Explicit legacy mode: treat an absent branch summary as "no recorded
+     * vetoes". Production callers must not use this; it exists only for
+     * explicitly selected compatibility fixtures/tools.
+     */
+    public static Set<Sha256Hash> acceptedReferencesOnBeaconLegacy(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared) throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared, true, false, null);
+    }
+
+    /**
+     * @param allowLegacyMissingSummary when false (production), an absent
+     *        summary row defers; when true it is the explicitly selected legacy
+     *        behavior that accepts every declared reference.
+     */
+    public static Set<Sha256Hash> acceptedReferencesOnBeacon(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared,
+            boolean allowLegacyMissingSummary) throws BlockStoreException {
+        return acceptedReferencesOnBeaconInternal(store, beaconHash, declared,
+                allowLegacyMissingSummary, false, null);
+    }
+
+    private static Set<Sha256Hash> acceptedReferencesOnBeaconInternal(BlockStoreInterface store,
+            Sha256Hash beaconHash, Collection<Sha256Hash> declared,
+            boolean allowLegacyMissingSummary, boolean allowUnconfirmedParent, ServiceBase base)
+            throws BlockStoreException {
+        if (!allowLegacyMissingSummary && !allowUnconfirmedParent && isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = validationBaseOf(store);
+            }
+        }
+        if (allowUnconfirmedParent) {
+            base = validationBase(store, base);
+        }
+        Set<Sha256Hash> out = new LinkedHashSet<>();
+        if (declared != null) {
+            for (Sha256Hash h : declared) {
+                if (h != null) {
+                    out.add(h);
+                }
+            }
+        }
+        if (out.isEmpty() || store == null || beaconHash == null) {
+            return out;
+        }
+        byte[] raw;
+        try {
+            raw = store.getPosState(OUTCOME_SERVICE, summaryKey(beaconHash));
+        } catch (UnsupportedOperationException unsupported) {
+            if (allowLegacyMissingSummary) {
+                return out;
+            }
+            throw new VerificationException.MissingDependencyException(
+                    "reference branch summary is not readable at " + beaconHash);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "reference branch summary is unreadable at " + beaconHash, e);
+        }
+        if (raw == null) {
+            if (allowLegacyMissingSummary) {
+                return out;
+            }
+            Block beacon;
+            try {
+                beacon = store.get(beaconHash);
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "reference branch beacon is unreadable at " + beaconHash, e);
+            }
+            if (beacon != null && beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return out; // genesis is the explicit empty branch position
+            }
+            if (beacon != null && beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                throw new VerificationException(
+                        "reference branch ancestry reaches a non-beacon beacon: " + beaconHash
+                                + " type=" + beacon.getBlockType());
+            }
+            if (allowUnconfirmedParent && beacon != null) {
+                boolean confirmed;
+                try {
+                    confirmed = store.getRewardConfirmed(beaconHash);
+                } catch (Exception e) {
+                    throw new TransientCheckException(
+                            "reference branch beacon confirmation is unreadable at " + beaconHash, e);
+                }
+                if (!confirmed) {
+                    // Candidate beacon not yet applied: derive its own
+                    // accepted declared references at its chainlength from its
+                    // confirmed ancestry, exactly as confirmation will.
+                    Result derived = deriveUnconfirmedBeaconOutcome(store, beacon, base);
+                    out.retainAll(derived.accepted());
+                    return out;
+                }
+            }
+            throw new VerificationException.MissingDependencyException(
+                    "reference branch summary is missing at beacon " + beaconHash);
+        }
+        Map<String, Sha256Hash> winners = new HashMap<>();
+        Set<Sha256Hash> accepted = new LinkedHashSet<>();
+        Set<Sha256Hash> losing = new LinkedHashSet<>();
+        Set<Sha256Hash> deferred = new LinkedHashSet<>();
+        parseSummary(new String(raw, java.nio.charset.StandardCharsets.UTF_8),
+                winners, accepted, losing, new HashMap<>(), deferred);
+        // A cleanly truncated summary can still parse line by line (for
+        // example after its first A| line). Completeness against the beacon's
+        // own declared references is the checksum: every declared hash must be
+        // recorded as accepted, losing, or deferred before it may be omitted
+        // as "not vetoed".
+        for (Sha256Hash declaredHash : out) {
+            if (!accepted.contains(declaredHash) && !losing.contains(declaredHash)
+                    && !deferred.contains(declaredHash)) {
+                throw new TransientCheckException(
+                        "reference branch summary at " + beaconHash
+                                + " omits declared reference " + declaredHash);
+            }
+        }
+        out.removeAll(losing);
+        out.removeAll(deferred);
+        out.retainAll(accepted);
+        return out;
+    }
+
+    /**
+     * Drop the branch-indexed reference outcome summary and per-reference rows
+     * written for an unconfirmed beacon, so a reorged node matches a fresh
+     * replay of the surviving branch exactly.
+     */
+    public static void clearOutcomesForBeacon(BlockStoreInterface store, Sha256Hash beaconHash) {
+        if (store == null || beaconHash == null) {
+            return;
+        }
+        String beaconHex = Utils.HEX.encode(beaconHash.getBytes());
+        try {
+            store.deletePosState(OUTCOME_SERVICE, summaryKey(beaconHash));
+            Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    OUTCOME_SERVICE, beaconHex + "|");
+            if (rows != null) {
+                for (String key : rows.keySet()) {
+                    if (key != null && key.startsWith(beaconHex + "|")) {
+                        store.deletePosState(OUTCOME_SERVICE, key);
+                    }
+                }
+            }
+        } catch (UnsupportedOperationException unsupported) {
+            // minimal fixture store
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "reference outcomes could not be cleared for beacon " + beaconHash, e);
         }
     }
 
@@ -409,6 +1224,56 @@ public final class ReferenceVerdicts {
 
         Boolean verdict(Sha256Hash hash) {
             return verdicts.get(hash);
+        }
+
+        /** Fold accepted ancestor effects into this beacon's branch overlay. */
+        void mergeFrom(Effects other) {
+            if (other == null || other == this) {
+                return;
+            }
+            verdicts.putAll(other.verdicts);
+            blocks.putAll(other.blocks);
+            for (UserData row : other.userData) {
+                if (!containsRow(userData, row)) {
+                    userData.add(row);
+                }
+            }
+            for (Effect effect : other.effects) {
+                boolean present = false;
+                for (Effect existing : effects) {
+                    if (existing != null && effect != null
+                            && java.util.Objects.equals(existing.blockHash(), effect.blockHash())) {
+                        present = true;
+                        break;
+                    }
+                }
+                if (!present) {
+                    effects.add(effect);
+                }
+            }
+            for (Map.Entry<OutpointKey, Sha256Hash> e : other.spentOutputs.entrySet()) {
+                spentOutputs.putIfAbsent(e.getKey(), e.getValue());
+            }
+            confirmedTokensByBlock.putAll(other.confirmedTokensByBlock);
+            for (Map.Entry<String, List<Token>> e : other.confirmedTokensById.entrySet()) {
+                List<Token> target = confirmedTokensById.computeIfAbsent(e.getKey(),
+                        k -> new ArrayList<>());
+                for (Token token : e.getValue()) {
+                    boolean present = false;
+                    for (Token existing : target) {
+                        if (existing != null && token != null
+                                && java.util.Objects.equals(existing.getBlockHash(),
+                                        token.getBlockHash())) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    if (!present) {
+                        target.add(token);
+                    }
+                }
+            }
+            confirmedOrders.addAll(other.confirmedOrders);
         }
 
         private void recordSpends(Block block, Sha256Hash spender) {
@@ -542,6 +1407,36 @@ public final class ReferenceVerdicts {
             BlockStoreInterface store, ServiceBase base, Sha256Hash ancestryAnchor,
             Sha256Hash beaconRewardParent)
             throws BlockStoreException {
+        return evaluate(beaconChainlength, references, store, base, ancestryAnchor,
+                beaconRewardParent, false);
+    }
+
+    /**
+     * Validation-time evaluation for a candidate block whose reward parent may
+     * still be an unconfirmed candidate beacon. The parent's own declared
+     * references are derived deterministically at its chainlength from its
+     * confirmed ancestry, using the same predicate as confirmation, so both
+     * nodes agree on the candidate. Confirmation and outcome recording use the
+     * strict form and defer until the parent summary exists.
+     */
+    public static Result evaluateForValidation(long beaconChainlength,
+            Collection<Sha256Hash> references, BlockStoreInterface store, ServiceBase base,
+            Sha256Hash ancestryAnchor, Sha256Hash beaconRewardParent)
+            throws BlockStoreException {
+        return evaluate(beaconChainlength, references, store, base, ancestryAnchor,
+                beaconRewardParent, true);
+    }
+
+    private static Result evaluate(long beaconChainlength, Collection<Sha256Hash> references,
+            BlockStoreInterface store, ServiceBase base, Sha256Hash ancestryAnchor,
+            Sha256Hash beaconRewardParent, boolean allowUnconfirmedParent)
+            throws BlockStoreException {
+        if (!allowUnconfirmedParent && isValidationView(store)) {
+            allowUnconfirmedParent = true;
+            if (base == null) {
+                base = validationBaseOf(store);
+            }
+        }
         if (references == null || references.isEmpty()) {
             return new Result(beaconChainlength, List.of(), new LinkedHashSet<>(), new LinkedHashSet<>(),
                     List.of(), List.of(), new LinkedHashSet<>());
@@ -550,14 +1445,51 @@ public final class ReferenceVerdicts {
             throw new VerificationException.MissingDependencyException(
                     "reference verdict store unavailable");
         }
-        List<Sha256Hash> requested = new ArrayList<>(new LinkedHashSet<>(references));
-        requested.removeIf(java.util.Objects::isNull);
-        Effects effects = new Effects(beaconChainlength);
-        ReferenceConflicts conflicts = new ReferenceConflicts(store, base, beaconRewardParent);
+        ServiceBase effectiveBase = allowUnconfirmedParent
+                ? validationBase(store, base) : base;
+        ReferenceConflicts conflicts = new ReferenceConflicts(store, effectiveBase, beaconRewardParent,
+                allowUnconfirmedParent);
         // Read branch-indexed effects BEFORE loading candidate block bytes: a
         // pruned node must still reject a recorded-losing reference (and accept
         // an idempotent recorded winner) without fetching old block bodies.
         conflicts.preload();
+        return evaluateWithConflicts(beaconChainlength, references, store, effectiveBase, ancestryAnchor,
+                beaconRewardParent, conflicts);
+    }
+
+    /**
+     * Evaluate references against an already-derived branch state at
+     * {@code beaconRewardParent}. Used when deriving an unconfirmed parent's
+     * outcome during validation without re-walking its ancestry.
+     */
+    private static Result evaluateWithAncestry(long beaconChainlength,
+            Collection<Sha256Hash> references, BlockStoreInterface store, ServiceBase base,
+            Sha256Hash ancestryAnchor, Sha256Hash beaconRewardParent, BranchState ancestry)
+            throws BlockStoreException {
+        if (references == null || references.isEmpty()) {
+            return new Result(beaconChainlength, List.of(), new LinkedHashSet<>(), new LinkedHashSet<>(),
+                    List.of(), List.of(), new LinkedHashSet<>());
+        }
+        if (store == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "reference verdict store unavailable");
+        }
+        ReferenceConflicts conflicts = new ReferenceConflicts(store, base, beaconRewardParent, false);
+        conflicts.useState(ancestry);
+        return evaluateWithConflicts(beaconChainlength, references, store, base, ancestryAnchor,
+                beaconRewardParent, conflicts);
+    }
+
+    private static Result evaluateWithConflicts(long beaconChainlength,
+            Collection<Sha256Hash> references, BlockStoreInterface store, ServiceBase base,
+            Sha256Hash ancestryAnchor, Sha256Hash beaconRewardParent, ReferenceConflicts conflicts)
+            throws BlockStoreException {
+        List<Sha256Hash> requested = new ArrayList<>(new LinkedHashSet<>(references));
+        requested.removeIf(java.util.Objects::isNull);
+        Effects effects = new Effects(beaconChainlength);
+        if (conflicts.ancestryState != null && conflicts.ancestryState.cumulativeEffects != null) {
+            effects.mergeFrom(conflicts.ancestryState.cumulativeEffects);
+        }
         Map<Sha256Hash, Block> blocks = new HashMap<>();
         Set<Sha256Hash> inSet = new LinkedHashSet<>();
         List<Sha256Hash> input = new ArrayList<>();
@@ -628,7 +1560,8 @@ public final class ReferenceVerdicts {
             }
         }
         return new Result(beaconChainlength, evaluationOrder, accepted, vetoed,
-                effects.effects, conflicts.outcomes, branchVetoed, fees);
+                effects.effects, conflicts.outcomes, branchVetoed, fees,
+                Collections.emptySet(), effects);
     }
 
     /**
@@ -683,19 +1616,23 @@ public final class ReferenceVerdicts {
         private final BlockStoreInterface store;
         private final ServiceBase base;
         private final Sha256Hash rewardParent;
+        private final boolean allowUnconfirmedParent;
         private final Map<String, Sha256Hash> acceptedHere = new LinkedHashMap<>();
         private final Map<String, Sha256Hash> onAncestry = new LinkedHashMap<>();
         private final Set<Sha256Hash> branchVetoed = new LinkedHashSet<>();
         private final Set<Sha256Hash> acceptedOnAncestry = new LinkedHashSet<>();
+        private final Set<Sha256Hash> deferredOnAncestry = new LinkedHashSet<>();
         private final Map<Sha256Hash, java.math.BigInteger> onAncestryFees = new LinkedHashMap<>();
         private final List<Outcome> outcomes = new ArrayList<>();
         private boolean ancestryLoaded;
         private RuntimeException deferredFailure;
 
-        ReferenceConflicts(BlockStoreInterface store, ServiceBase base, Sha256Hash rewardParent) {
+        ReferenceConflicts(BlockStoreInterface store, ServiceBase base, Sha256Hash rewardParent,
+                boolean allowUnconfirmedParent) {
             this.store = store;
             this.base = base;
             this.rewardParent = rewardParent;
+            this.allowUnconfirmedParent = allowUnconfirmedParent;
         }
 
         String keyOf(Block block) {
@@ -744,47 +1681,33 @@ public final class ReferenceVerdicts {
             ensureAncestryLoaded();
         }
 
+        private BranchState ancestryState;
+
+        void useState(BranchState state) {
+            if (state == null) {
+                ancestryLoaded = true;
+                return;
+            }
+            this.ancestryState = state;
+            onAncestry.putAll(state.winners);
+            acceptedOnAncestry.addAll(state.accepted);
+            branchVetoed.addAll(state.losing);
+            onAncestryFees.putAll(state.fees);
+            deferredOnAncestry.addAll(state.deferred);
+            ancestryLoaded = true;
+        }
+
         private void ensureAncestryLoaded() throws BlockStoreException {
             if (ancestryLoaded) {
                 return;
             }
-            ancestryLoaded = true;
             if (rewardParent == null || store == null) {
+                ancestryLoaded = true;
                 return;
             }
-            byte[] summary;
-            try {
-                summary = store.getPosState(OUTCOME_SERVICE, summaryKey(rewardParent));
-            } catch (Exception e) {
-                throw new TransientCheckException(
-                        "reference branch summary is unreadable at " + rewardParent, e);
-            }
-            if (summary != null) {
-                parseSummary(new String(summary, java.nio.charset.StandardCharsets.UTF_8),
-                        onAncestry, acceptedOnAncestry, branchVetoed, onAncestryFees);
-                return;
-            }
-            Block parentBlock;
-            try {
-                parentBlock = store.get(rewardParent);
-            } catch (Exception e) {
-                throw new TransientCheckException(
-                        "reference branch parent is unreadable at " + rewardParent, e);
-            }
-            if (parentBlock != null) {
-                if (parentBlock.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                    return; // genesis is an explicit empty branch position
-                }
-                if (parentBlock.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
-                    throw new VerificationException(
-                            "anchor reward ancestry reaches a non-beacon parent: " + rewardParent
-                                    + " type=" + parentBlock.getBlockType());
-                }
-            }
-            // Every confirmed beacon materializes its branch summary. A missing
-            // row is missing state, never a trigger to rescan arbitrary history.
-            throw new VerificationException.MissingDependencyException(
-                    "reference branch summary is missing at " + rewardParent);
+            BranchState state = new BranchState();
+            loadBranchSummary(store, rewardParent, state, base, allowUnconfirmedParent);
+            useState(state);
         }
     }
 
@@ -968,8 +1891,19 @@ public final class ReferenceVerdicts {
         }
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
-                new Class<?>[] { BlockStoreInterface.class },
+                new Class<?>[] { BlockStoreInterface.class, ValidationView.class },
                 (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == ValidationView.class) {
+                        if ("validationBase".equals(method.getName())) {
+                            return delegate instanceof ValidationView view
+                                    ? view.validationBase() : null;
+                        }
+                        if ("rawStore".equals(method.getName())) {
+                            // Preserve the effects overlay if a caller rewraps
+                            // this proxy for validation-mode reads.
+                            return proxy;
+                        }
+                    }
                     String name = method.getName();
                     try {
                         switch (name) {

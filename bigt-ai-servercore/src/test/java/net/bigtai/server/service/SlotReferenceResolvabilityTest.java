@@ -99,13 +99,47 @@ class SlotReferenceResolvabilityTest {
         Sha256Hash rewarded = Sha256Hash.of("rewarded".getBytes());
         Block prev = epochStartBeacon(rewarded);
         when(store.get(prev.getHash())).thenReturn(prev);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq("refout"),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(
+                        prev.getHash().getBytes()))))
+                .thenReturn(net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(
+                        "B|1\nA|" + rewarded + "\n"));
 
         Set<Sha256Hash> set = SlotService.previousEpochRewarded(prev.getHash(), store, S);
 
         assertEquals(Set.of(rewarded), set);
     }
 
-    private Block epochStartBeacon(Sha256Hash rewarded) throws Exception {
+    @Test
+    void aVetoedPreviousReferenceIsNotTreatedAsAlreadyRewarded() throws Exception {
+        Sha256Hash accepted = Sha256Hash.of("accepted".getBytes());
+        Sha256Hash vetoed = Sha256Hash.of("vetoed".getBytes());
+        Block prev = epochStartBeacon(accepted, vetoed);
+        when(store.get(prev.getHash())).thenReturn(prev);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq("refout"),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(
+                        prev.getHash().getBytes()))))
+                .thenReturn(net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(
+                        "B|1\nA|" + accepted + "\nL|" + vetoed + "\n"));
+
+        Set<Sha256Hash> set = SlotService.previousEpochRewarded(prev.getHash(), store, S);
+
+        assertEquals(Set.of(accepted), set,
+                "a declared-but-vetoed reference must remain eligible for reward");
+    }
+
+    @Test
+    void aMissingPreviousBranchSummaryDefersInsteadOfAssumingNoVetoes() throws Exception {
+        Sha256Hash rewarded = Sha256Hash.of("rewarded-missing-summary".getBytes());
+        Block prev = epochStartBeacon(rewarded);
+        when(store.get(prev.getHash())).thenReturn(prev);
+
+        assertThrows(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                () -> SlotService.previousEpochRewarded(prev.getHash(), store, S),
+                "missing summary is missing state, not an empty veto set");
+    }
+
+    private Block epochStartBeacon(Sha256Hash... rewarded) throws Exception {
         Block b = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         RewardInfo ri = new RewardInfo();

@@ -1,0 +1,5 @@
+exit=0
+date_utc=2026-12-18T23:37:35Z
+jar_sha256=0a7003532f3f9c2ee69152881bea275464ae4f8a38dfd44b7bb6d92900729aa7
+image=layer0-server:review-2026-12-18-final
+kafka_streams=0

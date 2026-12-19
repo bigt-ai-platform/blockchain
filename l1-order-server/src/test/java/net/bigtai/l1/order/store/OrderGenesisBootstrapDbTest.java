@@ -130,6 +130,7 @@ class OrderGenesisBootstrapDbTest {
             store.put(first);
             store.insertReward(first.getHash(), genesis.getHash(), 1);
             store.updateRewardConfirmed(first.getHash(), true);
+            materializeSummary(first, store);
         }
 
         ServiceBaseCheck check = new ServiceBaseCheck(null, params, null, null);
@@ -175,6 +176,7 @@ class OrderGenesisBootstrapDbTest {
         for (OrderPostgreSQLFullBlockStore store : List.of(storeA, storeB)) {
             for (Block b : List.of(b1, b2, b3, carrier)) {
                 store.put(b);
+                materializeSummary(b, store);
             }
         }
         long finalizedA = CasperService.finalizedEpochOnAncestry(carrier, storeA, spe, 3, 4);
@@ -207,6 +209,19 @@ class OrderGenesisBootstrapDbTest {
     }
 
     // ── helpers ────────────────────────────────────────────────────────────
+
+    private static void materializeSummary(Block beacon, BlockStoreInterface store) throws Exception {
+        RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+        StringBuilder sb = new StringBuilder("B|1\n");
+        if (ri != null && ri.getBlocks() != null) {
+            for (Sha256Hash ref : new java.util.TreeSet<>(ri.getBlocks())) {
+                sb.append("A|").append(ref).append('\n');
+            }
+        }
+        store.savePosState(net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
+                "sum|" + Utils.HEX.encode(beacon.getHash().getBytes()),
+                net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(sb.toString()));
+    }
 
     private OrderPostgreSQLFullBlockStore openStore(String name) throws Exception {
         dropDatabase(name);

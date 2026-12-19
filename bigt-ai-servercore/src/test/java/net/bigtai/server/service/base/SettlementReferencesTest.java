@@ -44,9 +44,13 @@ class SettlementReferencesTest {
     private static final long BEACON = 10;
 
     private List<Sha256Hash> refs(int count) {
+        return refs("ref-", count);
+    }
+
+    private List<Sha256Hash> refs(String prefix, int count) {
         List<Sha256Hash> refs = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            refs.add(Sha256Hash.of(("ref-" + i).getBytes(StandardCharsets.UTF_8)));
+            refs.add(Sha256Hash.of((prefix + i).getBytes(StandardCharsets.UTF_8)));
         }
         return refs;
     }
@@ -160,6 +164,58 @@ class SettlementReferencesTest {
     }
 
     @Test
+    void selectForBeaconBoundsRetainedRecordedAcceptedReferences() throws Exception {
+        BlockStoreInterface store = transferStore();
+        List<Sha256Hash> accepted = refs("accepted-", 65);
+        Set<Sha256Hash> acceptedSet = new LinkedHashSet<>(accepted);
+        Set<Sha256Hash> declared = new LinkedHashSet<>(accepted);
+        declared.addAll(refs("new-", 50));
+        ReferenceVerdicts.BranchRecorded recorded =
+                new ReferenceVerdicts.BranchRecorded(acceptedSet, Set.of());
+
+        List<Sha256Hash> forward = SettlementReferences.selectForBeacon(declared, true, BEACON,
+                null, store, recorded);
+        List<Sha256Hash> reversedDeclared = new ArrayList<>(new LinkedHashSet<>(declared));
+        Collections.reverse(reversedDeclared);
+        List<Sha256Hash> backward = SettlementReferences.selectForBeacon(
+                new LinkedHashSet<>(reversedDeclared), true, BEACON, null, store, recorded);
+
+        assertEquals(SettlementReferences.MAX_PER_CYCLE, forward.size(),
+                "an epoch-start sweep with many recorded-accepted references must stay within the per-cycle limit");
+        assertEquals(forward, backward, "the capped declaration is deterministic");
+        List<Sha256Hash> sortedAccepted = new ArrayList<>(accepted);
+        sortedAccepted.sort(BY_HASH);
+        assertEquals(sortedAccepted.subList(0, SettlementReferences.MAX_PER_CYCLE), forward,
+                "the deterministic hash prefix of retained accepted references is kept");
+    }
+
+    @Test
+    void selectForBeaconFillsRemainingCapacityWithNewReferences() throws Exception {
+        BlockStoreInterface store = transferStore();
+        List<Sha256Hash> accepted = refs("accepted-", 25);
+        Set<Sha256Hash> acceptedSet = new LinkedHashSet<>(accepted);
+        List<Sha256Hash> selectable = refs("new-", 100);
+        Set<Sha256Hash> declared = new LinkedHashSet<>(accepted);
+        declared.addAll(selectable);
+        ReferenceVerdicts.BranchRecorded recorded =
+                new ReferenceVerdicts.BranchRecorded(acceptedSet, Set.of());
+
+        List<Sha256Hash> selected = SettlementReferences.selectForBeacon(declared, true, BEACON,
+                null, store, recorded);
+
+        assertEquals(SettlementReferences.MAX_PER_CYCLE, selected.size(),
+                "retained accepted references consume slots in the per-cycle bound");
+        List<Sha256Hash> sortedAccepted = new ArrayList<>(accepted);
+        sortedAccepted.sort(BY_HASH);
+        assertTrue(selected.containsAll(sortedAccepted), "every retained reference is kept");
+        List<Sha256Hash> sortedSelectable = new ArrayList<>(selectable);
+        sortedSelectable.sort(BY_HASH);
+        assertEquals(sortedSelectable.subList(0, SettlementReferences.MAX_PER_CYCLE - accepted.size()),
+                selected.subList(sortedAccepted.size(), selected.size()),
+                "new references fill only the remaining capacity in deterministic order");
+    }
+
+    @Test
     void l0SelectionIsBoundedOldestFirstAndDeterministic() throws Exception {
         // K2 (2026-12-04 review): the producer must emit the same bounded set
         // confirmation can settle. L0 ranks by (height, hash), so two nodes that
@@ -206,6 +262,9 @@ class SettlementReferencesTest {
     private BlockStoreInterface storeForOrder(Block orderBlock, Sha256Hash order, TestParams params)
             throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq(ReferenceVerdicts.OUTCOME_SERVICE),
+                org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\n"));
         Block empty = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_STABLECOIN_POLICY.name(), 0, 0);
         when(store.getBlockWrap(any())).thenAnswer(invocation -> new BlockWrap(empty,
@@ -248,6 +307,10 @@ class SettlementReferencesTest {
         anchor.addTransaction(anchorTx);
         when(store.get(anchor.getHash())).thenReturn(anchor);
         when(store.get(genesis.getHash())).thenReturn(genesis);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq(ReferenceVerdicts.OUTCOME_SERVICE),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(
+                        anchor.getHash().getBytes()))))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\nA|" + dep + "\n"));
 
         // Legacy (no anchor) is node-local, so it defers.
         assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());

@@ -1,114 +1,82 @@
-Sequential final-tree verification order
-=======================================
+Final-tree release verification summary (2026-12-19)
 
-1) Full gate completed BEFORE the production-parameter mesh drill:
+Tree state: C1 (proposer signature budget), C2 (canonical KeyBundle),
+C6 (segmented deep ancestry / checkpoint index); approval-gated C3/C4/C5
+production acceptance/economics changes remain reverted to HEAD.
+Sync fixes included on the final tree: SyncBlockService page validation anchors
+a peer range page to the local confirmed/common ancestor (bounded reward
+ancestry walk), and range sync starts at the local finalized checkpoint
+(`rangeSyncStart`) so a node on a short divergent branch whose sibling parent
+is not stored locally can still ingest the peer page and switch forks.
+Regression: SyncPageLocalChainValidationTest (12 tests), including stale-branch
+anchor, unknown/wrong-parent negative cases, and finalized-anchor range start.
 
-   gate_start_utc=2026-12-16T17:29:40Z (local 18:29:40+01:00)
-   mvn -q -DskipTests package
-   exit=0
-   mvn -B verify
-   exit=0
-   BUILD SUCCESS
-   Total time: 21:24 min
-   Finished at: 2026-12-16T18:52:24+01:00 (17:52:24 UTC)
-   helper/check-layer-deps.sh
-   layer-dependency guard: OK
-   gate_end_utc=2026-12-16T17:52:25Z (local 18:52:25+01:00)
-   resulting final executable jar:
-   layer0-server/target/layer0-server-0.6.120-exec.jar
-   SHA-256 c4edb45f8a5fac73ae1cbae2e52a73e76592563603ea52a0a0d67b0af6b73caf
+Gate:
+- helper/check-layer-deps.sh: layer-dependency guard: OK
+- mvn -q -DskipTests package: exit 0 (final jar produced by verify below)
+- mvn -B verify: BUILD SUCCESS, exit 0, total 25:58 min, finished
+  2026-12-19T04:55:17+01:00. Retained as mvn-verify.log.gz and the raw
+  mvn-verify-final-anchorfix.log.
+  Module results (tests/failures/errors/skipped):
+    bigt-ai-core       527 / 0 / 0 / 8
+    bigt-ai-servercore 1096 surefire + 16 failsafe / 0 / 0 / 0
+    bigt-ai-bridge     25 / 0 / 0 / 0
+    layer0-server      218 surefire + 97 failsafe / 0 / 0 / 9 / 1
+    l1-order-server    218 surefire + 3 failsafe / 0 / 0 / 8 / 0
+    l1-payment-server  3 / 0 / 0 / 0
+    l1-social-server   61 / 0 / 0 / 0
+  Named final-tree regressions passed: CheckpointIndexDeepAncestryDbTest (3),
+  KeyBundleCanonicalTest (7), SlotServiceProposerBudgetTest (1),
+  AttestationByteBoundsPathsTest (4), UnconfirmedParentLifecycleActiveSetDbTest
+  (7), AnchorAncestryWalkBoundTest (4), BeaconIdentityVariantIT (3),
+  WithdrawalChurnConvergenceDbTest (4), MultiValidatorSlotAdvanceTest (2),
+  SyncPageLocalChainValidationTest (12).
+- Executable jar after final verify: layer0-server/target/layer0-server-0.6.120-exec.jar
+  SHA-256 d1936ec2d4d93d2cf9f13199b6be104b0d41455477d0ef3c85693d4cedea3b8d.
 
-   The retained mvn-verify.log.gz is this full mvn -B verify run
-   (20261216T172940Z). Reactor summary:
+Docker image built from that jar: layer0-server:review-2026-12-19-anchorfix.
 
-[INFO] bigt-ai ............................................ SUCCESS [  2.207 s]
-[INFO] bigt-ai-core ....................................... SUCCESS [ 44.532 s]
-[INFO] bigt-ai-servercore ................................. SUCCESS [06:27 min]
-[INFO] bigt-ai-bridge ..................................... SUCCESS [  1.587 s]
-[INFO] bigt-ai-evm ........................................ SUCCESS [  0.622 s]
-[INFO] layer0-server ...................................... SUCCESS [10:41 min]
-[INFO] l1-order-server .................................... SUCCESS [03:05 min]
-[INFO] l1-contract-server ................................. SUCCESS [  1.422 s]
-[INFO] l1-payment-server .................................. SUCCESS [  1.196 s]
-[INFO] l1-social-server ................................... SUCCESS [ 18.483 s]
-[INFO] BUILD SUCCESS
-[INFO] Total time:  21:24 min
-[INFO] Finished at: 2026-12-16T18:52:24+01:00
+Production-parameter five-node local mesh drill on that exact jar
+(run-final-20261219T025630Z): exit 0, `PASS: local 5-node production-parameter
+mesh drill`. Stage 1 all five at cl32 / finalized epoch 2
+(6000731fb142...); stage 2 kill -9 node-3 restart converged at cl39 / epoch 2;
+stage 3 2/5 outage advanced live nodes 39 -> 41 with finality unchanged;
+stage 4 rejoin converged at cl48 / finalized epoch 3 (2f7e3cfa61d6...);
+stage 5 fresh empty-DB replay converged on epoch 3 at cl52, then stage5-final
+reached epoch 5 (abe00666f6bd...) at cl65; stage 6 equal-length competing
+branches at cl53 (b8e7698fd8b8... / 8a0aac78b6bf... above base
+7fae6bf627e7...) healed all five on epoch 5 (abe00666f6bd...) at cl64.
+Every snapshot: 5 deposits, 0 slashed, total bond 160000000000. Node logs show
+the finalized-anchor range-sync path in use during convergence.
 
-   Key final-tree tests in that retained log:
-   - net.bigtai.server.service.SlashingRefundLockOwnershipDbTest:
-     Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
-   - net.bigtai.server.service.ProductionParamsConsensusIT:
-     Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
-   The log also contains the review regressions:
-   QueueFloodConnectIT, ReleasedValidatorSlashIT, VoteFirstValidFoldIT,
-   VetoReferenceParityIT, OrderRecordedReferencePruneTest,
-   BlockInvalidVerdictEndToEndTest, SyncFetchVerificationTest,
-   RejectionHistoryForkChoiceTest, ReorgOutcomeClassificationTest,
-   ConnectFailureDispositionTest, ConsensusParameterDigestTest and
-   P2PHandshakeConsensusTest.
+Docker harness runs are retained under
+plan/verification/2026-12-16-docker-harness/runs-20261218/:
+- run-tests: PASS exit 0, 218 layer0 tests / 0 failures / 0 errors / 9 skipped
+  (29 reports; `All tests passed.` / `Done.`), image review-2026-12-18-final
+  (jar 0a7003532f3f9c2ee69152881bea275464ae4f8a38dfd44b7bb6d92900729aa7).
+- fault-drill-5: PASS exit 0; pre-outage finalized epoch 3 at cl=163; 2/5
+  outage live cl 165->166 with finalized hash unchanged; rejoin all five
+  converged on finalized epoch 5 /
+  0d95be12320ee4d4293eb56690d35b7061e2a72f86065c645167d6ab142aa02b at
+  cl=248; 5 deposits, 0 slashed, bond 160000000000. Same earlier image/jar.
+- deep-reorg: PASS exit 0; targeted layer0 ITs and servercore DB tests;
+  archived report directories contain 239 layer0 tests (36 reports; 9 skipped)
+  and 1100 servercore tests (343 reports), 0 failures/0 errors. A final-tree
+  targeted rerun is retained as commands-final-anchorfix.log.
+- leak-drill-5: PASS exit 0 on image review-2026-12-19-anchorfix (final jar).
+  Production profile (`Mainnet`, 12s slots, 8-slot epochs, validator rotation,
+  gossip, KEEP_MESH=1, LEAK_MAX_WAIT=7200, CONVERGE_MAX_WAIT=1800,
+  PRE_FINALITY_ATTEMPTS=300). Pre-outage all five finalized epoch 1 at cl=24
+  (74c747a4fcbfb4f5...); 2/5 offline, leak drained totalStake 160000000000 ->
+  140104690344 and finality resumed while 2/5 stayed offline (epoch 1 -> 22);
+  the 3 live nodes agreed on leaked-chain finalized hash 3e71f0deb67ce3b4...;
+  rejoin converged all five on finalized epoch 23 /
+  374d206e496768d8ca1cbf9ad63b608f93b4946b794f151cd7150bd9e2970c30
+  (cl 206-207, justified epoch 24, totalStake 140104690344); final DB summary
+  records 5 deposits, 0 slashed, stake-deposit sum 140104690344 on all five
+  nodes. See commands.log / final-commands.log, final-snapshot.txt,
+  final-logs/, final-db/leak-db-summary.txt and the retained timeout/startup
+  failure attempts documented in the Docker harness README.
 
-2) Production-parameter 5-node local mesh drill run AFTER gate completion,
-   sequentially, on the exact resulting final jar (same SHA-256):
-
-   drill_start_utc=2026-12-16T18:28:41Z (local 19:28:41+01:00)
-   run_dir=run-20261216T182842Z
-   jar SHA-256 c4edb45f8a5fac73ae1cbae2e52a73e76592563603ea52a0a0d67b0af6b73caf
-   exit=0
-   PASS: local 5-node production-parameter mesh drill
-   drill_end_utc=2026-12-16T19:01:51Z (local 20:01:51+01:00)
-
-   Stage results (all 5 nodes; every snapshot 5 deposits, 0 slashed,
-   total bond 160000000000):
-   - Stage 1 fresh mesh: finalized epoch 1 /
-     9b2423deaf74b25fa3c7486a9640a3af0cb1ed7c0dcf19a771b6be2ffe976aa4
-     at chainlength 24; justified epoch 2.
-   - Stage 2 kill -9 node-3 + restart: converged on finalized epoch 1 /
-     9b2423de... at chainlength 26, head
-     c320b6d9bd159079b240acf0519d9062fd3a68d91bebdfa53e38cae5755f381c.
-   - Stage 3 2/5 outage: live nodes advanced chainlength 26 -> 28 while
-     finalized checkpoint stayed 9b2423de... at epoch 1.
-   - Stage 4 rejoin nodes 2/3: converged on finalized epoch 2 /
-     25c94c5116cd7f15fb1ec17833e770854a724dd0bc53948ca77ed12fa2f356c9,
-     head 6a6a98e9df809a9ec21e566ffe09b298e3720e8141fb524d630abea6e88eaf0b.
-   - Stage 5 node-5 empty-database replay from genesis: converged on
-     finalized epoch 2 / 25c94c51..., head
-     21245017547ca35267b63be1413badf132498af1c77e645e2b02743f66d6d20d at
-     chainlength 34.
-   - Stage 6 equal-length competing branches: all five stopped on common
-     confirmed base chainlength 34 /
-     21245017547ca35267b63be1413badf132498af1c77e645e2b02743f66d6d20d;
-     isolated node 1 extended to chainlength 35 /
-     c041875e2f7a32ea7de44f49b99b82eac96bf7ec8180846b92f11656fcaaadcf;
-     isolated node 2 extended the same base to chainlength 35 /
-     8fb1593d7067c4e989066fec01f5f1b06c91440172ad8115b2e16bdf22e277e3.
-     Full-mesh heal converged all five on finalized epoch 13 /
-     e40c58cca2c56cb68e8d74ece1130ecca72578cb17e8e7ba05a7753012643a18,
-     head 0f65511468af1c3fdc8fa038f2a63f4fee806a906755fcbe8c58e4c1d3d91371 at
-     chainlength 129 (final point-in-time snapshot chainlength 130, head
-     bbd734c45fc489922bf42dff6a0dcc18738cebc27ce96dfd84cb117db03c9a78,
-     finalized epoch 13 / e40c58cc...).
-
-   Harness note: an earlier sequential drill attempt
-   (run-20261216T175232Z, same jar, after the same completed gate) failed its
-   0-slashed assertion because the stage-6 database template copy overwrote
-   each non-source validator's local duty guard with the source validator's
-   row; two validators then took the legacy-migration path (out-of-scope
-   Medium item 21) and signed a conflicting same-target vote. The harness was
-   fixed with DbAdmin copy-keep-duty to preserve each node's own local duty
-   state across the common-base clone; no production Java/jar changed, and
-   the passing run above is on the same final jar SHA-256.
-
-3) Artifacts retained:
-   - plan/verification/2026-12-16-production-mesh/mvn-verify.log.gz
-   - plan/verification/2026-12-16-production-mesh/mvn-verify-summary.txt
-   - plan/verification/2026-12-16-production-mesh/run-20261216T182842Z/
-     (commands.log, summary.json, snapshots, hashes, raw API/DB dumps and
-     node logs)
-
-4) Remaining unexecuted Docker-only drills (unchanged):
-   helper/fulltest/run-tests.sh, helper/fulltest/fault-drill-5.sh,
-   helper/fulltest/leak-drill-5.sh, full wall-clock inactivity-leak and deep
-   reorg/partition Docker harness runs. This host has no /var/run/docker.sock
-   and no newuidmap/newgidmap (see environment.txt); those runs still require
-   a Docker-capable host before the overall goal is complete.
+See plan/verification/2026-12-16-production-mesh/README.md and
+plan/verification/2026-12-16-docker-harness/README.md for full details.

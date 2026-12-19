@@ -203,7 +203,11 @@ print(d.get("chainLength","-1"), d.get("finalizedEpoch","-1"),
 
 wait_up() {
     local i port
-    for i in 0 1 2 3 4; do
+    local indices=("$@")
+    if [ "${#indices[@]}" -eq 0 ]; then
+        indices=(0 1 2 3 4)
+    fi
+    for i in "${indices[@]}"; do
         port="${PORTS[$i]}"
         local ok=0
         for _ in $(seq 1 120); do
@@ -374,8 +378,19 @@ db_admin reset "${DBS[@]}"
 
 # Stage 1: start the 5-node production-parameter mesh and reach finality.
 say "=== stage 1: fresh 5-node mesh ==="
-for i in 0 1 2 3 4; do start_node "$i" "stage1-start"; done
-sleep 2
+# Startup barrier for the local fresh-genesis mesh: with -Dpos.warmupSlots=1
+# only the first-election validator (node-5 here) may propose the initial
+# warmup beacon. Bring the four attesting peers up first so they probe an
+# empty mesh (no peer chain) and become ready without entering the readiness
+# wait on the warmup proposer's first unconfirmed beacon. Otherwise a fast
+# node-5 can propose before peers are ready, peers wait for a confirmed length
+# that requires their votes, and the fresh mesh stalls until the 30-minute
+# readiness timeout. This is a harness startup ordering fix only; production
+# Layer0Params, consensus rules and the production code path are unchanged.
+for i in 0 1 2 3; do start_node "$i" "stage1-start"; done
+wait_up 0 1 2 3
+start_node 4 "stage1-start"
+sleep 1
 wait_up
 wait_finalized_epoch 1 1800
 snapshot "stage1-fresh-finality"

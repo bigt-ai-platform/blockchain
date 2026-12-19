@@ -108,3 +108,103 @@ and `KEEP_MESH=1` so the post-drill finality/DB snapshot and node logs are
 captured before teardown. The helper script asserts that finality resumes
 while 2/5 validators remain offline and then that all five converge after
 rejoin. See `commands.log`, `exit-code.txt`, `final-snapshot.txt`, `logs/`.
+
+## Final release-gate runs — `runs-20261218/` (2026-12-18/19)
+
+Final-tree harness evidence on a host with a working Docker daemon. The
+executable jar and image used by each run are recorded with that run; the
+`run-tests`/`fault-drill-5` runs used `layer0-server:review-2026-12-18-final`
+(jar `0a7003532f3f9c2ee69152881bea275464ae4f8a38dfd44b7bb6d92900729aa7`),
+and the final leak run used `layer0-server:review-2026-12-19-anchorfix` (jar
+`d1936ec2d4d93d2cf9f13199b6be104b0d41455477d0ef3c85693d4cedea3b8d`, built
+after the SyncBlockService finalized-anchor fix and full `mvn -B verify`
+BUILD SUCCESS).
+
+### `runs-20261218/run-tests/` — PASS (exit 0)
+
+`KAFKA_STREAMS=0`, host PostgreSQL, `L0_TEST_DB_PORT=5432`; image
+`layer0-server:review-2026-12-18-final` (jar `0a700353...`). The transcript
+ends with `All tests passed.` / `Done.`; 29 surefire reports total 218 tests,
+0 failures, 0 errors, 9 skipped. Metadata is in `run-metadata.txt`.
+
+### `runs-20261218/fault-drill-5/` — PASS (exit 0)
+
+Production profile (`SERVER_NET=Mainnet`, 12s slots, 8-slot epochs,
+`POS_SINGLEPROPOSER=false`, gossip mesh, `KEEP_MESH=1`). Pre-outage finalized
+epoch 3 at chainlength 163; stopping 2/5 validators kept the live nodes
+advancing 165 -> 166 with the finalized checkpoint unchanged; restarting them
+converged all five on finalized epoch 5 /
+`0d95be12320ee4d4293eb56690d35b7061e2a72f86065c645167d6ab142aa02b` at
+chainlength 248. `final-snapshot.txt` records 5 deposits, 0 slashed validators
+and total bond `160000000000` on every node; `logs/` retains per-node logs.
+
+### `runs-20261218/deep-reorg/` — PASS (exit 0)
+
+Targeted PostgreSQL regression suite (`LAYER0_RC=0`, `SERVERCORE_RC=0`).
+Archived surefire XML totals: `layer0-server` 36 reports / 239 tests, and
+`bigt-ai-servercore` 343 reports / 1100 tests, all 0 failures / 0 errors
+(layer0 has 9 skipped). Named layer0 integration tests include
+`NodeWedgeReorgIT`, `ReorgFinalityGuardIT`, `StaleBacklogIT`,
+`FinalitySurvivesRestartIT`, `DivergedSyncCutoffIT`,
+`SideBranchBeaconValidationIT`, `BlockPruneIT`, and `SyncForkTest`; servercore
+DB tests include `DeepChainActivationFactDbTest`,
+`PrunedAnchorSeedParityDbTest`, `CheckpointIndexDeepAncestryDbTest`,
+`SyncPageLocalChainValidationTest`, `L0ReorgAtomicDbTest`,
+`DeepDoubleSpendTwoStoreDbTest`, `TwoNodeConvergenceDbTest`,
+`WithdrawalBranchDeterminismDbTest`, `WithdrawalChurnConvergenceDbTest`,
+`LeakBranchVisibilityDbTest`, `BondBurnBranchVisibilityDbTest`, and
+`ReStakeGenerationDbTest`. A final-tree targeted rerun on the anchor-fix code
+is retained as `commands-final-anchorfix.log` / `exit-code-final-anchorfix.txt`
+and records `LAYER0_RC=0` and `SERVERCORE_RC=0` (previous transcript kept as
+`commands-pre-anchorfix.log`).
+
+### `runs-20261218/leak-drill-5/` — final production-profile inactivity-leak drill
+
+Command: `L0_IMAGE=layer0-server:review-2026-12-19-anchorfix KEEP_MESH=1
+LEAK_MAX_WAIT=7200 CONVERGE_MAX_WAIT=1800 PRE_FINALITY_ATTEMPTS=300
+bash helper/fulltest/leak-drill-5.sh`, with the scratch production-profile
+compose override (`Mainnet`, 12s slots, `POS_SINGLEPROPOSER=false`, per-node
+`REQUESTER`, gossip peers on 19093, `-Dpos.warmupSlots=1`).
+
+Result: **PASS, exit 0** (`exit-code.txt` / `final-exit-code.txt`).
+Pre-outage all five nodes were finalized at epoch 1, chainlength 24
+(`74c747a4fcbfb4f5…`). After stopping `l0-svr-1` and `l0-svr-2` (2/5 = 40%
+of stake), the live three advanced without finality while the leak drained the
+offline weight (`totalStake` 160000000000 -> 140104690344); finality resumed
+while the two stayed offline: `finality resumed WHILE 2/5 stayed offline
+(epoch 1 -> 22)`, and the three live nodes agreed on the leaked-chain
+finalized hash `3e71f0deb67ce3b4…`. After restarting the two nodes, all five
+converged on finalized epoch 23 /
+`374d206e496768d8ca1cbf9ad63b608f93b4946b794f151cd7150bd9e2970c30`
+(helper: `all 5 nodes agree on 374d206e496768d8…` /
+`5-node inactivity-leak drill passed`). `final-snapshot.txt` records the
+five-node post-pass state (chainlength 206-207, justified epoch 24, finalized
+epoch 23, totalStake 140104690344) and `final-db/leak-db-summary.txt` records
+5 deposit rows, 0 slashed, stake-deposit sum 140104690344 on all five
+databases. Node logs are retained under `final-logs/`.
+
+The drill's pre-outage wait was made configurable by
+`PRE_FINALITY_ATTEMPTS` (default 150, unchanged); the production run used 300
+because a fresh five-node mesh on this host needed slightly over the default
+wall window to reach finalized epoch 1. The outage/leak assertions themselves
+are unchanged: 2/5 validators offline, finality must resume while they remain
+offline, then all five must converge after rejoin.
+
+Retained pre-final attempts (all failure logs kept for audit):
+
+- `commands-pre-sync-fix.log`: Test-profile attempt on the pre-fix image that
+  exposed the stale-branch sync-page rejection.
+- `commands-timeout-3600.log` + `post-timeout-finality.txt`: production-profile
+  attempt that timed out at 3600 s just before the leak finalized epoch 22;
+  the retained mesh then finalized epoch 22 on the next block (~45 s later),
+  showing the leak itself worked and the window was simply too tight.
+- `commands-preoutage-stuck-node5.log` + `node5-stuck-tail.log`: a rerun where
+  node 5 forked at chainlength 11 and rejected manual peer pages starting at
+  chainlength 12 because the peer's parent block 11 was not stored locally.
+  This exposed the sync-range start gap fixed by
+  `SyncBlockService.rangeSyncStart` (start at the local finalized checkpoint);
+  the production mesh run then exercised the new anchor path and converged.
+- `commands-preoutage-timeout-final.log`: failed ahead of outage because the
+  default 150-attempt pre-outage wait expired while all five nodes were still
+  at `cl=28, justified=1, finalized=0`; this led to the configurable
+  `PRE_FINALITY_ATTEMPTS` env and the final 300-attempt run.

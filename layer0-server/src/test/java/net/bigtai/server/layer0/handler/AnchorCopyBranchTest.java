@@ -76,51 +76,6 @@ public class AnchorCopyBranchTest {
     }
 
     @Test
-    public void aCopyOnTheSiblingBranchIsNotAConflict() throws Exception {
-        Block genesis = UtilGeneseBlock.createGenesis(params);
-        store.put(genesis);
-        Block a1 = beacon(genesis, 1L, java.util.Set.of());
-        Block b1 = beacon(genesis, 1L, java.util.Set.of());
-        store.put(a1);
-        store.put(b1);
-        Block anchorA = anchorBlock(a1);
-        store.put(anchorA);
-        Block refA = beacon(a1, 2L, java.util.Set.of(anchorA.getHash()));
-        store.put(refA);
-
-        AnchorRecord recorded = new AnchorRecord("L1", Sha256Hash.of("head".getBytes()), HEIGHT,
-                Sha256Hash.of("root".getBytes()), "sig", anchorA.getHash(), true);
-        Block candidateB = anchorBlock(b1);
-
-        assertFalse(L0AnchorHandler.anchorCopyOnSameBranch(candidateB, List.of(recorded), store),
-                "a copy confirmed only on branch A must not block following branch B");
-    }
-
-    @Test
-    public void aCopyOnTheSameBranchIsAConflict() throws Exception {
-        Block genesis = UtilGeneseBlock.createGenesis(params);
-        store.put(genesis);
-        Block a1 = beacon(genesis, 1L, java.util.Set.of());
-        store.put(a1);
-        Block anchorA = anchorBlock(a1);
-        store.put(anchorA);
-        Block refA = beacon(a1, 2L, java.util.Set.of(anchorA.getHash()));
-        store.put(refA);
-        AnchorRecord recorded = new AnchorRecord("L1", Sha256Hash.of("head".getBytes()), HEIGHT,
-                Sha256Hash.of("root".getBytes()), "sig", anchorA.getHash(), true);
-
-        Block sameBeacon = anchorBlock(refA);
-        assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(sameBeacon, List.of(recorded), store),
-                "the confirmed anchor is on this beacon's ancestry");
-
-        Block a3 = beacon(refA, 3L, java.util.Set.of());
-        store.put(a3);
-        Block descendant = anchorBlock(a3);
-        assertTrue(L0AnchorHandler.anchorCopyOnSameBranch(descendant, List.of(recorded), store),
-                "a descendant of the confirming beacon is on the same branch");
-    }
-
-    @Test
     public void referenceEvaluationResolvesAnchorCopiesOnBeaconsRewardAncestryNotLocalRows()
             throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);

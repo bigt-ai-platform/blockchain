@@ -30,8 +30,8 @@ public final class PQConstants {
 
     /* ── Key sizes (bytes) ─────────────────────────────────────────────── */
 
-    /** ML-DSA-87 public key size. */
-    public static final int ML_DSA_87_PUBKEY_BYTES = 2560;
+    /** ML-DSA-87 public key size (FIPS 204, 2592 bytes on the wire). */
+    public static final int ML_DSA_87_PUBKEY_BYTES = 2592;
 
     /** ML-DSA-87 private key size (seed only). */
     public static final int ML_DSA_87_SEED_BYTES = 32;
@@ -41,6 +41,14 @@ public final class PQConstants {
 
     /** SLH-DSA-SHA2-256s private key size (seed only). */
     public static final int SLH_DSA_256S_SEED_BYTES = 32;
+
+    /* ── Signature sizes (bytes, FIPS 204 / FIPS 205) ──────────────────── */
+
+    /** ML-DSA-87 signature size. */
+    public static final int ML_DSA_87_SIGNATURE_BYTES = 4627;
+
+    /** SLH-DSA-SHA2-256s signature size. */
+    public static final int SLH_DSA_256S_SIGNATURE_BYTES = 29792;
 
     /* ── Domain separators ─────────────────────────────────────────────── */
 

@@ -283,6 +283,57 @@ public class StakeService {
     }
 
     /**
+     * True when {@code pubkey} is a genesis/bootstrap validator identity: either
+     * configured as a genesis validator or still carrying the seeded (block-less)
+     * deposit row. This is a genesis fact, not local mutable stake state, and is
+     * used to keep a seed's first re-stake activation at epoch 0 on every node.
+     */
+    public static boolean isGenesisSeedIdentity(byte[] pubkey, BlockStoreInterface store) {
+        if (pubkey == null) {
+            return false;
+        }
+        if (net.bigtai.store.GenesisValidatorSeeds.configuredSeed(pubkey) != null) {
+            return true;
+        }
+        if (store == null) {
+            return false;
+        }
+        try {
+            return isGenesisSeed(store.getStakeDeposit(pubkey));
+        } catch (UnsupportedOperationException unsupported) {
+            return false;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "genesis seed identity is not readable for " + Utils.HEX.encode(pubkey), e);
+        }
+    }
+
+    /** True when {@code stakeBlock} submits a STAKE for a genesis seed identity. */
+    public static boolean isGenesisSeedStake(Block stakeBlock, BlockStoreInterface store) {
+        if (stakeBlock == null || stakeBlock.getTransactions() == null
+                || stakeBlock.getTransactions().isEmpty()) {
+            return false;
+        }
+        try {
+            Transaction tx = stakeBlock.getTransactions().get(0);
+            if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                return false;
+            }
+            if (isSeedReplacement(stakeBlock.getHash(), store)) {
+                return true;
+            }
+            byte[][] parts = parseStakeDepositData(tx.getData());
+            return parts.length > 0 && isGenesisSeedIdentity(parts[0], store);
+        } catch (UnsupportedOperationException unsupported) {
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * pos_state service recording that a genesis seed was replaced by its first
      * real STAKE block. The marker is keyed by that STAKE block hash and holds
      * the seed amount. It keeps the bootstrap identity's activation at epoch 0
@@ -682,7 +733,7 @@ public class StakeService {
      * Idempotent (re-save of the same block is a no-op).
      */
     public void applyStakeBlock(Block block, BlockStoreInterface store) throws Exception {
-        applyStakeBlock(block, store, -1L, null);
+        applyStakeBlockChanged(block, store, -1L, null);
     }
 
     /**
@@ -699,22 +750,29 @@ public class StakeService {
      */
     public void applyStakeBlockOnBranch(Block block, BlockStoreInterface store, long activationEpochOverride,
             Block confirmingBeacon) throws Exception {
-        applyStakeBlock(block, store, activationEpochOverride, confirmingBeacon);
+        applyStakeBlockChanged(block, store, activationEpochOverride, confirmingBeacon);
     }
 
     public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride)
             throws Exception {
-        applyStakeBlock(block, store, activationEpochOverride, null);
+        applyStakeBlockChanged(block, store, activationEpochOverride, null);
     }
 
-    public void applyStakeBlock(Block block, BlockStoreInterface store, long activationEpochOverride,
+    /**
+     * Branch-scoped STAKE application that reports whether state changed.
+     *
+     * @return true when this call changed stake/bond state; false when the STAKE
+     *         was rejected, inapplicable, or an idempotent replay. Callers use
+     *         this to avoid consuming a churn join slot for a dropped STAKE.
+     */
+    public boolean applyStakeBlockChanged(Block block, BlockStoreInterface store, long activationEpochOverride,
             Block confirmingBeacon) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_STAKE || block.getTransactions().isEmpty()) {
-            return;
+            return false;
         }
         Transaction tx = block.getTransactions().get(0);
         if (!STAKE_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
-            return;
+            return false;
         }
         byte[][] parts;
         try {
@@ -722,7 +780,7 @@ public class StakeService {
         } catch (IOException e) {
             log.debug("STAKE block {} has malformed deposit data, skipping: {}",
                     block.getHashAsString(), e.getMessage());
-            return;
+            return false;
         }
         byte[] pubkey = parts[0];
         byte[] creds = parts[1];
@@ -740,7 +798,7 @@ public class StakeService {
             }
         }
         if (amount == null || amount.getValue().compareTo(MIN_STAKE) < 0) {
-            return;
+            return false;
         }
 
         // H6: the FIRST deposit fixes the withdrawal credentials, and a top-up
@@ -755,7 +813,7 @@ public class StakeService {
             if (!branchAccepted) {
                 log.info("STAKE {} rejected: not an accepted generation on branch {}",
                         block.getHashAsString(), branchBeacon.getHashAsString());
-                return;
+                return false;
             }
             // A branch-accepted re-stake replaces the previous (retired)
             // generation even when this node still holds its old local row.
@@ -788,14 +846,14 @@ public class StakeService {
             // slash state forever.
             if (existingForCreds != null && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
                 log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
-                return;
+                return false;
             }
         }
         if (existingForCreds != null && !isGenesisSeed(existingForCreds)
                 && !sameCredentials(existingForCreds.getWithdrawalCredentials(), creds)) {
             log.warn("STAKE top-up for pubkey={} changes withdrawal credentials; rejecting the top-up",
                     Utils.HEX.encode(pubkey));
-            return;
+            return false;
         }
 
         // C6: the bonded OUTPUT is the unit of bond identity, so it is recorded
@@ -809,7 +867,7 @@ public class StakeService {
                 outputIndex);
         if (bondedBefore != null && bondedBefore.getSpenderBlockHash() != null
                 && !net.bigtai.core.Sha256Hash.ZERO_HASH.equals(bondedBefore.getSpenderBlockHash())) {
-            return;
+            return false;
         }
         boolean newBond = store.getStakeBondByOutput(block.getHash(), tx.getHash(), outputIndex) == null;
         long activationEpoch = activationEpochOverride >= 0 ? activationEpochOverride
@@ -837,6 +895,7 @@ public class StakeService {
         // follow-up); the delay itself bounds the rate a new deposit can join.
         long activatedEpoch = activationEpoch;
         StakeRecord existing = store.getStakeDeposit(pubkey);
+        boolean changed = false;
         if (bondModel) {
             // C6: the aggregate is derived from the bond SET. A top-up adds a
             // row and recomputes the sum; it never rewrites the identity of the
@@ -853,15 +912,17 @@ public class StakeService {
                     recordSeedReplacement(block, pubkey, existing.getAmount(), store);
                 }
                 applyBondToAggregate(pubkey, creds, amount.getValue(), block, tx, seedActivation, existing, store);
+                changed = true;
             }
         } else if (existing != null && existing.getBlockHash() != null
                 && existing.getBlockHash().equals(block.getHash())) {
             if (existing.getActivatedEpoch() >= 0) {
-                return; // this exact block already applied
+                return false; // this exact block already applied
             }
             // Re-apply after a reorg reverted this block: restore its amount.
             store.updateStakeDepositAmount(pubkey, amount.getValue().longValue(),
                     block.getHash(), tx.getHash(), activatedEpoch);
+            changed = true;
             log.info("Re-applied stake deposit for pubkey={} amount={} block={}",
                     Utils.HEX.encode(pubkey), amount, block.getHashAsString());
         } else if (existing != null) {
@@ -882,7 +943,7 @@ public class StakeService {
                         Utils.HEX.encode(pubkey), amount);
                 lockBondedOutput(block, tx, outputIndex, store);
                 recordStakeActivation(block, pubkey, store);
-                return;
+                return true;
             }
             // Top-up: accumulate onto the existing deposit. The activation epoch
             // is fixed by the FIRST deposit (validator joins then); recomputing
@@ -893,6 +954,7 @@ public class StakeService {
             long keepActivation = existing.getActivatedEpoch();
             store.updateStakeDepositAmount(pubkey, existing.getAmount().add(amount.getValue()).longValue(),
                     block.getHash(), tx.getHash(), keepActivation);
+            changed = true;
             log.info("Stake top-up for pubkey={}: now {} (block {})",
                     Utils.HEX.encode(pubkey), existing.getAmount().add(amount.getValue()), block.getHashAsString());
         } else {
@@ -901,12 +963,17 @@ public class StakeService {
             stake.setTxHash(tx.getHash());
             stake.setActivatedEpoch(activatedEpoch);
             store.saveStakeDeposit(stake);
+            changed = true;
             log.info("Applied chain-derived stake deposit for pubkey={} amount={} block={}",
                     Utils.HEX.encode(pubkey), amount, block.getHashAsString());
         }
 
+        if (!changed) {
+            return false; // duplicate/replay: no state changed
+        }
         lockBondedOutput(block, tx, outputIndex, store);
         recordStakeActivation(block, pubkey, store);
+        return true;
     }
 
     /**
@@ -1121,23 +1188,28 @@ public class StakeService {
             return;
         }
         try {
+            String stakeHash = stakeBlock.getHash().toString();
             String key = confirmingBeacon == null
-                    ? stakeBlock.getHash().toString()
-                    : stakeBlock.getHash().toString() + ":" + confirmingBeacon.getHash().toString();
+                    ? stakeHash
+                    : stakeHash + ":" + confirmingBeacon.getHash().toString();
+            String branchActivationKey = confirmingBeacon == null
+                    ? null : stakeHash + ":" + confirmingBeacon.getHash().toString();
             byte[] existing = store.getPosState(STAKE_CONFIRMATION_SERVICE, key);
+            Long existingPosition = null;
             if (existing != null) {
-                long prev = Long.parseLong(new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
-                if (prev <= confirmingChainlength) {
-                    return;
-                }
+                existingPosition = Long.parseLong(
+                        new String(existing, java.nio.charset.StandardCharsets.UTF_8).trim());
             }
-            store.savePosState(STAKE_CONFIRMATION_SERVICE, key,
-                    Long.toString(confirmingChainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            // S1 (2026-12-17 review): a confirmed deposit must carry the SAME
-            // chain-derived, churn-adjusted activation on every node — including
-            // a fold-only node that never applied the transition locally. Derive
-            // it from the confirming beacon's folded chain, not from a base
-            // delay (which would bypass the per-epoch churn queue).
+            boolean existingCovers = existingPosition != null && existingPosition <= confirmingChainlength;
+            boolean activationFactPresent = branchActivationKey != null
+                    && store.getPosState(STAKE_ACTIVATION_SERVICE, branchActivationKey) != null;
+            if (existingCovers && (branchActivationKey == null || activationFactPresent)) {
+                return;
+            }
+            // Derive the activation BEFORE writing either consensus-visible
+            // row. Missing/corrupt ancestry side state defers here, and no
+            // partial confirmation/activation fact may survive the deferral.
+            Long activation = null;
             if (confirmingBeacon != null) {
                 try {
                     // Item 8 (2026-12-19 review): do NOT require a walk to
@@ -1151,14 +1223,10 @@ public class StakeService {
                     // with the parent-derived base activation let a genesis
                     // parent win, exposing the stake for earlier epochs. Record
                     // the confirmation-derived value unconditionally.
-                    long activation = AncestryFold.activationFromWindow(stakeBlock.getHash(),
+                    long derived = AncestryFold.activationFromWindow(stakeBlock.getHash(),
                             confirmingBeacon, store, store.getParams());
-                    if (activation >= 0) {
-                        byte[] encoded = Long.toString(activation)
-                                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                        store.savePosState(STAKE_ACTIVATION_SERVICE, stakeBlock.getHash().toString(), encoded);
-                        store.savePosState(STAKE_ACTIVATION_SERVICE,
-                                stakeBlock.getHash().toString() + ":" + confirmingBeacon.getHash(), encoded);
+                    if (derived >= 0) {
+                        activation = isGenesisSeedStake(stakeBlock, store) ? 0L : derived;
                     }
                 } catch (net.bigtai.server.data.TransientCheckException e) {
                     throw e;
@@ -1168,6 +1236,8 @@ public class StakeService {
                     // this.
                     log.debug("stake activation window unsupported for {}: {}",
                             stakeBlock.getHashAsString(), e.getMessage());
+                } catch (net.bigtai.exception.VerificationException e) {
+                    throw e;
                 } catch (Exception e) {
                     // 2026-12-21 review item 19: a failed chain read is missing
                     // state, not "no fact". A silent fallback made this node use
@@ -1175,6 +1245,23 @@ public class StakeService {
                     throw new net.bigtai.server.data.TransientCheckException(
                             "stake activation window failed for " + stakeBlock.getHashAsString(), e);
                 }
+            }
+            // Write activation facts BEFORE the confirmation row: a crash after
+            // the confirmation row would otherwise leave a confirmed stake with
+            // no activation fact, and a retry used to return early and keep the
+            // partial state forever. A crash between these writes leaves only an
+            // unreferenced activation fact that the retry rewrites identically.
+            if (activation != null) {
+                byte[] encoded = Long.toString(activation)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                store.savePosState(STAKE_ACTIVATION_SERVICE, stakeHash, encoded);
+                if (branchActivationKey != null) {
+                    store.savePosState(STAKE_ACTIVATION_SERVICE, branchActivationKey, encoded);
+                }
+            }
+            if (!existingCovers) {
+                store.savePosState(STAKE_CONFIRMATION_SERVICE, key,
+                        Long.toString(confirmingChainlength).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
@@ -2874,7 +2961,11 @@ public class StakeService {
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
-            return false;
+            // C2: a generic failure is missing/unreadable branch state, not a
+            // deterministic "bond not released" verdict. Returning false here
+            // made one node consume a slash no-op while its peers applied it.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "bond release ancestry is not readable for " + Utils.HEX.encode(pubkey), e);
         }
     }
 
@@ -2948,7 +3039,120 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "branch lifecycle ancestry is not readable at " + anchorHash, e);
         } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch lifecycle ancestry is not readable at " + anchorHash, e);
+        }
+    }
+
+    /**
+     * True when confirming {@code slashingBlock} at {@code confirmingBeacon}
+     * would actually slash (not consume a deterministic no-op because the bond
+     * generation was released before the evidence or the offence predates the
+     * generation). Validation-mode folds use this to predict the branch
+     * outcome an unconfirmed parent will record at confirmation; it performs
+     * no state writes.
+     */
+    public static boolean slashingWouldApplyOnBranch(Block slashingBlock, Sha256Hash confirmingBeacon,
+            BlockStoreInterface store) {
+        if (slashingBlock == null || confirmingBeacon == null || store == null
+                || slashingBlock.getTransactions() == null || slashingBlock.getTransactions().isEmpty()) {
             return false;
+        }
+        try {
+            Transaction tx = slashingBlock.getTransactions().get(0);
+            if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                return false;
+            }
+            Map<String, Object> data;
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> parsed = Json.jsonmapper().readValue(tx.getData(), Map.class);
+                data = parsed;
+            } catch (Exception malformedEvidence) {
+                // Deterministic malformed evidence is rejected by
+                // checkSlashingSolidity; it is not a missing chain read.
+                return false;
+            }
+            NetworkParameters params = slashingBlock.getParams() != null
+                    ? slashingBlock.getParams() : store.getParams();
+            long slotsPerEpoch = Math.max(1L, params != null ? params.getSlotsPerEpoch() : 1L);
+            Sha256Hash evidenceAnchor = branchAnchorBefore(confirmingBeacon, store);
+            if (evidenceAnchor == null) {
+                evidenceAnchor = slashingBlock.getPrevBlockHash();
+            }
+            byte[] pubkey;
+            long offencePositionBound;
+            long offencePositionForGenerationCheck;
+            if (Boolean.TRUE.equals(data.get("proposal"))) {
+                Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
+                Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
+                net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
+                if (sd1 == null) {
+                    return false;
+                }
+                pubkey = expectedProposerPubkeyForEvidence(slashingBlock, sd1.getSlot(), store,
+                        slotsPerEpoch);
+                long offencePosition = Math.min(evidenceChainlength(b1), evidenceChainlength(b2));
+                offencePositionBound = offencePosition >= 0 ? offencePosition
+                        : Math.max(0L, chainPositionOf(slashingBlock, store));
+                offencePositionForGenerationCheck = offencePosition;
+            } else {
+                AttestationData att1;
+                AttestationData att2;
+                try {
+                    att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
+                            AttestationData.class);
+                    att2 = Json.jsonmapper().convertValue(data.get("attestation2"),
+                            AttestationData.class);
+                } catch (Exception malformedEvidence) {
+                    return false;
+                }
+                if (att1 == null || att2 == null || att1.getValidatorPubkey() == null) {
+                    return false;
+                }
+                pubkey = att1.getValidatorPubkey();
+                long offenceEpoch = slashingAttestationOffenceEpoch(slashingBlock, att1, att2,
+                        params, store);
+                if (offenceEpoch < 0) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "slashing offence position is not derivable for "
+                                    + slashingBlock.getHashAsString());
+                }
+                offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+                offencePositionForGenerationCheck = offenceEpoch * slotsPerEpoch;
+            }
+            if (pubkey == null) {
+                return false;
+            }
+            AncestryFold.BranchGeneration branchGen = branchGenerationAtOffence(pubkey,
+                    offencePositionBound, evidenceAnchor, store);
+            boolean branchHasHistory = branchHasLifecycleEvents(store, evidenceAnchor);
+            StakeRecord stake;
+            if (branchGen != null) {
+                if (branchGenerationReleasedBefore(branchGen, evidenceAnchor, store)) {
+                    return false;
+                }
+                stake = stakeRecordFromGeneration(branchGen, store);
+            } else if (branchHasHistory) {
+                return false;
+            } else {
+                stake = store.getStakeDeposit(pubkey);
+            }
+            if (stake == null) {
+                return false;
+            }
+            return !offencePredatesGeneration(slashingBlock, stake,
+                    offencePositionForGenerationCheck, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing branch applicability is not readable for "
+                            + slashingBlock.getHashAsString(), e);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing branch applicability is not readable for "
+                            + slashingBlock.getHashAsString(), e);
         }
     }
 
@@ -2969,8 +3173,14 @@ public class StakeService {
             if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
                 return false;
             }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            Map<String, Object> data;
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> parsed = Json.jsonmapper().readValue(tx.getData(), Map.class);
+                data = parsed;
+            } catch (Exception malformedEvidence) {
+                return false;
+            }
             NetworkParameters params = slashingBlock.getParams() != null
                     ? slashingBlock.getParams() : store.getParams();
             long slotsPerEpoch = Math.max(1L, params != null ? params.getSlotsPerEpoch() : 1L);
@@ -2988,16 +3198,27 @@ public class StakeService {
                 offencePositionBound = offencePosition >= 0 ? offencePosition
                         : Math.max(0L, chainPositionOf(slashingBlock, store));
             } else {
-                AttestationData att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
-                        AttestationData.class);
-                AttestationData att2 = Json.jsonmapper().convertValue(data.get("attestation2"),
-                        AttestationData.class);
+                AttestationData att1;
+                AttestationData att2;
+                try {
+                    att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
+                            AttestationData.class);
+                    att2 = Json.jsonmapper().convertValue(data.get("attestation2"),
+                            AttestationData.class);
+                } catch (Exception malformedEvidence) {
+                    return false;
+                }
                 if (att1 == null || att2 == null || att1.getValidatorPubkey() == null) {
                     return false;
                 }
                 pubkey = att1.getValidatorPubkey();
-                long offenceEpoch = Math.min(effectsEpochForSlot(att1.getSlot(), params),
-                        effectsEpochForSlot(att2.getSlot(), params));
+                long offenceEpoch = slashingAttestationOffenceEpoch(slashingBlock, att1, att2,
+                        params, store);
+                if (offenceEpoch < 0) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "slashing offence position is not derivable for "
+                                    + slashingBlock.getHashAsString());
+                }
                 offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
             }
             if (pubkey == null) {
@@ -3011,18 +3232,13 @@ public class StakeService {
                             offencePositionBound, slotsPerEpoch);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing branch applicability is not readable", e);
         } catch (Exception e) {
-            if (e instanceof net.bigtai.exception.BlockStoreException
-                    || e.getCause() instanceof net.bigtai.exception.BlockStoreException) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "slashing branch applicability is not readable", e);
-            }
-            return false;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing branch applicability is not readable", e);
         }
-    }
-
-    private static long effectsEpochForSlot(long slot, NetworkParameters params) {
-        return params != null ? params.getEpochForSlot(slot) : 0L;
     }
 
     private static boolean validatorActiveAtOffenceLegacyRow(BlockStoreInterface store,
@@ -3036,8 +3252,12 @@ public class StakeService {
                     return true;
                 }
             }
-        } catch (Exception ignore) {
-            // Mock/fixture stores may not implement the ancestry reader.
+        } catch (UnsupportedOperationException unsupportedFixture) {
+            // Minimal/mock fixture stores may not implement the ancestry reader.
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "offence ancestry active set is not readable for "
+                            + Utils.HEX.encode(pubkey), e);
         }
         return false;
     }
@@ -3223,6 +3443,15 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "branch beacon fact could not be cleared for " + beaconHash, e);
         }
+        net.bigtai.server.service.base.ReferenceVerdicts.clearOutcomesForBeacon(store, beaconHash);
+        try {
+            AncestryCheckpointIndex.clearForBeacon(store, beaconHash);
+        } catch (UnsupportedOperationException ignore) {
+            // minimal fixture store
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "checkpoint index could not be cleared for " + beaconHash, e);
+        }
         try {
             for (String service : new String[] { WITHDRAW_SERVICE, SLASH_OUTCOME_SERVICE,
                     SLASH_PROGRESS_SERVICE }) {
@@ -3381,16 +3610,84 @@ public class StakeService {
                     return true;
                 }
             }
-            if (sawBranchRecord) {
-                return false;
+            if (!sawBranchRecord && legacy.getAsBoolean()) {
+                return true;
             }
-            return legacy.getAsBoolean();
+            // Validation of a candidate child whose parent beacon is still
+            // unconfirmed: the parent's accepted EXIT/SLASHING reference has
+            // no confirmation-applied posexit/posslash ledger row on this
+            // node yet. Derive the same branch lifecycle from the
+            // validation-mode ancestry facts so both nodes exclude the same
+            // validator. Confirmation keeps the durable ledger only.
+            if (net.bigtai.server.service.base.ReferenceVerdicts.isValidationStore(store)) {
+                AncestryFold.Derived derived = validationBranchLifecycle(store, anchorHash,
+                        anchorChainlength);
+                if (derived != null) {
+                    Sha256Hash branchGeneration = branchGenerationFor(derived, pubkey, generation);
+                    return SLASH_LEDGER_SERVICE.equals(service)
+                            ? derived.isSlashedOnBranch(pubkey, branchGeneration, anchorChainlength)
+                            : derived.isExitedOnBranch(pubkey, branchGeneration, anchorChainlength);
+                }
+            }
+            return false;
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "slash/exit ancestry ledger is not derivable", e);
         }
+    }
+
+    private static Sha256Hash branchGenerationFor(AncestryFold.Derived derived, byte[] pubkey,
+            Sha256Hash fallback) {
+        if (derived == null || pubkey == null) {
+            return fallback;
+        }
+        String pubHex = Utils.HEX.encode(pubkey);
+        Sha256Hash latest = null;
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            if (g != null && pubHex.equals(g.pubkeyHex()) && g.originStakeBlock() != null) {
+                latest = g.originStakeBlock();
+            }
+        }
+        return latest != null ? latest : fallback;
+    }
+
+    /**
+     * Branch lifecycle for validation-mode readers when the anchor beacon has
+     * not been confirmed locally yet. Returns null when the anchor is confirmed
+     * (the durable confirmation ledgers are then authoritative).
+     */
+    private static AncestryFold.Derived validationBranchLifecycle(BlockStoreInterface store,
+            Sha256Hash anchorHash, long positionBound) throws Exception {
+        if (store == null || anchorHash == null) {
+            return null;
+        }
+        Block anchor = store.get(anchorHash);
+        if (anchor == null || anchor.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+            return null;
+        }
+        boolean confirmed;
+        try {
+            confirmed = store.getRewardConfirmed(anchorHash);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "validation anchor confirmation is not readable at " + anchorHash, e);
+        }
+        if (confirmed) {
+            return null;
+        }
+        NetworkParameters params;
+        try {
+            params = store.getParams();
+        } catch (UnsupportedOperationException unsupported) {
+            // Minimal fixture stores have no chain configuration/lifecycle.
+            return null;
+        }
+        AncestryFold fold = AncestryFold.walk(anchorHash, positionBound, store, params);
+        return fold.derive(store);
     }
 
     public static byte[] expectedProposerPubkey(long slot, BlockStoreInterface store, long slotsPerEpoch)
@@ -4052,6 +4349,64 @@ public class StakeService {
         return att != null && params != null && att.getEpoch() == params.getEpochForSlot(att.getSlot());
     }
 
+    /**
+     * The CHAIN epoch of an attestation slashing offence, shared by the
+     * verifier, reference verdicts and confirmation apply.
+     *
+     * <p>An attestation's {@code slot}/{@code epoch} are wall-clock slot
+     * domain (millions of epochs ahead of chainlength), while
+     * {@code targetEpoch} is the chain epoch being voted on. Deriving the
+     * offence position from the slot epoch made applicability and generation
+     * selection disagree with {@code ServiceBaseCheck}.
+     *
+     * <p>A targetless proof keeps the pre-existing fallback: the slashing
+     * container parent's chain epoch. Rejecting targetless evidence would be
+     * an L0 evidence-rule change and is intentionally not applied here.
+     * A missing/pruned parent or an underivable parent epoch is missing chain
+     * state, not a deterministic negative outcome: callers must defer instead
+     * of vetoing the reference or consuming a terminal no-op.
+     */
+    public static long slashingAttestationOffenceEpoch(Block slashingBlock, AttestationData att1,
+            AttestationData att2, NetworkParameters params, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        if (att1 == null || att2 == null) {
+            return -1L;
+        }
+        long target1 = att1.getTargetEpoch();
+        long target2 = att2.getTargetEpoch();
+        if (target1 >= 0 && target2 >= 0) {
+            return Math.min(target1, target2);
+        }
+        String slashingId = slashingBlock == null ? "?" : slashingBlock.getHashAsString();
+        if (slashingBlock == null || slashingBlock.getPrevBlockHash() == null
+                || params == null || store == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container parent is unavailable for targetless evidence "
+                            + slashingId);
+        }
+        Block parent;
+        try {
+            parent = store.get(slashingBlock.getPrevBlockHash());
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container parent is not readable for " + slashingId, e);
+        }
+        if (parent == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container parent is missing or pruned for " + slashingId
+                            + " (parent " + slashingBlock.getPrevBlockHash() + ")");
+        }
+        long epoch = SlotService.chainEpochOfAnchor(parent, store, params.getSlotsPerEpoch());
+        if (epoch < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container parent chain epoch is not derivable for " + slashingId
+                            + " (parent " + parent.getHashAsString() + ")");
+        }
+        return epoch;
+    }
+
     private static boolean offencePredatesGeneration(Block slash, StakeRecord stake, long offencePosition,
             BlockStoreInterface store) throws Exception {
         if (slash == null || stake == null || stake.getBlockHash() == null) {
@@ -4351,8 +4706,11 @@ public class StakeService {
                     return ri.getPrevRewardHash();
                 }
             }
-        } catch (Exception ignore) {
-            // fall through to the supplied anchor
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing branch anchor is not readable at " + confirmingBeacon, e);
         }
         return confirmingBeacon;
     }
@@ -4541,8 +4899,15 @@ public class StakeService {
 
         byte[] pubkey = att1.getValidatorPubkey();
         long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
-        long offenceEpoch = Math.min(networkParameters.getEpochForSlot(att1.getSlot()),
-                networkParameters.getEpochForSlot(att2.getSlot()));
+        long offenceEpoch = slashingAttestationOffenceEpoch(block, att1, att2,
+                networkParameters, store);
+        if (offenceEpoch < 0) {
+            // Unpositionable evidence is missing chain state, never a
+            // deterministic no-op: defer so confirmation retries it.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "attestation offence position is not derivable for "
+                            + block.getHashAsString());
+        }
         long offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
         Sha256Hash evidenceAnchor = confirmingAnchor != null
                 ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
@@ -6333,7 +6698,27 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "withdrawal release requires a confirming beacon branch context");
         }
-        processWithdrawals(currentEpoch, confirmingBeacon, store);
+        if (currentEpoch < 0) {
+            processWithdrawals(currentEpoch, confirmingBeacon, store);
+            return;
+        }
+        // Catch up every scheduled tranche between the earliest still-pending
+        // release epoch and currentEpoch in order. Each epoch keeps its own
+        // churn-capped branch marker, so a skipped/finality-jumped node never
+        // releases several epochs' tranches in one epoch while still converging
+        // with a node that advanced every epoch.
+        long start = currentEpoch;
+        List<StakeRecord> pending = foldWithdrawalCandidates(confirmingBeacon, currentEpoch, store);
+        if (pending != null) {
+            for (StakeRecord candidate : pending) {
+                if (candidate != null && candidate.getWithdrawableEpoch() >= 0) {
+                    start = Math.min(start, candidate.getWithdrawableEpoch());
+                }
+            }
+        }
+        for (long epoch = Math.max(0L, start); epoch <= currentEpoch; epoch++) {
+            processWithdrawals(epoch, confirmingBeacon, store);
+        }
     }
 
     private void processWithdrawals(long currentEpoch, Block confirmingBeacon,
@@ -6342,7 +6727,6 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "withdrawal release requires a confirming beacon branch context");
         }
-        List<StakeRecord> allDeposits = store.getAllStakeDeposits();
         // Exit queue: at most churnLimit validators withdraw per epoch (bounds
         // validator-set churn). Withdrawable deposits are processed in a
         // deterministic order (withdrawable epoch, then pubkey).
@@ -6353,14 +6737,15 @@ public class StakeService {
         // missing rows it never replayed, so two nodes could release different
         // tranches for the same epoch.
         List<StakeRecord> releaseCandidates = foldWithdrawalCandidates(confirmingBeacon, currentEpoch, store);
-        long churn = Math.max(1L, releaseCandidates.size());
+        long churn = churnLimit(withdrawalActiveCount(confirmingBeacon, currentEpoch, store));
         String branchKey = confirmingBeacon.getHash().toString();
         List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store,
                 branchKey);
-        // The recorded set is authoritative: a replay must not be re-capped by a
-        // churn value that shrank as rows were deleted (which would leave part
-        // of the epoch's set unreleased on one node but not another).
-        long cap = Long.MAX_VALUE;
+        // Both the deterministic set and a replay of a previously recorded
+        // branch marker are bounded by the branch's churn limit for this epoch.
+        // The marker stays authoritative inside that bound; a legacy marker
+        // that over-recorded entries can never release more than churn.
+        long cap = churn;
         int released = 0;
         for (StakeRecord stake : withdrawable) {
             if (released >= cap) {
@@ -6404,45 +6789,24 @@ public class StakeService {
             log.info("Stake withdrawal processed: pubkey={}, amount={}",
                     Utils.HEX.encode(stake.getPubkey()), stake.getAmount());
         }
-        for (StakeRecord stake : allDeposits) {
-            if (stake.getWithdrawableEpoch() >= 0 && stake.getWithdrawableEpoch() <= currentEpoch) {
-                continue; // already handled above (or deferred by the churn cap)
-            }
-            // Reconciliation for the save-time application gap: a deposit whose
-            // STAKE block was saved but never gained confirmation (orphaned,
-            // or its beacon never confirmed) and is stale is deactivated. Both
-            // sides are CHAIN positions (the deposit's chain position at the // time its
-            // STAKE block was created vs the current position).
-            if (stake.getActivatedEpoch() >= 0 && stake.getBlockHash() != null) {
-                Block stakeBlock = store.get(stake.getBlockHash());
-                if (stakeBlock != null) {
-                    try {
-                        long depositEpoch = chainEpochOf(stakeBlock, store);
-                        if (currentEpoch - depositEpoch > withdrawalDelayEpochs(networkParameters.getSlotsPerEpoch())) {
-                            net.bigtai.core.BlockEvaluation be = store
-                                    .getBlockEvaluationsByhashs(stake.getBlockHash());
-                            if (be == null || !be.isConfirmed()) {
-                                // Latest-review finding 1: seed membership is a
-                                // genesis fact. An unconfirmed replacement STAKE
-                                // must fall back to the configured seed, not
-                                // deactivate the only bootstrap proposer.
-                                if (restoreSeedReplacement(stakeBlock, stake, store)) {
-                                    log.info("Restored genesis validator seed after an unconfirmed STAKE: "
-                                            + "pubkey={}, block={}", Utils.HEX.encode(stake.getPubkey()),
-                                            stake.getBlockHash());
-                                    continue;
-                                }
-                                store.releaseStakeDeposit(stake.getPubkey());
-                                log.info("Deactivated stale unconfirmed stake deposit: pubkey={}, block={}",
-                                        Utils.HEX.encode(stake.getPubkey()), stake.getBlockHash());
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.debug("Could not verify confirmation for stake block {}: {}",
-                                stake.getBlockHash(), e.getMessage());
-                    }
-                }
-            }
+    }
+
+    /**
+     * Active validator count on the confirming beacon's branch at the release
+     * epoch. The churn cap is a function of chain state, never of this node's
+     * local stake rows; an unreadable active set defers the release.
+     */
+    private static long withdrawalActiveCount(Block confirmingBeacon, long currentEpoch,
+            BlockStoreInterface store) {
+        try {
+            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(currentEpoch,
+                    confirmingBeacon.getHash());
+            return active == null ? 0L : active.size();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal active set is not readable for " + confirmingBeacon.getHashAsString(), e);
         }
     }
 
@@ -6944,8 +7308,12 @@ public class StakeService {
                     blockHash, anchorHash, store);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "surviving branch confirmation is not readable for " + blockHash, e);
         } catch (Exception e) {
-            return false;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "surviving branch confirmation is not readable for " + blockHash, e);
         }
     }
 
@@ -7414,6 +7782,9 @@ public class StakeService {
                             || !fields[2].equals(Utils.HEX.encode(row.getBlockHash().getBytes()))) {
                         continue;
                     }
+                }
+                if (replay.size() >= churn) {
+                    break;
                 }
                 replay.add(row);
             }

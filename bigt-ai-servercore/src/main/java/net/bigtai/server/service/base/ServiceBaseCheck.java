@@ -162,31 +162,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * have historically swallowed store exceptions; walking the cause chain
 	 * keeps both the wrapped and the direct form retryable.
 	 */
-	/** 2026-12-22 item 6: the same pre-confirm predicate the confirm path runs. */
-	private boolean preConfirmAllows(Block referenced, net.bigtai.core.BlockEvaluation evaluation,
-			BlockStoreInterface store) throws BlockStoreException {
-		java.util.Optional<net.bigtai.server.service.base.handler.BlockTypeHandler> handler =
-				handlerFor(referenced.getBlockType());
-		if (!handler.isPresent()) {
-			return true;
-		}
-		net.bigtai.server.service.base.handler.SolidityContext ctx =
-				net.bigtai.server.service.base.handler.SolidityContext.builder()
-						.block(referenced).store(store).blockHash(referenced.getHash())
-						.height(referenced.getHeight())
-						.chainlength(evaluation == null ? -1L : evaluation.getChainlength())
-						.confirmation(false).branchAnchor(referenceSlashAnchor)
-						.base(this).build();
-		try {
-			return handler.get().checkPreConfirm(ctx);
-		} catch (BlockStoreException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new net.bigtai.server.data.TransientCheckException(
-					"pre-confirm veto is not derivable for " + referenced.getHashAsString(), e);
-		}
-	}
-
 	/** 2026-12-21 item 2: the input's containing block is confirmed here. */
 	public static boolean confirmedSourceMissing(TransactionOutPoint op, BlockStoreInterface store) {
 		if (op == null || op.getBlockHash() == null || store == null) {
@@ -1033,6 +1008,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 		} catch (BlockStoreException e) {
+			// A plain store read failure is missing chain state, not a verdict.
+			// Only an explicit BlockInvalidException is a deterministic invalid.
+			if (isTransientFailure(e)) {
+				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+			}
 			if (throwExceptions)
 				throw e;
 			return SolidityState.getFailState();
@@ -1150,20 +1130,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// offence epoch on the confirming branch. Otherwise anyone can slash
 			// a key that never held a bond (or was not yet active) there.
 			if (store != null) {
-				long offenceTarget = Math.min(att1.getTargetEpoch(), att2.getTargetEpoch());
+				// Shared derivation: targetEpoch is the CHAIN epoch; the
+				// pre-existing targetless fallback keeps the container parent's
+				// chain epoch (rejecting targetless proofs is an unapproved
+				// evidence-rule change).
+				long offenceTarget = net.bigtai.server.service.StakeService
+						.slashingAttestationOffenceEpoch(block, att1, att2, networkParameters, store);
 				if (offenceTarget < 0) {
-					// A same-slot double vote may carry no target epoch. The
-					// vote's SLOT is wall-clock, so deriving the epoch from it
-					// (the old fallback) was trivially true on a re-cut chain and
-					// let the applicability rule be bypassed. Use the chain
-					// position of the container's parent instead.
-					Block parent = store.get(block.getPrevBlockHash());
-					offenceTarget = parent == null ? -1
-							: net.bigtai.server.service.SlotService.chainEpochOfAnchor(parent, store,
-									networkParameters.getSlotsPerEpoch());
-					if (offenceTarget < 0) {
-						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
-					}
+					return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 				}
 				try {
 					Sha256Hash slashAnchor = referenceSlashAnchor;
@@ -1187,6 +1161,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// (which classifyFailure would record as consensus-invalid).
 			return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 		} catch (BlockStoreException e) {
+			// A plain store read failure is missing chain state, not a verdict.
+			if (isTransientFailure(e)) {
+				return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+			}
 			if (throwExceptions)
 				throw e;
 			return SolidityState.getFailState();
@@ -1440,10 +1418,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * context.
 	 */
 	public boolean verifyProposerSignature(Block block, BlockStoreInterface store) {
+		return verifyProposerSignatureInternal(block, ReferenceVerdicts.validationView(store, this));
+	}
+
+	private boolean verifyProposerSignatureInternal(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 			return true;
 		}
 		try {
+			// 2026-12-18 review C3: beacon authentication is the elected key's
+			// SlotData signature. The older header proposer PQ fields have no
+			// production reader and must not give a beacon a second identity.
+			if (block.getProposerKeyBundle() != null
+					|| block.getProposerSignatureBundle() != null) {
+				return false;
+			}
 			net.bigtai.core.SlotData sd = null;
 			for (Transaction tx : block.getTransactions()) {
 				if (net.bigtai.core.SlotDataCodec.isSlotData(tx.getDataClassName()) && tx.getData() != null) {
@@ -1621,6 +1610,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * {@link #verifyProposerSignature}).
 	 */
 	public boolean verifyBeaconSlotData(Block block, BlockStoreInterface store) {
+		return verifyBeaconSlotDataInternal(block, ReferenceVerdicts.validationView(store, this));
+	}
+
+	private boolean verifyBeaconSlotDataInternal(Block block, BlockStoreInterface store) {
 		if (block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 			return true;
 		}
@@ -2723,6 +2716,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	public SolidityState checkFullRewardSolidity(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
 			long height, boolean throwExceptions, BlockStoreInterface store) throws BlockStoreException {
+		return checkFullRewardSolidityInternal(block, storedPrev, storedPrevBranch, height, throwExceptions,
+				ReferenceVerdicts.validationView(store, this));
+	}
+
+	private SolidityState checkFullRewardSolidityInternal(Block block, BlockWrap storedPrev, BlockWrap storedPrevBranch,
+			long height, boolean throwExceptions, BlockStoreInterface store) throws BlockStoreException {
 		List<Transaction> transactions = block.getTransactions();
 		long __rs = 0, __rdStart = 0, __sigMs = 0, __slotDataMs = 0, __depMs = 0;
 
@@ -3053,13 +3052,38 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 		try {
-			// C1 (2026-12-06 review): validate the DECLARED set against the
-			// beacon's own reward ancestry. The old check read this node's
-			// spend state, so a valid beacon from a competing branch was marked
-			// Invalid forever. Missing chain data defers; only a conflict that
-			// is a fact of the beacon's branch is Invalid.
-			if (!SettlementReferences.validateDeclared(rewardInfo.getBlocks(), rewardInfo.getPrevRewardHash(),
-					block.getHash(), store)) {
+			// Compute the SAME selection and verdict as proposal and
+			// confirmation. A declared reference omitted by selection is
+			// deferred, not confirmed, so its unavailable/unconfirmed funding
+			// source must not invalidate or stall this beacon.
+			ReferenceVerdicts.Result refVerdict;
+			try {
+				refVerdict = SettlementReferences.resolveForValidation(rewardInfo.getBlocks(),
+						networkParameters.orderSettlementChain(), rewardInfo.getChainlength(),
+						rewardInfo.getPrevRewardHash(), store, this, null).verdict();
+			} catch (VerificationException.MissingDependencyException missing) {
+				// Never probe every reference body here: a pruned recorded
+				// reference is not a missing dependency, and the reward check
+				// only needs a retryable missing state.
+				return SolidityState.fromMissingCalculation(rewardInfo.getPrevRewardHash());
+			} catch (TransientCheckException transientFailure) {
+				return SolidityState.fromMissingCalculation(rewardInfo.getPrevRewardHash());
+			} catch (BlockInvalidException invalid) {
+				if (throwExceptions)
+					throw invalid;
+				return SolidityState.getFailState();
+			} catch (BlockStoreException readFailure) {
+				return SolidityState.fromMissingCalculation(rewardInfo.getPrevRewardHash());
+			}
+			// C1 (2026-12-06 review): validate only the references this beacon
+			// will actually settle against its own reward ancestry. The old
+			// check read this node's spend state and the full declared set, so
+			// a valid beacon from a competing branch was marked Invalid forever
+			// and a deferred reference's missing/unconfirmed source could stall
+			// or invalidate the beacon. Missing chain data defers; only a
+			// conflict that is a fact of the beacon's branch is Invalid.
+			if (!SettlementReferences.validateDeclaredForValidation(refVerdict.accepted(),
+					rewardInfo.getPrevRewardHash(), block.getHash(), store, this)) {
 				throw new InvalidTransactionException(
 						"Epoch reward beacon declares conflicting settlement references");
 			}
@@ -3158,8 +3182,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						// Only EPOCH-START beacons reward blocks (signed slot %
 						// slotsPerEpoch == 0); a block referenced/confirmed by a mid-epoch
 						// beacon is not yet rewarded and remains eligible for
-						// this epoch's payout.
-						prevRewarded.addAll(prevRi.getBlocks());
+						// this epoch's payout. A declared-but-vetoed reference was
+						// never confirmed/rewarded and must not consume a fee slot.
+						prevRewarded.addAll(ReferenceVerdicts.acceptedReferencesOnBranchForValidation(
+								store, cursor, prevRi.getBlocks(), this));
 					}
 					cursor = prevRi.getPrevRewardHash();
 				}
@@ -3170,24 +3196,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					return SolidityState.fromPrevReward(ri.getPrevRewardHash(), true);
 				}
 					java.math.BigInteger expectedFromBlocks = java.math.BigInteger.ZERO;
-					ReferenceVerdicts.Result refVerdict;
-					try {
-						refVerdict = ReferenceVerdicts.evaluate(ri.getChainlength(), ri.getBlocks(), store,
-								this, ri.getPrevRewardHash(), ri.getPrevRewardHash());
-					} catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
-						// Never probe every reference body here: a pruned
-						// recorded reference is not a missing dependency, and
-						// the reward check only needs a retryable missing state.
-						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
-					} catch (TransientCheckException transientFailure) {
-						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
-					} catch (BlockInvalidException invalid) {
-						if (throwExceptions)
-							throw invalid;
-						return SolidityState.getFailState();
-					} catch (BlockStoreException readFailure) {
-						return SolidityState.fromMissingCalculation(ri.getPrevRewardHash());
-					}
 					ReferenceFeeCheck feeCheck = computeReferenceFees(block, ri, refVerdict,
 							cutoffHeight, prevRewarded, store, networkParameters);
 					if (feeCheck.missing != null) {
@@ -3806,6 +3814,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	public SolidityState checkChainSolidity(Block block, boolean throwExceptions, BlockStoreInterface store)
 			throws BlockStoreException {
+		return checkChainSolidityInternal(block, throwExceptions,
+				ReferenceVerdicts.validationView(store, this));
+	}
+
+	private SolidityState checkChainSolidityInternal(Block block, boolean throwExceptions, BlockStoreInterface store)
+			throws BlockStoreException {
 
 		// Check the chain block formally valid
 		SolidityState formalState = checkFormalBlockSolidity(block, true, store);
@@ -4029,10 +4043,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	public SolidityState checkSolidity(Block block, boolean throwExceptions, BlockStoreInterface store,
 			boolean allowMissingPredecessor, boolean batch, Set<Sha256Hash> ignoredRequired)
 			throws BlockStoreException {
+		return checkSolidityInternal(block, throwExceptions,
+				ReferenceVerdicts.validationView(store, this), allowMissingPredecessor, batch, ignoredRequired);
+	}
+
+	private SolidityState checkSolidityInternal(Block block, boolean throwExceptions, BlockStoreInterface store,
+			boolean allowMissingPredecessor, boolean batch, Set<Sha256Hash> ignoredRequired)
+			throws BlockStoreException {
 		try {
 			// Check formal correctness of the block
 			SolidityState formalSolidityResult = checkFormalBlockSolidity(block, throwExceptions, store);
-			if (formalSolidityResult.isFailState())
+			if (formalSolidityResult.notSuccessState())
 				return formalSolidityResult;
 			final Set<Sha256Hash> allReuiredBlockHashes = getAllRequiredBlockHashes(block);
 			if (ignoredRequired != null && !ignoredRequired.isEmpty()) {
@@ -4475,6 +4496,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	private SolidityState checkFullBlockSolidity(Block block, boolean throwExceptions, List<BlockWrap> allPredecessors,
 			boolean allowMissingPredecessor, BlockStoreInterface store, boolean batch) {
+		return checkFullBlockSolidityInternal(block, throwExceptions, allPredecessors,
+				allowMissingPredecessor, ReferenceVerdicts.validationView(store, this), batch);
+	}
+
+	private SolidityState checkFullBlockSolidityInternal(Block block, boolean throwExceptions,
+			List<BlockWrap> allPredecessors, boolean allowMissingPredecessor, BlockStoreInterface store,
+			boolean batch) {
 		try {
 			ServiceBaseConnect servicebase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 					cacheBlockService, jsonmapper);
@@ -4727,6 +4755,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	public SolidityState checkFormalBlockSolidity(Block block, boolean throwExceptions,
 			BlockStoreInterface store) {
+		return checkFormalBlockSolidityInternal(block, throwExceptions,
+				ReferenceVerdicts.validationView(store, this));
+	}
+
+	private SolidityState checkFormalBlockSolidityInternal(Block block, boolean throwExceptions,
+			BlockStoreInterface store) {
 		try {
 			if (block.getHash() == Sha256Hash.ZERO_HASH) {
 				if (throwExceptions)
@@ -4773,6 +4807,21 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (throwExceptions)
 				throw new VerificationException(e.getMessage(), e);
 			return SolidityState.getFailState();
+		} catch (BlockStoreException e) {
+			// A plain checked store failure during the formal pass is missing
+			// chain state. It used to fall into the generic catch and become a
+			// permanent Invalid verdict on this node only. An explicit
+			// BlockInvalidException wrapped by a checked store error remains a
+			// deterministic Invalid verdict.
+			if (!isTransientFailure(e)) {
+				if (throwExceptions)
+					throw new VerificationException(e.getMessage(), e);
+				return SolidityState.getFailState();
+			}
+			if (throwExceptions)
+				throw new VerificationException.MissingDependencyException(
+						"Formal solidity store failure: " + e.getMessage());
+			return SolidityState.fromMissingCalculation(block.getHash());
 		} catch (Exception e) {
 			logger.error("Unhandled exception in checkSolidity: ", e);
 			if (throwExceptions)
@@ -4931,6 +4980,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	public SolidityState checkRewardReferencedBlocks(Block rewardBlock, BlockStoreInterface store)
 			throws BlockStoreException {
+		return checkRewardReferencedBlocksInternal(rewardBlock,
+				ReferenceVerdicts.validationView(store, this));
+	}
+
+	private SolidityState checkRewardReferencedBlocksInternal(Block rewardBlock, BlockStoreInterface store)
+			throws BlockStoreException {
 		try {
 			RewardInfo rewardInfo = new RewardInfo().parseChecked(rewardBlock.getTransactions().get(0).getData());
 
@@ -4946,13 +5001,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					&& rewardInfo.getBlocks().size() > SettlementReferences.MAX_PER_CYCLE) {
 				throw new VerificationException("Referenced block set exceeds the per-cycle limit of "
 						+ SettlementReferences.MAX_PER_CYCLE);
-			}
-			// C1: the declared set must be conflict-free on the beacon's own
-			// reward ancestry. Intra-set conflicts and ancestry-confirmed spends
-			// are a chain fact; a spend on a competing branch is not.
-			if (!SettlementReferences.validateDeclared(rewardInfo.getBlocks(), prevRewardHash,
-					rewardBlock.getHash(), store)) {
-				throw new VerificationException("Referenced block set has a conflicting spend");
 			}
 			// H-b (latest review): selection equality is not checkable from a
 			// declared set alone (see the matching note in rewardSolidity). The
@@ -4974,22 +5022,46 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.fromPrevReward(prevRewardHash, true);
 			}
 
-			ReferenceVerdicts.BranchRecorded recorded;
+			// A missing branch summary at a confirmed parent is missing chain
+			// state and defers; an unconfirmed parent with declared references
+			// derives its outcome from its confirmed ancestry at the parent's
+			// chainlength, so this node reaches the same child verdict as a
+			// node where the parent is already confirmed.
+			ReferenceVerdicts.BranchRecorded recorded =
+					ReferenceVerdicts.recordedOnBranchForValidation(store, prevRewardHash, this);
+			ReferenceVerdicts.Result referenceVerdict;
 			try {
-				recorded = ReferenceVerdicts.recordedOnBranch(store, prevRewardHash);
+				referenceVerdict = SettlementReferences.resolveForValidation(rewardInfo.getBlocks(),
+						networkParameters.orderSettlementChain(), rewardInfo.getChainlength(),
+						prevRewardHash, store, this, recorded).verdict();
 			} catch (MissingDependencyException missing) {
-				recorded = null;
+				throw missing;
+			} catch (TransientCheckException transientFailure) {
+				throw transientFailure;
+			} catch (BlockStoreException readFailure) {
+				throw readFailure;
 			}
-			for (Sha256Hash hash : rewardInfo.getBlocks()) {
-				if (recorded != null && recorded.isRecorded(hash)) {
-					continue; // decided on this branch; no body load on a pruned node
+			// C1: only the references this beacon actually settles must be
+			// conflict-free on the beacon's own reward ancestry. A deferred
+			// reference is not confirmed, so its unavailable/unconfirmed source
+			// output cannot make the beacon stall or become Invalid.
+			if (!SettlementReferences.validateDeclaredForValidation(referenceVerdict.accepted(),
+					prevRewardHash, rewardBlock.getHash(), store, this)) {
+				throw new VerificationException("Referenced block set has a conflicting spend");
+			}
+			if (rewardInfo.getBlocks() != null) {
+				for (Sha256Hash hash : rewardInfo.getBlocks()) {
+					if (referenceVerdict.isVetoed(hash) || referenceVerdict.isDeferred(hash)
+							|| recorded.isDecided(hash)) {
+						continue; // not confirmed here; no body load on a pruned node
+					}
+					BlockWrap block = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService,
+							jsonmapper).getBlockWrap(hash, store);
+					if (block == null)
+						return SolidityState.fromReferenced(hash, true);
+					if (block.getBlock().getHeight() <= cutoffHeight && cutoffHeight > 0)
+						throw new VerificationException("Referenced blocks are below cutoff height.");
 				}
-				BlockWrap block = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService,
-						jsonmapper).getBlockWrap(hash, store);
-				if (block == null)
-					return SolidityState.fromReferenced(hash, true);
-				if (block.getBlock().getHeight() <= cutoffHeight && cutoffHeight > 0)
-					throw new VerificationException("Referenced blocks are below cutoff height.");
 			}
 
 		} catch (BlockStoreException e) {

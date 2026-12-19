@@ -171,6 +171,9 @@ public class FoldFirstActiveSetDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            net.bigtai.server.service.BranchFactTestSupport.materializeSummary(block, store);
+        }
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength, java.util.Set<Sha256Hash> refs) {

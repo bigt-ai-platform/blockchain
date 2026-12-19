@@ -11,6 +11,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -151,6 +152,54 @@ public class LeakTopUpSlashDbTest {
                 "revert restores exactly the pre-leak row plus the later top-up, not the nominal delta");
         assertEquals(bondsBefore, sumBonds(),
                 "revert restores the original bonded value (no value created or destroyed)");
+    }
+
+    @Test
+    public void aCrashAfterTheRevertDeletesTheReplacementBondRetriesOnTheRealStore() throws Exception {
+        long epoch = 10;
+        Block boundary = boundaryBeacon(epoch);
+        String hex = net.bigtai.core.Utils.HEX.encode(pubkey);
+        Sha256Hash bondBlock = Sha256Hash.of(new byte[] { 21 });
+        Sha256Hash bondTx = Sha256Hash.of(new byte[] { 22 });
+        insertConfirmedBlockRow(bondBlock, 7);
+        store.saveStakeBond(new net.bigtai.core.StakeBond(bondBlock, bondTx, 0, pubkey, pre, 0));
+
+        casper.applyInactivityLeak(epoch, boundary, store);
+        BigInteger leaked = store.getStakeDeposit(pubkey).getAmount();
+        assertTrue(leaked.compareTo(pre) < 0, "precondition: the leak reduced the stake");
+
+        AtomicBoolean injected = new AtomicBoolean(false);
+        net.bigtai.store.BlockStoreInterface crashing =
+                (net.bigtai.store.BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                        getClass().getClassLoader(),
+                        new Class<?>[] { net.bigtai.store.BlockStoreInterface.class },
+                        (proxy, method, args) -> {
+                            Object result;
+                            try {
+                                result = method.invoke(store, args);
+                            } catch (java.lang.reflect.InvocationTargetException e) {
+                                throw e.getCause();
+                            }
+                            if ("deleteStakeBond".equals(method.getName())
+                                    && injected.compareAndSet(false, true)) {
+                                throw new IllegalStateException("injected crash after deleting replacement bond");
+                            }
+                            return result;
+                        });
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> casper.revertInactivityLeak(boundary, crashing));
+        assertNotNull(store.getPosState(CasperService.LEAK_SERVICE, "brevert_" + epoch + "_" + hex),
+                "the revert intent marker must survive the partial revert");
+        assertNotNull(store.getPosState(CasperService.LEAK_SERVICE, "delta_" + epoch + "_" + hex),
+                "the delta row must still be present before the retry");
+
+        casper.revertInactivityLeak(boundary, store);
+
+        assertEquals(pre, store.getStakeDeposit(pubkey).getAmount(),
+                "the retried revert completes instead of treating its own removed mint as a newer leak");
+        assertEquals(pre, sumBonds(), "the original bonded value is restored");
     }
 
     private BigInteger sumBonds() throws Exception {

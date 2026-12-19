@@ -1,0 +1,1575 @@
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+[30m2026-12-18T19:06:51,651[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Starting Layer0ServerStart using Java 25.0.5.1 with PID 61241 (/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar started by jcui in /home/jcui/git/blockchain/plan/verification/2026-12-16-production-mesh/run-20261218T175346Z/runtime/node-0)
+[30m2026-12-18T19:06:51,699[m [36mDEBUG [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Running with Spring Boot v3.5.16, Spring v6.2.19
+[30m2026-12-18T19:06:51,710[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.SpringApplication[m: No active profile set, falling back to 1 default profile: "default"
+[30m2026-12-18T19:06:59,277[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: server.apiKey is not set on Mainnet — stakeDeposit/activateValidator/processWithdrawal/setValidatorKey are restricted to a direct localhost caller; set server.apiKey and send it in the X-Api-Key header.
+[30m2026-12-18T19:06:59,278[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: TLS is disabled on Mainnet (server.ssl.enabled=false) — requests including the X-Api-Key travel in cleartext. Enable SSL or front the API with a TLS-terminating proxy.
+[30m2026-12-18T19:06:59,288[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.c.ServerConfiguration[m: SECURITY: the PostgreSQL password is the well-known default 'test1234' — set db.password to a deployment-specific value.
+[30m2026-12-18T19:06:59,515[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_1
+[30m2026-12-18T19:06:59,536[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-18T19:06:59,986[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.BeforeStartup[m: server config: ServerConfiguration [requester=http://127.0.0.1:28082,http://127.0.0.1:28083,http://127.0.0.1:28084,http://127.0.0.1:28085, port=28081, net=Mainnet, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+[30m2026-12-18T19:07:00,136[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.DatabaseFullBlockStoreBase[m: setting table   Exists
+[30m2026-12-18T19:07:01,203[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.c.DBStoreConfiguration[m: jdbc:postgresql://localhost:5432/l0_verify_20261216_1
+[30m2026-12-18T19:07:01,203[m [33mWARN  [m[[1;34mmain[m] [1;33mc.z.h.HikariConfig[m: HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+[30m2026-12-18T19:07:01,847[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-18T19:07:01,852[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.k.KafkaMessageProducer[m: Kafka disabled (server.runKafkaStream=false) — producer not started
+[30m2026-12-18T19:07:01,866[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GossipProtocol[m: GossipProtocol started on port 29093
+[30m2026-12-18T19:07:01,882[m [36mDEBUG [m[[1;34mpool-5-thread-1[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-18T19:07:01,883[m [36mDEBUG [m[[1;34mpool-5-thread-6[m] [1;33mn.b.s.s.GossipProtocol[m: Failed to connect to 127.0.0.1:29097 - Connection refused
+[30m2026-12-18T19:07:01,885[m [36mDEBUG [m[[1;34mpool-5-thread-3[m] [1;33mn.b.s.s.GossipProtocol[m: Failed to connect to 127.0.0.1:29094 - Connection refused
+[30m2026-12-18T19:07:01,887[m [36mDEBUG [m[[1;34mpool-5-thread-4[m] [1;33mn.b.s.s.GossipProtocol[m: Failed to connect to 127.0.0.1:29095 - Connection refused
+[30m2026-12-18T19:07:01,892[m [36mDEBUG [m[[1;34mpool-5-thread-5[m] [1;33mn.b.s.s.GossipProtocol[m: Failed to connect to 127.0.0.1:29096 - Connection refused
+[30m2026-12-18T19:07:01,914[m [32mINFO  [m[[1;34mpool-5-thread-2[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29093
+[30m2026-12-18T19:07:02,288[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: restore: rejected checkpoint row ckpt_-1 (negative epoch)
+[30m2026-12-18T19:07:02,686[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.SlotService[m: SlotService: single-proposer election = false (chain=L0)
+[30m2026-12-18T19:07:03,139[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.DiscoveryService[m: DiscoveryService listening on UDP 39307
+[30m2026-12-18T19:07:03,140[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-18T19:07:03,140[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: DNS seed enrtree://0000000000000000000000000000000000000000000000000000000000000000@seeds.bigtangle.org resolved to 0 peers
+[30m2026-12-18T19:07:03,146[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.p.PeerManager[m: PeerManager started, nodeId=dd2517969b127c638d2541efc7343027f2bc8c44c601189d80534889e3adb880
+[30m2026-12-18T19:07:03,147[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.RequesterSeedDiscovery[m: Requester discovery: 4 endpoint(s) known
+[30m2026-12-18T19:07:03,365[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: init sync window opened; stream consumers held off until it completes
+[30m2026-12-18T19:07:03,439[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.P2PRelayService[m: P2P relay disabled (p2p.enabled=false)
+[30m2026-12-18T19:07:03,461[m [36mDEBUG [m[[1;34mseed-registry-register[m] [1;33mn.b.s.s.SeedRegistryRegistrar[m: no server.serverurl set; skipping registry registration
+[30m2026-12-18T19:07:03,482[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.s.UpdateChainService[m: UpdateChainService driver started (cadence 1000 ms)
+[30m2026-12-18T19:07:03,791[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.hazelcast.shaded.org.jctools.util.UnsafeAccess (jar:nested:/home/jcui/git/blockchain/layer0-server/target/layer0-server-0.6.120-exec.jar/!BOOT-INF/lib/hazelcast-5.7.0.jar!/)
+WARNING: Please consider reporting this to the maintainers of class com.hazelcast.shaded.org.jctools.util.UnsafeAccess
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[30m2026-12-18T19:07:09,937[m [33mWARN  [m[[1;34mmain[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] No join method is enabled! Starting standalone.
+[30m2026-12-18T19:07:12,546[m [32mINFO  [m[[1;34mmain[m] [1;33mo.s.b.StartupInfoLogger[m: Started Layer0ServerStart in 23.308 seconds (process running for 27.745)
+[30m2026-12-18T19:07:12,644[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: AbstractScheduleInitService starting: ScheduleConfiguration [chainlength_active=true, blockBatchService_active=true, blockbatchrate=1000, syncrate=2000, initSync=true, initSyncRunning=true, microBatch_active=true]
+[30m2026-12-18T19:07:12,881[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:13,424[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28082: Failed to connect to /127.0.0.1:28082
+[30m2026-12-18T19:07:13,424[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:13,426[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28083: Failed to connect to /127.0.0.1:28083
+[30m2026-12-18T19:07:13,426[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:13,428[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28084: Failed to connect to /127.0.0.1:28084
+[30m2026-12-18T19:07:13,428[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:13,429[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28085: Failed to connect to /127.0.0.1:28085
+[30m2026-12-18T19:07:13,429[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: syncBlockService startInit
+[30m2026-12-18T19:07:13,488[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  Start SyncBlockService startInit: 
+[30m2026-12-18T19:07:13,546[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:13,558[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28082
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:384)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-18T19:07:13,563[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:13,570[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28083
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:384)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-18T19:07:13,576[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:13,585[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28084
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:384)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-18T19:07:13,592[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:13,593[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28085
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:384)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-18T19:07:13,601[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:13,602[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:13,606[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: 
+java.net.ConnectException: Failed to connect to /127.0.0.1:28082
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:297)
+	at okhttp3.internal.connection.RealConnection.connect(RealConnection.kt:207)
+	at okhttp3.internal.connection.ExchangeFinder.findConnection(ExchangeFinder.kt:226)
+	at okhttp3.internal.connection.ExchangeFinder.findHealthyConnection(ExchangeFinder.kt:106)
+	at okhttp3.internal.connection.ExchangeFinder.find(ExchangeFinder.kt:74)
+	at okhttp3.internal.connection.RealCall.initExchange$okhttp(RealCall.kt:255)
+	at okhttp3.internal.connection.ConnectInterceptor.intercept(ConnectInterceptor.kt:32)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.cache.CacheInterceptor.intercept(CacheInterceptor.kt:95)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.BridgeInterceptor.intercept(BridgeInterceptor.kt:83)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.http.RetryAndFollowUpInterceptor.intercept(RetryAndFollowUpInterceptor.kt:76)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at net.bigtai.utils.BasicAuthInterceptor.intercept(BasicAuthInterceptor.java:23)
+	at okhttp3.internal.http.RealInterceptorChain.proceed(RealInterceptorChain.kt:109)
+	at okhttp3.internal.connection.RealCall.getResponseWithInterceptorChain$okhttp(RealCall.kt:201)
+	at okhttp3.internal.connection.RealCall.execute(RealCall.kt:154)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:180)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.lambda$startInit$0(SyncBlockService.java:385)
+	at net.bigtai.store.BlockStoreService.runWithChainLock(BlockStoreService.java:973)
+	at net.bigtai.server.service.SyncBlockService.startInit(SyncBlockService.java:368)
+	at net.bigtai.server.service.schedule.AbstractScheduleInitService.initializeService(AbstractScheduleInitService.java:95)
+	at net.bigtai.server.service.schedule.ScheduleInitService.syncService(ScheduleInitService.java:40)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.springframework.aop.support.AopUtils.invokeJoinpointUsingReflection(AopUtils.java:360)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.invokeJoinpoint(ReflectiveMethodInvocation.java:196)
+	at org.springframework.aop.framework.ReflectiveMethodInvocation.proceed(ReflectiveMethodInvocation.java:163)
+	at org.springframework.aop.interceptor.AsyncExecutionInterceptor.lambda$invoke$0(AsyncExecutionInterceptor.java:114)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+Caused by: java.net.ConnectException: Connection refused (connect failed)
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:639)
+	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(NioSocketImpl.java:543)
+	at java.base/sun.nio.ch.NioSocketImpl.connect(NioSocketImpl.java:594)
+	at java.base/java.net.SocksSocketImpl.connect(SocksSocketImpl.java:307)
+	at java.base/java.net.Socket.connect(Socket.java:659)
+	at okhttp3.internal.platform.Platform.connectSocket(Platform.kt:128)
+	at okhttp3.internal.connection.RealConnection.connectSocket(RealConnection.kt:295)
+	... 33 more
+[30m2026-12-18T19:07:15,370[m [32mINFO  [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 1731 ms.
+[30m2026-12-18T19:07:15,374[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m:  end startInit: 
+[30m2026-12-18T19:07:15,381[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:15,743[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28082: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:15,743[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:16,426[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:16,426[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:16,766[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28084: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:16,769[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:17,113[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized length http://127.0.0.1:28085: Server:http://127.0.0.1:28085/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:17,113[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:17,123[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer chain length http://127.0.0.1:28082: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:17,126[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:17,152[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer chain length http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:17,152[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:17,184[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer chain length http://127.0.0.1:28084: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:17,186[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:17,228[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.SyncBlockService[m: peer chain length http://127.0.0.1:28085: Server:http://127.0.0.1:28085/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:17,229[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-3[m] [1;33mn.b.s.s.s.AbstractScheduleInitService[m: serviceReady = true, initSync -> false
+[30m2026-12-18T19:07:17,734[m [33mWARN  [m[[1;34mhz.hazelcast-instance-1.partition-operation.thread-2[m] [1;33mc.h.l.StandardLoggerFactory$StandardLogger[m: [127.0.0.1]:5701 [dev] [5.7.0] The max size configuration for map "blocksCache" does not allow any data in the map. Given the current cluster size of 1 members with 271 partitions, max size should be at least 271. Map size is forced set to 271 for backward compatibility
+[30m2026-12-18T19:07:19,613[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-56[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:19,616[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:19,653[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28082: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:19,654[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:19,672[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:19,672[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:19,691[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28084: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:19,691[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:19,700[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:19,737[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:19,737[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:19,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:19,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:19,763[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-56[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:19,787[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:19,790[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:20,003[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:20,064[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:20,071[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:20,074[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:20,089[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:20,099[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:20,135[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:20,136[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:20,170[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:20,171[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:20,190[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:20,190[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:20,308[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 607 ms.
+[30m2026-12-18T19:07:21,674[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:21,691[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,692[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:21,721[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,722[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:21,740[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,750[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:21,784[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:21,787[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:21,791[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:21,822[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,826[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:21,849[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,857[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:21,878[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,885[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:21,907[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:21,907[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:21,955[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 281 ms.
+[30m2026-12-18T19:07:22,002[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=1, block=0e5119f3d9bd1e162568e837c177826e498a09f5a14f3ce1408c1f18fdf4f433, votedStake=160000000000/160000000000
+[30m2026-12-18T19:07:23,683[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:23,762[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:23,762[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:23,789[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:23,790[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:23,917[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:23,935[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:23,986[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:24,002[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:24,002[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:24,041[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:24,044[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:24,084[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:24,085[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:24,222[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:24,222[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:24,258[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:24,259[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:24,309[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 630 ms.
+[30m2026-12-18T19:07:24,431[m [36mDEBUG [m[[1;34mpool-4-thread-4[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=cecb4992cee9eb706c4fabea5b350eb6516b6f6fe0fcfce2fd40e7ed0afb691d height =55
+[30m2026-12-18T19:07:24,437[m [36mDEBUG [m[[1;34mpool-4-thread-4[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  55
+[30m2026-12-18T19:07:24,627[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-110[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:24,721[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-18T19:07:24,762[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-110[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:25,101[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint FINALIZED via consecutive-epoch link: epoch=1, block=0e5119f3d9bd1e162568e837c177826e498a09f5a14f3ce1408c1f18fdf4f433
+[30m2026-12-18T19:07:25,714[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:25,770[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:25,770[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:25,823[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:25,823[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:25,859[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:25,872[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:26,021[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:26,033[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:26,034[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:26,067[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:26,073[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:26,223[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:26,223[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:26,304[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:26,304[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:26,356[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:26,356[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:26,404[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 697 ms.
+[30m2026-12-18T19:07:27,703[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:27,811[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,811[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:27,838[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,838[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:27,865[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,867[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:27,898[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:27,900[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:27,901[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:27,923[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,927[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:27,961[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,961[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:27,986[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:27,986[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:28,010[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:28,011[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:28,034[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 331 ms.
+[30m2026-12-18T19:07:29,622[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-159[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:29,635[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-159[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:29,699[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:29,730[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,730[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:29,764[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,764[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:29,780[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,785[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:29,810[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:29,815[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:29,818[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:29,851[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,859[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:29,878[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,878[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:29,891[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,892[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:29,912[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:29,912[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:29,995[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 295 ms.
+[30m2026-12-18T19:07:31,491[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SlotService[m: Epoch 5 (L0) processed: finality updated
+[30m2026-12-18T19:07:31,492[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:31,515[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28082: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:31,516[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:31,530[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:31,530[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:31,543[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28084: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:31,544[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:31,703[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:31,720[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,721[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:31,735[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,735[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:31,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,761[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:31,782[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:31,789[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:31,789[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:31,806[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,821[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:31,866[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,867[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:31,890[m [36mDEBUG [m[[1;34mpool-5-thread-1[m] [1;33mn.b.p.DnsDiscoveryResolver[m: Skipping placeholder enrtree seed (zero public key): seeds.bigtangle.org
+[30m2026-12-18T19:07:31,904[m [32mINFO  [m[[1;34mpool-5-thread-4[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29096
+[30m2026-12-18T19:07:31,897[m [32mINFO  [m[[1;34mpool-5-thread-3[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29097
+[30m2026-12-18T19:07:31,915[m [32mINFO  [m[[1;34mpool-5-thread-5[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29095
+[30m2026-12-18T19:07:31,922[m [32mINFO  [m[[1;34mpool-5-thread-2[m] [1;33mn.b.s.s.GossipProtocol[m: Connected to gossip peer: 127.0.0.1:29094
+[30m2026-12-18T19:07:31,940[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,941[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:31,969[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:31,970[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:32,001[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 298 ms.
+[30m2026-12-18T19:07:32,155[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=52ms
+[30m2026-12-18T19:07:32,769[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=true → adopt=true
+[30m2026-12-18T19:07:32,874[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=true → adopt=true
+[30m2026-12-18T19:07:32,946[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-18T19:07:32,955[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: Block is causing a re-organize
+[30m2026-12-18T19:07:32,966[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: Re-organize after split at height 54
+[30m2026-12-18T19:07:32,968[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: Old chain head: 
+    hash: 8dc0a73dfb1347bcb33988aac7c0b1b3db0c86fa4a83217c8671397312bba75f
+   version: 1   time: 1797617177 (2026-12-18T18:06:17Z)
+   height: 55
+   chain length: 55
+   previous: d1577d168fcc3ad88b1ae8880d77a8151e0f3907609b39c9687f713b0e677e06
+   branch: d1577d168fcc3ad88b1ae8880d77a8151e0f3907609b39c9687f713b0e677e06
+   merkle: 56db47763080a81b38c660c298bc3c0601b7d653382d12cb9fce4bb4156a0fd6
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  9d19a0e6a7b0369fc6d50555a7456f763fe86764bee94aee982824fbf5b54313
+       aaf7e05242ec44dfb40ee3955105696fc741875e3b60a1e639e0ea10db7aa207
+     
+[30m2026-12-18T19:07:32,972[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: New chain head: 
+    hash: cecb4992cee9eb706c4fabea5b350eb6516b6f6fe0fcfce2fd40e7ed0afb691d
+   version: 1   time: 1797617242 (2026-12-18T18:07:22Z)
+   height: 55
+   chain length: 55
+   previous: d1577d168fcc3ad88b1ae8880d77a8151e0f3907609b39c9687f713b0e677e06
+   branch: d1577d168fcc3ad88b1ae8880d77a8151e0f3907609b39c9687f713b0e677e06
+   merkle: 84e669b1434a07946df9a79eef3f21be1a78bd1219a93540106ce8cfe9eda48c
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  9d19a0e6a7b0369fc6d50555a7456f763fe86764bee94aee982824fbf5b54313
+       e35cec37902db36ae8420745eed3749c96ce88a790aa3c5be8f7126ab25a9a20
+     
+[30m2026-12-18T19:07:32,974[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: Split at block: 
+    hash: d1577d168fcc3ad88b1ae8880d77a8151e0f3907609b39c9687f713b0e677e06
+   version: 1   time: 1797617117 (2026-12-18T18:05:17Z)
+   height: 54
+   chain length: 54
+   previous: 1c1a7253100c045a360cab324068c1a7cdd107e28b46f9d0e57e888c7f96ba59
+   branch: 1c1a7253100c045a360cab324068c1a7cdd107e28b46f9d0e57e888c7f96ba59
+   merkle: ae929a35f42f5e13d9395a79447c684077f94c4b3dc97aa6cd9551cf03081746
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  8e7d4dfca1c8213678471b9a5b4dbae06ac224a99d8f6e6c3e1e6a7c42c52d8a
+       4542e63e0fdaa92f741c1111454763153765e6a5b930593fd7b83070afdf1cf8
+     
+[30m2026-12-18T19:07:32,989[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: Reorg proceeding: winning chain (1) inputs fully local
+[30m2026-12-18T19:07:33,081[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=34ms
+[30m2026-12-18T19:07:33,294[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=19ms
+[30m2026-12-18T19:07:33,720[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:33,732[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,732[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:33,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:33,778[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,779[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:33,864[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:33,867[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:33,871[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:33,880[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncChain(SyncBlockService.java:1898)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:309)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,889[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:33,895[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28082 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28082/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,896[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:33,910[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,911[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:33,922[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28084 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28084/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:33,923[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:33,940[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 220 ms.
+[30m2026-12-18T19:07:34,624[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-213[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:34,629[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:34,635[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-213[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:34,665[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:34,682[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:34,683[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:34,698[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28084: Server:http://127.0.0.1:28084/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:34,698[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:34,917[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-18T19:07:34,917[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=cecb4992cee9eb706c4fabea5b350eb6516b6f6fe0fcfce2fd40e7ed0afb691d cl=55 slotData=true
+[30m2026-12-18T19:07:34,950[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: beacon connect: refs=0 chainlength=55 requirements=0ms solidify=117ms conflict=0ms solidifyBlock=31ms total=1761ms
+[30m2026-12-18T19:07:34,987[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected phases: verify=0ms solidify=0ms check=701ms connect=2801ms (connectReward=2796ms commit=5ms) total=3502ms
+[30m2026-12-18T19:07:34,995[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 10274 ms.
+[30m2026-12-18T19:07:35,163[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-18T19:07:35,163[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 10449 ms.
+[30m2026-12-18T19:07:35,235[m [36mDEBUG [m[[1;34mpool-4-thread-9[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=496699ea487d5ce98b0449b610d430681608a5da16778dec89aedce0e7835f66 height =56
+[30m2026-12-18T19:07:35,239[m [36mDEBUG [m[[1;34mpool-4-thread-9[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  56
+[30m2026-12-18T19:07:35,236[m [36mDEBUG [m[[1;34mpool-4-thread-7[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=496699ea487d5ce98b0449b610d430681608a5da16778dec89aedce0e7835f66 height =56
+[30m2026-12-18T19:07:35,708[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:35,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:35,779[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:35,779[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:35,838[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:35,839[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:35,898[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:35,916[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:35,919[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:35,935[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:35,938[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:35,938[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:35,958[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getBlockByHash
+[30m2026-12-18T19:07:35,996[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [55]
+[30m2026-12-18T19:07:35,999[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  55 server: http://127.0.0.1:28082 my chain length 55
+[30m2026-12-18T19:07:36,004[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  start sync remote ChainLength: 55 to: 55 ghostPreferred=false
+[30m2026-12-18T19:07:36,023[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromChainLength
+[30m2026-12-18T19:07:36,142[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: block size: 3 remote chain start: 55 end: 1054 at server: http://127.0.0.1:28082
+[30m2026-12-18T19:07:36,177[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-18T19:07:37,160[m [36mDEBUG [m[[1;34mpool-4-thread-7[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  56
+[30m2026-12-18T19:07:37,702[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-246[m] [1;33mn.b.s.s.SyncBlockService[m:  sync already running, skipping tick 
+[30m2026-12-18T19:07:39,633[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:39,638[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-266[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:39,646[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-266[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:39,663[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:39,683[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SyncBlockService[m: peer finalized vote http://127.0.0.1:28083: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+[30m2026-12-18T19:07:39,683[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:39,705[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-268[m] [1;33mn.b.s.s.SyncBlockService[m:  sync already running, skipping tick 
+[30m2026-12-18T19:07:39,706[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:40,277[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 55 of 55 from http://127.0.0.1:28082 (4 s)
+[30m2026-12-18T19:07:40,279[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:40,287[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:40,293[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:40,294[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:40,313[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:40,448[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=143ms
+[30m2026-12-18T19:07:40,452[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 4744 ms.
+[30m2026-12-18T19:07:40,548[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=38ms
+[30m2026-12-18T19:07:41,727[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:41,757[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:41,761[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:41,761[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:41,777[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getChainNumber Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.getMaxConfirmedRewardResponse(SyncBlockService.java:1761)
+	at net.bigtai.server.service.SyncBlockService.syncNonChained(SyncBlockService.java:2450)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:305)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:41,787[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:41,787[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: propose: an unconfirmed child of the confirmed tip cecb4992cee9eb706c4fabea5b350eb6516b6f6fe0fcfce2fd40e7ed0afb691d is pending — skipping slot 22060096 to serialize proposals
+[30m2026-12-18T19:07:41,803[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:41,804[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:41,822[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:41,830[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 55 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:41,833[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:41,949[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [55]
+[30m2026-12-18T19:07:41,953[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  55 server: http://127.0.0.1:28082 my chain length 55
+[30m2026-12-18T19:07:41,957[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  start sync remote ChainLength: 55 to: 55 ghostPreferred=false
+[30m2026-12-18T19:07:41,959[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromChainLength
+[30m2026-12-18T19:07:41,998[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: block size: 3 remote chain start: 55 end: 1054 at server: http://127.0.0.1:28082
+[30m2026-12-18T19:07:42,094[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 55 of 55 from http://127.0.0.1:28082 (0 s)
+[30m2026-12-18T19:07:42,103[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:42,116[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:42,130[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: syncMempool http://127.0.0.1:28083 
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:28083/getPendingTransactions Server Error: service is not ready.
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.requestMempool(SyncBlockService.java:2484)
+	at net.bigtai.server.service.SyncBlockService.syncMempool(SyncBlockService.java:2474)
+	at net.bigtai.server.service.SyncBlockService.startSingleProcessDo(SyncBlockService.java:340)
+	at net.bigtai.server.service.SyncBlockService.lambda$startSingleProcess$0(SyncBlockService.java:267)
+	at java.base/java.util.concurrent.Executors$RunnableAdapter.call(Executors.java:545)
+	at java.base/java.util.concurrent.FutureTask.run(FutureTask.java:328)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1090)
+	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:614)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+[30m2026-12-18T19:07:42,130[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:42,139[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:42,169[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 413 ms.
+[30m2026-12-18T19:07:42,470[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-18T19:07:42,471[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=496699ea487d5ce98b0449b610d430681608a5da16778dec89aedce0e7835f66 cl=56 slotData=true
+[30m2026-12-18T19:07:42,484[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: beacon connect: refs=0 chainlength=56 requirements=0ms solidify=77ms conflict=0ms solidifyBlock=5ms total=1997ms
+[30m2026-12-18T19:07:42,484[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: extendHead breakdown: connect=9ms verifyReferenced=1998ms 496699ea487d5ce98b0449b610d430681608a5da16778dec89aedce0e7835f66
+[30m2026-12-18T19:07:42,484[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: connectRewardBlock[extendHead] 2007ms 496699ea487d5ce98b0449b610d430681608a5da16778dec89aedce0e7835f66
+[30m2026-12-18T19:07:42,491[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected phases: verify=0ms solidify=0ms check=172ms connect=2020ms (connectReward=2020ms commit=0ms) total=2192ms
+[30m2026-12-18T19:07:42,496[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 6318 ms.
+[30m2026-12-18T19:07:42,496[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 6320 ms.
+[30m2026-12-18T19:07:42,731[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:43,519[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-18T19:07:43,520[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: connect pass: maxQueuedCl=55 < confirmed 56 (continuing: retained sub-tip entries)
+[30m2026-12-18T19:07:43,559[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=17ms
+[30m2026-12-18T19:07:43,665[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=true → adopt=true
+[30m2026-12-18T19:07:43,732[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:43,743[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-18T19:07:43,745[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:43,754[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:43,754[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:43,767[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=true → adopt=true
+[30m2026-12-18T19:07:43,768[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: fork branch: incoming cl=55 < confirmed tip cl=56 — saved unconfirmed, backward reorg refused
+[30m2026-12-18T19:07:43,779[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 260 ms.
+[30m2026-12-18T19:07:43,790[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:43,810[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:43,814[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:43,848[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:43,849[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:43,859[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:43,862[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:43,862[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:43,877[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [55]
+[30m2026-12-18T19:07:43,882[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  55 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:43,886[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:43,896[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:43,905[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:43,912[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:43,925[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 181 ms.
+[30m2026-12-18T19:07:44,635[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-320[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:44,637[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:44,651[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-320[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:44,660[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getChainNumber
+[30m2026-12-18T19:07:44,688[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getChainNumber
+[30m2026-12-18T19:07:44,704[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getChainNumber
+[30m2026-12-18T19:07:44,733[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:45,130[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=1, block=0e5119f3d9bd1e162568e837c177826e498a09f5a14f3ce1408c1f18fdf4f433, votedStake=160000000000/160000000000
+[30m2026-12-18T19:07:45,468[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint FINALIZED via consecutive-epoch link: epoch=1, block=0e5119f3d9bd1e162568e837c177826e498a09f5a14f3ce1408c1f18fdf4f433
+[30m2026-12-18T19:07:45,735[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:45,741[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:45,751[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:45,757[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:45,771[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:45,771[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:45,779[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:45,780[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:45,786[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:45,787[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:45,787[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:45,795[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:45,796[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:45,796[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:45,801[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:45,807[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:45,811[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:45,828[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 87 ms.
+[30m2026-12-18T19:07:46,737[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:47,363[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint justified: epoch=6, block=ee538a68ad21d42bb053ce973edd51196f13e5aeb384fc5032ea06087f6e2cbd, votedStake=128000000000/160000000000
+[30m2026-12-18T19:07:47,389[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.CasperService[m: Checkpoint FINALIZED via consecutive-epoch link: epoch=5, block=cc1c7e7582d9ab215a18eede15cae04f4a287913fb79918ce19e68c05cdb5b23
+[30m2026-12-18T19:07:47,479[m [32mINFO  [m[[1;34mpos-epoch-1[m] [1;33mn.b.s.s.SlotService[m: Epoch 6 (L0) processed: finality updated
+[30m2026-12-18T19:07:47,739[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:47,752[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:47,760[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:47,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:47,772[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:47,774[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:47,782[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:47,785[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:47,792[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:47,797[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:47,797[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:47,808[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:47,810[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:47,812[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:47,822[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:47,833[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:47,839[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:47,851[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 102 ms.
+[30m2026-12-18T19:07:48,742[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:49,633[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-373[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:49,636[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-373[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:49,742[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:49,744[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:49,747[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:49,748[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:49,752[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:49,753[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:49,756[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:49,757[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:49,760[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:49,761[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:49,761[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:49,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:49,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:49,766[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:49,769[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:49,771[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:49,774[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:49,780[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 36 ms.
+[30m2026-12-18T19:07:50,743[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:51,021[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-18T19:07:51,062[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-18T19:07:51,744[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:51,752[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:51,761[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:51,763[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:51,770[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:51,773[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:51,779[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:51,782[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:51,789[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:51,791[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:51,792[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:51,802[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:51,802[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:51,804[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:51,808[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:51,811[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:51,814[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:51,822[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 72 ms.
+[30m2026-12-18T19:07:52,746[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:53,750[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:53,756[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:53,759[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:53,763[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:53,763[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:53,769[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:53,772[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:53,782[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:53,783[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:53,783[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:53,796[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:53,797[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:53,798[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:53,807[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:53,828[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:53,840[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:53,858[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 111 ms.
+[30m2026-12-18T19:07:54,115[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:54,176[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.b.ServiceBaseConfirmation[m: rehabilitateInvalidBlocks: reset 2 invalid non-chain block(s) above cutoff 16
+[30m2026-12-18T19:07:54,178[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon propose diag: slot=22060097 refs=0 sweep=16ms trunk=2ms branch=2ms allUnconfirmed=12ms addAllUnconfirmed=true
+[30m2026-12-18T19:07:54,237[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=b74d178059e52e2b4cac72215782d02e5201594e3df838f0f418a4684aeb539d height =57
+[30m2026-12-18T19:07:54,238[m [36mDEBUG [m[[1;34mpool-4-thread-2[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  57
+[30m2026-12-18T19:07:54,241[m [36mDEBUG [m[[1;34mpool-4-thread-3[m] [1;33mn.b.s.s.BlockService[m:  addConnected  Blockhash=b74d178059e52e2b4cac72215782d02e5201594e3df838f0f418a4684aeb539d height =57
+[30m2026-12-18T19:07:54,242[m [32mINFO  [m[[1;34mpos-duty-1[m] [1;33mn.b.s.s.SlotService[m: Beacon block proposed at slot 22060097 by validator 4 (epoch 2757512, chainlength 57)
+[30m2026-12-18T19:07:54,635[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-427[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:54,641[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-427[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:55,113[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: selectChainblockqueue with size  1
+[30m2026-12-18T19:07:55,119[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:55,753[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:55,761[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:55,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:55,773[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:55,776[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:55,790[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:55,797[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:55,812[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:55,815[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:55,817[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:55,843[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [56]
+[30m2026-12-18T19:07:55,845[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  56 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:55,851[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:55,866[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:55,879[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:55,905[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:55,920[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 168 ms.
+[30m2026-12-18T19:07:55,935[m [36mDEBUG [m[[1;34mpool-4-thread-3[m] [1;33mn.b.s.s.BlockService[m:  connected received chain block  57
+[30m2026-12-18T19:07:56,151[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:57,153[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:57,476[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=15ms
+[30m2026-12-18T19:07:57,524[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=0ms slotData=0ms dep=16ms
+[30m2026-12-18T19:07:57,761[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:57,778[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:57,778[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:57,795[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:57,796[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:57,802[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:57,817[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:57,845[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:57,851[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 56 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:57,851[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:57,869[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [57]
+[30m2026-12-18T19:07:57,870[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  57 server: http://127.0.0.1:28082 my chain length 56
+[30m2026-12-18T19:07:57,870[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  start sync remote ChainLength: 56 to: 57 ghostPreferred=false
+[30m2026-12-18T19:07:57,871[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromChainLength
+[30m2026-12-18T19:07:57,884[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: block size: 2 remote chain start: 56 end: 1055 at server: http://127.0.0.1:28082
+[30m2026-12-18T19:07:57,940[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 56 of 57 from http://127.0.0.1:28082 (0 s)
+[30m2026-12-18T19:07:57,944[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:57,954[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:57,964[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:57,975[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:57,988[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 227 ms.
+[30m2026-12-18T19:07:58,156[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:58,392[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-18T19:07:58,392[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=b74d178059e52e2b4cac72215782d02e5201594e3df838f0f418a4684aeb539d cl=57 slotData=true
+[30m2026-12-18T19:07:58,415[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 3301 ms.
+[30m2026-12-18T19:07:58,415[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 3304 ms.
+[30m2026-12-18T19:07:59,157[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:07:59,634[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-480[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-18T19:07:59,639[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-480[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-18T19:07:59,751[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/blocksFromNonChainHeight
+[30m2026-12-18T19:07:59,753[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28082
+[30m2026-12-18T19:07:59,754[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/blocksFromNonChainHeight
+[30m2026-12-18T19:07:59,757[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28083
+[30m2026-12-18T19:07:59,758[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/blocksFromNonChainHeight
+[30m2026-12-18T19:07:59,761[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28084
+[30m2026-12-18T19:07:59,762[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/blocksFromNonChainHeight
+[30m2026-12-18T19:07:59,764[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://127.0.0.1:28085
+[30m2026-12-18T19:07:59,765[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 57 remote http://127.0.0.1:28082
+[30m2026-12-18T19:07:59,766[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getChainNumber
+[30m2026-12-18T19:07:59,769[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [57]
+[30m2026-12-18T19:07:59,770[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  57 server: http://127.0.0.1:28082 my chain length 57
+[30m2026-12-18T19:07:59,770[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28082/getPendingTransactions
+[30m2026-12-18T19:07:59,774[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28083/getPendingTransactions
+[30m2026-12-18T19:07:59,777[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28084/getPendingTransactions
+[30m2026-12-18T19:07:59,781[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:28085/getPendingTransactions
+[30m2026-12-18T19:07:59,787[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 35 ms.
+[30m2026-12-18T19:08:00,159[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start
+[30m2026-12-18T19:08:01,166[m [32mINFO  [m[[1;34mscheduling-1[m] [1;33mn.b.s.s.s.BlockBatchService[m: BlockBatchService start

@@ -48,7 +48,8 @@ class PrunedRecordedReferenceVetoTest {
         NetworkParameters params = TestParams.get();
         Sha256Hash prevReward = Sha256Hash.of("prev-reward".getBytes(StandardCharsets.UTF_8));
         Sha256Hash pruned = Sha256Hash.of("pruned-losing-anchor".getBytes(StandardCharsets.UTF_8));
-        String summary = "L|" + pruned + "\n";
+        String summary = new String(ReferenceVerdicts.frameSummary("B|1\nL|" + pruned + "\n"),
+                StandardCharsets.UTF_8);
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE),
@@ -77,7 +78,9 @@ class PrunedRecordedReferenceVetoTest {
         NetworkParameters params = TestParams.get();
         Sha256Hash prevReward = Sha256Hash.of("prev-reward-2".getBytes(StandardCharsets.UTF_8));
         Sha256Hash recorded = Sha256Hash.of("recorded-winner".getBytes(StandardCharsets.UTF_8));
-        String summary = "A|" + recorded + "\nF|" + recorded + "|1234\n";
+        String summary = new String(ReferenceVerdicts.frameSummary(
+                "B|1\nA|" + recorded + "\nF|" + recorded + "|1234\n"),
+                StandardCharsets.UTF_8);
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE),
@@ -103,12 +106,12 @@ class PrunedRecordedReferenceVetoTest {
 
     @Test
     void recordedVetoConfirmsThroughTheProductionRewardPathWithoutItsBody() throws Exception {
-        assertRecordedReferenceConfirms("L|%s\n", false);
+        assertRecordedReferenceConfirms("B|1\nL|%s\n", false);
     }
 
     @Test
     void recordedAcceptedConfirmsThroughTheProductionRewardPathWithoutItsBody() throws Exception {
-        assertRecordedReferenceConfirms("A|%s\nF|%s|1234\n", true);
+        assertRecordedReferenceConfirms("B|1\nA|%s\nF|%s|1234\n", true);
     }
 
     private void assertRecordedReferenceConfirms(String summaryTemplate, boolean recordedAccepted)
@@ -116,7 +119,9 @@ class PrunedRecordedReferenceVetoTest {
         NetworkParameters params = TestParams.get();
         Sha256Hash prevReward = Sha256Hash.of("pruned-prev".getBytes(StandardCharsets.UTF_8));
         Sha256Hash pruned = Sha256Hash.of("pruned-ref".getBytes(StandardCharsets.UTF_8));
-        String summary = String.format(summaryTemplate, pruned, pruned);
+        String summaryBody = String.format(summaryTemplate, pruned, pruned);
+        String summary = new String(ReferenceVerdicts.frameSummary(summaryBody),
+                StandardCharsets.UTF_8);
 
         Block beacon = Block.setBlock7(params, prevReward, prevReward,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
@@ -205,7 +210,7 @@ class PrunedRecordedReferenceVetoTest {
                 "recorded references are not loaded through getBlockWrap");
         verify(store, never()).get(pruned);
         verify(store, never()).getBlockWrap(pruned);
-        assertTrue(recordedAccepted == summary.startsWith("A|"));
+        assertTrue(recordedAccepted == summaryBody.contains("\nA|"));
     }
 
     private static Sha256Hash rig(Sha256Hash h) {

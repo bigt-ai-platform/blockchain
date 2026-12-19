@@ -1386,7 +1386,10 @@ public class SlotService {
                         "previous epoch reward header is empty: " + cursor);
             }
             if (prevRi.getBlocks() != null && isEpochStartBeacon(prevBeacon, prevRi, slotsPerEpoch)) {
-                rewarded.addAll(prevRi.getBlocks());
+                // Only references actually accepted on that beacon's branch were
+                // rewarded; a declared-but-vetoed reference must stay eligible.
+                rewarded.addAll(net.bigtai.server.service.base.ReferenceVerdicts
+                        .acceptedReferencesOnBeacon(store, cursor, prevRi.getBlocks()));
             }
             cursor = prevRi.getPrevRewardHash();
         }
@@ -1563,6 +1566,7 @@ public class SlotService {
         RewardInfo rewardInfo = new RewardInfo();
         rewardInfo.setChainlength(chainlength);
         rewardInfo.setPrevRewardHash(prevRewardHash);
+        net.bigtai.server.service.base.ReferenceVerdicts.Result proposalVerdict = null;
         try {
             // Reference the DAG blocks (token creation, orders, transfers, ...)
             // so they are confirmed on the reward chain — matching the reward
@@ -1613,7 +1617,7 @@ public class SlotService {
             if (refElapsedMs < deadlineMs) {
                 long allStart = System.currentTimeMillis();
                 serviceBase.addAllUnconfirmedBlocks(blocks, cutoffheight, ordertypes, true, store,
-                        lastBeaconRefs, rewardInfo.getChainlength());
+                        lastBeaconRefs, rewardInfo.getChainlength(), prevRewardHash);
                 allUnconfirmedMs = System.currentTimeMillis() - allStart;
             } else {
                 log.warn(
@@ -1649,43 +1653,39 @@ public class SlotService {
             java.util.Set<Sha256Hash> candidateRefs = serviceBase.getHashSet(blocks);
             java.util.List<Sha256Hash> selectedRefs;
             try {
-                // H-b: an ORDER chain must use the funding-aware selection, or
-                // the same 40 deferred blocks are referenced forever and no
-                // order behind them ever settles. L0 keeps the historical
-                // oldest-first rule.
-                selectedRefs = networkParameters.orderSettlementChain()
-                        ? SettlementReferences.select(candidateRefs, store, rewardInfo.getChainlength(),
-                                rewardInfo.getPrevRewardHash())
-                        : SettlementReferences.selectOldest(candidateRefs, store);
-            } catch (Exception e) {
-                // A missing evaluation row must not empty the whole reference
-                // set (that starves confirmation). Fall back to the same
-                // deterministic hash bound; confirmation will re-select by
-                // height once the missing row is readable.
-                selectedRefs = candidateRefs.stream().map(Sha256Hash::toString)
+                // C1: resolve the proposal's declaration through the SAME
+                // ordered pre-confirm verdict the verifier and confirmation
+                // consume, applying the veto BEFORE the 40-reference cap so
+                // vetoed candidates cannot starve a valid candidate behind
+                // them. An omitted declared reference is deferred, not counted
+                // in the fee total.
+                SettlementReferences.BeaconSettlement proposal = SettlementReferences.resolveForProposal(
+                        candidateRefs, networkParameters.orderSettlementChain(),
+                        rewardInfo.getChainlength(), rewardInfo.getPrevRewardHash(), store, serviceBase,
+                        null);
+                proposalVerdict = proposal.verdict();
+                selectedRefs = new java.util.ArrayList<>(proposal.selectedReferences());
+            } catch (net.bigtai.server.data.TransientCheckException
+                    | net.bigtai.exception.VerificationException.MissingDependencyException
+                    | BlockStoreException resolutionFailure) {
+                // Missing state for the rank/verdict: fall back to the same
+                // deterministic hash bound, then apply the shared verdict once.
+                // If that also cannot be evaluated, propose no unproven
+                // reference rather than a beacon every peer would defer.
+                java.util.List<Sha256Hash> fallback = candidateRefs.stream()
+                        .map(Sha256Hash::toString)
                         .sorted().limit(SettlementReferences.MAX_PER_CYCLE)
                         .map(Sha256Hash::wrap).collect(java.util.stream.Collectors.toList());
+                try {
+                    fallback = resolvableReferences(fallback, store);
+                    proposalVerdict = SettlementReferences.evaluateForBeacon(fallback, candidateRefs,
+                            rewardInfo.getChainlength(), rewardInfo.getPrevRewardHash(), store, serviceBase);
+                    selectedRefs = new java.util.ArrayList<>(proposalVerdict.accepted());
+                } catch (Exception evaluationFailure) {
+                    selectedRefs = java.util.List.of();
+                }
             }
             selectedRefs = resolvableReferences(selectedRefs, store);
-            // 2026-12-23 review item 4/8: the proposal's reference set consumes
-            // the SAME verdict the verifier will derive, at this beacon's own
-            // chainlength. A reference that would be vetoed is not proposed at
-            // all (and therefore contributes no fee pool).
-            try {
-                net.bigtai.server.service.base.ReferenceVerdicts.Result proposalVerdict =
-                        net.bigtai.server.service.base.ReferenceVerdicts.evaluate(
-                                rewardInfo.getChainlength(), selectedRefs, store, serviceBase,
-                                rewardInfo.getPrevRewardHash(), rewardInfo.getPrevRewardHash());
-                selectedRefs = new java.util.ArrayList<>(proposalVerdict.accepted());
-            } catch (net.bigtai.server.data.TransientCheckException transientRead) {
-                // Missing state for a verdict: propose no unproven reference
-                // rather than a beacon every peer would defer.
-                selectedRefs = java.util.List.of();
-            } catch (BlockStoreException readFailure) {
-                selectedRefs = java.util.List.of();
-            } catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
-                selectedRefs = java.util.List.of();
-            }
             rewardInfo.setBlocks(new java.util.HashSet<>(selectedRefs));
             lastBeaconRefs = new java.util.HashSet<>(rewardInfo.getBlocks());
         } catch (Exception e) {
@@ -1706,10 +1706,20 @@ public class SlotService {
         java.math.BigInteger epochFeePool = java.math.BigInteger.ZERO;
         if (getSlotInEpoch(slot) == 0) {
             for (Sha256Hash h : rewardInfo.getBlocks()) {
-                Block referenced = store.get(h);
-                if (referenced != null) {
-                    epochFeePool = epochFeePool.add(computeFeeSurplus(referenced, store, networkParameters));
+                // Use the SAME verdict fee the verifier enforces. The final
+                // fallback for legacy summaries must fail closed instead of
+                // silently omitting an accepted reference's fee (which would
+                // propose a beacon the verifier rejects as underpaid).
+                java.math.BigInteger fee = proposalVerdict == null ? null : proposalVerdict.feeSurplus(h);
+                if (fee == null) {
+                    Block referenced = store.get(h);
+                    if (referenced == null) {
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "reward reference body is missing for fee pool: " + h);
+                    }
+                    fee = computeFeeSurplus(referenced, store, networkParameters);
                 }
+                epochFeePool = epochFeePool.add(fee);
             }
             if (epochFeePool.compareTo(java.math.BigInteger.ZERO) > 0) {
                 // The split is computed over the epoch's SELECTION SNAPSHOT,
@@ -1769,18 +1779,7 @@ public class SlotService {
         // (the list is oldest-first) until the SlotData transaction fits, with
         // room for the proposer signature added below.
         slotData.setAttestations(includedAttestations);
-        while (true) {
-            slotData.setAttestationRoot(casperService.computeAttestationRoot(slotData.getAttestations()));
-            Transaction probe = net.bigtai.core.SlotDataCodec.toTransaction(networkParameters, slotData);
-            if (probe.bitcoinSerialize().length
-                    <= Math.max(0, net.bigtai.params.NetworkParameters.MAX_TX_BYTES - 16_384)
-                    || slotData.getAttestations().isEmpty()) {
-                break;
-            }
-            List<AttestationData> trimmed = new java.util.ArrayList<>(slotData.getAttestations());
-            trimmed.remove(trimmed.size() - 1);
-            slotData.setAttestations(trimmed);
-        }
+        fitSlotDataTransaction(networkParameters, slotData);
         includedAttestations = slotData.getAttestations();
         if (getSlotInEpoch(slot) == 0) {
             // Snapshot the fee pool that funded the reward outputs so validators
@@ -1819,6 +1818,41 @@ public class SlotService {
         log.info("Beacon block proposed at slot {} by validator {} (epoch {}, chainlength {})",
                 slot, proposerIdx, epoch, chainlength);
         return beaconBlock;
+    }
+
+    /**
+     * Trims the newest attestations until the SlotData transaction fits the
+     * verifier's transaction cap WITH room for the largest canonical proposer
+     * signature bundle. The verifier accepts any canonical bundle up to
+     * the maximum canonical proposer PQ signature bundle, so the
+     * old hardcoded 16 KiB reserve let a signed beacon exceed the cap and be
+     * rejected by every honest peer.
+     */
+    /** Largest canonical PQ proposer SignatureBundle wire size (ML-DSA-87 + SLH-DSA-SHA2-256s). */
+    public static final int MAX_PROPOSER_SIGNATURE_BYTES = 2
+            + (3 + net.bigtai.crypto.pq.PQConstants.ML_DSA_87_SIGNATURE_BYTES)
+            + (3 + net.bigtai.crypto.pq.PQConstants.SLH_DSA_256S_SIGNATURE_BYTES);
+    /** Largest canonical PQ validator key wire size (prefixed dual-suite KeyBundle). */
+    public static final int MAX_VALIDATOR_PUBKEY_BYTES = 1 + 2
+            + (3 + net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES)
+            + (3 + net.bigtai.crypto.pq.PQConstants.SLH_DSA_256S_PUBKEY_BYTES);
+
+    static void fitSlotDataTransaction(NetworkParameters params, SlotData slotData) throws java.io.IOException {
+        long budget = Math.max(0L,
+                NetworkParameters.MAX_TX_BYTES - MAX_PROPOSER_SIGNATURE_BYTES);
+        while (true) {
+            slotData.setAttestationRoot(
+                    CasperService.computeAttestationRoot(slotData.getAttestations()));
+            Transaction probe = net.bigtai.core.SlotDataCodec.toTransaction(params, slotData);
+            if (probe.bitcoinSerialize().length <= budget
+                    || slotData.getAttestations() == null
+                    || slotData.getAttestations().isEmpty()) {
+                break;
+            }
+            List<AttestationData> trimmed = new java.util.ArrayList<>(slotData.getAttestations());
+            trimmed.remove(trimmed.size() - 1);
+            slotData.setAttestations(trimmed);
+        }
     }
 
     public void processEpoch(long epoch, BlockStoreInterface store) throws Exception {

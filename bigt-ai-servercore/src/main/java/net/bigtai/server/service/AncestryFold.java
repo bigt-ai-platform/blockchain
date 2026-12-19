@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,8 @@ public final class AncestryFold {
 
     /** Same bound the existing ancestry readers use. */
     public static final int MAX_ANCESTRY_WALK = 4096;
+    /** Hard upper bound for fallback segmented walks (per 4096-block segment). */
+    static final int MAX_ANCESTRY_SEGMENTS = 1024;
 
     /**
      * N15: a fixed read budget for the confirmed set. The walk can reach 4096
@@ -94,16 +97,98 @@ public final class AncestryFold {
     }
 
     /**
+     * One accepted lifecycle event on the folded branch, at its effective
+     * position (the confirming beacon's parent position, matching the durable
+     * branch ledgers). Used by validation-mode readers for keys (such as
+     * genesis/legacy seeds) that have no STAKE generation.
+     */
+    public record LifecycleEvent(long effectivePosition, Sha256Hash blockHash, byte[] pubkey,
+            char kind) {
+    }
+
+    /**
      * One derivation of the fold: the current generation per pubkey and the
      * earliest offence position per pubkey (already {@code L-1}).
      */
     public record Derived(Map<String, StakeRecord> stakes, Map<String, Long> slashed,
             Map<String, Long> exited, List<BranchGeneration> generations,
-            Set<Sha256Hash> acceptedStakeBlocks) {
+            Set<Sha256Hash> acceptedStakeBlocks, List<LifecycleEvent> lifecycleEvents) {
+
+        /** True when this pubkey/generation was slashed on this branch at or below the bound. */
+        public boolean isSlashedOnBranch(byte[] pubkey, Sha256Hash generation, long positionBound) {
+            return hasOffenceOnBranch(pubkey, generation, positionBound, 'L');
+        }
+
+        /** True when this pubkey/generation exited on this branch at or below the bound. */
+        public boolean isExitedOnBranch(byte[] pubkey, Sha256Hash generation, long positionBound) {
+            return hasOffenceOnBranch(pubkey, generation, positionBound, 'X');
+        }
+
+        private boolean hasOffenceOnBranch(byte[] pubkey, Sha256Hash generation,
+                long positionBound, char kind) {
+            if (pubkey == null || generation == null) {
+                return false;
+            }
+            String pubHex = Utils.HEX.encode(pubkey);
+            boolean sawGeneration = false;
+            for (BranchGeneration g : generations) {
+                if (g == null || g.pubkeyHex() == null || !pubHex.equals(g.pubkeyHex())) {
+                    continue;
+                }
+                sawGeneration = true;
+                if (g.originStakeBlock() == null || !g.originStakeBlock().equals(generation)) {
+                    continue;
+                }
+                long pos = kind == 'L' ? g.slashPosition() : g.exitPosition();
+                if (pos >= 0 && (positionBound < 0 || pos <= positionBound)) {
+                    return true;
+                }
+            }
+            if (sawGeneration) {
+                // A staked key's offence belongs to its own generation; a
+                // different generation's event must never mark this one.
+                return false;
+            }
+            if (lifecycleEvents == null) {
+                return false;
+            }
+            for (LifecycleEvent e : lifecycleEvents) {
+                if (e == null || e.kind() != kind || e.pubkey() == null
+                        || !pubHex.equals(Utils.HEX.encode(e.pubkey()))) {
+                    continue;
+                }
+                if (e.effectivePosition() >= 0
+                        && (positionBound < 0 || e.effectivePosition() <= positionBound)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private record Event(long position, Sha256Hash blockHash, byte[] pubkey, boolean stake, boolean slash,
             boolean exit, StakeRecord record) {
+    }
+
+    /**
+     * The confirming beacon's chain epoch for a lifecycle transition. Apply
+     * batches bucket STAKE/EXIT at the confirming beacon's epoch (SX-1) and
+     * derive the first-deposit activation from that epoch plus the delay, so
+     * the branch fold and the live apply path agree even for a STAKE whose DAG
+     * parent is an older beacon.
+     */
+    private static long transitionApplyEpoch(long confirmingPosition, long fallbackEpoch, long slots) {
+        if (slots > 0 && confirmingPosition >= 0) {
+            return confirmingPosition / slots;
+        }
+        return fallbackEpoch;
+    }
+
+    private static long transitionBaseActivation(long applyEpoch, long fallbackActivation, long slots) {
+        if (slots <= 0 || applyEpoch < 0) {
+            return fallbackActivation;
+        }
+        return applyEpoch <= 0 ? 0L : applyEpoch + StakeService.activationDelayEpochs();
     }
 
     private static final class Generation {
@@ -115,6 +200,8 @@ public final class AncestryFold {
         BigInteger amount;
         long activation;
         boolean ended;
+        // Branch-effective exit position (L-1, matching the durable ledger),
+        // used for both exclusion and withdrawable epoch.
         long exitPosition = -1L;
         long slashPosition = -1L;
         long withdrawableEpoch = -1L;
@@ -161,6 +248,36 @@ public final class AncestryFold {
      * @throws PrunedAncestryException when a needed beacon is blanked by the prune
      * @throws TransientCheckException on any other unreadable/incomplete ancestry
      */
+    /**
+     * Accepted references for one persisted branch-fact beacon. A confirmed fact
+     * already carries the confirmed accepted set. An unconfirmed raw admission
+     * fact only declares RewardInfo.blocks: confirmation/legacy strict readers
+     * keep that historical admission view, while a validation-mode store view
+     * routes the fact through the shared verdict reader so the unconfirmed
+     * beacon's own declared outcome is derived from its confirmed ancestry
+     * exactly as confirmation will derive it later.
+     */
+    private static Set<Sha256Hash> acceptedFactReferences(BlockStoreInterface store,
+            BranchFacts.BeaconFact fact) {
+        if (fact.confirmed()) {
+            return fact.references() == null ? Set.of() : new LinkedHashSet<>(fact.references());
+        }
+        if (fact.references() == null || fact.references().isEmpty()) {
+            return Set.of();
+        }
+        // An unconfirmed raw admission fact has no authoritative outcome
+        // summary. Validation-mode stores derive the accepted subset from the
+        // confirmed ancestry; strict (plain-store) readers defer instead of
+        // treating every raw declared reference as accepted.
+        try {
+            return net.bigtai.server.service.base.ReferenceVerdicts
+                    .acceptedReferencesOnBranch(store, fact.hash(), fact.references());
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException(
+                    "branch fact reference outcome is unreadable at " + fact.hash(), e);
+        }
+    }
+
     public static AncestryFold walk(Sha256Hash anchor, long positionBound, BlockStoreInterface store,
             NetworkParameters params) throws BlockStoreException {
         if (anchor == null) {
@@ -181,13 +298,26 @@ public final class AncestryFold {
         Sha256Hash cursor = anchor;
         boolean complete = false;
         int steps = 0;
+        int segments = 0;
         while (cursor != null) {
-            if (steps++ >= MAX_ANCESTRY_WALK) {
-                break;
-            }
             if (!visited.add(cursor)) {
                 throw new TransientCheckException("ancestry cycle at " + cursor);
             }
+            if (steps >= MAX_ANCESTRY_WALK) {
+                steps = 0;
+                if (++segments >= MAX_ANCESTRY_SEGMENTS) {
+                    throw new TransientCheckException(
+                            "ancestry walk from " + anchor + " exceeds the segmented walk budget");
+                }
+            }
+            AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
+                    false);
+            if (checkpointPrefix != null) {
+                mergePrefix(confirmed, confirmingBeacons, beacons, null, checkpointPrefix);
+                complete = true;
+                break;
+            }
+            steps++;
             Block block = store.get(cursor);
             if (block == null) {
                 if (store.isBlockPruned(cursor)) {
@@ -211,7 +341,8 @@ public final class AncestryFold {
             }
             if (positionBound < 0 || chainlength <= positionBound) {
                 if (ri.getBlocks() != null) {
-                    for (Sha256Hash referenced : ri.getBlocks()) {
+                    for (Sha256Hash referenced : net.bigtai.server.service.base.ReferenceVerdicts
+                            .acceptedReferencesOnBranch(store, cursor, ri.getBlocks())) {
                         if (referenced != null) {
                             // Earliest confirmation wins (VAL-N13): a later
                             // re-reference must not move the position.
@@ -245,7 +376,8 @@ public final class AncestryFold {
         }
         if (!complete) {
             throw new TransientCheckException(
-                    "ancestry walk from " + anchor + " did not reach genesis within " + MAX_ANCESTRY_WALK);
+                    "ancestry walk from " + anchor + " did not reach genesis within "
+                            + MAX_ANCESTRY_WALK + " steps per segment");
         }
         if (confirmed.size() > MAX_CONFIRMED_BLOCKS) {
             throw new TransientCheckException(
@@ -273,9 +405,21 @@ public final class AncestryFold {
         Set<Sha256Hash> seen = new HashSet<>();
         Sha256Hash cursor = anchor;
         boolean complete = false;
+        AncestryFold prefix = null;
         while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
-            if (!seen.add(cursor) || chain.size() >= MAX_ANCESTRY_WALK) {
+            if (!seen.add(cursor)) {
                 return null;
+            }
+            if (chain.size() >= MAX_ANCESTRY_SEGMENTS * MAX_ANCESTRY_WALK) {
+                throw new TransientCheckException(
+                        "branch fact ancestry exceeds the segmented walk budget at " + anchor);
+            }
+            AncestryFold checkpointPrefix = checkpointFold(store, cursor, positionBound, params, anchor,
+                    true);
+            if (checkpointPrefix != null) {
+                prefix = checkpointPrefix;
+                complete = true;
+                break;
             }
             BranchFacts.BeaconFact fact = BranchFacts.read(cursor, store);
             if (fact == null) {
@@ -317,6 +461,12 @@ public final class AncestryFold {
         Map<Sha256Hash, Long> confirmed = new HashMap<>();
         Map<Sha256Hash, Sha256Hash> confirmingBeacons = new HashMap<>();
         List<BranchFacts.LifecycleFact> events = new ArrayList<>();
+        if (prefix != null) {
+            beacons.addAll(prefix.beacons);
+            confirmed.putAll(prefix.confirmed);
+            confirmingBeacons.putAll(prefix.confirmingBeacons);
+            events.addAll(prefix.factEvents);
+        }
         for (int i = chain.size() - 1; i >= 0; i--) {
             BranchFacts.BeaconFact fact = chain.get(i);
             boolean included = positionBound < 0 || fact.chainlength() <= positionBound;
@@ -324,7 +474,8 @@ public final class AncestryFold {
                 continue;
             }
             long chainlength = fact.chainlength();
-            for (Sha256Hash referenced : fact.references()) {
+            Set<Sha256Hash> factAccepted = acceptedFactReferences(store, fact);
+            for (Sha256Hash referenced : factAccepted) {
                 if (referenced == null) {
                     continue;
                 }
@@ -350,15 +501,15 @@ public final class AncestryFold {
                     events.add(event);
                 }
             } else {
-                // Admit-time raw beacon fact: derive lifecycle events from the
-                // persisted per-block action facts, so even a manual/pruned
-                // store reaches the same branch view without block bytes.
-                for (Sha256Hash ref : fact.references()) {
+                // Admit-time raw beacon fact: derive lifecycle events only from
+                // references whose shared verdict accepted them, so even a
+                // manual/pruned store reaches the same branch view without block
+                // bytes.
+                for (Sha256Hash ref : factAccepted) {
                     BranchFacts.ActionFact af = BranchFacts.readAction(ref, store);
                     if (af != null && af.kind() != 0 && af.pubkey() != null) {
                         boolean applied = af.kind() != 'L'
-                                || !Boolean.FALSE.equals(StakeService.slashAppliedOnBranch(
-                                        fact.hash(), ref, store));
+                                || slashEventApplied(store, fact.hash(), ref);
                         if (applied) {
                             events.add(af.lifecycle(chainlength, ref, fact.hash()));
                         }
@@ -368,6 +519,47 @@ public final class AncestryFold {
         }
         beacons.sort(Comparator.comparingLong(Beacon::chainlength));
         return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
+    }
+
+    private static AncestryFold checkpointFold(BlockStoreInterface store, Sha256Hash cursor,
+            long positionBound, NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents) {
+        if (cursor == null || store == null) {
+            return null;
+        }
+        AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
+        if (checkpoint == null) {
+            return null;
+        }
+        return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents);
+    }
+
+    private static void mergePrefix(Map<Sha256Hash, Long> confirmed,
+            Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<Beacon> beacons,
+            List<BranchFacts.LifecycleFact> events, AncestryFold prefix) {
+        if (prefix == null) {
+            return;
+        }
+        for (Map.Entry<Sha256Hash, Long> e : prefix.confirmed.entrySet()) {
+            Long prior = confirmed.get(e.getKey());
+            if (prior == null || e.getValue() < prior) {
+                confirmed.put(e.getKey(), e.getValue());
+                Sha256Hash confirming = prefix.confirmingBeacons.get(e.getKey());
+                if (confirming != null) {
+                    confirmingBeacons.put(e.getKey(), confirming);
+                }
+            } else if (e.getValue().equals(prior)) {
+                Sha256Hash existing = confirmingBeacons.get(e.getKey());
+                Sha256Hash candidate = prefix.confirmingBeacons.get(e.getKey());
+                if (candidate != null && (existing == null
+                        || candidate.toString().compareTo(existing.toString()) < 0)) {
+                    confirmingBeacons.put(e.getKey(), candidate);
+                }
+            }
+        }
+        beacons.addAll(prefix.beacons);
+        if (events != null && prefix.factEvents != null) {
+            events.addAll(prefix.factEvents);
+        }
     }
 
     private static RewardInfo rewardInfo(Block beacon, Sha256Hash hash) {
@@ -386,6 +578,59 @@ public final class AncestryFold {
         } catch (Exception e) {
             throw new TransientCheckException("reward header is unreadable at " + hash, e);
         }
+    }
+
+    /** Confirming beacon for a confirmed block, if recorded. */
+    Sha256Hash confirmingBeaconOf(Sha256Hash blockHash) {
+        return confirmingBeacons.get(blockHash);
+    }
+
+    /** Fact-walk lifecycle events; empty for a body-only fold. */
+    List<BranchFacts.LifecycleFact> factEventsOrEmpty() {
+        return factEvents == null ? List.of() : factEvents;
+    }
+
+    /**
+     * Rebuild a fold prefix from a durable checkpoint snapshot. The snapshot is
+     * the cumulative state through its own beacon; a historical read filters it
+     * at the caller's position bound exactly as the live walk would.
+     */
+    static AncestryFold fromCheckpoint(AncestryCheckpointIndex.Fold checkpoint, long positionBound,
+            NetworkParameters params, Sha256Hash anchor, boolean includeFactEvents) {
+        List<Beacon> beacons = new ArrayList<>();
+        Map<Sha256Hash, Long> confirmed = new HashMap<>();
+        Map<Sha256Hash, Sha256Hash> confirmingBeacons = new HashMap<>();
+        for (Beacon b : checkpoint.beacons()) {
+            if (b != null && (positionBound < 0 || b.chainlength() <= positionBound)) {
+                beacons.add(b);
+            }
+        }
+        for (Map.Entry<Sha256Hash, Long> e : checkpoint.confirmed().entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) {
+                continue;
+            }
+            if (positionBound < 0 || e.getValue() <= positionBound) {
+                confirmed.put(e.getKey(), e.getValue());
+                Sha256Hash cb = checkpoint.confirmingBeacons().get(e.getKey());
+                if (cb != null) {
+                    confirmingBeacons.put(e.getKey(), cb);
+                }
+            }
+        }
+        List<BranchFacts.LifecycleFact> events = null;
+        if (includeFactEvents) {
+            events = new ArrayList<>();
+            for (AncestryCheckpointIndex.FoldEvent fe : checkpoint.events()) {
+                if (fe == null || fe.blockHash() == null) {
+                    continue;
+                }
+                if (positionBound < 0 || fe.position() <= positionBound) {
+                    events.add(fe.toLifecycleFact());
+                }
+            }
+        }
+        beacons.sort(Comparator.comparingLong(Beacon::chainlength));
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
     }
 
     /** Reward beacons on this ancestry, ascending by chainlength. */
@@ -419,6 +664,46 @@ public final class AncestryFold {
         return complete;
     }
 
+    /**
+     * Whether a SLASHING reference has an applied outcome on this branch.
+     * A confirmed outcome row wins; for an unconfirmed candidate beacon the
+     * deterministic no-op cases (released generation, offence predating the
+     * generation) are derived from its ancestry so validation agrees with the
+     * outcome confirmation will record.
+     */
+    private static boolean slashEventApplied(BlockStoreInterface store,
+            Sha256Hash confirmingBeacon, Sha256Hash slashingHash) {
+        Boolean outcome = StakeService.slashAppliedOnBranch(confirmingBeacon, slashingHash, store);
+        if (outcome != null) {
+            return outcome;
+        }
+        if (!net.bigtai.server.service.base.ReferenceVerdicts.isValidationStore(store)) {
+            // Strict/legacy folds treat an undecided outcome as provisionally
+            // applied until confirmation records the terminal outcome.
+            return true;
+        }
+        Block slashing = null;
+        try {
+            slashing = store.get(slashingHash);
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "slashing evidence is unreadable at " + slashingHash, e);
+        }
+        if (slashing == null) {
+            // A validation-mode read cannot guess the branch outcome without
+            // either the authoritative applied/no-op row or the evidence body
+            // needed to derive it. Missing chain state must defer instead of
+            // excluding a live generation speculatively.
+            throw new TransientCheckException(
+                    "slashing evidence body is missing at " + slashingHash
+                            + " with no recorded applied/no-op outcome at " + confirmingBeacon);
+        }
+        if (confirmingBeacon == null) {
+            return true;
+        }
+        return StakeService.slashingWouldApplyOnBranch(slashing, confirmingBeacon, store);
+    }
+
     private static void emitActionFact(BranchFacts.ActionFact af, Sha256Hash blockHash, long position,
             Sha256Hash confirmingBeacon, BlockStoreInterface store, long slots,
             List<Event> events, List<AncestryChurnReplay.Transition> transitions) {
@@ -438,18 +723,16 @@ public final class AncestryFold {
             record.setTxHash(af.txHash());
             record.setActivatedEpoch(activation);
             events.add(new Event(position, blockHash, af.pubkey(), true, false, false, record));
-            long evalEpoch = af.evaluationEpoch() >= 0 ? af.evaluationEpoch()
-                    : (slots > 0 ? Math.max(0L, (position > 0 ? position - 1 : 0L) / slots) : -1L);
+            long evalEpoch = transitionApplyEpoch(position, af.evaluationEpoch(), slots);
             transitions.add(new AncestryChurnReplay.Transition(blockHash, af.pubkey(), position,
-                    evalEpoch, true, activation));
+                    evalEpoch, true, transitionBaseActivation(evalEpoch, activation, slots)));
         } else if (af.kind() == 'X') {
             events.add(new Event(position, blockHash, af.pubkey(), false, false, true, null));
-            long evalEpoch = af.evaluationEpoch() >= 0 ? af.evaluationEpoch()
-                    : (slots > 0 ? Math.max(0L, (position > 0 ? position - 1 : 0L) / slots) : -1L);
+            long evalEpoch = transitionApplyEpoch(position, af.evaluationEpoch(), slots);
             transitions.add(new AncestryChurnReplay.Transition(blockHash, af.pubkey(), position,
                     evalEpoch, false, -1L));
         } else if (af.kind() == 'L') {
-            if (Boolean.FALSE.equals(StakeService.slashAppliedOnBranch(confirmingBeacon, blockHash, store))) {
+            if (!slashEventApplied(store, confirmingBeacon, blockHash)) {
                 return;
             }
             events.add(new Event(position, blockHash, af.pubkey(), false, true, false, null));
@@ -484,16 +767,19 @@ public final class AncestryFold {
                     }
                     events.add(new Event(fe.position(), fe.blockHash(), fe.pubkey(), true, false, false,
                             record));
+                    long applyEpoch = transitionApplyEpoch(fe.position(), fe.evaluationEpoch(), slots);
                     transitions.add(new AncestryChurnReplay.Transition(fe.blockHash(), fe.pubkey(),
-                            fe.position(), fe.evaluationEpoch(), true, record.getActivatedEpoch()));
+                            fe.position(), applyEpoch, true,
+                            transitionBaseActivation(applyEpoch, record.getActivatedEpoch(), slots)));
                 } else if (fe.kind() == 'X') {
                     if (fe.pubkey() == null) {
                         continue;
                     }
                     events.add(new Event(fe.position(), fe.blockHash(), fe.pubkey(), false, false, true,
                             null));
+                    long applyEpoch = transitionApplyEpoch(fe.position(), fe.evaluationEpoch(), slots);
                     transitions.add(new AncestryChurnReplay.Transition(fe.blockHash(), fe.pubkey(),
-                            fe.position(), fe.evaluationEpoch(), false, -1L));
+                            fe.position(), applyEpoch, false, -1L));
                 } else if (fe.kind() == 'L') {
                     if (fe.pubkey() == null || !fe.applied()) {
                         continue;
@@ -525,20 +811,24 @@ public final class AncestryFold {
                         continue;
                     }
                     events.add(new Event(position, blockHash, record.getPubkey(), true, false, false, record));
+                    long applyEpoch = transitionApplyEpoch(position,
+                            StakeService.evaluationEpoch(block, store, slots), slots);
                     transitions.add(new AncestryChurnReplay.Transition(blockHash, record.getPubkey(), position,
-                            StakeService.evaluationEpoch(block, store, slots), true, record.getActivatedEpoch()));
+                            applyEpoch, true,
+                            transitionBaseActivation(applyEpoch, record.getActivatedEpoch(), slots)));
                 } else if (block.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
                     byte[] pubkey = exitPubkey(block, blockHash);
                     if (pubkey != null) {
                         events.add(new Event(position, blockHash, pubkey, false, false, true, null));
+                        long applyEpoch = transitionApplyEpoch(position,
+                                StakeService.evaluationEpoch(block, store, slots), slots);
                         transitions.add(new AncestryChurnReplay.Transition(blockHash, pubkey, position,
-                                StakeService.evaluationEpoch(block, store, slots), false, -1L));
+                                applyEpoch, false, -1L));
                     }
                 } else if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
                     byte[] pubkey = slashingPubkey(block, blockHash);
-                    if (pubkey != null && !Boolean.FALSE.equals(
-                            StakeService.slashAppliedOnBranch(confirmingBeacons.get(blockHash),
-                                    blockHash, store))) {
+                    if (pubkey != null && slashEventApplied(store,
+                            confirmingBeacons.get(blockHash), blockHash)) {
                         events.add(new Event(position, blockHash, pubkey, false, true, false, null));
                     }
                 }
@@ -547,9 +837,30 @@ public final class AncestryFold {
         events.sort(Comparator.comparingLong(Event::position)
                 .thenComparing(ev -> ev.blockHash().toString()));
 
+        List<AncestryChurnReplay.SlashOffence> slashOffences = new ArrayList<>();
+        for (Event ev : events) {
+            if (ev.slash() && ev.pubkey() != null) {
+                long slashEffective = ev.position() > 0 ? ev.position() - 1 : 0L;
+                long slashEpoch = slots > 0 ? slashEffective / slots : 0L;
+                slashOffences.add(new AncestryChurnReplay.SlashOffence(ev.position(), slashEpoch,
+                        ev.pubkey()));
+            }
+        }
+        AncestryChurnReplay.Replay replay = AncestryChurnReplay.replay(transitions,
+                net.bigtai.store.GenesisValidatorSeeds.configured().size(), slashOffences);
+
+        List<LifecycleEvent> lifecycleEvents = new ArrayList<>();
+        for (Event ev : events) {
+            if (ev.pubkey() == null) {
+                continue;
+            }
+            char kind = ev.stake() ? 'S' : (ev.slash() ? 'L' : 'X');
+            long effective = ev.position() > 0 ? ev.position() - 1 : 0L;
+            lifecycleEvents.add(new LifecycleEvent(effective, ev.blockHash(), ev.pubkey(), kind));
+        }
+
         // Phase 6b: the applied fact wins; a never-applied block uses the replay.
-        Map<Sha256Hash, Long> replay = AncestryChurnReplay.stakeActivations(transitions,
-                net.bigtai.store.GenesisValidatorSeeds.configured().size());
+        Map<Sha256Hash, Long> replayActivations = replay.stakeActivations();
 
         List<Generation> allGenerations = new ArrayList<>();
         Map<String, Generation> current = new LinkedHashMap<>();
@@ -573,8 +884,11 @@ public final class AncestryFold {
                     // the churn schedule deterministically.
                     Sha256Hash confirmingBeacon = confirmingBeacons.get(ev.blockHash());
                     long applied = StakeService.stakeActivationOf(ev.blockHash(), confirmingBeacon, store);
-                    long activation = applied >= 0 ? applied
-                            : replay.getOrDefault(ev.blockHash(), ev.record().getActivatedEpoch());
+                    boolean seedReplacement = StakeService.isSeedReplacement(ev.blockHash(), store)
+                            || StakeService.isGenesisSeedIdentity(ev.pubkey(), store);
+                    long activation = seedReplacement ? 0L : (applied >= 0 ? applied
+                            : replayActivations.getOrDefault(ev.blockHash(),
+                                    ev.record().getActivatedEpoch()));
                     generation = new Generation(ev.pubkey(), ev.blockHash(), ev.position(),
                             ev.record(), ev.record().getAmount(), activation);
                     generation.stakeBlocks.add(ev.blockHash());
@@ -707,7 +1021,8 @@ public final class AncestryFold {
         for (Generation g : acceptedGenerations) {
             acceptedStakeBlocks.addAll(g.stakeBlocks);
         }
-        return new Derived(stakes, slashed, exited, branchGenerations, acceptedStakeBlocks);
+        return new Derived(stakes, slashed, exited, branchGenerations, acceptedStakeBlocks,
+                lifecycleEvents);
     }
 
     /**
@@ -749,8 +1064,9 @@ public final class AncestryFold {
         for (long epoch = Math.max(0L, minWithdrawable); epoch <= maxEpoch && remaining > 0; epoch++) {
             long active = 0L;
             for (Generation g : generations) {
+                long exitPosition = g.exitPosition;
                 if (g.activation <= epoch
-                        && (g.exitPosition < 0 || g.exitPosition / slots > epoch)
+                        && (exitPosition < 0 || exitPosition / slots > epoch)
                         && (g.slashPosition < 0 || g.slashPosition / slots > epoch)) {
                     active++;
                 }
@@ -910,13 +1226,20 @@ public final class AncestryFold {
                         List<StakeRecord> localRows = null;
                         BranchSeedFacts seedFacts = null;
                         boolean seedFallback = false;
+                        // Recursive release-finality resolution inside the fold
+                        // itself must not re-enter validation-mode fold
+                        // derivation: the overlaid generations already carry
+                        // the branch lifecycle, and only local no-generation
+                        // seed rows are needed from the delegate.
+                        BlockStoreInterface localStore =
+                                net.bigtai.server.service.base.ReferenceVerdicts.rawStore(delegate);
                         try {
                             boolean atPosition = "getActiveStakeDepositsOnAncestryAtPosition".equals(name)
                                     || overrideBound >= 0;
                             localRows = atPosition
-                                    ? delegate.getActiveStakeDepositsOnAncestryAtPosition(epoch, anchorHash,
+                                    ? localStore.getActiveStakeDepositsOnAncestryAtPosition(epoch, anchorHash,
                                             overrideBound)
-                                    : delegate.getActiveStakeDepositsOnAncestry(epoch, anchorHash);
+                                    : localStore.getActiveStakeDepositsOnAncestry(epoch, anchorHash);
                         } catch (TransientCheckException prunedOrMissing) {
                             // Only a proven pruned anchor may use the branch
                             // facts. A missing anchor or a transient store
@@ -925,7 +1248,7 @@ public final class AncestryFold {
                             if (!isProvablyPrunedAnchor(delegate, anchorHash, prunedOrMissing)) {
                                 throw prunedOrMissing;
                             }
-                            seedFacts = readBranchSeedFacts(anchorHash, delegate);
+                            seedFacts = readBranchSeedFacts(anchorHash, delegate, slots);
                             if (seedFacts == null) {
                                 throw new TransientCheckException(
                                         "pruned anchor branch facts are unavailable for " + anchorHash,
@@ -1020,13 +1343,15 @@ public final class AncestryFold {
      *
      * @return null when the fact chain cannot be proven complete
      */
-    private static BranchSeedFacts readBranchSeedFacts(Sha256Hash anchor, BlockStoreInterface store) {
+    private static BranchSeedFacts readBranchSeedFacts(Sha256Hash anchor, BlockStoreInterface store,
+            long slots) {
         if (anchor == null || store == null) {
             return null;
         }
         Map<Sha256Hash, Long> beacons = new LinkedHashMap<>();
         Map<String, Long> slashPositions = new HashMap<>();
         Map<String, Long> exitPositions = new HashMap<>();
+        Map<Sha256Hash, BranchFacts.LifecycleFact> lifecycle = new LinkedHashMap<>();
         Set<Sha256Hash> seen = new HashSet<>();
         Sha256Hash cursor = anchor;
         while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
@@ -1071,21 +1396,24 @@ public final class AncestryFold {
                     }
                     beacons.put(cursor, ri.getChainlength());
                     if (ri.getBlocks() != null) {
-                        for (Sha256Hash ref : ri.getBlocks()) {
+                        java.util.Set<Sha256Hash> acceptedRefs;
+                        try {
+                            acceptedRefs = net.bigtai.server.service.base.ReferenceVerdicts
+                                    .acceptedReferencesOnBranch(store, cursor, ri.getBlocks());
+                        } catch (net.bigtai.exception.BlockStoreException unreadable) {
+                            throw new TransientCheckException(
+                                    "branch seed reference summary is unreadable at " + cursor,
+                                    unreadable);
+                        }
+                        for (Sha256Hash ref : acceptedRefs) {
                             BranchFacts.ActionFact af = BranchFacts.readAction(ref, store);
                             if (af == null || af.kind() == 0 || af.pubkey() == null) {
                                 continue;
                             }
-                            boolean applied = true;
-                            if (af.kind() == 'L') {
-                                Boolean outcome = StakeService.slashAppliedOnBranch(
-                                        cursor, ref, store);
-                                if (outcome != null) {
-                                    applied = outcome;
-                                }
-                            }
-                            recordSeedEvent(af.pubkey(), af.kind(), ri.getChainlength(), applied,
-                                    slashPositions, exitPositions);
+                            boolean applied = af.kind() != 'L'
+                                    || slashEventApplied(store, cursor, ref);
+                            addSeedLifecycle(lifecycle,
+                                    af.lifecycle(ri.getChainlength(), ref, cursor).withApplied(applied));
                         }
                     }
                     Sha256Hash prev = ri.getPrevRewardHash();
@@ -1100,25 +1428,18 @@ public final class AncestryFold {
             beacons.put(fact.hash(), fact.chainlength());
             if (fact.confirmed()) {
                 for (BranchFacts.LifecycleFact fe : fact.events()) {
-                    recordSeedEvent(fe.pubkey(), fe.kind(), fe.position(), fe.applied(),
-                            slashPositions, exitPositions);
+                    addSeedLifecycle(lifecycle, fe);
                 }
             } else {
-                for (Sha256Hash ref : fact.references()) {
+                for (Sha256Hash ref : acceptedFactReferences(store, fact)) {
                     BranchFacts.ActionFact af = BranchFacts.readAction(ref, store);
                     if (af == null || af.kind() == 0 || af.pubkey() == null) {
                         continue;
                     }
-                    boolean applied = true;
-                    if (af.kind() == 'L') {
-                        Boolean outcome = StakeService.slashAppliedOnBranch(
-                                fact.hash(), ref, store);
-                        if (outcome != null) {
-                            applied = outcome;
-                        }
-                    }
-                    recordSeedEvent(af.pubkey(), af.kind(), fact.chainlength(), applied,
-                            slashPositions, exitPositions);
+                    boolean applied = af.kind() != 'L'
+                            || slashEventApplied(store, fact.hash(), ref);
+                    addSeedLifecycle(lifecycle,
+                            af.lifecycle(fact.chainlength(), ref, fact.hash()).withApplied(applied));
                 }
             }
             Sha256Hash parent = fact.prevReward();
@@ -1127,21 +1448,59 @@ public final class AncestryFold {
             }
             cursor = parent;
         }
+        recordSeedLifecyclePositions(lifecycle, slots, slashPositions, exitPositions);
         return new BranchSeedFacts(beacons, slashPositions, exitPositions);
     }
 
-    private static void recordSeedEvent(byte[] pubkey, char kind, long position, boolean applied,
+    /** One earliest lifecycle event per block, matching {@link #derive}. */
+    private static void addSeedLifecycle(Map<Sha256Hash, BranchFacts.LifecycleFact> unique,
+            BranchFacts.LifecycleFact fe) {
+        if (fe == null || fe.blockHash() == null || fe.kind() == 0 || fe.pubkey() == null) {
+            return;
+        }
+        BranchFacts.LifecycleFact prior = unique.get(fe.blockHash());
+        if (prior == null || fe.position() < prior.position()
+                || (fe.position() == prior.position()
+                        && fe.confirmingBeacon() != null && prior.confirmingBeacon() != null
+                        && fe.confirmingBeacon().toString()
+                                .compareTo(prior.confirmingBeacon().toString()) < 0)) {
+            unique.put(fe.blockHash(), fe);
+        }
+    }
+
+    /**
+     * Reconstructs seed slash/exit exclusion positions from branch facts using
+     * the same L-1 effective position as {@link #derive}, even when the anchor
+     * block body is pruned.
+     */
+    private static void recordSeedLifecyclePositions(
+            Map<Sha256Hash, BranchFacts.LifecycleFact> lifecycle, long slots,
             Map<String, Long> slashPositions, Map<String, Long> exitPositions) {
-        if (pubkey == null || position < 0) {
+        if (lifecycle == null || lifecycle.isEmpty()) {
             return;
         }
-        if (kind == 'L' && !applied) {
+        for (BranchFacts.LifecycleFact fe : lifecycle.values()) {
+            if (fe.pubkey() == null || fe.position() < 0) {
+                continue;
+            }
+            if (fe.kind() == 'L') {
+                if (!fe.applied()) {
+                    continue;
+                }
+                long effective = fe.position() > 0 ? fe.position() - 1 : 0L;
+                recordSeedEffective(fe.pubkey(), 'L', effective, slashPositions, exitPositions);
+            } else if (fe.kind() == 'X') {
+                long effective = fe.position() > 0 ? fe.position() - 1 : 0L;
+                recordSeedEffective(fe.pubkey(), 'X', effective, slashPositions, exitPositions);
+            }
+        }
+    }
+
+    private static void recordSeedEffective(byte[] pubkey, char kind, long effective,
+            Map<String, Long> slashPositions, Map<String, Long> exitPositions) {
+        if (pubkey == null || effective < 0 || (kind != 'L' && kind != 'X')) {
             return;
         }
-        if (kind != 'L' && kind != 'X') {
-            return;
-        }
-        long effective = position > 0 ? position - 1 : 0L;
         String key = Utils.HEX.encode(pubkey);
         Map<String, Long> target = kind == 'L' ? slashPositions : exitPositions;
         Long prior = target.get(key);
@@ -1375,9 +1734,19 @@ public final class AncestryFold {
         if (stakeBlockHash == null || confirmingBeacon == null || store == null || params == null) {
             return -1L;
         }
-        Block stake = store.get(stakeBlockHash);
+        Block stake;
+        try {
+            stake = store.get(stakeBlockHash);
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException(
+                    "stake activation body is unreadable at " + stakeBlockHash, e);
+        }
         if (stake == null) {
-            return -1L;
+            // Missing body is missing chain state, never "no transition":
+            // returning -1 here wrote a confirmation row without its activation
+            // fact and diverged from a node that retained the block.
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "stake activation body is missing at " + stakeBlockHash);
         }
         long slots = params.getSlotsPerEpoch();
         // 2026-12-20 review item 6: the activation fact is derived from the
@@ -1403,10 +1772,17 @@ public final class AncestryFold {
         java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
         Sha256Hash cursor = confirmingBeacon.getHash();
         int steps = 0;
-        while (cursor != null && steps++ < MAX_ANCESTRY_WALK) {
+        while (cursor != null) {
+            if (steps++ >= MAX_ANCESTRY_WALK) {
+                // 2026-12-18 review: never derive a partial window as a
+                // missing/absent activation fact at the cap. Defer instead.
+                throw new TransientCheckException(
+                        "stake activation ancestry exceeds walk bound at " + cursor);
+            }
             Block beacon = store.get(cursor);
             if (beacon == null) {
-                return -1L;
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "stake activation ancestry block is missing at " + cursor);
             }
             if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
                 break;
@@ -1415,24 +1791,35 @@ public final class AncestryFold {
                 cursor = beacon.getPrevBlockHash();
                 continue;
             }
-            RewardInfo ri;
-            try {
-                ri = rewardInfo(beacon, cursor);
-            } catch (TransientCheckException e) {
-                return -1L;
-            }
+            RewardInfo ri = rewardInfo(beacon, cursor);
             if (ri.getChainlength() < 0) {
-                return -1L;
+                throw new TransientCheckException(
+                        "stake activation ancestry position is not derivable at " + cursor);
             }
             long position = ri.getChainlength();
             if (ri.getBlocks() != null) {
-                for (Sha256Hash referenced : ri.getBlocks()) {
+                // Missing/corrupt reference side state must defer the
+                // confirmation rather than silently omitting the activation
+                // fact. Only an explicit empty transition window returns -1.
+                java.util.Set<Sha256Hash> acceptedRefs = net.bigtai.server.service.base.ReferenceVerdicts
+                        .acceptedReferencesOnBranch(store, cursor, ri.getBlocks());
+                for (Sha256Hash referenced : acceptedRefs) {
                     if (referenced == null || !seen.add(referenced)) {
                         continue;
                     }
-                    Block child = store.get(referenced);
+                    Block child;
+                    try {
+                        child = store.get(referenced);
+                    } catch (BlockStoreException e) {
+                        throw new TransientCheckException(
+                                "stake activation referenced block is unreadable at " + referenced, e);
+                    }
                     if (child == null) {
-                        continue;
+                        // A pruned/partial node must not silently skip an
+                        // accepted STAKE/EXIT transition and compute a different
+                        // churn activation than a node with the body.
+                        throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                                "stake activation referenced block is missing at " + referenced);
                     }
                     if (child.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
                         StakeRecord record = StakeService.stakeRecordFromBlock(child, store, params);
@@ -1464,8 +1851,13 @@ public final class AncestryFold {
             List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(applyEpoch,
                     confirmingBeacon.getHash());
             seedActive = active == null ? 0L : active.size();
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.VerificationException e) {
+            throw e;
         } catch (Exception e) {
-            return -1L;
+            throw new TransientCheckException(
+                    "stake activation active-set read failed at " + confirmingBeacon.getHash(), e);
         }
         Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(transitions, seedActive);
         Long activation = activations.get(stakeBlockHash);

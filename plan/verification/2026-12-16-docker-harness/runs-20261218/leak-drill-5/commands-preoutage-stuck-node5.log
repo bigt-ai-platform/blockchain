@@ -1,0 +1,63 @@
+[1;33m[INFO][0m starting 5-node L0 mesh (image layer0-server:review-2026-12-19-syncfix)
+ Network fulltest_l0-test-net Creating 
+ Network fulltest_l0-test-net Created 
+ Container l0-pg-4 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-pg-1 Creating 
+ Container l0-pg-0 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-pg-3 Created 
+ Container l0-svr-3 Creating 
+ Container l0-pg-1 Created 
+ Container l0-svr-1 Creating 
+ Container l0-pg-2 Created 
+ Container l0-svr-2 Creating 
+ Container l0-pg-0 Created 
+ Container l0-svr-0 Creating 
+ Container l0-pg-4 Created 
+ Container l0-svr-4 Creating 
+ Container l0-svr-3 Created 
+ Container l0-svr-2 Created 
+ Container l0-svr-1 Created 
+ Container l0-svr-4 Created 
+ Container l0-svr-0 Created 
+ Container l0-pg-0 Starting 
+ Container l0-pg-1 Starting 
+ Container l0-pg-4 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-0 Started 
+ Container l0-pg-0 Waiting 
+ Container l0-pg-4 Started 
+ Container l0-pg-4 Waiting 
+ Container l0-pg-1 Started 
+ Container l0-pg-1 Waiting 
+ Container l0-pg-2 Started 
+ Container l0-pg-2 Waiting 
+ Container l0-pg-3 Started 
+ Container l0-pg-3 Waiting 
+ Container l0-pg-3 Healthy 
+ Container l0-svr-3 Starting 
+ Container l0-svr-3 Started 
+ Container l0-pg-0 Healthy 
+ Container l0-svr-0 Starting 
+ Container l0-pg-4 Healthy 
+ Container l0-svr-4 Starting 
+ Container l0-svr-0 Started 
+ Container l0-pg-1 Healthy 
+ Container l0-svr-1 Starting 
+ Container l0-svr-4 Started 
+ Container l0-pg-2 Healthy 
+ Container l0-svr-2 Starting 
+ Container l0-svr-1 Started 
+ Container l0-svr-2 Started 
+[0;32m[OK][0m server :8081 ready
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[0;32m[OK][0m server :8084 ready
+[0;32m[OK][0m server :8085 ready
+[1;33m[INFO][0m chainlength: :8081=2 :8082=2 :8083=2 :8084=2 :8085=2 
+[1;33m[INFO][0m chainlength: :8081=5 :8082=5 :8083=5 :8084=5 :8085=5 
+[1;33m[INFO][0m waiting for a finalized epoch on every node
+:8081=1 :8082=1 :8083=1 :8084=1 :8085=0 [0;31m[FAIL][0m no finalized epoch before the outage
+[1;33m[INFO][0m KEEP_MESH=1: leaving the mesh up for inspection

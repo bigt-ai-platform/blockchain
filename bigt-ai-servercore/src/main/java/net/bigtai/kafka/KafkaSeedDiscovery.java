@@ -37,6 +37,8 @@ public class KafkaSeedDiscovery implements DisposableBean {
 
     private static final int DEFAULT_KAFKA_PORT = 9092;
     private static final long REFRESH_INTERVAL_SEC = 60;
+    /** 2026-12-22 item 24: cap the live broker set and validate advertised endpoints. */
+    private static final int MAX_BROKERS = 64;
 
     @Autowired
     private NetworkParameters networkParameters;
@@ -45,6 +47,8 @@ public class KafkaSeedDiscovery implements DisposableBean {
     private KafkaConfiguration kafkaConfiguration;
 
     private final Set<String> brokers = ConcurrentHashMap.newKeySet();
+    /** True when operator config or trusted DNS seeds define the broker set. */
+    private volatile boolean operatorOrDnsTrusted;
     private Thread refresher;
     private volatile boolean running = true;
 
@@ -52,8 +56,12 @@ public class KafkaSeedDiscovery implements DisposableBean {
     public void init() {
         String staticCfg = kafkaConfiguration.getBootstrapServers();
         if (staticCfg != null && !staticCfg.isBlank()) {
+            operatorOrDnsTrusted = true;
             addDiscovered(staticCfg.split(","));
             log.info("Kafka discovery seeded from config: {}", staticCfg);
+        } else if (networkParameters != null && networkParameters.getDnsSeeds() != null
+                && networkParameters.getDnsSeeds().length > 0) {
+            operatorOrDnsTrusted = true;
         }
         refreshFromDns();
         refresher = new Thread(this::refreshLoop, "kafka-seed-discovery");
@@ -99,11 +107,65 @@ public class KafkaSeedDiscovery implements DisposableBean {
 
     /** Merge gossip-advertised (or config) endpoints into the live set. */
     public void addDiscovered(String... endpoints) {
+        if (endpoints == null) {
+            return;
+        }
         for (String s : endpoints) {
-            if (s != null && !s.isBlank()) {
-                brokers.add(s.trim());
+            if (brokers.size() >= MAX_BROKERS) {
+                return;
+            }
+            String normalized = validEndpoint(s);
+            if (normalized != null) {
+                brokers.add(normalized);
             }
         }
+    }
+
+    /**
+     * 2026-12-22 item 24: an unauthenticated gossip peer may advertise its own
+     * Kafka brokers. When the operator configured static bootstrap servers (or
+     * the chain has trusted DNS seeds), ignore adverts so a peer cannot eclipse
+     * the broker list; always validate and cap the endpoints that are accepted.
+     */
+    public void addGossipAdvertised(String... endpoints) {
+        if (operatorOrDnsTrusted || endpoints == null) {
+            return;
+        }
+        if (endpoints.length > 16) {
+            String[] capped = new String[16];
+            System.arraycopy(endpoints, 0, capped, 0, capped.length);
+            endpoints = capped;
+        }
+        addDiscovered(endpoints);
+    }
+
+    private static String validEndpoint(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 255) {
+            return null;
+        }
+        // host[:port] or [ipv6]:port — no scheme, whitespace, or control bytes.
+        if (s.contains("://") || s.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f)) {
+            return null;
+        }
+        int colon = s.lastIndexOf(':');
+        if (colon >= 0 && !s.startsWith("[")) {
+            if (s.indexOf(':') != colon || colon == 0) {
+                return null;
+            }
+            String port = s.substring(colon + 1);
+            if (port.isEmpty() || port.length() > 5
+                    || !port.chars().allMatch(Character::isDigit)) {
+                return null;
+            }
+            if (Integer.parseInt(port) > 65535) {
+                return null;
+            }
+        }
+        return s;
     }
 
     /**

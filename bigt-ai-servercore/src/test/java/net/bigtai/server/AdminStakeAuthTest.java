@@ -89,6 +89,19 @@ public class AdminStakeAuthTest {
         assertTrue(harness.handlerInvoked);
     }
 
+    @Test
+    public void mutatingAdminCommandsRequireTheAdminCredentialToo() throws Exception {
+        for (ReqCmd command : new ReqCmd[] { ReqCmd.regSubtangle, ReqCmd.updateSubtangle,
+                ReqCmd.adjustHeight, ReqCmd.addAccessGrant, ReqCmd.deleteAccessGrant }) {
+            Harness harness = new Harness(null, false);
+            harness.dispatch(command);
+            assertEquals(403, harness.errorCode().intValue(),
+                    "2026-12-22 item 29: " + command + " must require the admin credential");
+            assertFalse(harness.handlerInvoked,
+                    "rejected " + command + " must never reach the mutation");
+        }
+    }
+
     /** Minimal controller: records whether the layer-specific mutation ran. */
     private static final class Harness {
         final ServerConfiguration configuration = new ServerConfiguration();

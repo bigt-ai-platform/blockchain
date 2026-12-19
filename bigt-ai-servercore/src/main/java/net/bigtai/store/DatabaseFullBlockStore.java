@@ -63,6 +63,7 @@ import net.bigtai.server.data.VaultRecord;
 import net.bigtai.server.data.BatchBlock;
 import net.bigtai.server.data.ChainBlockQueue;
 import net.bigtai.server.data.LockObject;
+import net.bigtai.server.service.AncestryFold;
 /**
  * <p>
  * A generic full block store for a relational database. This generic class
@@ -70,7 +71,8 @@ import net.bigtai.server.data.LockObject;
  * </p>
  * 
  */
-public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase {
+public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
+		implements BlockStoreInterface.ValidationAncestryReader {
 
 	/**
 	 * <p>
@@ -3984,6 +3986,28 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	@Override
 	public List<StakeRecord> getActiveStakeDepositsOnAncestryAtPosition(long currentEpoch, Sha256Hash anchorHash,
 			long positionBoundOverride) throws BlockStoreException {
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, false, null);
+	}
+
+	@Override
+	public List<StakeRecord> getActiveStakeDepositsOnAncestryForValidation(long currentEpoch,
+			Sha256Hash anchorHash, net.bigtai.server.service.base.ServiceBase base)
+			throws BlockStoreException {
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, -1L, true, base);
+	}
+
+	@Override
+	public List<StakeRecord> getActiveStakeDepositsOnAncestryAtPositionForValidation(long currentEpoch,
+			Sha256Hash anchorHash, long positionBoundOverride,
+			net.bigtai.server.service.base.ServiceBase base) throws BlockStoreException {
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, true, base);
+	}
+
+	private List<StakeRecord> activeStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash,
+			long positionBoundOverride, boolean allowUnconfirmedParent,
+			net.bigtai.server.service.base.ServiceBase base) throws BlockStoreException {
+		BlockStoreInterface contextStore = allowUnconfirmedParent
+				? net.bigtai.server.service.base.ReferenceVerdicts.validationView(this, base) : this;
 		if (anchorHash == null) {
 			return new ArrayList<>();
 		}
@@ -3998,6 +4022,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					"stake ancestry anchor is not available: " + anchorHash);
 		}
 		long anchorChainlength = anchorChainlength(anchor);
+		long positionBound = positionBoundOverride >= 0 ? positionBoundOverride
+				: BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
+						params.getSlotsPerEpoch());
+		AncestryFold.Derived validationLifecycle = null;
+		java.util.Map<String, BigInteger> validationFoldedAmounts = java.util.Collections.emptyMap();
+		if (allowUnconfirmedParent && requiresValidationLifecycle(contextStore, anchor)) {
+			validationLifecycle = validationLifecycle(anchor, positionBound, contextStore);
+		}
 		List<StakeRecord> candidates = new ArrayList<>();
 		java.util.Set<String> localPubkeys = new HashSet<>();
 		for (StakeRecord r : getAllStakeDeposits()) {
@@ -4017,14 +4049,17 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		//
 		// 2026-12-14 review (decision): the fold-first reader is switched OFF
 		// until N3/N10-N15 and 6c are fixed. Keep the durable ledger path.
-		addLedgerStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength);
+		addLedgerStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength, contextStore);
+		validationFoldedAmounts = mergeValidationStakeCandidates(candidates, validationLifecycle,
+				contextStore);
 		if (candidates.isEmpty()) {
 			return new ArrayList<>();
 		}
 		Set<Sha256Hash> candidateHashes = new HashSet<>();
 		for (StakeRecord r : candidates) {
 			if (r.getBlockHash() != null && !net.bigtai.server.service.StakeService
-					.stakeConfirmedOnAncestry(r.getBlockHash(), anchor.getHash(), anchorChainlength, this)) {
+					.stakeConfirmedOnAncestry(r.getBlockHash(), anchor.getHash(), anchorChainlength,
+							contextStore)) {
 				// Only blocks the ledger cannot place on THIS anchor's branch
 				// need the walk. A confirmed deposit resolves in O(1), so a
 				// mature chain never walks the full ancestor window for it.
@@ -4035,16 +4070,46 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		if (!candidateHashes.isEmpty()) {
 			Block cursor = anchor;
 			int steps = 0;
+			int segments = 0;
+			Set<Sha256Hash> visited = new HashSet<>();
 			while (cursor != null) {
-				if (steps++ >= MAX_ANCESTRY_WALK) {
-					break;
-				}
-				if (!onBranch.add(cursor.getHash())) {
+				if (!visited.add(cursor.getHash())) {
 					break; // cycle guard (a malformed ancestry must not loop)
 				}
+				if (steps >= MAX_ANCESTRY_WALK) {
+					steps = 0;
+					if (++segments >= 1024) {
+						throw new net.bigtai.server.data.TransientCheckException(
+								"stake active-set ancestry exceeds segmented walk budget at " + anchorHash);
+					}
+				}
+				// Durable finalized-checkpoint index shortcut: a checkpoint
+				// snapshot carries the cumulative confirmed-reference set of
+				// this exact branch from genesis through the checkpoint, so
+				// the reader stops there instead of walking every ancestor.
+				net.bigtai.server.service.AncestryCheckpointIndex.Fold checkpoint =
+						net.bigtai.server.service.AncestryCheckpointIndex.load(contextStore,
+								cursor.getHash());
+				if (checkpoint != null) {
+					onBranch.addAll(checkpoint.confirmed().keySet());
+					for (net.bigtai.server.service.AncestryFold.Beacon b : checkpoint.beacons()) {
+						if (b != null && b.hash() != null) {
+							onBranch.add(b.hash());
+						}
+					}
+					break;
+				}
+				steps++;
+				onBranch.add(cursor.getHash());
 				net.bigtai.core.RewardInfo ri = rewardInfoOf(cursor);
 				if (ri != null && ri.getBlocks() != null) {
-					onBranch.addAll(ri.getBlocks());
+					onBranch.addAll(allowUnconfirmedParent
+							? net.bigtai.server.service.base.ReferenceVerdicts
+									.acceptedReferencesOnBranchForValidation(contextStore,
+											cursor.getHash(), ri.getBlocks(), base)
+							: net.bigtai.server.service.base.ReferenceVerdicts
+									.acceptedReferencesOnBranch(contextStore, cursor.getHash(),
+											ri.getBlocks()));
 				}
 				if (onBranch.containsAll(candidateHashes)) {
 					break; // every candidate already located on this branch
@@ -4064,9 +4129,6 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// exit or slash applied LATER removes the validator from every earlier
 		// epoch too, the recomputed finality at those epochs drops below 2/3,
 		// and the bootstrap window reopens on a chain that already finalized.
-		long positionBound = positionBoundOverride >= 0 ? positionBoundOverride
-				: BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
-						params.getSlotsPerEpoch());
 		for (StakeRecord r : candidates) {
 			if (r.getPubkey() == null) {
 				continue;
@@ -4074,7 +4136,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			BigInteger seedFallbackAmount = null;
 			if (r.getBlockHash() != null) {
 				boolean confirmedOnAnchor = bondConfirmedOnAncestry(r, anchor.getHash(), anchorChainlength,
-						onBranch);
+						onBranch, contextStore);
 				if (confirmedOnAnchor) {
 					// STK-N13 (2026-12-13 review): use the ONE stored activation
 					// epoch, which already includes the churn delay (or 0 for a
@@ -4091,7 +4153,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					// amount is the NEW bond. A read for an earlier epoch must
 					// keep the genesis weight, or the old epoch's weight changes
 					// retroactively.
-					BigInteger genesisAmount = genesisSeedAmount(r.getPubkey(), this);
+					BigInteger genesisAmount = genesisSeedAmount(r.getPubkey(), contextStore);
 					BigInteger historical = historicalSeedWeight(genesisAmount,
 							chainEpochOfBlock(r.getBlockHash()), currentEpoch, r.getAmount());
 					if (historical != null) {
@@ -4105,7 +4167,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					// configured genesis seed, its membership and amount are a
 					// GENESIS fact and must not vanish with the row's current
 					// block hash. Count it at the configured seed amount.
-					seedFallbackAmount = genesisSeedAmount(r.getPubkey(), this);
+					seedFallbackAmount = genesisSeedAmount(r.getPubkey(), contextStore);
 					if (seedFallbackAmount == null) {
 						continue;
 					}
@@ -4120,14 +4182,27 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// exit or slash applied LATER removes the validator from every earlier
 			// epoch too, the recomputed finality at those epochs drops below 2/3,
 			// and the bootstrap window reopens on a chain that already finalized.
-			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(),
-					net.bigtai.server.service.StakeService.generationOf(r), anchor.getHash(),
-					positionBound, this)) {
+			Sha256Hash generation = net.bigtai.server.service.StakeService.generationOf(r);
+			if (validationLifecycle != null
+					&& (validationLifecycle.isSlashedOnBranch(r.getPubkey(), generation, positionBound)
+							|| validationLifecycle.isExitedOnBranch(r.getPubkey(), generation,
+									positionBound))) {
+				// Validation mode derives the branch lifecycle from the
+				// validation-mode ancestry facts, including accepted STAKE/
+				// EXIT/SLASHING transitions on an unconfirmed parent whose
+				// confirmation side-effect ledgers do not exist locally yet.
 				continue;
 			}
-			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(),
-					net.bigtai.server.service.StakeService.generationOf(r), anchor.getHash(),
-					positionBound, this)) {
+			// Durable branch ledgers are still authoritative for lifecycle
+			// facts the fold cannot represent (for example proposal-equivocation
+			// slashes). Read the plain store here so the validation fold is not
+			// re-entered recursively.
+			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), generation,
+					anchor.getHash(), positionBound, this)) {
+				continue;
+			}
+			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), generation,
+					anchor.getHash(), positionBound, this)) {
 				continue;
 			}
 			// Finding 3: weights must be the bonds confirmed on the anchor's
@@ -4138,8 +4213,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// position as membership. Reading it at the anchor tip let a slash
 			// or burn two epochs later reduce the weight used to re-derive an
 			// already-justified epoch, un-justifying it on some nodes only.
+			BigInteger foldedAmount = validationFoldedAmounts.get(
+					net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
 			r.setAmount(seedFallbackAmount != null ? seedFallbackAmount
-					: branchBondAmount(r, anchor.getHash(), positionBound));
+					: foldedAmount != null ? foldedAmount
+					: branchBondAmount(r, anchor.getHash(), positionBound, contextStore));
 			list.add(r);
 		}
 		// H3 (2026-12-09 review): the amount above is the chain-derived PRE-leak
@@ -4152,11 +4230,97 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		// anchor's ancestry (and within the read's position bound) may reduce the
 		// weight. A delta recorded on a different branch used to reduce the same
 		// validator here, so two nodes computed different proposer weights.
-		applyWeightOnlyLeakDeltas(list, currentEpoch, anchor.getHash(), positionBound);
+		applyWeightOnlyLeakDeltas(list, currentEpoch, anchor.getHash(), positionBound, contextStore);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
 		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
 		return list;
+	}
+
+	/**
+	 * True when validation of this anchor has to derive lifecycle facts from
+	 * the validation-mode ancestry rather than only from the durable
+	 * confirmation ledgers. An unconfirmed beacon (the candidate parent being
+	 * validated) has not run confirmation, so its accepted STAKE/EXIT/SLASHING
+	 * references have no stakeconf/stakeact/posexit/posslash rows on this node.
+	 */
+	private boolean requiresValidationLifecycle(BlockStoreInterface contextStore, Block anchor) {
+		if (anchor == null || anchor.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return false;
+		}
+		try {
+			return !contextStore.getRewardConfirmed(anchor.getHash());
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"validation lifecycle confirmation state is not readable at " + anchor.getHash(), e);
+		}
+	}
+
+	private AncestryFold.Derived validationLifecycle(Block anchor, long positionBound,
+			BlockStoreInterface contextStore) throws BlockStoreException {
+		try {
+			AncestryFold fold = AncestryFold.walk(anchor.getHash(), positionBound, contextStore, params);
+			return fold.derive(contextStore);
+		} catch (BlockStoreException e) {
+			throw e;
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"validation lifecycle ancestry is not derivable at " + anchor.getHash(), e);
+		}
+	}
+
+	/**
+	 * Overlay the branch-folded accepted generations on the local/ledger
+	 * candidates. A validator accepted by an unconfirmed parent has no local
+	 * row or stakeconf entry on this node; the fold supplies both membership
+	 * and the confirming-beacon activation the confirmed node has.
+	 */
+	private java.util.Map<String, BigInteger> mergeValidationStakeCandidates(
+			List<StakeRecord> candidates, AncestryFold.Derived derived,
+			BlockStoreInterface contextStore) {
+		java.util.Map<String, BigInteger> foldedAmounts = new java.util.HashMap<>();
+		if (derived == null || derived.stakes() == null || derived.stakes().isEmpty()) {
+			return foldedAmounts;
+		}
+		java.util.Map<String, Integer> indexByPubkey = new java.util.HashMap<>();
+		for (int i = 0; i < candidates.size(); i++) {
+			StakeRecord r = candidates.get(i);
+			if (r != null && r.getPubkey() != null) {
+				indexByPubkey.put(net.bigtai.core.Utils.HEX.encode(r.getPubkey()), i);
+			}
+		}
+		for (java.util.Map.Entry<String, StakeRecord> e : derived.stakes().entrySet()) {
+			StakeRecord folded = e.getValue();
+			if (folded == null || folded.getPubkey() == null) {
+				continue;
+			}
+			StakeRecord copy = new StakeRecord(folded.getPubkey(), folded.getAmount(),
+					folded.getWithdrawalCredentials());
+			copy.setBlockHash(folded.getBlockHash());
+			copy.setTxHash(folded.getTxHash());
+			// A genesis-seed replacement keeps its bootstrap activation 0 on
+			// every node; never let the churn delay hide the seed while its
+			// STAKE is still unconfirmed locally.
+			boolean seedIdentity = net.bigtai.server.service.StakeService
+					.isGenesisSeedIdentity(folded.getPubkey(), contextStore)
+					|| net.bigtai.server.service.StakeService
+							.isSeedReplacement(folded.getBlockHash(), contextStore);
+			copy.setActivatedEpoch(seedIdentity ? 0L : folded.getActivatedEpoch());
+			Integer index = indexByPubkey.get(e.getKey());
+			if (index == null) {
+				indexByPubkey.put(e.getKey(), candidates.size());
+				candidates.add(copy);
+			} else {
+				candidates.set(index, copy);
+			}
+			foldedAmounts.put(e.getKey(), copy.getAmount() == null
+					? BigInteger.ZERO : copy.getAmount());
+		}
+		return foldedAmounts;
 	}
 
 	/** H3: this store applies the weight-only leak deltas in the ancestry read. */
@@ -4175,7 +4339,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * chain.
 	 */
 	private void applyWeightOnlyLeakDeltas(List<StakeRecord> active, long currentEpoch,
-			Sha256Hash anchorHash, long positionBound) {
+			Sha256Hash anchorHash, long positionBound, BlockStoreInterface contextStore) {
 		if (active == null || active.isEmpty() || currentEpoch < 0 || anchorHash == null) {
 			return;
 		}
@@ -4202,7 +4366,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					continue; // a later leak is not part of this read
 				}
 				boolean visible = visibleByEpoch.computeIfAbsent(deltaEpoch,
-						epoch -> leakBoundaryOnAncestry(epoch, anchorHash, positionBound));
+						epoch -> leakBoundaryOnAncestry(epoch, anchorHash, positionBound, contextStore));
 				if (!visible) {
 					continue; // a delta from another branch must not reduce this weight
 				}
@@ -4243,7 +4407,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * node has not stored yet is a MISSING DEPENDENCY, not "off-branch" — the
 	 * read defers so every node derives the same weight once it has the block.
 	 */
-	private boolean leakBoundaryOnAncestry(long epoch, Sha256Hash anchorHash, long positionBound) {
+	private boolean leakBoundaryOnAncestry(long epoch, Sha256Hash anchorHash, long positionBound,
+			BlockStoreInterface contextStore) {
 		try {
 			byte[] raw = getPosState(net.bigtai.server.service.CasperService.LEAK_SERVICE,
 					"leakb_" + epoch);
@@ -4252,7 +4417,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 			return net.bigtai.server.service.base.SettlementReferences
 					.beaconConfirmedOnAncestryAtOrBelow(Sha256Hash.wrap(raw), anchorHash,
-							positionBound, this);
+							positionBound, contextStore);
 		} catch (net.bigtai.exception.VerificationException.MissingDependencyException missing) {
 			// The boundary block is not stored yet. Reading "false" here would
 			// make this node skip a reduction its peers apply.
@@ -4315,7 +4480,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * (ties by stake-block hash), so every node builds the same election list.
 	 */
 	private void addLedgerStakeCandidates(List<StakeRecord> candidates, java.util.Set<String> knownPubkeys,
-			Block anchor, long anchorChainlength) throws BlockStoreException {
+			Block anchor, long anchorChainlength, BlockStoreInterface contextStore)
+			throws BlockStoreException {
 		Map<String, byte[]> ledger;
 		try {
 			ledger = getPosStateByServicePrefix(
@@ -4352,10 +4518,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				continue;
 			}
 			if (!net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(stakeHash, anchor.getHash(),
-					anchorChainlength, this)) {
+					anchorChainlength, contextStore)) {
 				continue;
 			}
-			StakeRecord record = net.bigtai.server.service.StakeService.stakeRecordFromBlock(block, this, params);
+			StakeRecord record = net.bigtai.server.service.StakeService.stakeRecordFromBlock(block,
+					contextStore, params);
 			if (record == null || record.getPubkey() == null) {
 				continue;
 			}
@@ -4392,7 +4559,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				// genesis and bypassed the per-epoch limit on nodes that read
 				// before the apply.
 				long fact = net.bigtai.server.service.StakeService
-						.stakeActivationOf(e.getValue().getBlockHash(), this);
+						.stakeActivationOf(e.getValue().getBlockHash(), contextStore);
 				if (fact < 0) {
 					continue; // never applied here (quorum-queued): not active
 				}
@@ -4403,11 +4570,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			}
 			StakeRecord local = candidates.get(index);
 			if (local.getBlockHash() != null
-					&& bondConfirmedOnAncestry(local, anchor.getHash(), anchorChainlength, new HashSet<>())) {
+					&& bondConfirmedOnAncestry(local, anchor.getHash(), anchorChainlength,
+							new HashSet<>(), contextStore)) {
 				continue; // the local row's generation is a fact on this branch
 			}
 			long fact = net.bigtai.server.service.StakeService
-					.stakeActivationOf(e.getValue().getBlockHash(), this);
+					.stakeActivationOf(e.getValue().getBlockHash(), contextStore);
 			if (fact < 0) {
 				continue; // never applied here (quorum-queued): not active
 			}
@@ -4424,14 +4592,14 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * already confirmed.
 	 */
 	private boolean bondConfirmedOnAncestry(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength,
-			Set<Sha256Hash> onBranch) throws BlockStoreException {
+			Set<Sha256Hash> onBranch, BlockStoreInterface contextStore) throws BlockStoreException {
 		if (record == null || record.getPubkey() == null) {
 			return false;
 		}
 		if (record.getBlockHash() != null
 				&& (onBranch.contains(record.getBlockHash())
 						|| net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(record.getBlockHash(),
-								anchorHash, anchorChainlength, this))) {
+								anchorHash, anchorChainlength, contextStore))) {
 			return true;
 		}
 		List<StakeBond> bonds = getStakeBonds(record.getPubkey());
@@ -4442,7 +4610,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 				}
 				if (onBranch.contains(bond.getBlockHash())
 						|| net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(),
-								anchorHash, anchorChainlength, this)) {
+								anchorHash, anchorChainlength, contextStore)) {
 					return true;
 				}
 			}
@@ -4528,8 +4696,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * amount (configured seed first, seeded row second) because there is no
 	 * block/output to read.
 	 */
-	private BigInteger branchBondAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength)
-			throws BlockStoreException {
+	private BigInteger branchBondAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength,
+			BlockStoreInterface contextStore) throws BlockStoreException {
 		if (record == null || record.getPubkey() == null) {
 			return BigInteger.ZERO;
 		}
@@ -4542,17 +4710,18 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 					continue;
 				}
 				if (net.bigtai.server.service.StakeService.burnVisibleOnAncestry(bond, anchorHash,
-						anchorChainlength, this)) {
+						anchorChainlength, contextStore)) {
 					continue; // burned on this anchor's branch: no longer weight
 				}
 				// R5-REG (2026-12-16 review): never decide weight from this
 				// node's local spent flag. Only a real spender confirmed on the
 				// anchor's ancestry removes the bond.
-				if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(bond, anchorHash, anchorChainlength, this)) {
+				if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(bond, anchorHash,
+						anchorChainlength, contextStore)) {
 					continue;
 				}
-				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(), anchorHash,
-						anchorChainlength, this)) {
+				if (net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(bond.getBlockHash(),
+						anchorHash, anchorChainlength, contextStore)) {
 					sum = sum.add(bond.getAmount() == null ? BigInteger.ZERO : bond.getAmount());
 					any = true;
 				}
@@ -4563,7 +4732,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		if (record.getBlockHash() == null) {
 			// Genesis identity: configured seed amount first, seeded row second.
-			BigInteger seed = genesisSeedAmount(record.getPubkey(), this);
+			BigInteger seed = genesisSeedAmount(record.getPubkey(), contextStore);
 			if (seed != null) {
 				return seed;
 			}
@@ -4571,7 +4740,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 		}
 		// No confirmed bond row: derive the bonded value from the STAKE block's
 		// own output(s), which every node storing the branch can read.
-		BigInteger fromBlock = bondedOutputAmount(record, anchorHash, anchorChainlength);
+		BigInteger fromBlock = bondedOutputAmount(record, anchorHash, anchorChainlength, contextStore);
 		return fromBlock != null ? fromBlock : BigInteger.ZERO;
 	}
 
@@ -4581,8 +4750,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 	 * when the block or transaction is not available (the caller must not fall
 	 * back to the local aggregate).
 	 */
-	private BigInteger bondedOutputAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength)
-			throws BlockStoreException {
+	private BigInteger bondedOutputAmount(StakeRecord record, Sha256Hash anchorHash, long anchorChainlength,
+			BlockStoreInterface contextStore) throws BlockStoreException {
 		if (record == null || record.getBlockHash() == null) {
 			return null;
 		}
@@ -4612,7 +4781,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase 
 			// R5-REG: only a spender confirmed on the anchor's ancestry removes
 			// the weight; a sibling-branch spend does not.
 			if (net.bigtai.server.service.StakeService.bondSpentOnAncestry(block.getHash(), tx.getHash(), 0,
-					anchorHash, anchorChainlength, this)) {
+					anchorHash, anchorChainlength, contextStore)) {
 				return null;
 			}
 			return value;

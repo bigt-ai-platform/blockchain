@@ -243,7 +243,8 @@ public class RandaoService {
     /** True when {@code reveal} is the preimage of {@code commitment} for (pubkey, epoch). */
     public static boolean randaoRevealMatches(byte[] reveal, byte[] commitment, byte[] validatorPubkey,
             long epoch) {
-        if (reveal == null || reveal.length == 0 || commitment == null || commitment.length == 0
+        if (reveal == null || reveal.length != AttestationData.MAX_RANDAO_FIELD_BYTES
+                || commitment == null || commitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES
                 || validatorPubkey == null || validatorPubkey.length == 0) {
             return false;
         }
@@ -449,17 +450,25 @@ public class RandaoService {
      * is bound by a commitment recorded in an earlier epoch).
      *
      * <p>With no commit/reveal set, the documented chain-boundary fallback is the
-     * boundary beacon's hash on the SAME ancestry. When even the boundary is
-     * unreachable (deep cold start) the deterministic epoch seed is used — never
-     * this node's {@code randao/fseed}/{@code fsep} or a wall clock.
+     * boundary beacon's hash on the SAME ancestry. The production entry point
+     * NEVER falls back to a chain-independent deterministic seed: if the anchor
+     * has no derivable reward-chainlength fact or the fixed ancestry cannot be
+     * read, it raises a missing-dependency deferral. A pre-genesis/bootstrap
+     * caller must explicitly select {@link #selectionMixForSlot}.
      */
     public static byte[] seedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot, long slotsPerEpoch,
             BlockStoreInterface store) {
-        byte[] chainSeed = electionSeedForAncestry(ancestryAnchor, slot, slotsPerEpoch, store);
-        if (chainSeed != null) {
-            return chainSeed;
+        if (ancestryAnchor == null || store == null || slotsPerEpoch <= 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "election seed ancestry is unavailable");
         }
-        return deterministicEpochSeed(slot, slotsPerEpoch);
+        byte[] chainSeed = electionSeedForAncestry(ancestryAnchor, slot, slotsPerEpoch, store, true);
+        if (chainSeed == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "election seed has no chain-derived value for anchor "
+                            + ancestryAnchor.getHash());
+        }
+        return chainSeed;
     }
 
     /**
@@ -470,6 +479,11 @@ public class RandaoService {
      */
     public static byte[] electionSeedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot,
             long slotsPerEpoch, BlockStoreInterface store) {
+        return electionSeedForAncestry(ancestryAnchor, slot, slotsPerEpoch, store, false);
+    }
+
+    private static byte[] electionSeedForAncestry(net.bigtai.core.Block ancestryAnchor, long slot,
+            long slotsPerEpoch, BlockStoreInterface store, boolean strictMissingAncestry) {
         if (ancestryAnchor == null || store == null || slotsPerEpoch <= 0) {
             return null;
         }
@@ -487,6 +501,11 @@ public class RandaoService {
                     "election seed ancestry chainlength is not derivable", e);
         }
         if (anchorChainlength < 0) {
+            if (strictMissingAncestry) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "election seed ancestry has no reward chainlength at "
+                                + ancestryAnchor.getHash());
+            }
             return null;
         }
         // The commit/reveal epoch is fixed on the CHAIN axis (the anchor's
@@ -505,10 +524,10 @@ public class RandaoService {
         }
         net.bigtai.core.Block voteAnchor = commitRevealEpoch >= 0
                 ? blockAtOrBelowChainlength(ancestryAnchor, Math.max(0L, voteAnchorChainlength - 1L),
-                        slotsPerEpoch, store)
+                        slotsPerEpoch, store, strictMissingAncestry)
                 : null;
         net.bigtai.core.Block checkpointAnchor = blockAtOrBelowChainlength(ancestryAnchor,
-                checkpointChainlength, slotsPerEpoch, store);
+                checkpointChainlength, slotsPerEpoch, store, strictMissingAncestry);
         if (voteAnchor != null) {
             // The voteAnchor is the block at chainlength (B+1)*S - 1. Include it
             // in the fold: reveal collection accepts the whole [B*S, (B+1)*S)
@@ -549,7 +568,8 @@ public class RandaoService {
      * {@code targetChainlength} on {@code ancestryAnchor}'s ancestry.
      */
     private static net.bigtai.core.Block blockAtOrBelowChainlength(net.bigtai.core.Block ancestryAnchor,
-            long targetChainlength, long slotsPerEpoch, BlockStoreInterface store) {
+            long targetChainlength, long slotsPerEpoch, BlockStoreInterface store,
+            boolean strictMissingAncestry) {
         if (ancestryAnchor == null || store == null || targetChainlength < 0) {
             return null;
         }
@@ -576,29 +596,46 @@ public class RandaoService {
                 if (first && chainlength < targetChainlength) {
                     // The requested fixed position is ahead of this (short)
                     // ancestry. Use its already-fixed reward parent rather than
-                    // the block currently being proposed/verified; if none is
-                    // reachable, fall back to genesis/this stable ancestor.
+                    // the block currently being proposed/verified; a missing
+                    // parent is missing chain state and must defer.
                     if (cursor.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
                         return cursor;
                     }
                     Sha256Hash parentHash = rewardPrevHash(cursor);
                     if (parentHash != null && !Sha256Hash.ZERO_HASH.equals(parentHash)) {
+                        net.bigtai.core.Block parent;
                         try {
-                            net.bigtai.core.Block parent = store.get(parentHash);
-                            if (parent != null) {
-                                return parent;
-                            }
+                            parent = store.get(parentHash);
                         } catch (Exception e) {
                             throw new net.bigtai.server.data.TransientCheckException(
                                     "seed parent ancestor read failed", e);
                         }
+                        if (parent == null) {
+                            if (strictMissingAncestry) {
+                                throw new net.bigtai.server.data.TransientCheckException(
+                                        "seed parent ancestor is missing at " + parentHash);
+                            }
+                            return null;
+                        }
+                        return parent;
                     }
+                    if (strictMissingAncestry) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "seed ancestor has no reward parent at "
+                                        + cursor.getHash());
+                    }
+                    return null;
                 }
                 return cursor;
             }
             first = false;
             Sha256Hash prev = rewardPrevHash(cursor);
             if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                if (strictMissingAncestry) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "seed ancestor chain ended before fixed position "
+                                    + targetChainlength + " at " + cursor.getHash());
+                }
                 return null;
             }
             try {
@@ -607,9 +644,13 @@ public class RandaoService {
                 throw new net.bigtai.server.data.TransientCheckException(
                         "seed ancestor walk failed at " + prev, e);
             }
-        }
-        if (cursor == null) {
-            return null;
+            if (cursor == null) {
+                if (strictMissingAncestry) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "seed ancestor block is missing at " + prev);
+                }
+                return null;
+            }
         }
         throw new net.bigtai.server.data.TransientCheckException(
                 "seed ancestor walk exceeded its bound");
@@ -814,7 +855,8 @@ public class RandaoService {
             String pk = Utils.HEX.encode(att.getValidatorPubkey());
             if (att.getTargetEpoch() == boundaryEpoch - 1) {
                 byte[] commitment = att.getRandaoCommitment();
-                if (commitment == null || commitment.length == 0) {
+                if (commitment == null
+                        || commitment.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
                     continue;
                 }
                 if (!CasperService.commitmentEmbeddingAllowed(embeddingChainlength,
@@ -835,7 +877,9 @@ public class RandaoService {
                 votes.boundaryVoters.add(pk);
                 byte[] reveal = att.getRandaoReveal();
                 // First accepted copy per validator/target epoch wins.
-                if (reveal != null && reveal.length > 0 && !votes.reveals.containsKey(pk)) {
+                if (reveal != null
+                        && reveal.length == AttestationData.MAX_RANDAO_FIELD_BYTES
+                        && !votes.reveals.containsKey(pk)) {
                     votes.reveals.put(pk, reveal);
                     votes.revealSlots.put(pk, att.getSlot());
                 }
@@ -936,18 +980,31 @@ public class RandaoService {
     }
 
     private static long rewardChainlength(net.bigtai.core.Block block, BlockStoreInterface store) {
+        if (block == null) {
+            return -1L;
+        }
+        Exception readFailure = null;
         try {
             long chainlength = store.getRewardChainLength(block.getHash());
             if (chainlength >= 0) {
                 return chainlength;
             }
         } catch (Exception e) {
-            // fall through to the block's own reward data
+            readFailure = e;
         }
         try {
             return new net.bigtai.core.RewardInfo()
                     .parseChecked(block.getTransactions().get(0).getData()).getChainlength();
-        } catch (Exception e) {
+        } catch (Exception parseFailure) {
+            if (readFailure != null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "reward chainlength is not readable at " + block.getHash(), readFailure);
+            }
+            if (block.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_BEACON
+                    && block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "reward chainlength is not derivable at " + block.getHash(), parseFailure);
+            }
             return -1L;
         }
     }

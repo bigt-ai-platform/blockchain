@@ -283,3 +283,226 @@ started concurrently rather than in the required order.
    `fault-drill-5.sh`, `leak-drill-5.sh`, full wall-clock inactivity-leak
    and deep-reorg/partition Docker runs) remain unexecuted on this host
    because `/var/run/docker.sock` and `newuidmap`/`newgidmap` are absent.
+
+## Superseded run — `run-20261217T104242Z`
+
+This run passed (jar SHA-256
+`6d7ebcceac024af1ca393a70ca5a5c948d97b1367a7253020c9d460642ee22fa`, exit 0)
+but predates the final deferred-EXIT durable-exclusion source change
+(`PosTransitionService`/`StakeService`, 2026-12-17 19:18 local). It is retained
+as historical evidence only and is superseded by
+`run-20261217T191336Z` below.
+
+- Stage 1 fresh mesh: all five nodes reached finalized epoch 2 /
+  `bcbc371e…` at chainlength 32.
+- Stage 2 `kill -9` node 3 + restart: all five converged at chainlength 37.
+- Stage 3 2/5 outage: live nodes advanced to chainlength 39 while finalized
+  stayed `bcbc371e…`.
+- Stage 4 rejoin: all five converged on finalized epoch 5 / `2de8fad1…` /
+  head `ebff3851…`.
+- Stage 5 node-5 empty-database replay: all five converged on the same
+  finalized epoch 5 / head with 5 deposits and 0 slashed validators.
+- Stage 6 equal-length competing branches: common confirmed base chainlength
+  61 / `f5f80405…`; isolated node 1 and node 2 extended to chainlength 62 with
+  distinct heads `da2177a0…` and `4f5e3c9a…`; full-mesh heal converged all five
+  on finalized epoch 6 / `b2bf057d…` / head `3353b77c…` at chainlength 65,
+  with 5 deposits and 0 slashed validators.
+
+## Current-tree review-follow-up run — `run-20261217T191336Z`
+
+Executed after rebuilding the executable jar from the current working tree
+(`mvn -q -DskipTests package -pl layer0-server -am`, exit 0;
+`helper/check-layer-deps.sh` — `layer-dependency guard: OK`). Jar SHA-256:
+`adef6b1fee605f3bf6d6e710ec0814298fe7d02443f8dd84b71b96419c91b990`.
+The drill ran `2026-12-17T19:13:36Z`–`19:53:53Z` with `-Dpos.warmupSlots=1`,
+production `Layer0Params` and five independent PostgreSQL databases. Command
+exit was 0 and `commands.log` records
+`PASS: local 5-node production-parameter mesh drill`.
+
+- Stage 1 fresh mesh: all five nodes reached finalized epoch 8 /
+  `283ff7baa15c…` at chainlength 82 (`snapshot-stage1-fresh-finality.json`:
+  all nodes on head `d2595fae39af…`).
+- Stage 2 `kill -9` node 3 + restart: all five converged on finalized epoch 8
+  / `283ff7baa15c…` at chainlength 84, head `ec00c5c6145a…`.
+- Stage 3 2/5 outage: the three live nodes advanced from chainlength 82 to 86
+  while the finalized checkpoint stayed `283ff7baa15c…` at epoch 8.
+- Stage 4 rejoin: all five converged on finalized epoch 15 / `026fab75930d…`,
+  head `a9fadd0b1cc0…` at chainlength 137.
+- Stage 5 node-5 empty-database replay: all five converged on the same
+  finalized epoch 15 / `026fab75930d…` with 5 deposits and 0 slashed
+  validators (snapshot head `552b00478b81…` at chainlength 149).
+- Stage 6 equal-length competing branches: all five stopped on the common
+  confirmed base chainlength 150 / `3a11af12a029…`; isolated node 1 and node 2
+  extended the same base to chainlength 151 with distinct heads
+  `5f6e2c7ed1d2…` and `b6846756b027…` (`competing-branches.txt` and
+  `api/stage6-competing-branches/`). Full-mesh heal converged all five on
+  finalized epoch 18 / `9af594855df6…` and head `04be037b9c83…` at chainlength
+  162. The final point-in-time snapshot (`stage5-final`) had all five nodes on
+  finalized epoch 18 / `9af594855df6…`, head `d0192412849b…` at chainlength
+  163, with 5 deposits and 0 slashed validators.
+- Docker-only harnesses remain unexecuted on this host (no Docker socket or
+  `newuidmap`/`newgidmap`).
+
+## Final review-follow-up run — `run-20261217T223059Z`
+
+Executed sequentially after the final gate on the exact working tree:
+`mvn -q -DskipTests package` (exit 0), `helper/check-layer-deps.sh`
+(`layer-dependency guard: OK`), and `mvn -B verify` (BUILD SUCCESS, 23:48 min,
+all modules, 0 failures/errors; refreshed `mvn-verify.log.gz`). Final jar
+SHA-256: `1121242b549f3dca8cbdbc7a977097c72b2bf57f3f0ac03d73bb7d8bc20caeca`.
+The drill ran with production `Layer0Params`, five independent PostgreSQL
+databases, and `-Dpos.warmupSlots=1`; exit 0 and `commands.log` records
+`PASS: local 5-node production-parameter mesh drill`.
+
+- Stage 1 fresh mesh: finalized epoch 2 / `53e3d1b26a1f…`, head
+  `33d55330714d…` at chainlength 32; all five nodes identical.
+- Stage 2 `kill -9` node 3 + restart: all five converged on finalized epoch 2
+  / `53e3d1b26a1f…`, head `ca0415391a96…` at chainlength 33.
+- Stage 3 2/5 outage: live nodes advanced chainlength 34 -> 36 while the
+  finalized checkpoint stayed `53e3d1b26a1f…` at epoch 2.
+- Stage 4 rejoin nodes 2/3: all five converged on finalized epoch 3 /
+  `f27d0309984d…`, head `47fc2a4f9f9a…` at chainlength 40.
+- Stage 5 node-5 empty-database replay: all five converged on the same
+  finalized epoch 3 / `f27d0309984d…`, head `7cefec33316f…` at chainlength 43;
+  final point-in-time snapshot (`stage5-final`) all five at finalized epoch 4 /
+  `33d55330714d…`, head `0004190cbdee…` at chainlength 49.
+- Stage 6 equal-length competing branches: common confirmed base chainlength
+  43 / `7cefec33316f…`; isolated node 1 and node 2 extended to chainlength 44
+  with distinct heads `d73b6ba97222…` and `d944c9f5b2b3…`; full-mesh heal
+  converged all five on finalized epoch 4 / `33d55330714d…`, head
+  `47b579a592d9…` at chainlength 48.
+- Every snapshot recorded 5 deposits, 0 slashed validators and total bond
+  `160000000000`. Artifacts are retained under `run-20261217T223059Z/`
+  (`commands.log`, `summary.json`, snapshots, hashes, API/DB dumps, node logs).
+
+## C1-C7 review follow-up run — `run-20261218T155816Z`
+
+The final-tree jar (`cb303b911c8461ec2e87765ef1d42733d28979532463a5fa6996f4e652063d5a`)
+was re-verified with the full gate and then the production-parameter local
+five-node drill (`2026-12-18T15:58:16Z`–`16:15:41Z`) exited 0 with
+`PASS: local 5-node production-parameter mesh drill`.
+
+- Stage 1 fresh mesh: all five nodes reached finalized epoch 1 /
+  `0335daddc6fa…` at chainlength 32, head `18cbe69ced08…`.
+- Stage 2 `kill -9` node 3 + restart: all five converged on finalized epoch 1
+  / `0335daddc6fa…`, head `ee2378d75c2a…` at chainlength 34.
+- Stage 3 2/5 outage: pre-outage chainlength 34; live nodes advanced to
+  chainlength 36 while the finalized checkpoint stayed
+  `0335daddc6fa…`.
+- Stage 4 rejoin nodes 2/3: all five converged on finalized epoch 3 /
+  `76557d2012a6…`, head `9fd249f20f16…` at chainlength 48.
+- Stage 5 node-5 empty-database replay: all five converged on finalized epoch 3
+  / `76557d2012a6…`, head `0534232c2139…` at chainlength 51; the final
+  point-in-time snapshot (`stage5-final`) reached finalized epoch 5 /
+  `368bd812ca9c…`, head `0b57db1beeb8…` at chainlength 57.
+- Stage 6 equal-length competing branches: common confirmed base chainlength
+  52 / `3758ba51f8dc…`; isolated branches extended to chainlength 53 with heads
+  `3c85d3c0009b…` and `96a68f12d980…`; full-mesh heal converged all five on
+  finalized epoch 5 / `368bd812ca9c…`, head `fd7970e21cb2…` at chainlength 56.
+- Every snapshot recorded 5 deposits, 0 slashed validators and total bond
+  `160000000000`. Artifacts are retained under `run-20261218T155816Z/`
+  (`commands.log`, `summary.json`, snapshots, hashes, API/DB dumps, node logs).
+
+## Final review-follow-up run — `run-20261218T003522Z`
+
+Executed sequentially after the final gate on the current working tree:
+`mvn -q -DskipTests package` (exit 0; started `2026-12-17T23:38:20Z`),
+`helper/check-layer-deps.sh` (`layer-dependency guard: OK`), and
+`mvn -B verify` (**BUILD SUCCESS**, 24:01 min, all reactor modules, 0
+failures/errors; finished `2026-12-18T01:02:42+01:00`). The retained
+`mvn-verify.log.gz` is this run and contains
+`TargetlessSlashingMissingParentDbTest` (`Tests run: 3, Failures: 0, Errors: 0`)
+and `ProductionParamsConsensusIT` (`Tests run: 1, Failures: 0, Errors: 0`).
+The executable jar after that gate is
+`layer0-server/target/layer0-server-0.6.120-exec.jar`, SHA-256
+`57b51fc91000a3b1f40b96245dffc3d984d4c64dcf8751756f8f13965490ad04`; the mesh
+drill below ran on exactly that jar.
+
+The drill ran `2026-12-18T00:35:22Z`–`00:50:03Z` with production `Layer0Params`,
+five independent PostgreSQL databases, and `-Dpos.warmupSlots=1`; exit 0 and
+`commands.log` records `PASS: local 5-node production-parameter mesh drill`.
+
+- Stage 1 fresh mesh: all five nodes reached finalized epoch 1 /
+  `3a4ff747c66a…` at chainlength 24, head `8cb1c0de9da7…`; all five identical.
+- Stage 2 `kill -9` node 3 + restart: all five converged on finalized epoch 1
+  / `3a4ff747c66a…`, head `de2f57282ce4…` at chainlength 25.
+- Stage 3 2/5 outage: live nodes advanced chainlength 26 -> 28 while the
+  finalized checkpoint stayed `3a4ff747c66a…` at epoch 1.
+- Stage 4 rejoin nodes 2/3: all five converged on finalized epoch 2 /
+  `6cefe3ae7e1b…`, head `7339a4fe3ff5…` at chainlength 32.
+- Stage 5 node-5 empty-database replay: all five converged on the same
+  finalized epoch 2 / `6cefe3ae7e1b…`, head `a44b122c1716…` at chainlength 34;
+  final point-in-time snapshot (`stage5-final`) all five at finalized epoch 5 /
+  `adc14e1b167e…`, head `e3b46915e6cc…` at chainlength 57.
+- Stage 6 equal-length competing branches: common confirmed base chainlength
+  35 / `54aefabe6bb4…`; isolated node 1 and node 2 extended to chainlength 36
+  with distinct heads `cbf9baf175b5…` and `c0b42ea17211…`; full-mesh heal
+  converged all five on finalized epoch 5 / `adc14e1b167e…`, head
+  `ab7731979ae6…` at chainlength 56.
+- Every snapshot recorded 5 deposits, 0 slashed validators and total bond
+  `160000000000`. Artifacts are retained under `run-20261218T003522Z/`
+  (`commands.log`, `summary.json`, snapshots, hashes, API/DB dumps, node logs).
+
+Harness startup-order note: an earlier attempt on the same jar
+(`run-20261218T000253Z`) failed stage 1 because node 5 (the warmup proposer)
+became ready and proposed before the four attesting peers finished their
+readiness probe; the peers then waited for a confirmed length that required
+their votes until the 30-minute readiness timeout. The harness now starts and
+waits for the four attesters before starting node 5, so the fresh-mesh startup
+order is deterministic. No production Java, consensus rule or production
+`Layer0Params` changed; the retained passing run above uses the same jar.
+
+Docker-only harnesses remain unexecuted on this host because
+`/var/run/docker.sock` and `newuidmap`/`newgidmap` are absent.
+
+Those historical Docker-only gaps were later closed on the final tree under
+`plan/verification/2026-12-16-docker-harness/runs-20261218/`; see that
+directory's `README.md` for the final Docker runs.
+
+## Final review-gate verification — 2026-12-19 (`run-final-20261219T025630Z`)
+
+This is the final clean-tree gate after the C1/C2/C6 work retained and the
+approval-gated C3/C4/C5 production changes were reverted:
+
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package`: exit 0; executable jar SHA-256
+  `d1936ec2d4d93d2cf9f13199b6be104b0d41455477d0ef3c85693d4cedea3b8d`.
+- Full `mvn -B verify`: **BUILD SUCCESS**, all reactor modules, failures 0,
+  errors 0, 25:58 min, finished `2026-12-19T04:55:17+01:00`; exit 0. Module
+  results: `bigt-ai-core` 527 tests (8 skipped), `bigt-ai-servercore` 1096
+  surefire + 16 failsafe, `bigt-ai-bridge` 25, `layer0-server` 218 surefire +
+  97 failsafe (9 / 1 skipped), `l1-order-server` 218 + 3 (8 skipped),
+  `l1-payment-server` 3, `l1-social-server` 61. Named final-tree regressions
+  passed: `CheckpointIndexDeepAncestryDbTest` (3/0/0/0),
+  `KeyBundleCanonicalTest` (7/0/0/0), `SlotServiceProposerBudgetTest`
+  (1/0/0/0), `AttestationByteBoundsPathsTest` (4/0/0/0),
+  `UnconfirmedParentLifecycleActiveSetDbTest` (7/0/0/0),
+  `AnchorAncestryWalkBoundTest` (4/0/0/0), `BeaconIdentityVariantIT`
+  (3/0/0/0), `WithdrawalChurnConvergenceDbTest` (4/0/0/0) and
+  `MultiValidatorSlotAdvanceTest` (2/0/0/0).
+  `mvn-verify.log.gz` is this final run; `mvn-verify-summary.txt` records the
+  same reactor summary and gate results. It includes the final SyncBlockService
+  page-anchor fix and the `SyncPageLocalChainValidationTest` regression (12
+  tests): a divergent node now starts range sync at its local finalized
+  checkpoint so a sibling page whose parent is not locally stored still
+  anchors to the shared finalized chain and the fork can switch.
+- Production-parameter five-node local mesh drill
+  `run-final-20261219T025630Z` on that exact jar: exit 0, `PASS: local 5-node
+  production-parameter mesh drill`, all stages passed. Stage 1 all five nodes
+  at chainlength 32, finalized epoch 2 (`6000731fb142…`); stage 2 `kill -9`
+  node-3 restart converged all five at chainlength 39, same finalized epoch 2;
+  stage 3 2/5 outage advanced live nodes 39 -> 41 with the finalized
+  checkpoint unchanged; stage 4 rejoin converged all five on finalized epoch
+  3 (`2f7e3cfa61d6…`) at chainlength 48; stage 5 node-5 empty database replay
+  converged on the same finalized epoch 3 at chainlength 52, then
+  `stage5-final` reached finalized epoch 5 (`abe00666f6bd…`) at chainlength
+  65; stage 6 equal-length competing branches at chainlength 53
+  (`b8e7698fd8b8…` / `8a0aac78b6bf…` above base `7fae6bf627e7…`) healed all
+  five on finalized epoch 5 (`abe00666f6bd…`) at chainlength 64; every
+  snapshot had 5 deposits, 0 slashed validators and total bond
+  `160000000000`. Node logs show the final range-sync anchor path in use
+  (`starts at local finalized chainlength …`) while nodes converged. Artifacts
+  are under `run-final-20261219T025630Z/`.
+- The final-tree `DbAdmin` `copy-keep-duty` helper fix clears destination
+  `pos_state` duty rows before cloning a stopped node's state; stage 6 used
+  it and the restored mesh converged without the prior legacy-duty refusal.

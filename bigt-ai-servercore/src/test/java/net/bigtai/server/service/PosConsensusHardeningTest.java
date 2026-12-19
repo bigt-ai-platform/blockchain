@@ -62,22 +62,76 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
-    public void signingGuardMigratesLegacyDutyHistoryInsteadOfRefusing() {
-        DutyStore store = new DutyStore();
-        store.records.put("duty/attested", "100:old-head:old-target".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        ValidatorDutyService duty = new ValidatorDutyService();
-        // A node restored from a peer's database has the peer's legacy row and no
-        // record for its own key. It must resume signing, not refuse forever
-        // (which silently froze L0 finality).
-        assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
-        // The migration installed a per-validator guard: from here on the normal
-        // slashing rules apply and a regression is refused.
-        assertFalse(duty.reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()));
-        assertTrue(duty.reserveAttestation(signingVote(102, 3, 4, 9), store.proxy()));
-        // A different key without its own record also gets migrated, not refused.
-        AttestationData other = signingVote(103, 4, 5, 11);
-        other.setValidatorPubkey(new byte[] { 4, 5, 6 });
-        assertTrue(duty.reserveAttestation(other, store.proxy()));
+    public void legacyDutyMigrationFailsClosedWithoutAnExplicitFloor() {
+        String migrate = System.getProperty("pos.duty.migrateLegacy");
+        String floor = System.getProperty("pos.duty.migrateLegacyFloorEpoch");
+        try {
+            System.clearProperty("pos.duty.migrateLegacy");
+            System.clearProperty("pos.duty.migrateLegacyFloorEpoch");
+            assertFalse(ValidatorDutyService.legacyDutyMigrationEnabled(),
+                    "legacy migration must be disabled by default");
+
+            DutyStore store = new DutyStore();
+            store.records.put("duty/attested",
+                    "100:old-head:old-target".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            ValidatorDutyService duty = new ValidatorDutyService();
+            // A restored node with only the peer's legacy row must not seed its
+            // guard from a candidate vote and sign unknown history.
+            assertFalse(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+            assertFalse(store.records.containsKey("duty/attestation_guard_"
+                    + Sha256Hash.of(new byte[] { 1, 2, 3 })));
+
+            // Opting in without a floor still refuses.
+            System.setProperty("pos.duty.migrateLegacy", "true");
+            assertFalse(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+            System.setProperty("pos.duty.migrateLegacyFloorEpoch", "not-a-number");
+            assertFalse(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()));
+
+            // A candidate at or below the floor is refused too.
+            System.setProperty("pos.duty.migrateLegacyFloorEpoch", "7");
+            assertFalse(duty.reserveAttestation(signingVote(101, 6, 7, 9), store.proxy()));
+            assertFalse(store.records.containsKey("duty/attestation_guard_"
+                    + Sha256Hash.of(new byte[] { 1, 2, 3 })));
+        } finally {
+            restoreProperty("pos.duty.migrateLegacy", migrate);
+            restoreProperty("pos.duty.migrateLegacyFloorEpoch", floor);
+        }
+    }
+
+    @Test
+    public void explicitFloorAllowsLegacyMigrationAndInstallsThePerKeyGuard() {
+        String migrate = System.getProperty("pos.duty.migrateLegacy");
+        String floor = System.getProperty("pos.duty.migrateLegacyFloorEpoch");
+        try {
+            System.setProperty("pos.duty.migrateLegacy", "true");
+            System.setProperty("pos.duty.migrateLegacyFloorEpoch", "1");
+            DutyStore store = new DutyStore();
+            store.records.put("duty/attested",
+                    "100:old-head:old-target".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            ValidatorDutyService duty = new ValidatorDutyService();
+            assertTrue(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()),
+                    "target epoch 3 is strictly above the explicit floor 1");
+            // The migration installed a per-validator guard: from here on the
+            // normal slashing rules apply and a regression is refused.
+            assertFalse(duty.reserveAttestation(signingVote(100, 2, 3, 7), store.proxy()));
+            assertTrue(duty.reserveAttestation(signingVote(102, 3, 4, 9), store.proxy()));
+            // A different key without its own record also gets migrated above
+            // the same operator floor.
+            AttestationData other = signingVote(103, 4, 5, 11);
+            other.setValidatorPubkey(new byte[] { 4, 5, 6 });
+            assertTrue(duty.reserveAttestation(other, store.proxy()));
+        } finally {
+            restoreProperty("pos.duty.migrateLegacy", migrate);
+            restoreProperty("pos.duty.migrateLegacyFloorEpoch", floor);
+        }
+    }
+
+    private static void restoreProperty(String name, String value) {
+        if (value == null) {
+            System.clearProperty(name);
+        } else {
+            System.setProperty(name, value);
+        }
     }
 
     @Test

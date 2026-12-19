@@ -228,6 +228,9 @@ public class WithdrawalUnwindBranchDbTest {
     private void put(Block block, long chainlength) throws Exception {
         store.put(block);
         updateCl(block, chainlength);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            BranchFactTestSupport.materializeSummary(block, store);
+        }
     }
 
     private void updateCl(Block block, long chainlength) throws Exception {

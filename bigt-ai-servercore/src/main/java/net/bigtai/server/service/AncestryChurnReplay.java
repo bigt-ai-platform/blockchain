@@ -38,9 +38,14 @@ public final class AncestryChurnReplay {
             boolean stake, long baseActivation) {
     }
 
+    /** One confirmed slash affecting a validator's active status from an epoch. */
+    public record SlashOffence(long confirmPosition, long epoch, byte[] pubkey) {
+    }
+
     private static final class State {
         final long activation;
         long exitEpoch = -1;
+        long slashEpoch = -1;
 
         State(long activation) {
             this.activation = activation;
@@ -48,6 +53,11 @@ public final class AncestryChurnReplay {
     }
 
     private AncestryChurnReplay() {
+    }
+
+    /** Churn-admission result for one branch transition stream. */
+    public record Replay(Map<Sha256Hash, Long> stakeActivations,
+            Map<Sha256Hash, Long> applyEpochs) {
     }
 
     /**
@@ -66,32 +76,85 @@ public final class AncestryChurnReplay {
      * only matter near a boundary.
      */
     public static Map<Sha256Hash, Long> stakeActivations(List<Transition> transitions, long seedActiveCount) {
+        return replay(transitions, seedActiveCount).stakeActivations();
+    }
+
+    /**
+     * Full churn-admission replay: the STAKE activation and the APPLY epoch of
+     * every admitted transition (including EXIT, whose deferral determines the
+     * position at which the branch fold retires the validator).
+     */
+    public static Replay replay(List<Transition> transitions, long seedActiveCount) {
+        return replay(transitions, seedActiveCount, List.of());
+    }
+
+    /**
+     * As {@link #replay(List, long)} including confirmed SLASHING offences in
+     * the active-validator count used for the per-epoch churn cap, so a slash
+     * lowers the cap exactly as the live confirmed active set does. Seed-only
+     * exits/slashes without a STAKE transition are also removed from the seed
+     * active count from their effective epoch onward.
+     */
+    public static Replay replay(List<Transition> transitions, long seedActiveCount,
+            List<SlashOffence> slashOffences) {
         Map<Sha256Hash, Long> out = new LinkedHashMap<>();
+        Map<Sha256Hash, Long> applyEpochs = new LinkedHashMap<>();
         if (transitions == null || transitions.isEmpty()) {
-            return out;
+            return new Replay(out, applyEpochs);
         }
         List<Transition> ordered = new ArrayList<>(transitions);
         ordered.sort(Comparator.comparingLong(Transition::confirmPosition)
                 .thenComparing(t -> t.blockHash().toString()));
+        List<SlashOffence> offences = slashOffences == null
+                ? new ArrayList<>() : new ArrayList<>(slashOffences);
+        offences.removeIf(o -> o == null || o.pubkey() == null);
+        offences.sort(Comparator.comparingLong(SlashOffence::confirmPosition)
+                .thenComparing(o -> Utils.HEX.encode(o.pubkey())));
+        java.util.Set<String> stakedPubkeys = new java.util.HashSet<>();
+        for (Transition t : ordered) {
+            if (t != null && t.stake() && t.pubkey() != null) {
+                stakedPubkeys.add(Utils.HEX.encode(t.pubkey()));
+            }
+        }
         Map<String, Map<Long, Integer>> used = new HashMap<>();
         Map<String, State> states = new LinkedHashMap<>();
+        Map<String, Long> seedOffenceEpoch = new HashMap<>();
+        int offenceIndex = 0;
         for (Transition t : ordered) {
             if (t.pubkey() == null) {
                 continue;
+            }
+            while (offenceIndex < offences.size()
+                    && offences.get(offenceIndex).confirmPosition() <= t.confirmPosition()) {
+                SlashOffence offence = offences.get(offenceIndex++);
+                String offenceKey = Utils.HEX.encode(offence.pubkey());
+                State offenceState = states.get(offenceKey);
+                if (offenceState != null) {
+                    long at = Math.max(0L, offence.epoch());
+                    offenceState.slashEpoch = offenceState.slashEpoch < 0
+                            ? at : Math.min(offenceState.slashEpoch, at);
+                } else if (!stakedPubkeys.contains(offenceKey)) {
+                    long at = Math.max(0L, offence.epoch());
+                    Long prior = seedOffenceEpoch.get(offenceKey);
+                    if (prior == null || at < prior) {
+                        seedOffenceEpoch.put(offenceKey, at);
+                    }
+                }
             }
             String type = t.stake() ? "STAKE" : "EXIT";
             Map<Long, Integer> usedByEpoch = used.computeIfAbsent(type, k -> new HashMap<>());
             long epoch = Math.max(0L, t.applyEpoch());
             int guard = 0;
-            while (usedByEpoch.getOrDefault(epoch, 0) >= cap(seedActiveCount + activeAt(epoch, states))
-                    && guard++ < 10_000) {
+            while (usedByEpoch.getOrDefault(epoch, 0) >= cap(activeAt(epoch, states, seedOffenceEpoch,
+                    seedActiveCount, stakedPubkeys)) && guard++ < 10_000) {
                 epoch++;
             }
             usedByEpoch.merge(epoch, 1, Integer::sum);
+            applyEpochs.put(t.blockHash(), epoch);
             String pubkeyHex = Utils.HEX.encode(t.pubkey());
             State state = states.get(pubkeyHex);
             if (t.stake()) {
-                if (state == null || state.exitEpoch >= 0) {
+                if (state == null || state.exitEpoch >= 0 || state.slashEpoch >= 0) {
                     // N3 (2026-12-14 review): a STAKE after an exit starts a new
                     // generation. The live path only admits it once the old row
                     // is gone, so it gets its own activation; treating it as a
@@ -107,22 +170,39 @@ public final class AncestryChurnReplay {
                 }
             } else if (state != null) {
                 state.exitEpoch = epoch;
+            } else if (!stakedPubkeys.contains(pubkeyHex)) {
+                // A genesis/legacy seed EXIT has no STAKE transition state;
+                // retire it from the seed active count at its applied epoch.
+                Long prior = seedOffenceEpoch.get(pubkeyHex);
+                if (prior == null || epoch < prior) {
+                    seedOffenceEpoch.put(pubkeyHex, epoch);
+                }
             }
         }
-        return out;
+        return new Replay(out, applyEpochs);
     }
 
     static long cap(long activeValidators) {
         return Math.max(1L, activeValidators / 32L);
     }
 
-    private static long activeAt(long epoch, Map<String, State> states) {
+    private static long activeAt(long epoch, Map<String, State> states,
+            Map<String, Long> seedOffenceEpoch, long seedActiveCount,
+            java.util.Set<String> stakedPubkeys) {
         long n = 0;
         for (State s : states.values()) {
-            if (s.activation <= epoch && (s.exitEpoch < 0 || s.exitEpoch > epoch)) {
+            if (s.activation <= epoch && (s.exitEpoch < 0 || s.exitEpoch > epoch)
+                    && (s.slashEpoch < 0 || s.slashEpoch > epoch)) {
                 n++;
             }
         }
-        return n;
+        long seedOffences = 0;
+        for (Map.Entry<String, Long> e : seedOffenceEpoch.entrySet()) {
+            if (!stakedPubkeys.contains(e.getKey()) && e.getValue() != null
+                    && e.getValue() <= epoch) {
+                seedOffences++;
+            }
+        }
+        return Math.max(0L, seedActiveCount - seedOffences) + n;
     }
 }

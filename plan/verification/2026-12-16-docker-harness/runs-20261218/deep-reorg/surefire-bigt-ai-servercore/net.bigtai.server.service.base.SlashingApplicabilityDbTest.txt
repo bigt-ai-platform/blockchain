@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: net.bigtai.server.service.base.SlashingApplicabilityDbTest
+-------------------------------------------------------------------------------
+Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.741 s -- in net.bigtai.server.service.base.SlashingApplicabilityDbTest

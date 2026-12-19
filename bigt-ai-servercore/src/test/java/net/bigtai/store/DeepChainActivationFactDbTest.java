@@ -31,6 +31,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.BranchFactTestSupport;
 
 /**
  * Item 8 (2026-12-19 review): the S1 activation writer used a fold that must
@@ -85,6 +86,7 @@ public class DeepChainActivationFactDbTest {
         for (int i = 1; i <= depth; i++) {
             Block next = beacon(parent, i, Set.of());
             store.put(next);
+            BranchFactTestSupport.materializeSummary(next, store);
             parent = next;
         }
 
@@ -93,6 +95,7 @@ public class DeepChainActivationFactDbTest {
         store.put(stake);
         Block confirming = beacon(parent, depth + 1L, Set.of(stake.getHash()));
         store.put(confirming);
+        BranchFactTestSupport.materializeSummary(confirming, store);
 
         StakeService.recordStakeConfirmation(stake, confirming, depth + 1L, store);
 
@@ -110,6 +113,7 @@ public class DeepChainActivationFactDbTest {
         store.put(stake);
         Block confirming = beacon(genesis, 1L, Set.of(stake.getHash()));
         store.put(confirming);
+        BranchFactTestSupport.materializeSummary(confirming, store);
 
         long window = AncestryFold.activationFromWindow(stake.getHash(), confirming, store, params);
         assertTrue(window >= 0, "the window places the deposit");
@@ -133,6 +137,7 @@ public class DeepChainActivationFactDbTest {
         long confirmingChainlength = confirmingEpoch * params.getSlotsPerEpoch();
         Block confirming = beacon(genesis, confirmingChainlength, Set.of(stake.getHash()));
         store.put(confirming);
+        BranchFactTestSupport.materializeSummary(confirming, store);
 
         long activation = AncestryFold.activationFromWindow(stake.getHash(), confirming, store, params);
         assertTrue(activation >= confirmingEpoch,
@@ -166,6 +171,7 @@ public class DeepChainActivationFactDbTest {
         Block confirming = beacon(genesis, confirmingChainlength,
                 Set.of(stakeA.getHash(), stakeB.getHash()));
         store.put(confirming);
+        BranchFactTestSupport.materializeSummary(confirming, store);
 
         long activationA = AncestryFold.activationFromWindow(stakeA.getHash(), confirming, store, params);
         long activationB = AncestryFold.activationFromWindow(stakeB.getHash(), confirming, store, params);

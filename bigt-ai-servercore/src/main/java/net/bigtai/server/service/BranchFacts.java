@@ -25,6 +25,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 
 /**
  * Immutable branch-position facts written when a beacon is confirmed.
@@ -232,6 +233,18 @@ public final class BranchFacts {
             return;
         }
         try {
+            byte[] existing = null;
+            try {
+                existing = store.getPosState(SERVICE, key(beacon.getHash()));
+            } catch (Exception ignore) {
+                // Minimal fixture stores may not have pos_state yet.
+            }
+            if (existing != null && new String(existing, StandardCharsets.UTF_8).startsWith("C|1")
+                    && (acceptedBlocks == null || acceptedBlocks.isEmpty())) {
+                // A pending-drain/empty apply call must not overwrite an
+                // already confirmed branch fact with an empty reference set.
+                return;
+            }
             RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
             if (ri == null || ri.getChainlength() < 0) {
                 throw new TransientCheckException(
@@ -240,10 +253,41 @@ public final class BranchFacts {
             NetworkParameters params = beacon.getParams() != null ? beacon.getParams() : store.getParams();
             long slots = params != null ? params.getSlotsPerEpoch() : 0L;
             boolean epochStart = slots > 0 && SlotService.isEpochStartBeacon(beacon, ri, slots);
+            List<Block> sorted = new ArrayList<>();
+            java.util.Set<Sha256Hash> acceptedHashes = new java.util.HashSet<>();
+            if (acceptedBlocks != null) {
+                for (Block b : acceptedBlocks) {
+                    if (b != null && b.getHash() != null) {
+                        sorted.add(b);
+                        acceptedHashes.add(b.getHash());
+                    }
+                }
+                sorted.sort((a, b) -> a.getHash().toString().compareTo(b.getHash().toString()));
+            }
+            // Only references accepted on this branch belong to the confirmed
+            // branch fact. A declared-but-vetoed reference must not later read
+            // as confirmed from the fact's reference list. A previously
+            // accepted reference re-declared by this beacon is accepted here
+            // too even though it was not newly confirmed in this batch.
+            ReferenceVerdicts.BranchRecorded priorAccepted = null;
+            if (acceptedBlocks != null && ri.getBlocks() != null && !ri.getBlocks().isEmpty()) {
+                try {
+                    priorAccepted = ReferenceVerdicts.recordedOnBranch(store, ri.getPrevRewardHash());
+                } catch (Exception ignore) {
+                    // Minimal fixture store without a parent summary.
+                    priorAccepted = null;
+                }
+            }
             List<Sha256Hash> refs = new ArrayList<>();
             if (ri.getBlocks() != null) {
                 for (Sha256Hash h : ri.getBlocks()) {
-                    if (h != null) {
+                    if (h == null) {
+                        continue;
+                    }
+                    boolean accepted = acceptedBlocks == null
+                            || acceptedHashes.contains(h)
+                            || (priorAccepted != null && priorAccepted.isAccepted(h));
+                    if (accepted) {
                         refs.add(h);
                     }
                 }
@@ -252,19 +296,10 @@ public final class BranchFacts {
 
             List<AttestationData> votes = CasperService.embeddedAttestationsOf(beacon);
             List<LifecycleFact> events = new ArrayList<>();
-            if (acceptedBlocks != null) {
-                List<Block> sorted = new ArrayList<>();
-                for (Block b : acceptedBlocks) {
-                    if (b != null && b.getHash() != null) {
-                        sorted.add(b);
-                    }
-                }
-                sorted.sort((a, b) -> a.getHash().toString().compareTo(b.getHash().toString()));
-                for (Block b : sorted) {
-                    LifecycleFact fact = lifecycleFact(b, beacon, ri.getChainlength(), store, params, slots);
-                    if (fact != null) {
-                        events.add(fact);
-                    }
+            for (Block b : sorted) {
+                LifecycleFact fact = lifecycleFact(b, beacon, ri.getChainlength(), store, params, slots);
+                if (fact != null) {
+                    events.add(fact);
                 }
             }
 

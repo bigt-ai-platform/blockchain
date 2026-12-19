@@ -749,6 +749,29 @@ public abstract class ServiceBase {
 	 * original height order. This keeps confirm-connect cycles fixed-cost at
 	 * backlog depth instead of O(backlog) sequential verification.
 	 */
+	/**
+	 * A copy of {@code source} carrying only {@code blocks} as referenced
+	 * blocks. Used so solidification and solidity checks touch only references
+	 * the shared verdict actually accepted/selected, never declared-but-deferred
+	 * or vetoed references.
+	 */
+	public static RewardInfo rewardInfoWithBlocks(RewardInfo source,
+			java.util.Collection<Sha256Hash> blocks) {
+		java.util.Set<Sha256Hash> selected = new java.util.LinkedHashSet<>();
+		if (blocks != null) {
+			for (Sha256Hash hash : blocks) {
+				if (hash != null) {
+					selected.add(hash);
+				}
+			}
+		}
+		RewardInfo copy = new RewardInfo(source.getPrevRewardHash(), selected,
+				source.getChainlength());
+		copy.setOrdermatchingResult(source.getOrdermatchingResult());
+		copy.setContractResult(source.getContractResult());
+		return copy;
+	}
+
 	public void solidifyBlocks(RewardInfo currRewardInfo, BlockStoreInterface store) throws BlockStoreException {
 		solidifyBlocks(currRewardInfo, store, null);
 	}

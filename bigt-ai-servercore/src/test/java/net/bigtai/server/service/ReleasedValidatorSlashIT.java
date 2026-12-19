@@ -102,6 +102,10 @@ public class ReleasedValidatorSlashIT {
         for (Block b : chain.blocks) {
             storeA.put(b);
             storeB.put(b);
+            if (b.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                BranchFactTestSupport.materializeSummary(b, storeA);
+                BranchFactTestSupport.materializeSummary(b, storeB);
+            }
         }
         storeA.updateBlockEvaluationChainlength(chain.tip.getHash(), 5L * spe);
         storeB.updateBlockEvaluationChainlength(chain.tip.getHash(), 5L * spe);
@@ -167,6 +171,10 @@ public class ReleasedValidatorSlashIT {
         for (Block b : chain.blocks) {
             storeA.put(b);
             storeB.put(b);
+            if (b.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+                BranchFactTestSupport.materializeSummary(b, storeA);
+                BranchFactTestSupport.materializeSummary(b, storeB);
+            }
         }
         storeA.updateBlockEvaluationChainlength(chain.tip.getHash(), 5L * spe);
         storeB.updateBlockEvaluationChainlength(chain.tip.getHash(), 5L * spe);

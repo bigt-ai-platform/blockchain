@@ -205,7 +205,8 @@ public class ValN2AcceptedSetTwoStoreDbTest {
         if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
             // Explicit empty branch summary at this fixture beacon.
             store.savePosState("refout",
-                    "sum|" + Utils.HEX.encode(block.getHash().getBytes()), new byte[0]);
+                    "sum|" + Utils.HEX.encode(block.getHash().getBytes()),
+                    net.bigtai.server.service.base.ReferenceVerdicts.frameSummary("B|1\n"));
         }
     }
 

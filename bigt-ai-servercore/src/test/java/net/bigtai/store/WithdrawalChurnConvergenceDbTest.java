@@ -2,6 +2,7 @@ package net.bigtai.store;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
 import java.sql.Connection;
@@ -53,6 +54,7 @@ public class WithdrawalChurnConvergenceDbTest {
     private PostgreSQLFullBlockStore storeY;
     private StakeService stakeService;
     private final List<PQKey> keys = new ArrayList<>();
+    private Block genesis;
     private Block tip;
 
     @BeforeEach
@@ -140,9 +142,83 @@ public class WithdrawalChurnConvergenceDbTest {
                 "relb_" + tip.getHash() + "_12"));
     }
 
+    @Test
+    public void eachEpochReleasesAtMostChurnAndTheRemainderReleasesLater() throws Exception {
+        long churn = StakeService.churnLimit(DEPOSITS);
+        long[] expectedRemaining = { DEPOSITS - churn, DEPOSITS - 2 * churn, 0 };
+        for (int i = 0; i < expectedRemaining.length; i++) {
+            long epoch = EPOCH + i;
+            stakeService.processWithdrawalsForConfirmingBeacon(epoch, tip, storeX);
+            assertEquals(expectedRemaining[i], storeX.getAllStakeDeposits().size(),
+                    "the branch withdrawal schedule releases at most churnLimit at epoch " + epoch);
+            String marker = new String(storeX.getPosState(StakeService.WITHDRAW_SERVICE,
+                    "relb_" + tip.getHash() + "_" + epoch), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(marker.split(";").length <= churn,
+                    "the recorded release set is bounded by churnLimit at epoch " + epoch);
+        }
+    }
+
+    @Test
+    public void aLocalUnconfirmedStakeRowDoesNotChangeConfirmState() throws Exception {
+        long slots = params.getSlotsPerEpoch();
+        PQKey local = PQKey.createNew();
+        Block staleStake = BranchFactTestSupport.stakeBlock(params, genesis, local,
+                StakeService.MIN_STAKE, 77);
+        storeX.put(staleStake);
+        storeX.updateBlockEvaluationChainlength(staleStake.getHash(), 0L);
+        storeX.updateBlockEvaluationConfirmed(staleStake.getHash(), false);
+        storeX.updateBlockEvaluationSolid(staleStake.getHash(), 0L);
+        StakeRecord staleRow = new StakeRecord(local.getPubKey(), StakeService.MIN_STAKE,
+                local.getPubKeyHash());
+        staleRow.setBlockHash(staleStake.getHash());
+        staleRow.setActivatedEpoch(0L);
+        staleRow.setWithdrawableEpoch(-1L);
+        storeX.saveStakeDeposit(staleRow);
+
+        PosTransitionService.applyConfirmed(stakeService,
+                List.of(), EPOCH, slots, EPOCH, tip, storeX);
+        PosTransitionService.applyConfirmed(stakeService,
+                List.of(), EPOCH, slots, EPOCH, tip, storeY);
+
+        long churn = StakeService.churnLimit(DEPOSITS);
+        assertEquals(DEPOSITS - churn,
+                storeX.getAllStakeDeposits().size() - 1,
+                "store X releases the same branch rows as store Y; the local stale row is separate");
+        StakeRecord after = storeX.getStakeDeposit(local.getPubKey());
+        assertEquals(0L, after.getActivatedEpoch(),
+                "confirmation must not mutate unrelated node-local stake rows");
+        assertEquals(-1L, after.getWithdrawableEpoch());
+        assertEquals(activeDigest(storeX), activeDigest(storeY),
+                "branch-derived active stake rows must be identical");
+        assertEquals(bondDigest(storeX), bondDigest(storeY),
+                "bond state for the branch rows must be identical");
+    }
+
+    private String activeDigest(PostgreSQLFullBlockStore store) throws Exception {
+        List<StakeRecord> rows = new ArrayList<>(
+                store.getActiveStakeDepositsOnAncestry(EPOCH, tip.getHash()));
+        rows.sort(Comparator.comparing(r -> Utils.HEX.encode(r.getPubkey())));
+        StringBuilder sb = new StringBuilder();
+        for (StakeRecord r : rows) {
+            sb.append(Utils.HEX.encode(r.getPubkey())).append(':').append(r.getAmount()).append(';');
+        }
+        return sb.toString();
+    }
+
+    private String bondDigest(PostgreSQLFullBlockStore store) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (PQKey key : keys) {
+            for (net.bigtai.core.StakeBond bond : store.getStakeBonds(key.getPubKey())) {
+                sb.append(Utils.HEX.encode(key.getPubKey())).append(':')
+                        .append(bond.getBlockHash()).append(':').append(bond.getAmount()).append(';');
+            }
+        }
+        return sb.toString();
+    }
+
     private void buildSharedBranch() throws Exception {
         long slots = params.getSlotsPerEpoch();
-        Block genesis = UtilGeneseBlock.createGenesis(params);
+        genesis = UtilGeneseBlock.createGenesis(params);
         putReward(storeX, genesis, genesis.getHash(), 0L);
         putReward(storeY, genesis, genesis.getHash(), 0L);
 

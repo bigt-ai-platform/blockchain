@@ -31,7 +31,9 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -80,6 +82,25 @@ class AncestryFoldTest {
         assertTrue(fold.isComplete());
         assertTrue(fold.confirmedBlocks().isEmpty());
         assertTrue(fold.beacons().isEmpty());
+    }
+
+    @Test
+    void deepChainBeyondTheWalkCapResolvesInSegments() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Map<Sha256Hash, Block> blocks = new java.util.HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        Block parent = genesis;
+        int depth = AncestryFold.MAX_ANCESTRY_WALK + 32;
+        for (int i = 1; i <= depth; i++) {
+            Block next = beacon(parent, parent.getHash(), i, Set.of());
+            blocks.put(next.getHash(), next);
+            parent = next;
+        }
+        BlockStoreInterface store = store(blocks);
+        AncestryFold fold = AncestryFold.walk(parent.getHash(), -1L, store, params);
+        assertTrue(fold.isComplete(), "a chain deeper than one segment must still reach genesis");
+        assertEquals(depth, fold.beacons().size());
+        assertEquals(depth, fold.beacons().get(depth - 1).chainlength());
     }
 
     @Test
@@ -185,8 +206,34 @@ class AncestryFoldTest {
     }
 
     private BlockStoreInterface store(Map<Sha256Hash, Block> blocks) throws BlockStoreException {
+        Map<String, byte[]> summaries = new java.util.HashMap<>();
+        for (Block block : blocks.values()) {
+            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON
+                    || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+                continue;
+            }
+            try {
+                RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+                StringBuilder sb = new StringBuilder("B|1\n");
+                if (ri != null && ri.getBlocks() != null) {
+                    java.util.List<Sha256Hash> refs = new java.util.ArrayList<>(ri.getBlocks());
+                    java.util.Collections.sort(refs, (a, b) -> a.toString().compareTo(b.toString()));
+                    for (Sha256Hash ref : refs) {
+                        sb.append("A|").append(ref).append('\n');
+                    }
+                }
+                summaries.put("sum|" + net.bigtai.core.Utils.HEX.encode(block.getHash().getBytes()),
+                        ReferenceVerdicts.frameSummary(sb.toString()));
+            } catch (Exception ignore) {
+                // Non-reward fixture beacon.
+            }
+        }
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.get(org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> blocks.get(inv.getArgument(0)));
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq(
+                net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE),
+                org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(inv -> summaries.get(inv.getArgument(1)));
         return store;
     }
 
@@ -199,5 +246,138 @@ class AncestryFoldTest {
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         return block;
+    }
+
+    @Test
+    void aMissingStakeAncestrySummaryDefersConfirmationWithoutPartialFacts() throws Exception {
+        assertActivationSummaryDefers("missing");
+    }
+
+    @Test
+    void aTruncatedStakeAncestrySummaryDefersConfirmationWithoutPartialFacts() throws Exception {
+        assertActivationSummaryDefers("truncated");
+    }
+
+    @Test
+    void aZeroByteStakeAncestrySummaryDefersConfirmationWithoutPartialFacts() throws Exception {
+        assertActivationSummaryDefers("zero");
+    }
+
+    private void assertActivationSummaryDefers(String mode) throws Exception {
+        NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.putBlock(genesis, 0L, true);
+        PQKey key = PQKey.createNew();
+        Block stake = BranchFactTestSupport.stakeBlock(params, genesis, key,
+                StakeService.MIN_STAKE, 1L);
+        store.putBlock(stake, 1L, true);
+        Block confirming = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 2L,
+                Set.of(stake.getHash()));
+        store.putBlock(confirming, 2L, true);
+        String summaryKey = "sum|" + Utils.HEX.encode(confirming.getHash().getBytes());
+        if ("truncated".equals(mode)) {
+            String framed = new String(ReferenceVerdicts.frameSummary(
+                    "B|1\nA|" + Sha256Hash.of("other".getBytes()) + "\n"),
+                    StandardCharsets.UTF_8);
+            int end = framed.indexOf("E|");
+            store.pos.put(BranchTestStore.key(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey),
+                    framed.substring(0, end).getBytes(StandardCharsets.UTF_8));
+        } else if ("zero".equals(mode)) {
+            store.pos.put(BranchTestStore.key(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey),
+                    new byte[0]);
+        }
+        assertThrows(TransientCheckException.class,
+                () -> StakeService.recordStakeConfirmation(stake, confirming, 2L, store.proxy()),
+                "activation derivation must defer on a " + mode + " ancestry summary");
+        String stakeKey = stake.getHash().toString() + ":" + confirming.getHash();
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_CONFIRMATION_SERVICE, stakeKey)),
+                "no confirmation fact may be written when activation defers");
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_ACTIVATION_SERVICE, stake.getHash().toString())),
+                "no activation fact may be written when activation defers");
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_ACTIVATION_SERVICE,
+                stake.getHash().toString() + ":" + confirming.getHash())),
+                "no branch activation fact may be written when activation defers");
+        RuntimeException deferred = assertThrows(RuntimeException.class,
+                () -> AncestryFold.activationFromWindow(stake.getHash(), confirming,
+                        store.proxy(), params));
+        assertTrue(deferred instanceof TransientCheckException
+                        || deferred instanceof VerificationException.MissingDependencyException,
+                "the activation derivation must surface a retryable missing-state signal");
+    }
+
+    @Test
+    void aMissingStakeBodyDefersConfirmationWithoutPartialFacts() throws Exception {
+        NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.putBlock(genesis, 0L, true);
+        PQKey key = PQKey.createNew();
+        Block stake = BranchFactTestSupport.stakeBlock(params, genesis, key,
+                StakeService.MIN_STAKE, 1L);
+        Block confirming = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 2L,
+                Set.of(stake.getHash()));
+        store.putBlock(confirming, 2L, true);
+        BranchFactTestSupport.materializeSummary(confirming, store.proxy());
+        // Keep the beacon summary that accepts the STAKE, but prune its body.
+        store.blocks.remove(stake.getHash());
+
+        assertThrows(TransientCheckException.class,
+                () -> StakeService.recordStakeConfirmation(stake, confirming, 2L, store.proxy()),
+                "a missing stake body must defer, never write a bare confirmation row");
+        assertNoStakeFacts(store, stake, confirming);
+        RuntimeException deferred = assertThrows(RuntimeException.class,
+                () -> AncestryFold.activationFromWindow(stake.getHash(), confirming,
+                        store.proxy(), params));
+        assertTrue(deferred instanceof TransientCheckException
+                        || deferred instanceof VerificationException.MissingDependencyException);
+    }
+
+    @Test
+    void aMissingAcceptedReferenceStakeBodyDefersActivationWithoutPartialFacts() throws Exception {
+        NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.putBlock(genesis, 0L, true);
+        PQKey targetKey = PQKey.createNew();
+        PQKey missingKey = PQKey.createNew();
+        Block targetStake = BranchFactTestSupport.stakeBlock(params, genesis, targetKey,
+                StakeService.MIN_STAKE, 1L);
+        Block missingStake = BranchFactTestSupport.stakeBlock(params, genesis, missingKey,
+                StakeService.MIN_STAKE, 1L);
+        Block earlier = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 1L,
+                Set.of(missingStake.getHash()));
+        Block confirming = BranchFactTestSupport.beacon(params, earlier, earlier.getHash(), 2L,
+                Set.of(targetStake.getHash()));
+        store.putBlock(targetStake, 1L, true);
+        store.putBlock(earlier, 1L, true);
+        store.putBlock(confirming, 2L, true);
+        BranchFactTestSupport.materializeSummary(earlier, store.proxy());
+        BranchFactTestSupport.materializeSummary(confirming, store.proxy());
+        // Keep the earlier beacon's summary, but remove the accepted STAKE body
+        // from the churn transition window.
+        store.blocks.remove(missingStake.getHash());
+
+        assertThrows(TransientCheckException.class,
+                () -> StakeService.recordStakeConfirmation(targetStake, confirming, 2L, store.proxy()),
+                "a missing accepted reference body must defer activation derivation");
+        assertNoStakeFacts(store, targetStake, confirming);
+    }
+
+    private void assertNoStakeFacts(BranchTestStore store, Block stake, Block confirming) {
+        String stakeKey = stake.getHash().toString() + ":" + confirming.getHash();
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_CONFIRMATION_SERVICE, stakeKey)),
+                "no confirmation fact may be written when activation defers");
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_ACTIVATION_SERVICE, stake.getHash().toString())),
+                "no activation fact may be written when activation defers");
+        assertFalse(store.pos.containsKey(BranchTestStore.key(
+                StakeService.STAKE_ACTIVATION_SERVICE,
+                stake.getHash().toString() + ":" + confirming.getHash())),
+                "no branch activation fact may be written when activation defers");
     }
 }

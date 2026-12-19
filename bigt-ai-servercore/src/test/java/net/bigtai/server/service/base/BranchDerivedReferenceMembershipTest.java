@@ -51,7 +51,7 @@ class BranchDerivedReferenceMembershipTest {
         when(store.getPosState(any(), any())).thenReturn(null);
         when(store.getPosState(org.mockito.ArgumentMatchers.eq("refout"),
                 org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(prev.getBytes()))))
-                .thenReturn(new byte[0]);
+                .thenReturn(net.bigtai.server.service.base.ReferenceVerdicts.frameSummary("B|1\n"));
 
         Transaction rewardTx = new Transaction(params);
         rewardTx.setDataClassName("RewardInfo");

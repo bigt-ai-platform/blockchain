@@ -39,6 +39,7 @@ import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.l1.contract.data.Contractresult;
 import net.bigtai.l1.contract.store.ContractBlockStore;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.handler.ContractConnectSupport;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.l1.contract.executor.ContractExecutor;
@@ -116,6 +117,14 @@ public class PredictionContractExecutor implements ContractExecutor {
     public ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
             Block beaconBlock, BlockStoreInterface store, String contractid, Contractresult prevResult,
             Set<Sha256Hash> referencedBlocks) throws BlockStoreException {
+        return executeContract(support, networkParameters, beaconBlock, store, contractid, prevResult,
+                referencedBlocks, null);
+    }
+
+    @Override
+    public ContractExecutionResult executeContract(ContractConnectSupport support, NetworkParameters networkParameters,
+            Block beaconBlock, BlockStoreInterface store, String contractid, Contractresult prevResult,
+            Set<Sha256Hash> referencedBlocks, ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
         Token contract = requireContractToken(store, contractid);
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         long execChainlength = prevResult.getChainlength() + 1;
@@ -146,7 +155,8 @@ public class PredictionContractExecutor implements ContractExecutor {
         }
         long now = beaconBlock.getTimeSeconds();
 
-        List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters, hardening);
+        List<Event> events = collect(support, store, referencedBlocks, cfg, networkParameters, hardening,
+                referenceVerdict);
         TreeMap<String, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
         applyLiveness(state, cfg, now, payouts, hardening);
 
@@ -471,6 +481,12 @@ public class PredictionContractExecutor implements ContractExecutor {
     List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,
             Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters,
             boolean hardening) throws BlockStoreException {
+        return collect(support, store, referencedBlocks, cfg, networkParameters, hardening, null);
+    }
+
+    List<Event> collect(ContractConnectSupport support, BlockStoreInterface store,
+            Set<Sha256Hash> referencedBlocks, PredictionConfig cfg, NetworkParameters networkParameters,
+            boolean hardening, ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
         List<Event> events = new ArrayList<>();
         java.util.Map<Sha256Hash, List<Block>> localCancels = new java.util.HashMap<>();
         for (Sha256Hash h : referencedBlocks) {
@@ -518,8 +534,13 @@ public class PredictionContractExecutor implements ContractExecutor {
                 // (which has no rows for pre-fix cancellations) and a replayed
                 // store must reach the same decision.
                 for (Sha256Hash cancelBlockHash : contractStore.getContractEventCancelBlockHashes(h)) {
+                    if (branchVetoed(cancelBlockHash, referenceVerdict)) {
+                        // Rejected by the confirming beacon's branch verdict,
+                        // never by this node's local solid parking flag.
+                        continue;
+                    }
                     var evaluation = store.getBlockEvaluationsByhashs(cancelBlockHash);
-                    if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
+                    if (evaluation == null || !evaluation.isConfirmed()
                             || evaluation.getChainlength() < 0) {
                         continue;
                     }
@@ -575,6 +596,13 @@ public class PredictionContractExecutor implements ContractExecutor {
                 .thenComparingLong((Event e) -> e.blockTimeSec)
                 .thenComparing(e -> e.blockHash.toString()));
         return events;
+    }
+
+    private static boolean branchVetoed(Sha256Hash hash, ReferenceVerdicts.Result referenceVerdict) {
+        if (hash == null || referenceVerdict == null) {
+            return false;
+        }
+        return referenceVerdict.isVetoed(hash) || referenceVerdict.branchVetoed().contains(hash);
     }
 
     /**
