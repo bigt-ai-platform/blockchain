@@ -1,0 +1,76 @@
+capture_utc=2026-12-19T13:27:27Z
+--- node port 8081 ---
+{
+  "duration" : 1,
+  "headBlockHash" : "42de36880fe233b181ec0c983689427014826d33297720383ba9ac627c2344b0",
+  "chainLength" : 223,
+  "headVoteWeight" : "140104690344",
+  "totalStake" : "140104690344",
+  "supermajority" : true,
+  "justifiedEpoch" : 26,
+  "justifiedBlockHash" : "a84a21b071f2d16080d79815ece8fa35b46f9897a4da56574b83dac822518419",
+  "finalizedEpoch" : 25,
+  "finalizedBlockHash" : "d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708"
+}
+--- node port 8082 ---
+{
+  "duration" : 41,
+  "headBlockHash" : "7796bca2c6af3312cf63be1e0cc25825579accf9c599c542bfed3585a0780b40",
+  "chainLength" : 220,
+  "headVoteWeight" : "140104690344",
+  "totalStake" : "140104690344",
+  "supermajority" : true,
+  "justifiedEpoch" : 26,
+  "justifiedBlockHash" : "a84a21b071f2d16080d79815ece8fa35b46f9897a4da56574b83dac822518419",
+  "finalizedEpoch" : 25,
+  "finalizedBlockHash" : "d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708"
+}
+--- node port 8083 ---
+{
+  "duration" : 18,
+  "headBlockHash" : "0512fcb26b01caaa50ac83a8eb1731b1528e4848f8ae5d984ff69171cf6c9e49",
+  "chainLength" : 222,
+  "headVoteWeight" : "140104690344",
+  "totalStake" : "140104690344",
+  "supermajority" : true,
+  "justifiedEpoch" : 26,
+  "justifiedBlockHash" : "a84a21b071f2d16080d79815ece8fa35b46f9897a4da56574b83dac822518419",
+  "finalizedEpoch" : 25,
+  "finalizedBlockHash" : "d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708"
+}
+--- node port 8084 ---
+{
+  "duration" : 2,
+  "headBlockHash" : "42de36880fe233b181ec0c983689427014826d33297720383ba9ac627c2344b0",
+  "chainLength" : 223,
+  "headVoteWeight" : "140104690344",
+  "totalStake" : "140104690344",
+  "supermajority" : true,
+  "justifiedEpoch" : 26,
+  "justifiedBlockHash" : "a84a21b071f2d16080d79815ece8fa35b46f9897a4da56574b83dac822518419",
+  "finalizedEpoch" : 25,
+  "finalizedBlockHash" : "d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708"
+}
+--- node port 8085 ---
+{
+  "duration" : 4,
+  "headBlockHash" : "42de36880fe233b181ec0c983689427014826d33297720383ba9ac627c2344b0",
+  "chainLength" : 223,
+  "headVoteWeight" : "140104690344",
+  "totalStake" : "140104690344",
+  "supermajority" : true,
+  "justifiedEpoch" : 26,
+  "justifiedBlockHash" : "a84a21b071f2d16080d79815ece8fa35b46f9897a4da56574b83dac822518419",
+  "finalizedEpoch" : 25,
+  "finalizedBlockHash" : "d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708"
+}
+--- db layer0_0 stake_deposits ---
+5|0|140104690344
+--- db layer0_1 stake_deposits ---
+5|0|140104690344
+--- db layer0_2 stake_deposits ---
+5|0|140104690344
+--- db layer0_3 stake_deposits ---
+5|0|140104690344
+--- db layer0_4 stake_deposits ---
+5|0|140104690344

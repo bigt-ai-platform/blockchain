@@ -11,6 +11,13 @@ unprivileged user/network/cgroup/mount namespace, with real Compose services,
 real containers, the built `layer0-server` executable jar, and the real
 PostgreSQL server reachable on host `localhost:5432`.
 
+Historical note: the `runs/` and `runs-20261218/` evidence below was produced
+under that unprivileged-daemon arrangement. On 2026-12-19 a direct host Docker
+daemon became reachable at `/var/run/docker.sock` (Docker Engine 29.10.1;
+`newuidmap`/`newgidmap` still absent), so the exact-final-jar reruns in
+`runs-20261219/` used direct Docker Compose with host networking and the host
+PostgreSQL container; see `runs-20261219/README.md`.
+
 The container runtime environment adaptation is limited to:
 
 - single-UID user namespace => vfs storage driver, a minimal OCI spec edit in
@@ -208,3 +215,37 @@ Retained pre-final attempts (all failure logs kept for audit):
   default 150-attempt pre-outage wait expired while all five nodes were still
   at `cl=28, justified=1, finalized=0`; this led to the configurable
   `PRE_FINALITY_ATTEMPTS` env and the final 300-attempt run.
+
+## Exact-final-jar review-closure reruns — `runs-20261219/` (2026-12-19)
+
+With the direct host Docker daemon at `/var/run/docker.sock` (Engine 29.10.1;
+`newuidmap`/`newgidmap` still absent), all four Docker harnesses were rerun on
+the exact latest-review closure jar, SHA-256
+`327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9`, image
+`layer0-server:review-2026-12-19-latest` (image ID
+`sha256:b2a5d43c3167b2ea9dfcfff583de541860169146689cd9d96906d775997b5891`),
+using host networking and the host PostgreSQL container. Full metadata, helper
+scripts, commands, snapshots, node logs and surefire reports are in
+`runs-20261219/README.md`.
+
+- `run-tests` — PASS (exit 0, `11:00:35Z`-`11:11:24Z`; 38 reports / 246 tests,
+  0 failures, 0 errors, 9 skipped; `All tests passed.`).
+- `deep-reorg` — PASS (exit 0, `11:12:00Z`-`11:16:38Z`; `layer0-server` 30
+  tests and `bigt-ai-servercore` 26 DB tests, both `BUILD SUCCESS`, 0 failures,
+  0 errors).
+- `fault-drill-5` — PASS (exit 0, `11:44:54Z`-`12:00:30Z`; production 12s
+  profile, pre-outage finalized epoch 3 at chainlength 40, 2/5 outage advanced
+  live nodes 41 -> 42 with the checkpoint unchanged, rejoin resumed finality
+  epoch 3 -> 6 with all five on
+  `f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532` at
+  chainlength 72-73; every database 5 deposits, 0 slashed, total bond
+  160000000000).
+- `leak-drill-5` — PASS (exit 0, `12:01:07Z`-`13:28:38Z`; production 12s
+  profile, pre-outage finalized epoch 1 at chainlength 24; with 2/5 offline,
+  total stake drained 160000000000 -> 140104690344 and finality resumed while
+  they stayed offline (epoch 1 -> 22), the three live nodes agreeing on
+  leaked-chain finalized `bb3555f969a195e2…`; after rejoin all five converged
+  on finalized epoch 25 /
+  `d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708` at
+  chainlength 220-223; every database 5 deposits, 0 slashed, stake sum
+  140104690344).

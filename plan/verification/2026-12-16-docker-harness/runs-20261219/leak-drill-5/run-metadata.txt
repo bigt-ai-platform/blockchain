@@ -1,0 +1,10 @@
+run=leak-drill-5
+profile=production (Mainnet 12s slots, 8-slot epochs, POS_SINGLEPROPOSER=false, per-node REQUESTER, gossip peers on 19093, -Dpos.warmupSlots=1, host-network override, host PostgreSQL)
+image=layer0-server:review-2026-12-19-latest
+image_id=sha256:b2a5d43c3167b2ea9dfcfff583de541860169146689cd9d96906d775997b5891
+jar_sha256=327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9
+git_commit=26d62d5da5a1400b4429ea8780b5428849cd406e
+command=KEEP_MESH=1 RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400 LEAK_MAX_WAIT=7200 CONVERGE_MAX_WAIT=1800 L0_IMAGE=layer0-server:review-2026-12-19-latest bash helper/fulltest/leak-drill-5.sh
+pre_finality_note=PRE_FINALITY_ATTEMPTS=400 gives a 20-minute window for the fresh production mesh to reach finalizedEpoch>=1.
+start_utc=2026-12-19T12:01:00Z
+end_utc=2026-12-19T13:28:38Z exit=0

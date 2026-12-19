@@ -12,18 +12,23 @@ the item 6 fix added a regression (item 9 here).
 safe to cut": all non-approval-gated Critical/High and residual local-hardening
 findings recorded below are closed with regressions and the full Maven gate on
 this tree, but the approval-gated C3/C4/C5 changes, the per-block proposer
-RANDAO reveal, the bridge anchor/signer/vault redesign, and a Docker-host
-rerun on the exact final jar remain open. See "Residual local hardening —
-2026-12-19" at the end of this record.
+RANDAO reveal, and the bridge anchor/signer/vault redesign remain open. At
+the time of that pass the Docker-host rerun on the exact final jar was also
+open; that rerun was subsequently completed on the exact final jar (see
+"Cut-gate verification closure — 2026-12-19" at the end of this record). See
+"Residual local hardening — 2026-12-19" for the pass itself.
 
 **Gate status (2026-12-19 latest-review closure).** The five findings from the
 latest review (slashing-evidence claim NPE, discovered-URL loopback aliases,
 client-supplied leftmost `X-Forwarded-For` hop, fee-surplus cache-key
 collision, anchor-limit overflow) are closed with regressions and the full
-Maven gate on this tree. The result is still "not safe to cut": C3/C4/C5,
-the per-block proposer RANDAO reveal, the bridge signer/vault redesign, and
-Docker/mesh drills on the exact final jar remain open. See "Latest-review
-closure — 2026-12-19" at the end of this record.
+Maven gate on this tree. Docker harness and production-parameter mesh reruns
+on the exact final jar are now complete and passing (see "Cut-gate
+verification closure — 2026-12-19" at the end of this record). The result is
+still "not safe to cut" only because C3/C4/C5, the per-block proposer RANDAO
+reveal, and the bridge signer/vault redesign require explicit user approval,
+a fresh genesis and one coordinated image. See "Latest-review closure —
+2026-12-19" for the finding fixes.
 
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
@@ -3522,7 +3527,7 @@ evidence, reward, wire or genesis rule changed.
   `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
   `327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9`.
 
-### Open gate items (unchanged)
+### Open gate items at latest-review closure (Docker/mesh rerun later closed)
 
 - **C3/C4/C5 and any fresh-genesis rule change** (beacon identity unused
   header fields, exact RANDAO field lengths, per-block proposer RANDAO reveal,
@@ -3530,6 +3535,97 @@ evidence, reward, wire or genesis rule changed.
   user approval, a fresh genesis and one coordinated image. They were not
   applied.
 - **Docker drills and local production-parameter mesh on this exact final
-  jar** were not rerun this pass: this host has no `/var/run/docker.sock` and
-  no `newuidmap`/`newgidmap`. The result therefore remains "not safe to cut"
-  until those runs and the approval-gated changes are closed.
+  jar**: not rerun at the time of this pass because the host then had no
+  `/var/run/docker.sock` and no `newuidmap`/`newgidmap`. This gap was closed
+  later on the same final jar; see "Cut-gate verification closure —
+  2026-12-19" at the end of this record.
+
+## Cut-gate verification closure — 2026-12-19 (exact final jar)
+
+This section closes the verification gaps recorded in the sections above. It
+does not apply any approval-gated rule change: no production Java, consensus
+acceptance, finality, reward, wire, schema or genesis rule changed. The only
+source edit in this closure is an optional wait-window environment variable in
+`helper/fulltest/fault-drill-5.sh` (`PRE_FINALITY_ATTEMPTS`, default 150
+unchanged, matching `leak-drill-5.sh`); the production jar, image and
+`Layer0Params` are unchanged from the final tree verified above.
+
+The five latest-review findings are fixed in
+`26d62d5da5a1400b4429ea8780b5428849cd406e`. The full `mvn -B verify` above
+finished `2026-12-19T10:23:28+01:00` with failures 0 and errors 0, producing
+`layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+`327ced1f6a664397b6c3d4062273c8c044cd10d73c19e810c4feea7f8b12a3a9`. A host
+Docker daemon became reachable at `/var/run/docker.sock` on this host
+(Docker Engine 29.10.1; `newuidmap`/`newgidmap` still absent), so the
+previously unexecuted Docker and production-mesh reruns were executed on that
+exact jar. Image `layer0-server:review-2026-12-19-latest` has image ID
+`sha256:b2a5d43c3167b2ea9dfcfff583de541860169146689cd9d96906d775997b5891`,
+and `/app/app.jar` inside the image has the same SHA-256 as the executable
+jar. Evidence is under
+`plan/verification/2026-12-16-docker-harness/runs-20261219/` (build,
+overrides, commands, final snapshots, node logs and surefire reports) and
+`plan/verification/2026-12-16-production-mesh/run-20261219T102932Z/`.
+
+- **Production-parameter local 5-node mesh — PASS** (exit 0,
+  `2026-12-19T10:29:32Z`-`10:59:46Z`, Mainnet 12s slots / 8-slot epochs,
+  `POS_SINGLEPROPOSER=false`, `-Dpos.warmupSlots=1`): stage 1 all five at
+  chainlength 40, finalized epoch 3 / `c027e08ef03306ab…`; stage 2 `kill -9`
+  node 3 restart converged at chainlength 43 on the same finalized checkpoint;
+  stage 3 2/5 outage advanced the live nodes to chainlength 45 without moving
+  the checkpoint; stage 4 rejoin converged at chainlength 73 on finalized epoch
+  6 / `09c97b71eacde7c3…`; stage 5 node-5 empty-DB replay converged at
+  chainlength 77 on the same epoch 6, and `stage5-final` reached epoch 8 /
+  `e2d8b57bd9241d17…` at chainlength 90; stage 6 equal-length competing
+  branches at chainlength 79 (`9a663cf0d93c172e…` and `a2f0a8a0152c20ac…`
+  above common base `f38515f021069d90…`) healed all five at chainlength 89 on
+  finalized epoch 8 / `e2d8b57bd9241d17…`. Every snapshot recorded 5 deposits,
+  0 slashed validators and total bond `160000000000`.
+- **Docker fulltest harness — PASS** (`helper/fulltest/run-tests.sh`, exit 0,
+  `2026-12-19T11:00:35Z`-`11:11:24Z`, `KAFKA_STREAMS=0`, `L0_TEST_DB_PORT=5432`,
+  2s test profile, host PostgreSQL): `commands.log` ends with
+  `All tests passed.`. Archived surefire reports contain 38 classes / 246
+  tests with 0 failures, 0 errors and 9 skipped.
+- **Docker deep-reorg regression suites — PASS** (exit 0,
+  `2026-12-19T11:12:00Z`-`11:16:38Z`, local PostgreSQL): `layer0-server` 30
+  tests (`NodeWedgeReorgIT`, `ReorgFinalityGuardIT`, `StaleBacklogIT`,
+  `FinalitySurvivesRestartIT`, `DivergedSyncCutoffIT`,
+  `SideBranchBeaconValidationIT`, `BlockPruneIT`, `SyncForkTest`) and
+  `bigt-ai-servercore` 26 DB tests (`L0ReorgAtomicDbTest`,
+  `DeepDoubleSpendTwoStoreDbTest`, `TwoNodeConvergenceDbTest`,
+  `WithdrawalBranchDeterminismDbTest`, `WithdrawalChurnConvergenceDbTest`,
+  `PrunedAnchorSeedParityDbTest`, `DeepChainActivationFactDbTest`,
+  `LeakBranchVisibilityDbTest`, `BondBurnBranchVisibilityDbTest`,
+  `ReStakeGenerationDbTest`), both `BUILD SUCCESS`, 0 failures, 0 errors.
+- **Docker production `fault-drill-5` — PASS** (exit 0,
+  `2026-12-19T11:44:54Z`-`12:00:30Z`, Mainnet 12s slots / 8-slot epochs,
+  per-node requester and gossip mesh): pre-outage all five at chainlength 40 /
+  finalized epoch 3 (`f753d0e5bca24d5b…`); stopping `l0-svr-1` and
+  `l0-svr-2` left the three live nodes advancing 41 -> 42 without moving the
+  finalized checkpoint; restarting them resumed finality (epoch 3 -> 6) and
+  all five agreed on finalized
+  `f14ae8236d5fbdfca1c06e78daa0b8e049c2f73a1187c5525c3a39df35b4f532`,
+  justified epoch 7 at chainlength 72-73, with `5|0|160000000000` on every
+  database. Two earlier failed attempts are retained with causes: a generated
+  override that pointed every node's `REQUESTER` at node 5 (self), fixed to a
+  per-node requester list; and the default 450 s pre-finality wait expiring
+  before the 12s-slot mesh reached finalized epoch 1, fixed by the optional
+  `PRE_FINALITY_ATTEMPTS` knob and a 400-attempt window.
+- **Docker production `leak-drill-5` — PASS** (exit 0,
+  `2026-12-19T12:01:07Z`-`13:28:38Z`, same production profile and image):
+  pre-outage all five nodes at chainlength 24 / finalized epoch 1
+  (`54d18aea94129bcf…`); with `l0-svr-1` and `l0-svr-2` stopped (2/5 = 40% of
+  stake), the leak drained total stake `160000000000` -> `140104690344` and
+  finality resumed while they stayed offline (epoch 1 -> 22), with the three
+  live nodes agreeing on leaked-chain finalized `bb3555f969a195e2…`; after
+  restarting the two nodes all five converged on finalized epoch 25 /
+  `d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708`
+  (justified epoch 26, chainlength 220-223), every database showing 5
+  deposits, 0 slashed and stake-deposit sum `140104690344`. The final snapshot
+  was captured at `2026-12-19T13:27:27Z`.
+
+The remaining gate is approval only. **The result remains "not safe to cut"**
+until explicit user approval is given for the approval-gated C3/C4/C5 changes
+(beacon identity unused header fields, exact RANDAO field lengths,
+per-block proposer RANDAO reveal, deferred-EXIT withdrawable epoch, and bridge
+signer/vault shape), with a fresh genesis and one coordinated image for every
+node as required by `AGENTS.md`. Those changes were not applied.

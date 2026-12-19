@@ -1,0 +1,71 @@
+[1;33m[INFO][0m starting 5-node L0 mesh (image layer0-server:review-2026-12-19-latest)
+ Container l0-pg-4 Creating 
+ Container l0-svr-1 Creating 
+ Container l0-svr-2 Creating 
+ Container l0-pg-1 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-svr-3 Creating 
+ Container l0-svr-4 Creating 
+ Container l0-svr-0 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-pg-0 Creating 
+ Container l0-pg-2 Created 
+ Container l0-pg-1 Created 
+ Container l0-svr-3 Created 
+ Container l0-svr-2 Created 
+ Container l0-svr-0 Created 
+ Container l0-pg-3 Created 
+ Container l0-svr-4 Created 
+ Container l0-pg-4 Created 
+ Container l0-svr-1 Created 
+ Container l0-pg-0 Created 
+ Container l0-pg-4 Starting 
+ Container l0-svr-4 Starting 
+ Container l0-svr-0 Starting 
+ Container l0-svr-1 Starting 
+ Container l0-svr-2 Starting 
+ Container l0-svr-3 Starting 
+ Container l0-pg-1 Starting 
+ Container l0-pg-0 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-4 Started 
+ Container l0-svr-4 Started 
+ Container l0-svr-0 Started 
+ Container l0-svr-1 Started 
+ Container l0-svr-2 Started 
+ Container l0-svr-3 Started 
+ Container l0-pg-1 Started 
+ Container l0-pg-0 Started 
+ Container l0-pg-2 Started 
+ Container l0-pg-3 Started 
+[0;32m[OK][0m server :8081 ready
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[0;32m[OK][0m server :8084 ready
+[0;32m[OK][0m server :8085 ready
+[1;33m[INFO][0m chainlength: :8081=0 :8082=0 :8083=0 :8084=0 :8085=0 
+[1;33m[INFO][0m chainlength: :8081=0 :8082=0 :8083=0 :8084=0 :8085=0 
+[1;33m[INFO][0m chainlength: :8081=1 :8082=1 :8083=1 :8084=1 :8085=1 
+[1;33m[INFO][0m chainlength: :8081=4 :8082=4 :8083=4 :8084=4 :8085=4 
+[1;33m[INFO][0m waiting for a finalized epoch on every node
+[0;32m[OK][0m pre-outage: cl=24 finalizedEpoch=1 finalized=54d18aea94129bcf...
+[1;33m[INFO][0m stopping l0-svr-1 and l0-svr-2 (2/5 = 40% of the stake); keeping them offline
+[1;33m[INFO][0m waiting up to 7200s for the leak to restore finality (offline validators stay down)
+[0;32m[OK][0m finality resumed WHILE 2/5 stayed offline (epoch 1 -> 22)
+[0;32m[OK][0m the 3 live nodes agree on the leaked-chain finalized hash bb3555f969a195e2...
+[1;33m[INFO][0m restarting l0-svr-1 and l0-svr-2; all five must converge
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[1;33m[INFO][0m convergence wait 20/600::8081=cl197/ep22/bb3555f969 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 40/600::8081=cl200/ep22/bb3555f969 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 60/600::8081=cl201/ep23/053bfd924d :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 80/600::8081=cl204/ep23/053bfd924d :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 100/600::8081=cl208/ep23/053bfd924d :8082=cl186/ep1/54d18aea94 
+[1;33m[INFO][0m convergence wait 120/600::8081=cl210/ep24/5af69cfab1 :8082=cl196/ep22/bb3555f969 
+[1;33m[INFO][0m convergence wait 140/600::8081=cl214/ep24/5af69cfab1 :8082=cl203/ep23/053bfd924d 
+[1;33m[INFO][0m convergence wait 160/600::8081=cl217/ep25/d48dc6604c :8082=cl209/ep23/053bfd924d 
+[1;33m[INFO][0m convergence wait 180/600::8081=cl219/ep25/d48dc6604c :8082=cl216/ep24/5af69cfab1 
+[0;32m[OK][0m all 5 nodes agree on d48dc6604ccd756a...
+[0;32m[OK][0m 5-node inactivity-leak drill passed
+[1;33m[INFO][0m KEEP_MESH=1: leaving the mesh up for inspection

@@ -105,12 +105,23 @@ Retained failure attempts:
   configurable through `PRE_FINALITY_ATTEMPTS` (default unchanged at 150),
   and the passing run used 400.
 
-## `leak-drill-5/` — production inactivity-leak drill
+## `leak-drill-5/` — PASS (exit 0)
 
-The same image and production profile were used with `KEEP_MESH=1`,
-`RUNKAFKASTREAM=false`, `PRE_FINALITY_ATTEMPTS=400`, `LEAK_MAX_WAIT=7200`,
-`CONVERGE_MAX_WAIT=1800`, and `KEEP_MESH=1` so the post-run snapshot, node
-logs, and database aggregates are retained. Two of five validators are kept
-offline until the leak restores finality, then restarted and required to
-converge with all five nodes. Result and exact epoch/hash evidence are
-recorded here once the run completes.
+The same image and production profile were used with
+`KEEP_MESH=1 RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400 LEAK_MAX_WAIT=7200
+CONVERGE_MAX_WAIT=1800 L0_IMAGE=layer0-server:review-2026-12-19-latest bash
+helper/fulltest/leak-drill-5.sh`.
+
+Started `2026-12-19T12:01:07Z`, ended `2026-12-19T13:28:38Z`, exit 0.
+Result: pre-outage all five nodes were at chainlength 24 / finalized epoch 1
+(`54d18aea94129bcf…`). After stopping `l0-svr-1` and `l0-svr-2` (2/5 = 40% of
+the stake), the live three kept producing while the leak drained total stake
+from `160000000000` to `140104690344`; finality resumed while the two stayed
+offline (epoch 1 -> 22) and the three live nodes agreed on leaked-chain
+finalized `bb3555f969a195e2…`. After restarting the two nodes, all five
+converged on finalized epoch 25 /
+`d48dc6604ccd756a1ae6c2fbfb2347b8d80e5e7107fbb0b830174da6c1ee1708`
+(justified epoch 26). The final snapshot (`final-snapshot.txt`, captured
+`2026-12-19T13:27:27Z`) shows chainlength 220-223 on all five nodes,
+`totalStake`/`headVoteWeight` `140104690344`, and every database aggregate
+`5|0|140104690344` (5 deposits, 0 slashed, stake-deposit sum 140104690344).

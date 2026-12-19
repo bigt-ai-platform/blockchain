@@ -1,0 +1,6 @@
+# Locally generated compose overrides, database reset logs, and driver PIDs.
+# They are reproducible from gen_override.py / the driver scripts and contain
+# host-local paths.
+*/docker-compose.override.yml
+*/db-reset.log
+*/driver.pid
