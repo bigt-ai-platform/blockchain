@@ -1033,7 +1033,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// replay inside the +/-1 nonce window was valid again; the ledger row
 			// is written when the first exit applies and cleared on its revert.
 			if (store != null && net.bigtai.server.service.StakeService.exitNonceUsedOnBranch(
-					block, pubkeyHex, nonce, store)) {
+					block, referenceBranchAnchor(block), pubkeyHex, nonce, store)) {
 				throw new BlockInvalidException("EXIT request nonce was already used");
 			}
 			byte[] pubkey = net.bigtai.core.Utils.HEX.decode(pubkeyHex);
@@ -1134,6 +1134,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	public ServiceBaseCheck withReferenceSlashAnchor(Sha256Hash anchor) {
 		this.referenceSlashAnchor = anchor;
 		return this;
+	}
+
+	/**
+	 * Branch ancestry a referenced block's validity is judged against: the
+	 * confirming beacon's reward parent when it is known (the state the beacon
+	 * settles against), otherwise the candidate's own DAG parent for standalone
+	 * / legacy validation. Using a candidate-chosen parent during reference
+	 * validation let a replay point at an older beacon that predates the fact
+	 * it is supposed to conflict with.
+	 */
+	private Sha256Hash referenceBranchAnchor(Block block) {
+		return referenceSlashAnchor != null ? referenceSlashAnchor
+				: (block == null ? null : block.getPrevBlockHash());
 	}
 
 	/**
@@ -2678,14 +2691,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// 2026-12-21 review item 34: apply silently drops a STAKE for a
 			// slashed/exiting key or one that changes the withdrawal credentials.
 			// The verifier must match, or the block confirms with no effect.
-			// The existing generation is a function of the candidate STAKE
-			// block's parent ancestry (slashed/exited state, credentials,
-			// activation and RANDAO commitment). Using the node-local stake
-			// row let nodes that applied different branches disagree on the
-			// same candidate. Missing ancestry defers (retryable), never Invalid.
+			// The existing generation is a function of the confirming branch
+			// ancestry (slashed/exited state, credentials, activation and RANDAO
+			// commitment), matching the apply path's branchAnchorBefore. Using
+			// the candidate's own DAG parent let a block pick an older beacon
+			// before the retirement and pass verification, while the apply path
+			// judged the same block against the confirming branch. Using the
+			// node-local stake row made two nodes with different branches
+			// disagree. Missing ancestry defers (retryable), never Invalid.
+			Sha256Hash branchAnchor = referenceBranchAnchor(block);
 			net.bigtai.core.StakeRecord existing =
 					net.bigtai.server.service.StakeService.stakeGenerationOnBranch(
-							declaredPubkey, block.getPrevBlockHash(), store);
+							declaredPubkey, branchAnchor, store);
 			// A released exited generation may be replaced by a new generation:
 			// apply and the ancestry fold accept that re-stake once the prior
 			// release epoch is finalized on the branch. Use the same shared
@@ -2693,7 +2710,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			boolean acceptedReStake = existing != null && existing.isExiting()
 					&& !existing.isSlashed()
 					&& net.bigtai.server.service.StakeService.stakeResteakAcceptedOnBranch(
-							declaredPubkey, block.getPrevBlockHash(), store);
+							declaredPubkey, branchAnchor, store);
 			if (stakeLifecycleRejects(existing, depositParts[1], acceptedReStake)) {
 				if (throwExceptions)
 					throw new BlockInvalidException(
@@ -3628,8 +3645,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// 2026-12-21 review item 39: a DOMAIN token's (name, domain predecessor)
 		// is unique too. The old DOMAINISSUANCE arm was dead, so two blocks could
 		// create the same domain identity.
+		Sha256Hash issuanceBranchAnchor = referenceBranchAnchor(block);
 		if (currentToken.getToken().isTokenDomainname()
-				&& domainIssuanceReplay(block, store,
+				&& domainIssuanceReplay(block, issuanceBranchAnchor, store,
 						currentToken.getToken().getTokenname(),
 						currentToken.getToken().getDomainNameBlockHash(),
 						currentToken.getToken().getTokenindex())) {
@@ -3649,7 +3667,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
 					block, net.bigtai.server.service.BranchIssuance.Identity.forToken(
 							currentToken.getToken().getTokenid(),
-							currentToken.getToken().getTokenindex()),
+							currentToken.getToken().getTokenindex()), issuanceBranchAnchor,
 					store);
 			if (duplicateInitialIssuance(confirmedIssuer, block.getHash())) {
 				if (throwExceptions)
@@ -4569,31 +4587,45 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/**
 	 * Branch-derived DOMAIN identity replay: the confirmed issuers are those
-	 * accepted on the candidate block's parent ancestry, not this node's local
-	 * confirmation index. Missing ancestry defers; the local index is used only
-	 * by the legacy no-lineage fixture fallback inside BranchIssuance.
+	 * accepted on the confirming branch ancestry (or the candidate block's
+	 * parent for standalone validation), not this node's local confirmation
+	 * index. Missing ancestry defers; the local index is used only by the
+	 * legacy no-lineage fixture fallback inside BranchIssuance.
 	 */
 	public static boolean domainIssuanceReplay(Block candidate, BlockStoreInterface store,
 			String tokenName, String domainPred, long index) throws BlockStoreException {
+		return domainIssuanceReplay(candidate, null, store, tokenName, domainPred, index);
+	}
+
+	/** Branch-anchored domain issuance replay (see {@link #domainIssuanceReplay(Block, BlockStoreInterface, String, String, long)}). */
+	public static boolean domainIssuanceReplay(Block candidate, Sha256Hash branchAnchor,
+			BlockStoreInterface store, String tokenName, String domainPred, long index)
+			throws BlockStoreException {
 		if (candidate == null || store == null || tokenName == null || tokenName.isEmpty()
 				|| domainPred == null || domainPred.isEmpty()) {
 			return false;
 		}
 		Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
 				candidate, net.bigtai.server.service.BranchIssuance.Identity.forDomain(
-						tokenName, domainPred, index), store);
+						tokenName, domainPred, index), branchAnchor, store);
 		return duplicateInitialIssuance(confirmedIssuer, candidate.getHash());
 	}
 
 	/** Branch-derived token issuance replay (see {@link #domainIssuanceReplay}). */
 	public static boolean tokenIssuanceReplay(Block candidate, BlockStoreInterface store,
 			String tokenId, long index) throws BlockStoreException {
+		return tokenIssuanceReplay(candidate, null, store, tokenId, index);
+	}
+
+	/** Branch-anchored token issuance replay (see {@link #domainIssuanceReplay}). */
+	public static boolean tokenIssuanceReplay(Block candidate, Sha256Hash branchAnchor,
+			BlockStoreInterface store, String tokenId, long index) throws BlockStoreException {
 		if (candidate == null || store == null || tokenId == null || tokenId.isEmpty()) {
 			return false;
 		}
 		Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
 				candidate, net.bigtai.server.service.BranchIssuance.Identity.forToken(
-						tokenId, index), store);
+						tokenId, index), branchAnchor, store);
 		return duplicateInitialIssuance(confirmedIssuer, candidate.getHash());
 	}
 

@@ -669,7 +669,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 	 */
 	protected SolidityState checkReferencedBlockForSweep(Block block, long beaconChainlength,
 			Sha256Hash rewardParent, BlockStoreInterface store) throws BlockStoreException {
-		return checkReferencedBlockForSweep(block, store);
+		if (rewardParent == null) {
+			return checkReferencedBlockForSweep(block, store);
+		}
+		// The verifier judges a referenced lifecycle/issuance block against the
+		// confirming beacon's reward parent (the state the beacon settles
+		// against). The sweep must use the same anchor or it would name a block
+		// whose validity depends on a candidate-chosen older DAG parent and
+		// every honest beacon would fail verification.
+		return new ServiceBaseCheck(serverConfiguration, networkParameters,
+				cacheBlockService, jsonmapper)
+				.withReferenceSlashAnchor(rewardParent)
+				.checkReferencedBlockSolidity(block, store);
 	}
 
 	private long nextBeaconChainlengthForSweep(BlockStoreInterface store) {

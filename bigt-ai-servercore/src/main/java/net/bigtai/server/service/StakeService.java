@@ -1389,19 +1389,29 @@ public class StakeService {
 
     /**
      * Branch-derived EXIT nonce uniqueness. The used nonce is a property of
-     * the candidate EXIT block's parent ancestry, never this node's global
-     * ledger: a node that applied a sibling branch's exit must still accept
-     * the exit its own branch confirmed, and vice versa. The legacy per-node
-     * ledger is consulted only when the ancestry is unavailable (legacy
-     * fixture) and only when its block is actually on the branch.
+     * the confirming branch ancestry, never this node's global ledger: a node
+     * that applied a sibling branch's exit must still accept the exit its own
+     * branch confirmed, and vice versa. Standalone validation has no confirming
+     * beacon and falls back to the candidate's own parent.
      */
     public static boolean exitNonceUsedOnBranch(Block candidate, String pubkeyHex, long nonce,
             BlockStoreInterface store) {
+        return exitNonceUsedOnBranch(candidate, null, pubkeyHex, nonce, store);
+    }
+
+    /**
+     * Branch-anchored variant. {@code branchAnchor} is the confirming beacon's
+     * reward parent (the state the beacon settles against). Using the
+     * candidate's own DAG parent let a replay pick an older parent that predates
+     * the first confirmation and pass the nonce-uniqueness check.
+     */
+    public static boolean exitNonceUsedOnBranch(Block candidate, Sha256Hash branchAnchor,
+            String pubkeyHex, long nonce, BlockStoreInterface store) {
         if (candidate == null || candidate.getHash() == null || pubkeyHex == null || store == null) {
             return false;
         }
         Sha256Hash candidateHash = candidate.getHash();
-        Sha256Hash anchor = candidate.getPrevBlockHash();
+        Sha256Hash anchor = branchAnchor != null ? branchAnchor : candidate.getPrevBlockHash();
         if (anchor == null) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "EXIT nonce ancestry is unavailable for " + candidateHash);

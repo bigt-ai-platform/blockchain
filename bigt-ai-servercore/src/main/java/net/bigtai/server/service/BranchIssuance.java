@@ -50,11 +50,24 @@ public final class BranchIssuance {
      */
     public static Sha256Hash confirmedIssuer(Block candidate, Identity identity,
             BlockStoreInterface store) {
+        return confirmedIssuer(candidate, identity, null, store);
+    }
+
+    /**
+     * Branch-anchored variant used when a block is validated as a reference of
+     * a confirming beacon. {@code branchAnchor} is that beacon's reward parent:
+     * uniqueness must be a fact of the branch the block is being confirmed on,
+     * not of the candidate's own (submitter-chosen) DAG parent. Otherwise a
+     * second issuance block can pick an older parent that predates the first
+     * confirmation and pass the replay check.
+     */
+    public static Sha256Hash confirmedIssuer(Block candidate, Identity identity,
+            Sha256Hash branchAnchor, BlockStoreInterface store) {
         if (candidate == null || candidate.getHash() == null || identity == null || store == null) {
             return null;
         }
         Sha256Hash candidateHash = candidate.getHash();
-        Sha256Hash anchor = candidate.getPrevBlockHash();
+        Sha256Hash anchor = branchAnchor != null ? branchAnchor : candidate.getPrevBlockHash();
         if (anchor == null) {
             throw new TransientCheckException(
                     "issuance ancestry is unavailable for " + candidateHash);

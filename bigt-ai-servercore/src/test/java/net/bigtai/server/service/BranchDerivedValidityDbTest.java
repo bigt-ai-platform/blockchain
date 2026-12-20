@@ -291,6 +291,19 @@ public class BranchDerivedValidityDbTest {
             assertTrue(rejected.getMessage().contains("retired"),
                     "the exited-key top-up must be rejected from branch state: " + rejected);
         }
+        // The same top-up using an OLDER parent (before the exit confirmation)
+        // must also be rejected when the confirming branch anchor is known:
+        // validating against the candidate's own parent let a stale-parent
+        // block confirm with no effect while apply used the confirming branch.
+        Block staleParentTopUp = validStakeBlock(exitParent, exited, exitedCreds, exitedCommit,
+                "stale-parent-topup");
+        for (PostgreSQLFullBlockStore target : List.of(store, peer)) {
+            BlockInvalidException rejected = assertThrows(BlockInvalidException.class,
+                    () -> invokeStakeCheck(staleParentTopUp, exitConfirm.getHash(), target),
+                    "an old-parent top-up must be judged against the confirming branch");
+            assertTrue(rejected.getMessage().contains("retired"),
+                    "the rejection must be the branch lifecycle rule: " + rejected);
+        }
     }
 
     @Test
@@ -568,6 +581,20 @@ public class BranchDerivedValidityDbTest {
         Block replayB = exitBlock(parentB, pubkeyHex, nonce, "replay-b");
         assertTrue(StakeService.exitNonceUsedOnBranch(replayA, pubkeyHex, nonce, store));
         assertTrue(StakeService.exitNonceUsedOnBranch(replayB, pubkeyHex, nonce, peer));
+        // A replay may carry an older parent that predates the confirmed EXIT.
+        // When the confirming branch anchor is supplied, uniqueness must still
+        // see the confirmed EXIT on that branch; anchoring only at the
+        // candidate's chosen parent bypassed the rule.
+        Block oldParentReplayA = exitBlock(genesis, pubkeyHex, nonce, "replay-old-parent-a");
+        Block oldParentReplayB = exitBlock(genesis, pubkeyHex, nonce, "replay-old-parent-b");
+        assertFalse(StakeService.exitNonceUsedOnBranch(oldParentReplayA, pubkeyHex, nonce, store),
+                "precondition: the old candidate parent's ancestry has no confirmed EXIT");
+        assertTrue(StakeService.exitNonceUsedOnBranch(oldParentReplayA, parentA.getHash(),
+                pubkeyHex, nonce, store),
+                "the confirming branch anchor must reject the old-parent replay");
+        assertTrue(StakeService.exitNonceUsedOnBranch(oldParentReplayB, parentB.getHash(),
+                pubkeyHex, nonce, peer),
+                "the confirming branch anchor must reject the old-parent replay");
 
         // Missing ancestry defers (retryable), never returns a verdict.
         assertThrows(net.bigtai.server.data.TransientCheckException.class,
@@ -896,8 +923,16 @@ public class BranchDerivedValidityDbTest {
 
     private SolidityState invokeStakeCheck(Block stake, PostgreSQLFullBlockStore s)
             throws Exception {
+        return invokeStakeCheck(stake, null, s);
+    }
+
+    private SolidityState invokeStakeCheck(Block stake, Sha256Hash branchAnchor,
+            PostgreSQLFullBlockStore s) throws Exception {
         ServiceBaseCheck check = new ServiceBaseCheck(mock(ServerConfiguration.class), params,
                 null, null);
+        if (branchAnchor != null) {
+            check.withReferenceSlashAnchor(branchAnchor);
+        }
         Method method = ServiceBaseCheck.class.getDeclaredMethod("checkStakeDepositSolidity",
                 Block.class, boolean.class, net.bigtai.store.BlockStoreInterface.class);
         method.setAccessible(true);

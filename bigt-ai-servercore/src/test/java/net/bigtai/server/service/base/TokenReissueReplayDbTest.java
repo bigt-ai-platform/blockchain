@@ -142,6 +142,26 @@ public class TokenReissueReplayDbTest {
         assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
                 check.checkFullTokenSolidity(replay, 0, false, store).getState(),
                 "the non-throwing verifier path must also fail the replay");
+
+        // A replay block can pick an OLDER DAG parent that predates the issuer's
+        // confirmation (here the genesis) and still be validated while the
+        // confirming beacon settles on the parent branch. Reference validation
+        // must anchor uniqueness at that confirming branch, not at the
+        // candidate's submitter-chosen parent.
+        Block replayOldParent = tokenCreationBlock(genesis, tokenHex, amount, 2);
+        ServiceBaseCheck anchored = new ServiceBaseCheck(new ServerConfiguration(), params,
+                new CacheBlockService(), new ObjectMapper())
+                .withReferenceSlashAnchor(parent.getHash());
+        InvalidTransactionDataException anchoredRejected = assertThrows(
+                InvalidTransactionDataException.class,
+                () -> anchored.checkFullTokenSolidity(replayOldParent, 0, true, store),
+                "an old-parent replay must be rejected when anchored at the confirming branch");
+        assertTrue(anchoredRejected.getMessage().contains("already confirmed"),
+                "the rejection must be the reissue-uniqueness rule, not an unrelated check: "
+                        + anchoredRejected.getMessage());
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
+                anchored.checkFullTokenSolidity(replayOldParent, 0, false, store).getState(),
+                "the non-throwing anchored path must also fail the old-parent replay");
     }
 
     private Token tokenForReplay(String tokenHex, BigInteger amount, Sha256Hash prevBlock, boolean confirmed) {
