@@ -218,7 +218,7 @@ print(state)
 }
 
 wait_synced() { # block until own chainLength is within one epoch of the mesh head
-    local best=0 cl hp n epoch="${POS_SLOTS_PER_EPOCH:-32}"
+    local best=0 cl hp n epoch="${POS_SLOTS_PER_EPOCH:-8}"
     for hp in $(echo "${SEED_HOSTS}" | tr ',' ' '); do
         cl="$(chainlength_of "http://${hp}")"
         if [ "${cl:-0}" -gt "$best" ] 2>/dev/null; then best="$cl"; fi

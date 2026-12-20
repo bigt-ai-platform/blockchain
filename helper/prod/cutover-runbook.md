@@ -87,7 +87,7 @@ validator every node reports the **same** active set (N).
    self-only) requester confirms zero beacons.
 2. Confirm the first beacon confirms: `getChainNumber` advances past 0 and
    `getValidators` stays N on every node.
-3. Run at least 2–3 epochs (≈ 20 min at 12 s slots) before the activation height
+3. Run at least 2–3 epochs (≈ 3–5 min at 12 s slots) before the activation height
    is reached, so the gossip fallback path is exercised first.
 
 ## 3b. Cross-node acceptance

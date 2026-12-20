@@ -121,7 +121,7 @@ Generated under `helper/prod/validators/`:
 
 ## Phase 6 — Verify & cutover
 
-- `getChainNumber` advances (slots 12 s × 32 slots/epoch).
+- `getChainNumber` advances (slots 12 s × 8 slots/epoch).
 - `getValidators` == the intended N-validator active set.
 - Spot-check migrated balances via `getBalances`.
 - Full audit: `SUM(coinvalue)` of open outputs == `10^17`; every snapshot address present.

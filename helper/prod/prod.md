@@ -16,7 +16,7 @@ mining.
 ## Consensus: Proof-of-Stake
 
 - Time is divided into **slots** (default 12 s, `POS_SLOT_INTERVAL_MS`) and
-  **epochs** (default 32 slots ≈ 6.4 min, `POS_SLOTS_PER_EPOCH`).
+  **epochs** (default 8 slots ≈ 1.6 min, `POS_SLOTS_PER_EPOCH`).
 - At each slot, `SlotService.selectProposer(slot)` deterministically picks a
   validator from the **active** stake set:
   `randaoMix ^ slot  mod  |active validators|`.

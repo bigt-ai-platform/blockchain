@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.BlockType;
@@ -36,5 +40,38 @@ class Layer0ParamsTest {
         // need L1-only block types run against the L1 chain instead.
         assertEquals(new Layer0Params().getAllowedBlockTypes(),
                 new Layer0TestParams().getAllowedBlockTypes());
+    }
+
+    @Test
+    void productionHelperValuesMatchMainNetEpochLength() throws Exception {
+        // Area H parity: operator scripts/docs must describe the consensus
+        // slots-per-epoch of MainNetParams, not a stale 32-slot epoch.
+        long slotsPerEpoch = new Layer0Params().getSlotsPerEpoch();
+        Path root = null;
+        for (Path p = Path.of("").toAbsolutePath(); p != null; p = p.getParent()) {
+            if (Files.isRegularFile(p.resolve("helper/prod/validators/common.env"))) {
+                root = p;
+                break;
+            }
+        }
+        Assumptions.assumeTrue(root != null, "helper/prod is not present in this build context");
+
+        String commonEnv = Files.readString(root.resolve("helper/prod/validators/common.env"));
+        assertFalse(commonEnv.contains("POS_SLOTS_PER_EPOCH=32"),
+                "production helper epoch length must match MainNetParams");
+        assertTrue(commonEnv.contains("POS_SLOTS_PER_EPOCH=" + slotsPerEpoch),
+                "common.env must set POS_SLOTS_PER_EPOCH to the consensus value: " + slotsPerEpoch);
+
+        String addnode = Files.readString(root.resolve("helper/prod/addnode.sh"));
+        assertTrue(addnode.contains("POS_SLOTS_PER_EPOCH:-" + slotsPerEpoch),
+                "addnode.sh sync threshold fallback must use the consensus epoch length");
+
+        String prodMd = Files.readString(root.resolve("helper/prod/prod.md"));
+        assertTrue(prodMd.contains("default " + slotsPerEpoch + " slots"),
+                "prod.md must document the consensus epoch length");
+
+        String migration = Files.readString(root.resolve("helper/prod/production-migration-plan.md"));
+        assertTrue(migration.contains("12 s × " + slotsPerEpoch + " slots/epoch"),
+                "migration plan must document the consensus epoch length");
     }
 }
