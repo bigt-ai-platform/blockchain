@@ -1,6 +1,13 @@
 package net.bigtai.server.handler;
 
+import java.util.ArrayList;
+import java.util.List;
+
+import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Token;
+import net.bigtai.core.TokenInfo;
+import net.bigtai.core.Transaction;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.SolidityState;
@@ -20,6 +27,49 @@ import net.bigtai.server.service.base.handler.SolidityContext;
  * }</pre>
  */
 public class TokenCreationHandler implements BlockTypeHandler {
+
+	@Override
+	public String referenceConflictKey(Block block) {
+		List<String> keys = referenceConflictKeys(block);
+		return keys.isEmpty() ? null : keys.get(0);
+	}
+
+	@Override
+	public List<String> referenceConflictKeys(Block block) {
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_TOKEN_CREATION
+				|| block.getTransactions() == null || block.getTransactions().isEmpty()) {
+			return List.of();
+		}
+		Transaction tx = block.getTransactions().get(0);
+		if (tx == null || tx.getData() == null) {
+			return List.of();
+		}
+		try {
+			TokenInfo info = new TokenInfo().parse(tx.getData());
+			Token token = info == null ? null : info.getToken();
+			if (token == null) {
+				return List.of();
+			}
+			List<String> keys = new ArrayList<>(2);
+			long index = token.getTokenindex();
+			String tokenid = token.getTokenid();
+			if (tokenid != null && !tokenid.isEmpty() && index >= 0) {
+				keys.add("token:" + tokenid + ":" + index);
+			}
+			if (Boolean.TRUE.equals(token.isTokenDomainname())) {
+				String name = token.getTokenname();
+				String domainPred = token.getDomainNameBlockHash();
+				if (name != null && !name.isEmpty() && domainPred != null
+						&& !domainPred.isEmpty() && index >= 0) {
+					keys.add("domain:" + name.length() + ":" + name + ":"
+							+ domainPred.length() + ":" + domainPred + ":" + index);
+				}
+			}
+			return keys;
+		} catch (Exception e) {
+			return List.of();
+		}
+	}
 
 	@Override
 	public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {

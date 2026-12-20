@@ -38,6 +38,7 @@ import net.bigtai.exception.VerificationException.InvalidTransactionDataExceptio
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.handler.TokenCreationHandler;
 import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
@@ -162,6 +163,39 @@ public class TokenReissueReplayDbTest {
         assertEquals(net.bigtai.server.data.SolidityState.State.Invalid,
                 anchored.checkFullTokenSolidity(replayOldParent, 0, false, store).getState(),
                 "the non-throwing anchored path must also fail the old-parent replay");
+    }
+
+    /**
+     * Critical: two wrappers of one token issuance in the SAME beacon must not
+     * both be accepted. Reference evaluation sees pre-beacon confirmed state,
+     * so without an intra-beacon identity conflict the second block passes and
+     * both outputs become confirmed, minting the issued amount twice.
+     */
+    @Test
+    public void twoIssuancesForTheSameIdentityInOneBeaconCannotBothBeAccepted() throws Exception {
+        String tokenHex = "ab12cd34";
+        BigInteger amount = BigInteger.valueOf(1_000);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        Block first = tokenCreationBlock(genesis, tokenHex, amount, 0);
+        Block second = tokenCreationBlock(genesis, tokenHex, amount, 1);
+        store.put(first);
+        store.put(second);
+
+        ServiceBaseCheck check = new ServiceBaseCheck(new ServerConfiguration(), params,
+                new CacheBlockService(), new ObjectMapper());
+        check.handlerRegistry().register(BlockType.BLOCKTYPE_TOKEN_CREATION,
+                new TokenCreationHandler());
+
+        ReferenceVerdicts.Result result = ReferenceVerdicts.evaluate(4L,
+                List.of(first.getHash(), second.getHash()), store, check);
+
+        assertEquals(1, result.accepted().size(),
+                "only one issuance for the same (tokenid, index) may be accepted in a beacon");
+        assertEquals(1, result.vetoed().size(),
+                "the duplicate issuance wrapper must be vetoed deterministically");
+        assertEquals(first.getHash(), result.accepted().iterator().next(),
+                "the deterministic lower-height/hash wrapper wins");
     }
 
     private Token tokenForReplay(String tokenHex, BigInteger amount, Sha256Hash prevBlock, boolean confirmed) {

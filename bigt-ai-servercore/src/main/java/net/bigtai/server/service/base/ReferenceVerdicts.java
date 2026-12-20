@@ -1637,17 +1637,32 @@ public final class ReferenceVerdicts {
             this.allowUnconfirmedParent = allowUnconfirmedParent;
         }
 
-        String keyOf(Block block) {
+        List<String> keysOf(Block block) {
+            List<String> keys = new ArrayList<>();
             if (block == null || base == null) {
-                return null;
+                return keys;
             }
             try {
-                return base.handlerFor(block.getBlockType())
-                        .map(handler -> handler.referenceConflictKey(block))
-                        .orElse(null);
+                Optional<BlockTypeHandler> handler = base.handlerFor(block.getBlockType());
+                if (handler.isPresent()) {
+                    BlockTypeHandler h = handler.get();
+                    String primary = h.referenceConflictKey(block);
+                    if (primary != null && !primary.isEmpty()) {
+                        keys.add(primary);
+                    }
+                    List<String> all = h.referenceConflictKeys(block);
+                    if (all != null) {
+                        for (String key : all) {
+                            if (key != null && !key.isEmpty() && !keys.contains(key)) {
+                                keys.add(key);
+                            }
+                        }
+                    }
+                }
             } catch (Exception e) {
-                return null;
+                // A malformed block's own checks report the failure; no key.
             }
+            return keys;
         }
 
         String lifecycleKeyOf(Block block) {
@@ -1676,9 +1691,21 @@ public final class ReferenceVerdicts {
             if (key == null) {
                 return false;
             }
-            Sha256Hash prior = acceptedHere.get(key);
-            if (prior != null && !prior.equals(blockHash)) {
-                return true;
+            return conflicts(List.of(key), blockHash);
+        }
+
+        boolean conflicts(List<String> keys, Sha256Hash blockHash) throws BlockStoreException {
+            if (keys == null || keys.isEmpty() || blockHash == null) {
+                return false;
+            }
+            for (String key : keys) {
+                if (key == null) {
+                    continue;
+                }
+                Sha256Hash prior = acceptedHere.get(key);
+                if (prior != null && !prior.equals(blockHash)) {
+                    return true;
+                }
             }
             if (deferredFailure != null) {
                 throw deferredFailure;
@@ -1687,13 +1714,32 @@ public final class ReferenceVerdicts {
             if (branchVetoed.contains(blockHash)) {
                 return true;
             }
-            Sha256Hash ancestor = onAncestry.get(keyHash(key));
-            return ancestor != null && !ancestor.equals(blockHash);
+            for (String key : keys) {
+                if (key == null) {
+                    continue;
+                }
+                Sha256Hash ancestor = onAncestry.get(keyHash(key));
+                if (ancestor != null && !ancestor.equals(blockHash)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         void accept(String key, Sha256Hash blockHash) {
             if (key != null) {
-                acceptedHere.putIfAbsent(key, blockHash);
+                accept(List.of(key), blockHash);
+            }
+        }
+
+        void accept(List<String> keys, Sha256Hash blockHash) {
+            if (keys == null || blockHash == null) {
+                return;
+            }
+            for (String key : keys) {
+                if (key != null && !key.isEmpty()) {
+                    acceptedHere.putIfAbsent(key, blockHash);
+                }
             }
         }
 
@@ -1828,9 +1874,10 @@ public final class ReferenceVerdicts {
                 }
             }
         }
-        String conflictKey = conflicts.keyOf(block);
+        List<String> conflictKeys = conflicts.keysOf(block);
+        String conflictKey = conflictKeys.isEmpty() ? null : conflictKeys.get(0);
         String lifecycleKey = conflicts.lifecycleKeyOf(block);
-        if (!rejected && (conflicts.conflicts(conflictKey, hash)
+        if (!rejected && (conflicts.conflicts(conflictKeys, hash)
                 || conflicts.lifecycleConflicts(lifecycleKey, hash))) {
             // M1: two different STAKE/EXIT/SLASHING wrappers for the same
             // validator in one beacon are mutually exclusive. Reject the
@@ -1855,7 +1902,7 @@ public final class ReferenceVerdicts {
             conflicts.branchVetoed.add(hash);
             effects.veto(block);
         } else {
-            conflicts.accept(conflictKey, hash);
+            conflicts.accept(conflictKeys, hash);
             conflicts.acceptLifecycle(lifecycleKey, hash);
             accepted.add(hash);
             effects.accept(block);

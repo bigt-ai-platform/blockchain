@@ -1,5 +1,7 @@
 package net.bigtai.server.service.base.handler;
 
+import java.util.List;
+
 import net.bigtai.core.Block;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.data.SolidityState;
@@ -61,6 +63,18 @@ public interface BlockTypeHandler {
 	 */
 	default String referenceConflictKey(Block block) {
 		return null;
+	}
+
+	/**
+	 * All deterministic conflict keys for a reference. A block may carry more
+	 * than one uniqueness identity (for example a domain token's token identity
+	 * and its domain name identity); every key is checked for an intra-beacon
+	 * conflict. The first key, when present, is the persisted branch conflict
+	 * key returned by {@link #referenceConflictKey(Block)}.
+	 */
+	default List<String> referenceConflictKeys(Block block) {
+		String key = referenceConflictKey(block);
+		return key == null || key.isEmpty() ? List.of() : List.of(key);
 	}
 
 	/**
