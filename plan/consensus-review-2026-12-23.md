@@ -4002,3 +4002,138 @@ coordinated production image rollout was performed.
   `plan/verification/2026-12-20-review-followup/docker/README.md` and its run
   directories. The earlier no-Docker note in `docker-feasibility.txt` is
   annotated as superseded by these passing runs.
+
+## Latest review follow-up — 2026-12-20 (third pass: confirming-branch uniqueness, same-beacon issuance, helper parity)
+
+Baseline at pass start was `f54791c70` (clean tree). Re-read the recorded
+Critical 1–8 / High 9–15 live paths and the "Still open"/"Not covered" lists
+against the current sources, then fixed three findings in separate commits.
+No activation epoch/height or legacy fallback was introduced: the fixes are
+unconditional from genesis. The production cut gate remains: fresh L0/ORDER
+genesis and one coordinated image at the recorded SHA-256; bridge cut and the
+12-22 decisions remain open/decided by the user.
+
+### Finding table
+
+| ID | Severity | Area | File:line | Adversary scenario | Cost | Type | Decision | Fix and commit | Regression |
+|---|---|---|---|---|---|---|---|---|
+| R1 | Critical (replay / duplicate mint) | C/E | `ServiceBaseCheck.java:1036,1147,2702-2714,3648-3675,4608-4635`; `StakeService.java:1397-1420`; `BranchIssuance.java:51-77`; `ServiceBaseConfirmation.java:670-684` | A referenced STAKE, EXIT, token or domain-issuance block was validated against its own submitter-chosen DAG parent (`block.getPrevBlockHash()`), while the apply path (`PosTransitionService.branchAnchorBefore`) anchors at the confirming beacon's reward parent. A candidate could pick an older parent that predates a retirement or first issuance and pass verification; token/domain duplicates then mint again, and STAKE/EXIT replays confirm with no effect. | No stake for an observer copying signed issuance/exit data; replay of a previously valid wrapper | Deterministic verification/apply anchor parity, unconditional from genesis | Fixed | Added branch-anchored overloads in `BranchIssuance`/`StakeService`, a `referenceBranchAnchor` in `ServiceBaseCheck` used by EXIT nonce, STAKE generation/restake, token/domain replay, and the anchored sweep hook in `ServiceBaseConfirmation`. Commit `a899bfa7c`. | `BranchDerivedValidityDbTest` (8/8; stale-parent STAKE top-up rejected and old-parent EXIT replay rejected on both stores) and `TokenReissueReplayDbTest` (2/2; old-parent reissue rejected on throwing and non-throwing verifier paths). |
+| R2 | Critical (duplicate mint) | E | `TokenCreationHandler.java:31-75`; `BlockTypeHandler.java:66-80`; `ReferenceVerdicts.java:1640-1745,1877-1910` | Reference evaluation checked each block against pre-beacon confirmed state. Two different block wrappers carrying the same signed token issuance named by one beacon both passed, both confirmed, and both outputs became spendable, minting the amount twice. The same gap applied to the domain `(name, predecessor, index)` identity with different tokenids. | No stake; copies signed issuance data (or a token issuer wraps its own issuance twice) | Intra-beacon uniqueness conflict-key extension, deterministic, unconditional from genesis | Fixed | Added `BlockTypeHandler.referenceConflictKeys`, token/domain identity keys in `TokenCreationHandler`, multi-key intra-beacon conflict checking, and the PostgreSQL-backed duplicate regression. Commit `5f598b827`. | `TokenReissueReplayDbTest.twoIssuancesForTheSameIdentityInOneBeaconCannotBothBeAccepted`: red before fix (`accepted expected 1 but was 2`, retained `token-duplicate-red.log`), green after fix (`accepted 1 / vetoed 1`). |
+| R3 | Medium (production helper/docs parity) | H | `helper/prod/validators/common.env:36`; `helper/prod/addnode.sh:221`; `helper/prod/prod.md:19`; `helper/prod/production-migration-plan.md:124`; `helper/prod/cutover-runbook.md:90` | Production helper scripts/docs described a stale 32-slot epoch while `MainNetParams` sets consensus `slotsPerEpoch=8`; `wait_synced` accepted a node 32 blocks behind as "within one epoch" and operator docs overstated epoch/finality timing fourfold. | Operational only; could admit a lagging node / misstate cutover timing | Local hardening | Fixed | Aligned `POS_SLOTS_PER_EPOCH`, the `addnode.sh` fallback, and operator docs to 8 slots; added a parity test reading the production helper files against `Layer0Params`. Commit `2157b426d`. | `Layer0ParamsTest.productionHelperValuesMatchMainNetEpochLength` (3 tests pass; pre-fix helper/doc checks fail). |
+
+### Area results — A–H
+
+- **A. Beacon identity and canonical encoding:** re-read; no new finding.
+  Canonical identity, header unused-field rejection, bundle/key canonical
+  decoding and VarInt round-trip paths remain on the live verifier/store path;
+  named regressions remain `BeaconIdentityTest`, `BeaconIdentityVariantIT`,
+  `BeaconCanonicalSlotDataTest`, `SignatureBundleCanonicalTest`,
+  `KeyBundleCanonicalTest`, `BeaconCommitmentBindingIT`.
+- **B. Vote rule, finality, leak:** re-read; no new finding beyond the carried
+  rule decision for equal-length inside-epoch fork choice. First-valid-vote,
+  chain-derived finality/leak, read-failure deferral and never-finalized-leak
+  evidence remain covered by `VoteFirstValidFoldIT`,
+  `CasperFirstValidVotesTest`, `EquivocationExclusionTest`,
+  `LeakFinalityDeterminismDbTest`, `LeakFailureRetryTest`.
+- **C. Slashing, exit, withdrawal, released validators:** R1 fixed; other
+  paths re-read clean. `ReleasedValidatorSlashIT`,
+  `SlashConfirmingPositionTwoStoreDbTest`, `NoopSlashLifecycleFactTest`,
+  `SlashingRefundLockOwnershipDbTest`, `WithdrawalChurnConvergenceDbTest`,
+  `WithdrawalUnwindBranchDbTest`, `BondReleaseFinalityHeightDbTest` remain
+  green.
+- **D. RANDAO, seed, election:** re-read; no new finding.
+  `ElectionSeedIndependentIT`, `RandaoProposerRevealTest`,
+  `RandaoRevealMustMatchCommitmentTest`, `RandaoSeedMissingBlockDefersTest`,
+  `RandaoChainEpochDomainTest`, `ValidatorSnapshotRevealCommitmentTest` remain
+  green.
+- **E. Rewards, veto, ORDER settlement:** R1/R2 fixed; the one-predicate
+  beacon-chainlength veto path, fee-surplus settlement context and ORDER
+  mint/reward agreement re-read clean. Regressions:
+  `SettlementVetoConfirmationTest`, `VetoedReferenceCapTest`,
+  `FeeSurplusSettlementContextTest`, `OrderEscrowFeeSurplusTest`,
+  `StablecoinPolicyHandlerTest`, `SecurityHandlerTest`.
+- **F. Fork choice, sync, P2P, HTTP:** re-read; no new local finding. Existing
+  bounds/typed dense page/target selection/inventory/orphan/gossip/dispatcher
+  regressions remain `SyncTargetSelectionTest`, `DensePageTypedErrorTest`,
+  `SyncDenseChainlengthPagingTest`, `NonChainPagingCursorDbTest`, `P2PNodeTest`,
+  `GossipConnectionCapsTest`, `DispatcherBoundsTest`, `AdminStakeAuthTest`,
+  `KafkaSeedDiscoveryHardeningTest`. Equal-length inside-epoch tie behavior
+  remains the recorded approval-gated rule decision, not silently changed.
+- **G. Bridge and anchor:** re-read; no new code finding. The `(chain, height)`
+  anchor conflict key resolves through the beacon reward parent, non-beacon
+  ancestry is rejected, and the approved 2-of-3 per-chain vault/signer shape is
+  present in `Layer0Params`. Bridge on/off at cut and the vault fee-exemption
+  shape remain user bridge-cut decisions.
+- **H. Params, genesis, L0/L1 parity:** R3 fixed. `helper/check-layer-deps.sh`
+  prints `OK`; consensus rules remain unconditional-from-genesis with no new
+  activation epoch/height; `Layer0Params`/`MainNetParams` test-harness parity
+  remains covered by `Layer0ParamsTest` and `ProductionParamsConsensusIT`.
+
+### Recorded Critical/High re-verification
+
+The prior closure records for Critical 1–8 and High 9–15 were re-read against
+the current tree; each fix remains on its live proposer/verifier/confirm path
+and names a drive-through regression: C1 `ReleasedValidatorSlashIT`; C2
+`AttestationByteBoundsTest`/`AttestationByteBoundsPathsTest`/`SlotServiceProposerBudgetTest`;
+C3 `BeaconIdentityTest`/`BeaconIdentityVariantIT`/`BeaconCanonicalSlotDataTest`;
+C4 `VoteFirstValidFoldIT`/`CasperFirstValidVotesTest`; C5
+`ElectionSeedIndependentIT`/`RandaoProposerRevealTest`;
+C6 `SlashingMintValueDbTest`/`UnwindAncestryReadFailureDbTest`/`SlashingRefundLockOwnershipDbTest`;
+C7 `ChainQueuePrioritizationTest`/`QueueFloodConnectIT`/`RejectionHistoryForkChoiceTest`;
+C8 `SettlementVetoConfirmationTest`/`VetoedReferenceCapTest`;
+H9 `SettlementVetoConfirmationTest`/`SecurityHandlerTest`/`StablecoinPolicyHandlerTest`;
+H10 `AnchorCopyBranchTest`/`VoteAttribution` conflict-key paths; H11
+`WithdrawalUnwindBranchDbTest`/`WithdrawalChurnConvergenceDbTest`; H12
+`SyncTargetSelectionTest`/`SyncDensePageStepTest`; H13
+`DensePageTypedErrorTest`/`SyncDenseChainlengthPagingTest`; H14
+`GossipConnectionCapsTest`; H15 `DispatcherBoundsTest`.
+
+### Carried items / gaps
+
+- The earlier-record 12-22 items: 25 (`L0AnchorHandler` quarantine) is closed
+  by `AnchorConfirmRetryTest`/`AnchorCopyBranchTest`; 26 (SOCIAL per-key turn
+  rotation) is an L1-SOCIAL design question, not L0 consensus; 27 (caps on
+  replay) is unconditional-from-genesis and covered by
+  `AttestationByteBoundsPathsTest`/the executed-sigop and transaction-size
+  checks; 30 (vault release fee shape) remains the user bridge-cut decision.
+- Node-local parking/recovery and the verification-cost/duplicate-churn
+  economics remain the recorded residual design items; no node-local verdict
+  decides a branch acceptance in this pass.
+- Docker is unavailable in this session (`docker info` fails; no
+  `/var/run/docker.sock`), so `helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `leak-drill-5.sh` and `seed-outage-drill.sh` were not
+  rerun on this tree. The retained Docker evidence from the 2026-12-20
+  follow-up remains on the older build and is not claimed for this tree.
+
+### Verification on this tree
+
+Evidence: `plan/verification/2026-12-20-anchor-fix/`.
+
+- Red/green duplicate-issuance regression:
+  `token-duplicate-red.log` (`accepted expected 1 but was 2`),
+  `token-duplicate-green.log` (2/2 passing).
+- `Layer0ParamsTest` — 3/3 (helper/doc parity).
+- `mvn -q -DskipTests package` — exit 0; `helper/check-layer-deps.sh` —
+  `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, exit 0, 28:06 min, all 8 reactor
+  modules: `bigt-ai-core` 529 (8 skipped), `bigt-ai-servercore` 1157
+  surefire + 16 failsafe, `bigt-ai-bridge` 26, `layer0-server` 231 (9 skipped)
+  + 97 failsafe (1 skipped), `l1-order-server` 218 (8 skipped) + 3 failsafe,
+  `l1-payment-server` 3, `l1-social-server` 61; failures 0, errors 0. Log:
+  `mvn-verify-final.log.gz`.
+- Final executable jar
+  `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+  `04b4da025e0bf2ff775d4f48c64824268ebbf4c90716380e750628cde2fd3dc9`.
+- Production-parameter local 5-node mesh drill on this jar — **PASS**, exit 0,
+  `2026-12-20T19:34:24Z`–`19:48:40Z`: fresh five-node finality at chainlength
+  32 / finalized epoch 2 (`c40a145682c1…`); `kill -9` node-3 restart converged
+  all five at chainlength 34 on the same checkpoint/head; 2/5 outage advanced
+  the three live nodes from chainlength 34 to 36 while finalized epoch stayed 2
+  (`c40a145682c1…`); rejoin resumed finality to epoch 3
+  (`1cc82b5e25f9…`); node-5 empty-database genesis replay converged to the same
+  finalized epoch 3 / head; equal-length chainlength-45 branches A
+  `d6c31c23…` and B `91248076…` healed all five to finalized epoch 4
+  (`0e845ec7982c…`) / head `68dc1b23…`; final snapshot at chainlength 49,
+  finalized epoch 4, agreed head `d11441d2…`, zero slashed validators and
+  `5|0|160000000000` deposit aggregate on every node (`local-mesh/summary.json`,
+  `local-mesh/commands.log`).
