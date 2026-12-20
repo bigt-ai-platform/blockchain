@@ -84,6 +84,34 @@ class VoteFoldEpochStakeSnapshotTest {
                 "both validators active at the fixed epoch end justify the epoch");
     }
 
+    @Test
+    void aFoldTipInsideTheTargetEpochHasNoFixedSnapshotAndCannotJustify() throws Exception {
+        NetworkParameters params = TestParams.get();
+        long slots = params.getSlotsPerEpoch();
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        // Tip is inside target epoch 1 (epoch end is 2*slots-1). The store's
+        // bound clamps to the CURRENT tip, so the old code took a moving
+        // denominator and justified against it.
+        Chain chain = new Chain(params, slots, slots + 5, a, b, c);
+
+        CasperService.IncludedVotes votes = new CasperService.IncludedVotes();
+        votes.record(vote(a, 1L, 0L, chain.targetCheckpoint.getHash(), chain.genesis.getHash()),
+                slots + 2, chain.lateAnchor.getHash());
+        votes.record(vote(c, 1L, 0L, chain.targetCheckpoint.getHash(), chain.genesis.getHash()),
+                slots + 2, chain.lateAnchor.getHash());
+
+        CasperService.VoteFoldResult fold = CasperService.foldVotes(votes, Set.of(0L),
+                chain.branchTip.getHash(), chain.branchChainlength, slots, chain.store.proxy(), null,
+                new HashMap<>());
+
+        assertFalse(fold.justified.contains(1L),
+                "an in-progress target epoch must not be justified against its current-tip denominator");
+        assertTrue(fold.chosen(1L).isEmpty(),
+                "the fixed epoch-end stake snapshot is unavailable until the tip reaches the epoch end");
+    }
+
     private static AttestationData vote(PQKey key, long targetEpoch, long sourceEpoch,
             Sha256Hash targetCheckpoint, Sha256Hash sourceCheckpoint) {
         AttestationData a = new AttestationData();
@@ -109,13 +137,16 @@ class VoteFoldEpochStakeSnapshotTest {
         final FixtureStore store = new FixtureStore();
 
         Chain(NetworkParameters params, long slots, PQKey... keys) throws Exception {
+            this(params, slots, 2L * slots - 1L, keys);
+        }
+
+        Chain(NetworkParameters params, long slots, long tipCl, PQKey... keys) throws Exception {
             this.params = params;
             genesis = UtilGeneseBlock.createGenesis(params);
             store.blocks.put(genesis.getHash(), genesis);
             List<Block> byCl = new ArrayList<>();
             byCl.add(genesis);
             Block prev = genesis;
-            long tipCl = 2L * slots - 1L;
             for (long cl = 1; cl <= tipCl; cl++) {
                 Block b = BranchFactTestSupport.beacon(params, prev, prev.getHash(), cl, Set.of());
                 byCl.add(b);

@@ -108,6 +108,47 @@ final class LeakBondFixture implements InvocationHandler {
 
     private void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters, boolean bogusOnlineTarget,
             long onlineVoteTargetEpoch) throws Exception {
+        List<OnlineVote> onlineVotes = new ArrayList<>();
+        if (onlineValidator != null) {
+            onlineVotes.add(new OnlineVote(onlineValidator, onlineVoteTargetEpoch, false));
+        }
+        buildChain(finalityVoters, onlineVotes, null, bogusOnlineTarget);
+    }
+
+    /** Boundary-vote instruction for the multi-validator leak regressions. */
+    static final class OnlineVote {
+        final PQKey key;
+        final long targetEpoch;
+        final boolean equivocate;
+
+        OnlineVote(PQKey key, long targetEpoch, boolean equivocate) {
+            this.key = key;
+            this.targetEpoch = targetEpoch;
+            this.equivocate = equivocate;
+        }
+
+        static OnlineVote target(PQKey key, long targetEpoch) {
+            return new OnlineVote(key, targetEpoch, false);
+        }
+
+        static OnlineVote equivocating(PQKey key, long targetEpoch) {
+            return new OnlineVote(key, targetEpoch, true);
+        }
+    }
+
+    /**
+     * Full-chain leak fixture with per-validator boundary behaviour:
+     * {@code onlineVotes} may target the leak epoch, an adjacent epoch, or
+     * equivocate; {@code everyEpochVoter}, when non-null, votes for every
+     * target epoch 1..LEAK_EPOCH.
+     */
+    void buildChain(List<PQKey> finalityVoters, List<OnlineVote> onlineVotes, PQKey everyEpochVoter)
+            throws Exception {
+        buildChain(finalityVoters, onlineVotes, everyEpochVoter, false);
+    }
+
+    private void buildChain(List<PQKey> finalityVoters, List<OnlineVote> onlineVotes,
+            PQKey everyEpochVoter, boolean bogusOnlineTarget) throws Exception {
         Block prev = UtilGeneseBlock.createGenesis(params);
         genesis = prev;
         put(prev);
@@ -126,21 +167,28 @@ final class LeakBondFixture implements InvocationHandler {
                     pendingVotes.add(vote(voter, e, blockAt(e), blockAt(e - 1)));
                 }
             }
+            if (everyEpochVoter != null && e > FINALIZED_EPOCH && e < LEAK_EPOCH) {
+                pendingVotes.add(vote(everyEpochVoter, e, blockAt(e), blockAt(e - 1)));
+            }
         }
         List<AttestationData> boundaryVotes = new ArrayList<>();
-        if (onlineValidator != null) {
-            AttestationData onlineVote = vote(onlineValidator, onlineVoteTargetEpoch,
-                    blockAt(onlineVoteTargetEpoch), blockAt(FINALIZED_EPOCH));
-            // 2026-12-22 item 7: an online vote must carry a canonical and
-            // JUSTIFIED source. The fixture finalizes epochs 1..4, so the
-            // boundary vote sources the last finalized checkpoint.
-            onlineVote.setSourceEpoch(FINALIZED_EPOCH);
-            onlineVote.setSourceCheckpoint(blockAt(FINALIZED_EPOCH).getHash());
-            if (bogusOnlineTarget) {
-                onlineVote.setTargetCheckpoint(Sha256Hash.of("not-the-boundary".getBytes()));
+        if (everyEpochVoter != null) {
+            boundaryVotes.add(canonicalOnlineVote(everyEpochVoter, LEAK_EPOCH, bogusOnlineTarget));
+        }
+        if (onlineVotes != null) {
+            for (OnlineVote spec : onlineVotes) {
+                AttestationData onlineVote = canonicalOnlineVote(spec.key, spec.targetEpoch,
+                        bogusOnlineTarget);
+                boundaryVotes.add(onlineVote);
+                if (spec.equivocate) {
+                    AttestationData conflicting = canonicalOnlineVote(spec.key, spec.targetEpoch, false);
+                    conflicting.setTargetCheckpoint(Sha256Hash.of(("equivocation-" + spec.targetEpoch
+                            + "-" + Utils.HEX.encode(spec.key.getPubKey()))
+                            .getBytes(StandardCharsets.UTF_8)));
+                    conflicting.setSignature(spec.key.sign(conflicting.signingHash(params)).serialize());
+                    boundaryVotes.add(conflicting);
+                }
             }
-            onlineVote.setSignature(onlineValidator.sign(onlineVote.signingHash(params)).serialize());
-            boundaryVotes.add(onlineVote);
         }
         Block b = beacon(prev, (LEAK_EPOCH + 1) * slots, boundaryVotes);
         put(b);
@@ -150,6 +198,21 @@ final class LeakBondFixture implements InvocationHandler {
         pos.put("casper/ckpt_" + FINALIZED_EPOCH,
                 (blockAt(FINALIZED_EPOCH).getHash().toString() + ",true,true")
                         .getBytes(StandardCharsets.UTF_8));
+    }
+
+    private AttestationData canonicalOnlineVote(PQKey key, long targetEpoch, boolean bogusOnlineTarget) {
+        AttestationData onlineVote = vote(key, targetEpoch,
+                blockAt(targetEpoch), blockAt(FINALIZED_EPOCH));
+        // 2026-12-22 item 7: an online vote must carry a canonical and
+        // JUSTIFIED source. The fixture finalizes epochs 1..4, so the
+        // boundary vote sources the last finalized checkpoint.
+        onlineVote.setSourceEpoch(FINALIZED_EPOCH);
+        onlineVote.setSourceCheckpoint(blockAt(FINALIZED_EPOCH).getHash());
+        if (bogusOnlineTarget) {
+            onlineVote.setTargetCheckpoint(Sha256Hash.of("not-the-boundary".getBytes()));
+        }
+        onlineVote.setSignature(key.sign(onlineVote.signingHash(params)).serialize());
+        return onlineVote;
     }
 
     Block blockAt(long epoch) {
@@ -178,6 +241,7 @@ final class LeakBondFixture implements InvocationHandler {
     private Block beacon(Block prev, long chainlength, List<AttestationData> attestations) throws Exception {
         Block b = Block.createBlock(params, prev, prev);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        b.setTime(1_700_000_000L + chainlength);
         Transaction rtx = new Transaction(params);
         RewardInfo ri = new RewardInfo();
         ri.setChainlength(chainlength);

@@ -40,14 +40,20 @@ class CasperFirstValidVotesTest {
         Map<Long, Sha256Hash> boundaries = new HashMap<>();
         boundaries.put(1L, source);
         boundaries.put(2L, target);
+        // C1: a target epoch's fixed stake snapshot is only available once the
+        // branch has reached that epoch's end position.
+        Sha256Hash ancestryTip = Sha256Hash.of("first-valid-tip".getBytes());
+        long ancestryChainlength = 3L * params.getSlotsPerEpoch() - 1L;
 
         Map<String, AttestationData> selected = CasperService.firstValidVotes(included, 2L, target,
-                Set.of(), Set.of(0L, 1L), null, 0L, params.getSlotsPerEpoch(), store.proxy(), boundaries);
+                Set.of(), Set.of(0L, 1L), ancestryTip, ancestryChainlength,
+                params.getSlotsPerEpoch(), store.proxy(), boundaries);
         assertTrue(selected.containsValue(vote),
                 "a vote with justified source epoch 1 must be selected");
 
         Map<String, AttestationData> rejected = CasperService.firstValidVotes(included, 2L, target,
-                Set.of(), Set.of(0L), null, 0L, params.getSlotsPerEpoch(), store.proxy(), boundaries);
+                Set.of(), Set.of(0L), ancestryTip, ancestryChainlength,
+                params.getSlotsPerEpoch(), store.proxy(), boundaries);
         assertTrue(rejected.isEmpty(),
                 "without source justification the same vote must not be selected");
     }

@@ -3469,7 +3469,14 @@ public class CasperService {
                 log.debug("Inactivity leak for epoch {} deferred: finality is not a chain fact yet", epoch);
                 return;
             }
-            Set<String> voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch, null);
+            // H1: a validator with conflicting target votes for this epoch is
+            // chain-visible slash evidence, not an online participant. Its
+            // first valid copy would still be in the fold's chosen set, so
+            // exclude it explicitly or it pays no inactivity leak.
+            Set<String> epochEquivocators = included == null ? Set.of()
+                    : chainEquivocators(included).getOrDefault(epoch, Set.of());
+            Set<String> voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch,
+                    epochEquivocators);
             long delay = epoch - finality.finalizedEpoch;
             if (delay <= inactivityPenaltyThresholdEpochs(slotsPerEpoch)) {
                 store.savePosState(LEAK_SERVICE, appliedKey, new byte[] { 1 });
@@ -4788,7 +4795,24 @@ public class CasperService {
      */
     private static StakeWeights stakeSnapshotAtEpochEnd(BlockStoreInterface store, long targetEpoch,
             Sha256Hash branchTip, long branchChainlength, long slotsPerEpoch) {
-        if (store == null || targetEpoch <= 0 || slotsPerEpoch <= 0) {
+        if (store == null || branchTip == null || targetEpoch <= 0 || slotsPerEpoch <= 0) {
+            return null;
+        }
+        // C1 (follow-up): the snapshot belongs to the FIXED end position of the
+        // target epoch, (targetEpoch + 1) * slotsPerEpoch - 1. The store clamps
+        // the active set to min(branchTipChainlength, epochEnd), so while the
+        // fold tip is still inside the target epoch that read is the current
+        // tip, not the epoch-end set. Treat the snapshot as unavailable until
+        // the branch has reached the fixed position; a vote can then never
+        // justify an in-progress epoch against a moving denominator.
+        long epochEnd;
+        try {
+            epochEnd = Math.addExact(
+                    Math.multiplyExact(Math.addExact(targetEpoch, 1L), slotsPerEpoch), -1L);
+        } catch (ArithmeticException overflow) {
+            return null;
+        }
+        if (branchChainlength < epochEnd) {
             return null;
         }
         return loadStakeWeights(store, targetEpoch, branchTip);
@@ -6541,8 +6565,18 @@ public class CasperService {
             // pruned node counts the same online validators as a full node.
             IncludedVotes included = includedAttestationsFrom(boundaryBeacon, store, slotsPerEpoch);
             Map<Long, Set<String>> extraExcluded = new HashMap<>();
-            if (excludedEquivocators != null && !excludedEquivocators.isEmpty()) {
-                extraExcluded.put(epoch, excludedEquivocators);
+            // H1: derive the chain-visible target equivocators here too, so no
+            // caller can count a conflicting voter as online by passing null.
+            java.util.Set<String> excludedForEpoch = new java.util.HashSet<>();
+            if (excludedEquivocators != null) {
+                excludedForEpoch.addAll(excludedEquivocators);
+            }
+            java.util.Set<String> chainVisible = chainEquivocators(included).get(epoch);
+            if (chainVisible != null) {
+                excludedForEpoch.addAll(chainVisible);
+            }
+            if (!excludedForEpoch.isEmpty()) {
+                extraExcluded.put(epoch, excludedForEpoch);
             }
             // H1: online for leak epoch E means a canonical, justified-source
             // vote for target epoch E counts in the fold for E. Adjacent target

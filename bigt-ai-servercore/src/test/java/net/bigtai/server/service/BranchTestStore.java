@@ -118,6 +118,32 @@ final class BranchTestStore implements InvocationHandler {
             }
             case "getBlockEvaluationsByhashs":
                 return evaluations.get((Sha256Hash) args[0]);
+            case "updateBlockEvaluationConfirmed": {
+                Sha256Hash h = (Sha256Hash) args[0];
+                boolean confirmed = (Boolean) args[1];
+                BlockEvaluation ev = evaluations.get(h);
+                if (ev != null) {
+                    ev.setConfirmed(confirmed);
+                }
+                if (confirmed) {
+                    rewardConfirmed.add(h);
+                } else {
+                    rewardConfirmed.remove(h);
+                }
+                return null;
+            }
+            case "updateBlockEvaluationConfirmedBatch": {
+                @SuppressWarnings("unchecked")
+                List<Sha256Hash> hashes = (List<Sha256Hash>) args[0];
+                for (Sha256Hash h : hashes) {
+                    BlockEvaluation ev = evaluations.get(h);
+                    if (ev != null) {
+                        ev.setConfirmed(true);
+                    }
+                    rewardConfirmed.add(h);
+                }
+                return null;
+            }
             case "getPosState":
                 return pos.get(key((String) args[0], (String) args[1]));
             case "savePosState":
@@ -275,6 +301,42 @@ final class BranchTestStore implements InvocationHandler {
                 }
                 return null;
             }
+            case "updateStakeExit": {
+                StakeRecord r = deposits.get(hex((byte[]) args[0]));
+                if (r != null) {
+                    r.setExiting(true);
+                    r.setWithdrawableEpoch(((Number) args[1]).longValue());
+                }
+                return null;
+            }
+            case "clearStakeExit": {
+                StakeRecord r = deposits.get(hex((byte[]) args[0]));
+                if (r != null) {
+                    r.setExiting(false);
+                }
+                return null;
+            }
+            case "updateStakeActivation": {
+                StakeRecord r = deposits.get(hex((byte[]) args[0]));
+                if (r != null) {
+                    r.setActivatedEpoch(((Number) args[1]).longValue());
+                }
+                return null;
+            }
+            case "releaseStakeDeposit": {
+                StakeRecord r = deposits.get(hex((byte[]) args[0]));
+                if (r != null) {
+                    r.setActivatedEpoch(-1L);
+                }
+                return null;
+            }
+            case "getStakeBondsByBlock":
+            case "getStakeDepositsByBlockHash":
+            case "getStakeBlocksAbove":
+                return new ArrayList<>();
+            case "deleteStakeBondsByBlock":
+            case "deleteStakeBond":
+                return null;
             case "clearStakeSlashing": {
                 StakeRecord r = deposits.get(hex((byte[]) args[0]));
                 if (r != null) {
