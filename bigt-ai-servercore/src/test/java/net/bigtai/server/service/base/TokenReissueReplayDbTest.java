@@ -1,6 +1,7 @@
 package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -194,8 +195,184 @@ public class TokenReissueReplayDbTest {
                 "only one issuance for the same (tokenid, index) may be accepted in a beacon");
         assertEquals(1, result.vetoed().size(),
                 "the duplicate issuance wrapper must be vetoed deterministically");
-        assertEquals(first.getHash(), result.accepted().iterator().next(),
+        Sha256Hash expectedWinner = first.getHash().toString()
+                .compareTo(second.getHash().toString()) <= 0 ? first.getHash() : second.getHash();
+        assertEquals(expectedWinner, result.accepted().iterator().next(),
                 "the deterministic lower-height/hash wrapper wins");
+    }
+
+    /**
+     * 2026-12-23 review finding 1: a domain issuance is unique by its
+     * (name, domain predecessor, index) identity across beacons, not only
+     * within one beacon. Beacon B1 confirms domain issuer A with tokenid X. A
+     * later beacon B2 names a different-tokenid duplicate B with the same
+     * domain identity. The shared verdict used by validation, proposal and
+     * confirmation must veto B from the confirmed branch ancestry (not only the
+     * full verifier at confirmation), otherwise connect validation accepts a
+     * beacon that confirmation later marks Invalid.
+     */
+    @Test
+    public void crossBeaconDuplicateDomainIdentityIsVetoedBeforeConfirmation() throws Exception {
+        String name = "example";
+        String domainPred = "domain-prev";
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
+        store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
+        store.updateBlockEvaluationSolid(genesis.getHash(), 2L);
+        store.insertReward(genesis.getHash(), genesis.getHash(), 0L);
+        store.updateRewardConfirmed(genesis.getHash(), true);
+
+        ServiceBaseCheck check = new ServiceBaseCheck(new ServerConfiguration(), params,
+                new CacheBlockService(), new ObjectMapper());
+        check.handlerRegistry().register(BlockType.BLOCKTYPE_TOKEN_CREATION,
+                new TokenCreationHandler());
+
+        long b1Chainlength = 2L * params.getSlotsPerEpoch();
+        Block issuerA = domainIssuanceBlock(genesis, "aa11cd34", name, domainPred, 0L);
+        store.put(issuerA);
+        Block beaconB1 = beacon(genesis, b1Chainlength, Set.of(issuerA.getHash()));
+        store.put(beaconB1);
+        store.updateBlockEvaluationChainlength(beaconB1.getHash(), b1Chainlength);
+        store.insertReward(beaconB1.getHash(), genesis.getHash(), b1Chainlength);
+        store.updateRewardConfirmed(beaconB1.getHash(), false);
+
+        ReferenceVerdicts.Result firstVerdict = ReferenceVerdicts.evaluate(b1Chainlength,
+                List.of(issuerA.getHash()), store, check, genesis.getHash(), genesis.getHash());
+        assertTrue(firstVerdict.isAccepted(issuerA.getHash()),
+                "precondition: domain issuer A is accepted by beacon B1");
+        net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(beaconB1,
+                List.of(issuerA), store);
+        ReferenceVerdicts.recordOutcomes(store, beaconB1.getHash(), genesis.getHash(),
+                firstVerdict);
+
+        Block issuerB = domainIssuanceBlock(genesis, "bb22cd34", name, domainPred, 1L);
+        store.put(issuerB);
+        assertFalse(issuerA.getHash().equals(issuerB.getHash()),
+                "precondition: the duplicate uses a different tokenid and block hash");
+
+        long b2Chainlength = b1Chainlength + 1;
+        Block beaconB2 = beacon(beaconB1, b2Chainlength, Set.of(issuerB.getHash()));
+        store.put(beaconB2);
+        store.updateBlockEvaluationChainlength(beaconB2.getHash(), b2Chainlength);
+        store.insertReward(beaconB2.getHash(), beaconB1.getHash(), b2Chainlength);
+        store.updateRewardConfirmed(beaconB2.getHash(), false);
+
+        SettlementReferences.BeaconSettlement validation = SettlementReferences
+                .resolveForValidation(Set.of(issuerB.getHash()), false, b2Chainlength,
+                        beaconB1.getHash(), store, check, null);
+        assertTrue(validation.verdict().isVetoed(issuerB.getHash()),
+                "the shared validation verdict must veto the cross-beacon duplicate domain identity");
+        assertFalse(validation.verdict().isAccepted(issuerB.getHash()),
+                "the duplicate must not be accepted into the beacon's settlement set");
+
+        SettlementReferences.BeaconSettlement confirmation = SettlementReferences
+                .resolveForBeacon(Set.of(issuerB.getHash()), false, b2Chainlength,
+                        beaconB1.getHash(), store, check, null);
+        assertTrue(confirmation.verdict().isVetoed(issuerB.getHash()),
+                "the confirmation-mode shared verdict must reach the same veto before any full load");
+
+        // Proposal consumes the same selection + verdict primitive and must
+        // never name the vetoed duplicate.
+        SettlementReferences.BeaconSettlement proposal = SettlementReferences
+                .resolveForProposal(Set.of(issuerB.getHash()), false, b2Chainlength,
+                        beaconB1.getHash(), store, check, null);
+        assertFalse(proposal.selectedReferences().contains(issuerB.getHash()),
+                "the proposer must not name a vetoed duplicate domain issuance");
+        assertTrue(proposal.verdict().accepted().isEmpty(),
+                "the proposal verdict carries no accepted duplicate");
+
+        // The ServiceVerifyReward confirmation full-check path rejects the
+        // duplicate as well: the shared verdict reaches the same answer without
+        // ever validating a reference the beacon's own confirmation considers
+        // Invalid.
+        net.bigtai.server.data.SolidityState full = new ExposedVerifier(
+                new ServerConfiguration(), params,
+                org.mockito.Mockito.mock(CacheBlockService.class), new ObjectMapper())
+                .verifyReference(issuerB, store, beaconB1.getHash());
+        assertEquals(net.bigtai.server.data.SolidityState.State.Invalid, full.getState(),
+                "the ServiceVerifyReward confirmation verifier agrees the duplicate is invalid");
+
+        // Drive the real ServiceVerifyReward confirmation entry point: the
+        // beacon must confirm with the duplicate VETOED (not marked Invalid),
+        // proving the proposer/validation/confirmation verdicts agree.
+        ExposedVerifier confirmationVerifier = new ExposedVerifier(
+                new ServerConfiguration(), params,
+                org.mockito.Mockito.mock(CacheBlockService.class), new ObjectMapper());
+        confirmationVerifier.handlerRegistry().register(BlockType.BLOCKTYPE_TOKEN_CREATION,
+                new TokenCreationHandler());
+        confirmationVerifier.confirmReward(beaconB2, store);
+        assertTrue(ReferenceVerdicts.recordedOnBranch(store, beaconB2.getHash())
+                        .isVetoed(issuerB.getHash()),
+                "ServiceVerifyReward confirmation records the duplicate as vetoed before confirm");
+    }
+
+    private static final class ExposedVerifier extends ServiceVerifyReward {
+        private final NetworkParameters testParams;
+
+        ExposedVerifier(ServerConfiguration configuration, NetworkParameters params,
+                CacheBlockService cache, ObjectMapper mapper) {
+            super(configuration, params, cache, mapper);
+            this.testParams = params;
+        }
+
+        net.bigtai.server.data.SolidityState verifyReference(Block block,
+                net.bigtai.store.BlockStoreInterface target, Sha256Hash branchAnchor)
+                throws net.bigtai.exception.BlockStoreException {
+            return checkReferencedSolidity(block, target, branchAnchor);
+        }
+
+        void confirmReward(Block beacon, net.bigtai.store.BlockStoreInterface target)
+                throws net.bigtai.exception.BlockStoreException {
+            verifyRewardChainConfirmReferenced(beacon, target);
+        }
+
+        @Override
+        public long getRewardCutoffHeight(Sha256Hash prevRewardHash,
+                net.bigtai.store.BlockStoreInterface store) {
+            return 0L;
+        }
+
+        @Override
+        protected net.bigtai.server.data.SolidityState checkBeaconSolidity(Block beacon,
+                net.bigtai.store.BlockStoreInterface store) {
+            return net.bigtai.server.data.SolidityState.getSuccessState();
+        }
+
+        @Override
+        public void solidifyBlocks(net.bigtai.core.RewardInfo info,
+                net.bigtai.store.BlockStoreInterface store) {
+        }
+
+        @Override
+        public void solidifyBlocks(net.bigtai.core.RewardInfo info,
+                net.bigtai.store.BlockStoreInterface store,
+                java.util.function.Supplier<net.bigtai.store.BlockStoreInterface> supplier) {
+        }
+
+        @Override
+        public void solidifyBlock(Block block, net.bigtai.server.data.SolidityState state,
+                boolean setChainlengthSuccess, net.bigtai.store.BlockStoreInterface store) {
+        }
+
+        @Override
+        public net.bigtai.server.core.BlockWrap getBlockWrap(Sha256Hash hash,
+                net.bigtai.store.BlockStoreInterface store)
+                throws net.bigtai.exception.BlockStoreException {
+            Block block = store.get(hash);
+            if (block == null) {
+                return null;
+            }
+            return new net.bigtai.server.core.BlockWrap(block,
+                    net.bigtai.core.BlockEvaluation.buildInitial(block), testParams);
+        }
+
+        @Override
+        public void confirmBlocksSortedWithContext(net.bigtai.store.BlockStoreInterface store,
+                long chainlength, Sha256Hash confirmingBeacon,
+                java.util.Collection<net.bigtai.server.core.BlockWrap> blocks,
+                HashSet<Sha256Hash> traversedConfirms, ReferenceVerdicts.Result verdict) {
+        }
     }
 
     private Token tokenForReplay(String tokenHex, BigInteger amount, Sha256Hash prevBlock, boolean confirmed) {
@@ -242,6 +419,39 @@ public class TokenReissueReplayDbTest {
         tx.addInput(TransactionInput.fromOutpoint4(params, null, new byte[0], outpoint));
         tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx,
                 new Coin(amount, tokenId), new byte[] { 1, 2, 3 }));
+        tx.setData(info.toByteArray());
+        block.addTransaction(tx);
+        return block;
+    }
+
+    private Block domainIssuanceBlock(Block parent, String tokenHex, String name,
+            String domainPred, long timeOffset) throws Exception {
+        BigInteger amount = BigInteger.valueOf(1_000);
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_TOKEN_CREATION);
+        block.setTime(block.getTimeSeconds() + timeOffset);
+
+        Token token = new Token();
+        token.setTokenid(tokenHex);
+        token.setTokenindex(0);
+        token.setTokenname(name);
+        token.setAmount(amount);
+        token.setSignnumber(1);
+        token.setTokentype(TokenType.domainname.ordinal());
+        token.setPrevblockhash(null);
+        token.setDomainNameBlockHash(domainPred);
+        token.setDomainName(name);
+        token.setConfirmed(true);
+        TokenInfo info = new TokenInfo();
+        info.setToken(token);
+        info.setMultiSignAddresses(new ArrayList<>());
+
+        Transaction tx = new Transaction(params);
+        TransactionOutPoint outpoint = TransactionOutPoint.fromTransactionOutPoint4(params, -1,
+                Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH);
+        tx.addInput(TransactionInput.fromOutpoint4(params, null, new byte[0], outpoint));
+        tx.addOutput(new net.bigtai.core.TransactionOutput(params, tx,
+                new Coin(amount, Utils.HEX.decode(tokenHex)), new byte[] { 1, 2, 3 }));
         tx.setData(info.toByteArray());
         block.addTransaction(tx);
         return block;

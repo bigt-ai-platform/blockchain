@@ -201,8 +201,37 @@ public final class ReferenceVerdicts {
         public List<UserData> userData() { return userData; }
     }
 
-    /** One block's reference outcome on the confirming branch. */
-    public record Outcome(String conflictKey, Sha256Hash blockHash, boolean accepted) {}
+    /**
+     * One block's reference outcome on the confirming branch.
+     *
+     * <p>A block may carry more than one uniqueness identity (for example a
+     * domain token's token identity and its domain-name identity). Every key
+     * must be carried into the branch summary, otherwise a later beacon naming
+     * a duplicate under the secondary identity is accepted by validation
+     * because only the primary key is visible on ancestry.
+     */
+    public record Outcome(String conflictKey, List<String> conflictKeys,
+            Sha256Hash blockHash, boolean accepted) {
+        public Outcome {
+            conflictKeys = conflictKeys == null ? List.of() : List.copyOf(conflictKeys);
+            if (conflictKey == null && !conflictKeys.isEmpty()) {
+                conflictKey = conflictKeys.get(0);
+            }
+        }
+
+        public Outcome(String conflictKey, Sha256Hash blockHash, boolean accepted) {
+            this(conflictKey, conflictKey == null ? List.of() : List.of(conflictKey),
+                    blockHash, accepted);
+        }
+
+        /** Every conflict key carried by this outcome (never null). */
+        public List<String> allConflictKeys() {
+            if (!conflictKeys.isEmpty()) {
+                return conflictKeys;
+            }
+            return conflictKey == null ? List.of() : List.of(conflictKey);
+        }
+    }
 
     /** The single result carried between all consumers. */
     public static final class Result {
@@ -519,8 +548,10 @@ public final class ReferenceVerdicts {
                 if (outcome.accepted()) {
                     accepted.add(outcome.blockHash());
                     deferred.remove(outcome.blockHash());
-                    if (outcome.conflictKey() != null) {
-                        winners.put(keyHash(outcome.conflictKey()), outcome.blockHash());
+                    for (String key : outcome.allConflictKeys()) {
+                        if (key != null && !key.isEmpty()) {
+                            winners.put(keyHash(key), outcome.blockHash());
+                        }
                     }
                 } else {
                     losing.add(outcome.blockHash());
@@ -808,12 +839,26 @@ public final class ReferenceVerdicts {
                 if (outcome == null || outcome.blockHash() == null) {
                     continue;
                 }
-                String kh = keyHash(outcome.conflictKey());
-                String key = outcomeKey(beacon, outcome.accepted() ? "W" : "L", kh, outcome.blockHash());
-                try {
-                    store.savePosState(OUTCOME_SERVICE, key, outcome.blockHash().getBytes());
-                } catch (UnsupportedOperationException unsupported) {
-                    return;
+                List<String> keys = outcome.allConflictKeys();
+                if (keys.isEmpty()) {
+                    try {
+                        String key = outcomeKey(beacon, outcome.accepted() ? "W" : "L",
+                                keyHash(null), outcome.blockHash());
+                        store.savePosState(OUTCOME_SERVICE, key, outcome.blockHash().getBytes());
+                    } catch (UnsupportedOperationException unsupported) {
+                        return;
+                    }
+                    continue;
+                }
+                for (String conflictKey : keys) {
+                    try {
+                        String kh = keyHash(conflictKey);
+                        String key = outcomeKey(beacon, outcome.accepted() ? "W" : "L", kh,
+                                outcome.blockHash());
+                        store.savePosState(OUTCOME_SERVICE, key, outcome.blockHash().getBytes());
+                    } catch (UnsupportedOperationException unsupported) {
+                        return;
+                    }
                 }
             }
             store.savePosState(OUTCOME_SERVICE, summaryKey(beacon), framedSummary);
@@ -1744,7 +1789,20 @@ public final class ReferenceVerdicts {
         }
 
         void recordOutcome(String key, Sha256Hash blockHash, boolean accepted) {
-            outcomes.add(new Outcome(key, blockHash, accepted));
+            recordOutcomeKeys(key == null ? List.of() : List.of(key), blockHash, accepted);
+        }
+
+        void recordOutcomeKeys(List<String> keys, Sha256Hash blockHash, boolean accepted) {
+            List<String> normalized = new ArrayList<>();
+            if (keys != null) {
+                for (String key : keys) {
+                    if (key != null && !key.isEmpty() && !normalized.contains(key)) {
+                        normalized.add(key);
+                    }
+                }
+            }
+            outcomes.add(new Outcome(normalized.isEmpty() ? null : normalized.get(0),
+                    normalized, blockHash, accepted));
         }
 
         void preload() throws BlockStoreException {
@@ -1875,7 +1933,6 @@ public final class ReferenceVerdicts {
             }
         }
         List<String> conflictKeys = conflicts.keysOf(block);
-        String conflictKey = conflictKeys.isEmpty() ? null : conflictKeys.get(0);
         String lifecycleKey = conflicts.lifecycleKeyOf(block);
         if (!rejected && (conflicts.conflicts(conflictKeys, hash)
                 || conflicts.lifecycleConflicts(lifecycleKey, hash))) {
@@ -1895,7 +1952,7 @@ public final class ReferenceVerdicts {
         visiting.remove(hash);
         state.put(hash, !rejected);
         evaluationOrder.add(hash);
-        conflicts.recordOutcome(conflictKey, hash, !rejected);
+        conflicts.recordOutcomeKeys(conflictKeys, hash, !rejected);
         if (rejected) {
             vetoed.add(hash);
             vetoedSoFar.add(hash);
