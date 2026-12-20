@@ -180,6 +180,97 @@ public class StakeService {
     public static final String STAKE_DATA_CLASS = "StakeDeposit";
     public static final String SLASHING_DATA_CLASS = "SlashingProof";
     public static final String EXIT_DATA_CLASS = "ExitRequest";
+
+    /**
+     * M1 (consensus review 2026-12-23): the per-validator lifecycle conflict
+     * key for a STAKE/EXIT/SLASHING block, independent of the wrapper's own
+     * position and signature. One beacon cannot accept two different lifecycle
+     * transitions for the same validator: without this, both are applied in
+     * sequence and per-validator generation/ledger state diverges from the
+     * single-transition outcome (a beacon can exit+stake or stake+slash the
+     * same key). Returns null for non-lifecycle or unparseable blocks so the
+     * ordinary reference conflict path decides them.
+     */
+    public static String lifecycleConflictKey(Block block, BlockStoreInterface store) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return null;
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (tx == null || tx.getData() == null) {
+            return null;
+        }
+        try {
+            BlockType type = block.getBlockType();
+            if (type == BlockType.BLOCKTYPE_STAKE) {
+                if (!STAKE_DATA_CLASS.equals(tx.getDataClassName())) {
+                    return null;
+                }
+                byte[][] parts = parseStakeDepositData(tx.getData());
+                if (parts == null || parts.length == 0 || parts[0] == null
+                        || parts[0].length == 0) {
+                    return null;
+                }
+                return "lifecycle:" + Utils.HEX.encode(parts[0]);
+            }
+            if (type == BlockType.BLOCKTYPE_EXIT) {
+                if (!EXIT_DATA_CLASS.equals(tx.getDataClassName())) {
+                    return null;
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+                Object pk = data.get("pubkey");
+                if (!(pk instanceof String) || ((String) pk).isEmpty()) {
+                    return null;
+                }
+                return "lifecycle:" + Utils.HEX.encode(Utils.HEX.decode((String) pk));
+            }
+            if (type == BlockType.BLOCKTYPE_SLASHING) {
+                if (!SLASHING_DATA_CLASS.equals(tx.getDataClassName())) {
+                    return null;
+                }
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+                if (Boolean.TRUE.equals(data.get("proposal"))) {
+                    NetworkParameters params = block.getParams();
+                    if (params == null && store != null) {
+                        try {
+                            params = store.getParams();
+                        } catch (Exception ignore) {
+                            params = null;
+                        }
+                    }
+                    Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
+                    net.bigtai.core.SlotData sd = slotDataOfBeacon(b1);
+                    if (sd == null) {
+                        return null;
+                    }
+                    byte[] proposer = null;
+                    if (store != null && params != null) {
+                        proposer = expectedProposerPubkey(sd.getSlot(), store,
+                                Math.max(1L, params.getSlotsPerEpoch()));
+                    }
+                    if (proposer != null && proposer.length > 0) {
+                        return "lifecycle:" + Utils.HEX.encode(proposer);
+                    }
+                    return "lifecycle:proposal-slot:" + sd.getSlot();
+                }
+                Object att1 = data.get("attestation1");
+                if (att1 == null) {
+                    return null;
+                }
+                AttestationData attestation = att1 instanceof AttestationData existing
+                        ? existing : Json.jsonmapper().convertValue(att1, AttestationData.class);
+                byte[] pk = attestation == null ? null : attestation.getValidatorPubkey();
+                if (pk == null || pk.length == 0) {
+                    return null;
+                }
+                return "lifecycle:" + Utils.HEX.encode(pk);
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
     /** 2026-12-21 review item 33: replay protection for a signed exit nonce. */
     public static final String EXIT_NONCE_SERVICE = "exitnonce";
 
@@ -517,10 +608,9 @@ public class StakeService {
 
     /**
      * Serializes a STAKE deposit including the validator's per-block RANDAO
-     * proposer commitment (2026-12-23 decision 3). The commitment is optional
-     * for legacy/bootstrap payloads, but when present it must be exactly
-     * {@link AttestationData#MAX_RANDAO_FIELD_BYTES} bytes and is part of the
-     * on-chain stake record.
+     * proposer commitment (2026-12-23 decision 3 / H2). Every accepted STAKE
+     * must carry the 32-byte commitment; the builder still accepts null so
+     * tests can construct malformed payloads for validation rejection.
      */
     public static byte[] buildStakeDepositData(byte[] pubkey, byte[] withdrawalCredentials,
             byte[] proofOfPossession, byte[] randaoCommitment) {
@@ -859,6 +949,15 @@ public class StakeService {
         byte[] pubkey = parts[0];
         byte[] creds = parts[1];
         byte[] stakeCommitment = parts.length > 3 ? parts[3] : null;
+        // H2: every post-cut STAKE (including a genesis seed's first STAKE)
+        // must publish its 32-byte RANDAO proposer commitment. Only configured
+        // genesis-seed rows with no STAKE block may remain uncommitted.
+        if (stakeCommitment == null
+                || stakeCommitment.length != net.bigtai.core.AttestationData.MAX_RANDAO_FIELD_BYTES) {
+            log.warn("STAKE {} rejected: missing 32-byte RANDAO proposer commitment",
+                    block.getHashAsString());
+            return false;
+        }
 
         ValidatorPubkeyStore.remember(pubkey, store);
 

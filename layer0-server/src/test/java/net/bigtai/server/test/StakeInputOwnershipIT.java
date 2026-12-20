@@ -70,7 +70,8 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
         tx.addOutput(utxo.getValue().subtract(Coin.FEE_DEFAULT), depositKey);
         byte[] proof = depositKey.sign(StakeService.stakeProofHash(depositKey.getPubKey(),
                 utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex())).serialize();
-        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey(), proof));
+        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey(), proof,
+                net.bigtai.server.service.RandaoService.proposerCommitment(depositKey)));
         Sha256Hash sighash = tx.hashForSignature(0, script.getProgram(), Transaction.SigHash.ALL, false);
         in.setScriptSig(ScriptBuilder.createInputScriptForPQ(depositKey.sign(sighash), depositKey));
         b.addTransaction(tx);
@@ -97,7 +98,8 @@ public class StakeInputOwnershipIT extends AbstractIntegrationTest {
         b.setBlockType(BlockType.BLOCKTYPE_STAKE);
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName(StakeService.STAKE_DATA_CLASS);
-        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey()));
+        tx.setData(StakeService.buildStakeDepositData(depositKey.getPubKey(), depositKey.getPubKey(), null,
+                net.bigtai.server.service.RandaoService.proposerCommitment(depositKey)));
         Script script = utxo.getScript();
         TransactionInput in = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
         tx.addOutput(utxo.getValue().subtract(Coin.FEE_DEFAULT), depositKey);

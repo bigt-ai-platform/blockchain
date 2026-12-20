@@ -275,7 +275,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         putOnBoth(first, firstChainlength, false);
         putRewardOnBoth(first, genesis.getHash(), firstChainlength, false);
         Block firstChild = epochStartBeacon(first, seedKey, firstChainlength,
-                firstChainlength + 1L, nowSeconds());
+                firstChainlength + 1L, nowSeconds(), true);
         confirmBeaconOnY(first, List.of(replacement), firstChainlength / spe);
 
         ServiceBaseCheck checkX = check(storeX);
@@ -541,6 +541,12 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
             byte[] creds = depositor.getPubKeyHash();
             out.writeInt(creds.length);
             out.write(creds);
+            out.writeInt(0); // proofOfPossession length (absent in fixture)
+            byte[] randaoCommitment = net.bigtai.server.service.RandaoService.proposerCommitment(depositor);
+            out.writeInt(randaoCommitment == null ? 0 : randaoCommitment.length);
+            if (randaoCommitment != null) {
+                out.write(randaoCommitment);
+            }
         }
         tx.setData(bytes.toByteArray());
         tx.addOutput(new Coin(amount, net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID), depositor);
@@ -614,6 +620,11 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
 
     private Block epochStartBeacon(Block parent, PQKey proposer, long slot, long chainlength,
             long timeSeconds) throws Exception {
+        return epochStartBeacon(parent, proposer, slot, chainlength, timeSeconds, false);
+    }
+
+    private Block epochStartBeacon(Block parent, PQKey proposer, long slot, long chainlength,
+            long timeSeconds, boolean committedReveal) throws Exception {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_BEACON);
         block.setHeight(parent.getHeight() + 1);
@@ -634,8 +645,17 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();
         block.invalidateTransactionHashes();
-        sd.setProposerReveal(net.bigtai.server.service.RandaoService
-                .bootstrapProposerReveal(proposer.getPubKey(), sd.getSlot()));
+        if (committedReveal) {
+            StakeRecord committedRecord = new StakeRecord(proposer.getPubKey(),
+                    StakeService.MIN_STAKE, proposer.getPubKeyHash());
+            committedRecord.setRandaoCommitment(
+                    net.bigtai.server.service.RandaoService.proposerCommitment(proposer));
+            sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                    .proposerRevealForProposal(committedRecord, proposer, sd.getSlot(), null));
+        } else {
+            sd.setProposerReveal(net.bigtai.server.service.RandaoService
+                    .bootstrapProposerReveal(proposer.getPubKey(), sd.getSlot()));
+        }
         sd.setProposerSignature(proposer.sign(BeaconCommitment.compute(block, sd)).serialize());
         slotTx.setData(SlotDataCodec.encodeCompact(sd));
         slotTx.resetHash();

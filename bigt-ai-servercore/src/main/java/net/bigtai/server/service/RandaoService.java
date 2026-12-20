@@ -418,6 +418,13 @@ public class RandaoService {
         }
         byte[] commitment = proposerCommitmentFor(record, store);
         if (commitment == null) {
+            // H2: only a configured genesis seed with NO STAKE block may use
+            // the deterministic bootstrap reveal. A record that names a STAKE
+            // block without a commitment is malformed (post-cut STAKEs are
+            // committed) and can never build a proposal.
+            if (record.getBlockHash() != null) {
+                return null;
+            }
             return bootstrapProposerReveal(record.getPubkey(), slot);
         }
         if (proposerKey == null || proposerKey.getPubKey() == null
@@ -447,6 +454,11 @@ public class RandaoService {
         byte[] commitment = proposerCommitmentFor(record, store);
         if (commitment != null) {
             return proposerRevealMatches(reveal, commitment, record.getPubkey());
+        }
+        // H2: a record with a STAKE block is not an uncommitted bootstrap seed.
+        // Never accept the public deterministic reveal for it.
+        if (record.getBlockHash() != null) {
+            return false;
         }
         if (reveal == null || reveal.length != AttestationData.MAX_RANDAO_FIELD_BYTES) {
             return false;

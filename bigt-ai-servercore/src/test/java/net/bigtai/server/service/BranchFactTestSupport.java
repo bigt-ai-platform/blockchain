@@ -110,6 +110,13 @@ public final class BranchFactTestSupport {
             byte[] creds = depositor.getPubKeyHash();
             out.writeInt(creds.length);
             out.write(creds);
+            // H2: post-cut STAKE payloads carry the 32-byte RANDAO commitment.
+            out.writeInt(0); // proofOfPossession length (absent in fixture)
+            byte[] commitment = RandaoService.proposerCommitment(depositor);
+            out.writeInt(commitment == null ? 0 : commitment.length);
+            if (commitment != null) {
+                out.write(commitment);
+            }
         }
         tx.setData(bytes.toByteArray());
         tx.addOutput(new Coin(amount, NetworkParameters.BIGT_AI_TOKENID), depositor);

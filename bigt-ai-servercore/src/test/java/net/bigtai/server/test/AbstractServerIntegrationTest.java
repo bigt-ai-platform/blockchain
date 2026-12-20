@@ -319,8 +319,30 @@ public abstract class AbstractServerIntegrationTest {
 		// The commitment rebuilds the SlotData tx from these fields with the
 		// signature zeroed, so it can be evaluated before the signature exists.
 		sd.setProposerSignature(new byte[0]);
-		sd.setProposerReveal(net.bigtai.server.service.RandaoService
-				.bootstrapProposerReveal(signer.getPubKey(), sd.getSlot()));
+		// H2: a validator whose stake record carries a RANDAO commitment must
+		// reveal its committed preimage; only a block-less genesis seed with no
+		// commitment uses the public bootstrap reveal.
+		byte[] proposerReveal = null;
+		if (store != null) {
+			try {
+				net.bigtai.core.StakeRecord record = store.getStakeDeposit(signer.getPubKey());
+				if (record != null) {
+					byte[] commitment = net.bigtai.server.service.RandaoService
+							.proposerCommitmentFor(record, store);
+					if (commitment != null) {
+						proposerReveal = net.bigtai.server.service.RandaoService
+								.proposerRevealForProposal(record, signer, sd.getSlot(), store);
+					}
+				}
+			} catch (Exception ignore) {
+				proposerReveal = null;
+			}
+		}
+		if (proposerReveal == null) {
+			proposerReveal = net.bigtai.server.service.RandaoService
+					.bootstrapProposerReveal(signer.getPubKey(), sd.getSlot());
+		}
+		sd.setProposerReveal(proposerReveal);
 		net.bigtai.core.Sha256Hash commitment = net.bigtai.core.BeaconCommitment.compute(beacon, sd);
 		sd.setProposerSignature(signer.sign(commitment).serialize());
 		slotTx.setData(net.bigtai.core.SlotDataCodec.encodeCompact(sd));

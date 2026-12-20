@@ -484,7 +484,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				== net.bigtai.server.service.GhostService.AdoptDecision.ADOPT;
 	}
 
-	private net.bigtai.server.service.GhostService.AdoptDecision siblingDecision(Block candidate,
+	/**
+	 * The one equal-length sibling decision shared by the confirmation gates
+	 * and fork choice. Package-visible for the regression test that verifies an
+	 * unreadable active-count read is UNKNOWN, never a zero-weight verdict.
+	 */
+	net.bigtai.server.service.GhostService.AdoptDecision siblingDecision(Block candidate,
 			Sha256Hash markerHash, boolean markerConfirmed, boolean validationCounts,
 			BlockStoreInterface store) throws BlockStoreException {
 		if (!markerConfirmed) {
@@ -498,11 +503,20 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker == null || candidate == null || store.get(candidate.getHash()) == null) {
 			return net.bigtai.server.service.GhostService.AdoptDecision.UNKNOWN;
 		}
+		long total;
+		try {
+			total = Math.max(activeValidatorCount(store, markerHash, validationCounts),
+					activeValidatorCount(store, candidate.getHash(), validationCounts));
+		} catch (RuntimeException e) {
+			// M2: an unreadable active-validator count is missing chain state,
+			// not zero validators. Returning 0 lowered the majority gate to
+			// "tally > 0" and let a transient read failure supersede a
+			// confirmed marker. Stay UNKNOWN so the caller defers.
+			return net.bigtai.server.service.GhostService.AdoptDecision.UNKNOWN;
+		}
 		try {
 			net.bigtai.server.service.CasperService casper = casperServiceProvider != null
 					? casperServiceProvider.getIfAvailable() : null;
-			long total = Math.max(activeValidatorCount(store, markerHash, validationCounts),
-					activeValidatorCount(store, candidate.getHash(), validationCounts));
 			return net.bigtai.server.service.GhostService.decideSiblingPreference(store,
 					markerHash, candidate.getHash(), total, networkParameters, casper);
 		} catch (net.bigtai.server.data.TransientCheckException e) {
@@ -515,26 +529,52 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	private long activeValidatorCount(BlockStoreInterface store, Sha256Hash tip,
 			boolean validationCounts) {
 		if (store == null || tip == null || networkParameters == null) {
-			return 0L;
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator count inputs are unavailable");
 		}
+		Block block;
 		try {
-			Block block = store.get(tip);
-			if (block == null) {
-				return 0L;
-			}
-			long slots = networkParameters.getSlotsPerEpoch();
-			long epoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(block, store, slots);
-			if (epoch < 0) {
-				return 0L;
-			}
-			BlockStoreInterface readStore = validationCounts
-					? ReferenceVerdicts.validationView(store, null) : store;
-			java.util.List<net.bigtai.core.StakeRecord> active =
-					readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
-			return active == null ? 0L : active.size();
+			block = store.get(tip);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
 		} catch (Exception e) {
-			return 0L;
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator count tip is not readable at " + tip, e);
 		}
+		if (block == null) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator count tip block is unavailable at " + tip);
+		}
+		long slots = networkParameters.getSlotsPerEpoch();
+		long epoch;
+		try {
+			epoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(block, store, slots);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator count epoch is not derivable at " + tip, e);
+		}
+		if (epoch < 0) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator count epoch is not derivable at " + tip);
+		}
+		BlockStoreInterface readStore = validationCounts
+				? ReferenceVerdicts.validationView(store, null) : store;
+		java.util.List<net.bigtai.core.StakeRecord> active;
+		try {
+			active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator set is not readable at " + tip, e);
+		}
+		if (active == null) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"active validator set is missing at " + tip);
+		}
+		return active.size();
 	}
 
 	/**

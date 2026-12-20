@@ -176,6 +176,12 @@ public class SlashingChainEpochDomainDbTest {
             byte[] creds = key.getPubKeyHash();
             out.writeInt(creds.length);
             out.write(creds);
+            out.writeInt(0); // proofOfPossession length (absent in fixture)
+            byte[] randaoCommitment = net.bigtai.server.service.RandaoService.proposerCommitment(key);
+            out.writeInt(randaoCommitment == null ? 0 : randaoCommitment.length);
+            if (randaoCommitment != null) {
+                out.write(randaoCommitment);
+            }
         }
         tx.setData(bytes.toByteArray());
         tx.addOutput(new Coin(StakeService.MIN_STAKE, NetworkParameters.BIGT_AI_TOKENID), key);

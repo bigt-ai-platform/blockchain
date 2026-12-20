@@ -2536,6 +2536,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		byte[] declaredPubkey = depositParts[0];
 		byte[] declaredHash = Utils.sha256hash160(declaredPubkey);
+		// H2 (latest review): every post-cut STAKE, including a configured
+		// genesis seed's first STAKE, must carry its 32-byte RANDAO proposer
+		// commitment. An omitted commitment made the validator look like an
+		// uncommitted bootstrap seed whose public, slot-dependent reveal could
+		// be chosen at proposal time — reopening RANDAO election grinding.
+		byte[] requiredCommitment = depositParts.length > 3 ? depositParts[3] : null;
+		if (requiredCommitment == null
+				|| requiredCommitment.length != net.bigtai.core.AttestationData.MAX_RANDAO_FIELD_BYTES) {
+			if (throwExceptions)
+				throw new BlockInvalidException(
+						"STAKE deposit is missing its 32-byte RANDAO proposer commitment");
+			return SolidityState.getFailState();
+		}
 		// H6 (2026-12-03 review): the validator key must SIGN the withdrawal
 		// credentials and the funding outpoint. Without proof of possession any
 		// staker could bind a victim's pubkey to attacker-controlled creds, and
@@ -2581,7 +2594,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// 2026-12-23 decision 3: the RANDAO proposer commitment is fixed by
 			// the first registration; match the apply rule so a top-up that
 			// tries to replace it is Invalid rather than a confirmed no-op.
-			byte[] stakeCommitment = depositParts.length > 3 ? depositParts[3] : null;
+			byte[] stakeCommitment = requiredCommitment;
 			if (stakeCommitment != null && existing != null) {
 				byte[] existingCommitment = existing.getRandaoCommitment();
 				if (existingCommitment == null && existing.getBlockHash() != null) {

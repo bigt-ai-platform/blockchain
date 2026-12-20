@@ -90,9 +90,24 @@ final class LeakBondFixture implements InvocationHandler {
         buildChain(onlineValidator, finalityVoters, false);
     }
 
+    /**
+     * H1 regression: the "online" validator casts its boundary vote for an
+     * ADJACENT target epoch (not {@link #LEAK_EPOCH}). The old leak union
+     * counted that adjacent vote as proof of being online for LEAK_EPOCH.
+     */
+    void buildChainWithOnlineVoteTarget(PQKey onlineValidator, List<PQKey> finalityVoters,
+            long onlineVoteTargetEpoch) throws Exception {
+        buildChain(onlineValidator, finalityVoters, false, onlineVoteTargetEpoch);
+    }
+
     /** {@code bogusOnlineTarget} puts the online vote at a non-canonical checkpoint. */
     void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters, boolean bogusOnlineTarget)
             throws Exception {
+        buildChain(onlineValidator, finalityVoters, bogusOnlineTarget, LEAK_EPOCH);
+    }
+
+    private void buildChain(PQKey onlineValidator, List<PQKey> finalityVoters, boolean bogusOnlineTarget,
+            long onlineVoteTargetEpoch) throws Exception {
         Block prev = UtilGeneseBlock.createGenesis(params);
         genesis = prev;
         put(prev);
@@ -114,8 +129,8 @@ final class LeakBondFixture implements InvocationHandler {
         }
         List<AttestationData> boundaryVotes = new ArrayList<>();
         if (onlineValidator != null) {
-            AttestationData onlineVote = vote(onlineValidator, LEAK_EPOCH, blockAt(LEAK_EPOCH),
-                    blockAt(FINALIZED_EPOCH));
+            AttestationData onlineVote = vote(onlineValidator, onlineVoteTargetEpoch,
+                    blockAt(onlineVoteTargetEpoch), blockAt(FINALIZED_EPOCH));
             // 2026-12-22 item 7: an online vote must carry a canonical and
             // JUSTIFIED source. The fixture finalizes epochs 1..4, so the
             // boundary vote sources the last finalized checkpoint.

@@ -4653,7 +4653,14 @@ public class CasperService {
         Map<Long, Map<String, VoteCopy>> chosenCopies = new java.util.LinkedHashMap<>();
         Map<Long, Set<String>> countedByEpoch = new HashMap<>();
         Map<Long, BigInteger> votedByEpoch = new HashMap<>();
-        Map<String, StakeWeights> weightsByPosition = new HashMap<>();
+        // C1: ONE immutable active-stake snapshot per target epoch, taken at the
+        // epoch's fixed end position (not at each copy's embedding anchor). The
+        // previous per-copy denominator let a later copy read a smaller total
+        // after an exit/slash inside the epoch while earlier voted weight stayed
+        // counted, so a small later vote could satisfy 3v > 2t against a
+        // denominator the epoch's real stake never produced.
+        Map<Long, StakeWeights> weightsByEpoch = new HashMap<>();
+        Set<Long> epochSnapshotUnavailable = new HashSet<>();
         Map<Long, Sha256Hash> boundaries = sharedBoundaries == null
                 ? new HashMap<>() : new HashMap<>(sharedBoundaries);
         Map<Long, Set<String>> excludedByEpoch = new HashMap<>();
@@ -4706,14 +4713,24 @@ public class CasperService {
             if (sourceBoundary == null || !sourceBoundary.equals(att.getSourceCheckpoint())) {
                 continue;
             }
-            String weightsKey = targetEpoch + ":" + copyAnchor;
-            StakeWeights weights = weightsByPosition.get(weightsKey);
+            StakeWeights weights = weightsByEpoch.get(targetEpoch);
             if (weights == null) {
-                // Branch state at the copy's own embedding position, not the
-                // final branch tip (which may include a later exit/slash).
-                weights = loadStakeWeights(store, targetEpoch, copyAnchor);
-                weightsByPosition.put(weightsKey, weights);
+                if (epochSnapshotUnavailable.contains(targetEpoch)) {
+                    // The fixed epoch-end stake snapshot is not derivable yet:
+                    // do not justify this epoch on a partial denominator.
+                    continue;
+                }
+                weights = stakeSnapshotAtEpochEnd(store, targetEpoch, branchTip, branchChainlength,
+                        slotsPerEpoch);
+                if (weights == null) {
+                    epochSnapshotUnavailable.add(targetEpoch);
+                    continue;
+                }
+                weightsByEpoch.put(targetEpoch, weights);
             }
+            // Weight lookup uses the SAME fixed snapshot for every copy in
+            // the epoch; a key outside it contributes zero weight (it remains
+            // selected so witnesses/leak accounting still see the copy).
             countedByEpoch.computeIfAbsent(targetEpoch, k -> new HashSet<>()).add(voter);
             chosenByEpoch.computeIfAbsent(targetEpoch, k -> new java.util.LinkedHashMap<>())
                     .put(voter, att);
@@ -4759,6 +4776,22 @@ public class CasperService {
             this.byPubkey = byPubkey;
             this.total = total;
         }
+    }
+
+    /**
+     * C1: ONE active-stake snapshot per target epoch for the whole fold. The
+     * store clamps the active set to the fixed epoch-end bound on the branch
+     * tip's ancestry, so every copy of an epoch's votes is counted against the
+     * same denominator. Anchoring at each copy's embedding position let a
+     * later copy read a smaller total after an exit/slash inside the epoch
+     * while earlier voted weight stayed in the tally.
+     */
+    private static StakeWeights stakeSnapshotAtEpochEnd(BlockStoreInterface store, long targetEpoch,
+            Sha256Hash branchTip, long branchChainlength, long slotsPerEpoch) {
+        if (store == null || targetEpoch <= 0 || slotsPerEpoch <= 0) {
+            return null;
+        }
+        return loadStakeWeights(store, targetEpoch, branchTip);
     }
 
     private static StakeWeights loadStakeWeights(BlockStoreInterface store, long epoch,
@@ -6482,14 +6515,13 @@ public class CasperService {
      * that embeds its vote: chain epoch {@code e} spans chainlengths
      * {@code [e*slotsPerEpoch, (e+1)*slotsPerEpoch - 1]}.
      *
-     * <p>Walk the confirming beacon's own reward ancestry, count every embedded
-     * vote found in that window, and ignore the vote's target epoch. The window
-     * is the chainlength range in which an epoch-{@code e} vote can be cast:
-     * {@code highestConfirmableEpoch} maps chainlength {@code c} to
-     * {@code (c-1)/slotsPerEpoch}, so target {@code e} is voted at
-     * {@code [e*slotsPerEpoch + 1, (e+1)*slotsPerEpoch]} (the boundary beacon
-     * of epoch {@code e+1} casts the last target-{@code e} vote). A hole in the
-     * confirmed ancestry defers rather than silently shrinking the online set.
+     * <p>H1 (latest review): the online set is exactly the fold's chosen voters
+     * for TARGET epoch {@code e}, with the same canonical-boundary and
+     * justified-source predicate finality uses. Adjacent target epochs are
+     * different votes and must not substitute for E; otherwise a validator that
+     * skips E could stay "online" for E while refusing to produce the
+     * supermajority links needed to finalize it. A hole in the confirmed
+     * ancestry defers rather than silently shrinking the online set.
      */
     static Set<String> votersInEpochWindow(long epoch, Block boundaryBeacon,
             BlockStoreInterface store, long slotsPerEpoch, Set<String> excludedEquivocators) {
@@ -6510,17 +6542,19 @@ public class CasperService {
             IncludedVotes included = includedAttestationsFrom(boundaryBeacon, store, slotsPerEpoch);
             Map<Long, Set<String>> extraExcluded = new HashMap<>();
             if (excludedEquivocators != null && !excludedEquivocators.isEmpty()) {
-                for (long targetEpoch = Math.max(0L, epoch - 1); targetEpoch <= epoch + 1; targetEpoch++) {
-                    extraExcluded.put(targetEpoch, excludedEquivocators);
-                }
+                extraExcluded.put(epoch, excludedEquivocators);
             }
-            long requiredChosenEpoch = epoch > 0 ? Math.max(1L, epoch - 1L) : 0L;
+            // H1: online for leak epoch E means a canonical, justified-source
+            // vote for target epoch E counts in the fold for E. Adjacent target
+            // epochs (E-1/E+1) are different votes and must not substitute: a
+            // validator that signs every other target epoch could otherwise
+            // stay "online" for the epochs it skips while refusing to produce
+            // the supermajority links needed to finalize them.
+            long requiredChosenEpoch = epoch > 0 ? epoch : 0L;
             VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
                     included, boundaryBeacon.getHash(), slotsPerEpoch, store, extraExcluded,
                     requiredChosenEpoch);
-            for (long targetEpoch = Math.max(0L, epoch - 1); targetEpoch <= epoch + 1; targetEpoch++) {
-                voters.addAll(fold.chosen(targetEpoch).keySet());
-            }
+            voters.addAll(fold.chosen(epoch).keySet());
         } catch (TransientCheckException e) {
             throw e;
         } catch (java.util.concurrent.CompletionException e) {

@@ -233,6 +233,12 @@ public class StakeActivationFactDbTest {
             out.write(pubkey);
             out.writeInt(depositor.getPubKeyHash().length);
             out.write(depositor.getPubKeyHash());
+            out.writeInt(0); // proofOfPossession length (absent in fixture)
+            byte[] randaoCommitment = net.bigtai.server.service.RandaoService.proposerCommitment(depositor);
+            out.writeInt(randaoCommitment == null ? 0 : randaoCommitment.length);
+            if (randaoCommitment != null) {
+                out.write(randaoCommitment);
+            }
         }
         tx.setData(bytes.toByteArray());
         tx.addOutput(new Coin(BigInteger.valueOf(StakeService.MIN_STAKE.longValue()),

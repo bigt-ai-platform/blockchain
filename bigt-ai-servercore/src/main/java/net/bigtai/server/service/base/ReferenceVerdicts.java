@@ -1618,6 +1618,8 @@ public final class ReferenceVerdicts {
         private final Sha256Hash rewardParent;
         private final boolean allowUnconfirmedParent;
         private final Map<String, Sha256Hash> acceptedHere = new LinkedHashMap<>();
+        /** M1: one accepted lifecycle transition per validator in THIS beacon. */
+        private final Map<String, Sha256Hash> acceptedLifecycleHere = new LinkedHashMap<>();
         private final Map<String, Sha256Hash> onAncestry = new LinkedHashMap<>();
         private final Set<Sha256Hash> branchVetoed = new LinkedHashSet<>();
         private final Set<Sha256Hash> acceptedOnAncestry = new LinkedHashSet<>();
@@ -1645,6 +1647,28 @@ public final class ReferenceVerdicts {
                         .orElse(null);
             } catch (Exception e) {
                 return null;
+            }
+        }
+
+        String lifecycleKeyOf(Block block) {
+            try {
+                return net.bigtai.server.service.StakeService.lifecycleConflictKey(block, store);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        boolean lifecycleConflicts(String key, Sha256Hash blockHash) {
+            if (key == null) {
+                return false;
+            }
+            Sha256Hash prior = acceptedLifecycleHere.get(key);
+            return prior != null && !prior.equals(blockHash);
+        }
+
+        void acceptLifecycle(String key, Sha256Hash blockHash) {
+            if (key != null) {
+                acceptedLifecycleHere.putIfAbsent(key, blockHash);
             }
         }
 
@@ -1805,7 +1829,13 @@ public final class ReferenceVerdicts {
             }
         }
         String conflictKey = conflicts.keyOf(block);
-        if (!rejected && conflicts.conflicts(conflictKey, hash)) {
+        String lifecycleKey = conflicts.lifecycleKeyOf(block);
+        if (!rejected && (conflicts.conflicts(conflictKey, hash)
+                || conflicts.lifecycleConflicts(lifecycleKey, hash))) {
+            // M1: two different STAKE/EXIT/SLASHING wrappers for the same
+            // validator in one beacon are mutually exclusive. Reject the
+            // later one deterministically instead of applying both and
+            // letting per-validator ledger generation diverge.
             rejected = true;
         }
         if (!rejected) {
@@ -1826,6 +1856,7 @@ public final class ReferenceVerdicts {
             effects.veto(block);
         } else {
             conflicts.accept(conflictKey, hash);
+            conflicts.acceptLifecycle(lifecycleKey, hash);
             accepted.add(hash);
             effects.accept(block);
         }
