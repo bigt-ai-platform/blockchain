@@ -66,6 +66,8 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
             tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
+        // C1 epoch-end stake snapshot: epoch 1's snapshot is fixed at 2*spe-1.
+        tip = beacon(tip, (epoch + 1) * spe - 1, null);
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
         assertFalse(casperService.isCheckpointJustified(epoch),
@@ -94,6 +96,7 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
             tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
+        tip = beacon(tip, (epoch + 1) * spe - 1, null);
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
         assertFalse(casperService.isCheckpointJustified(epoch),
@@ -115,6 +118,7 @@ public class StrictFinalityThresholdIT extends AbstractIntegrationTest {
             sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
             tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
+        tip = beacon(tip, (epoch + 1) * spe - 1, null);
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
         assertTrue(casperService.isCheckpointJustified(epoch),

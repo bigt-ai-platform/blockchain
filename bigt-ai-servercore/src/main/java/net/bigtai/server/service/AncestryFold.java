@@ -730,6 +730,19 @@ public final class AncestryFold {
         return StakeService.slashingWouldApplyOnBranch(slashing, confirmingBeacon, store);
     }
 
+    private static byte[] stakeCommitment(Sha256Hash stakeBlockHash, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (stakeBlockHash == null || store == null) {
+            return null;
+        }
+        BranchFacts.ActionFact af = BranchFacts.readAction(stakeBlockHash, store);
+        if (af != null && af.randaoCommitment() != null) {
+            return af.randaoCommitment();
+        }
+        Block body = store.get(stakeBlockHash);
+        return body == null ? null : StakeService.randaoCommitmentFromStakeBlock(body);
+    }
+
     private static void emitActionFact(BranchFacts.ActionFact af, Sha256Hash blockHash, long position,
             Sha256Hash confirmingBeacon, BlockStoreInterface store, long slots,
             List<Event> events, List<AncestryChurnReplay.Transition> transitions) {
@@ -748,6 +761,7 @@ public final class AncestryFold {
             record.setBlockHash(blockHash);
             record.setTxHash(af.txHash());
             record.setActivatedEpoch(activation);
+            record.setRandaoCommitment(af.randaoCommitment());
             events.add(new Event(position, blockHash, af.pubkey(), true, false, false, record));
             long evalEpoch = transitionApplyEpoch(position, af.evaluationEpoch(), slots);
             transitions.add(new AncestryChurnReplay.Transition(blockHash, af.pubkey(), position,
@@ -790,6 +804,9 @@ public final class AncestryFold {
                 if (fe.kind() == 'S') {
                     if (record == null || record.getPubkey() == null) {
                         continue;
+                    }
+                    if (record.getRandaoCommitment() == null) {
+                        record.setRandaoCommitment(stakeCommitment(fe.blockHash(), store));
                     }
                     events.add(new Event(fe.position(), fe.blockHash(), fe.pubkey(), true, false, false,
                             record));
@@ -1136,7 +1153,7 @@ public final class AncestryFold {
                 g.withdrawableEpoch, g.releaseEpoch);
     }
 
-    private static boolean releaseFinalizedBefore(Sha256Hash confirmingBeacon, long releaseEpoch, long slots,
+    static boolean releaseFinalizedBefore(Sha256Hash confirmingBeacon, long releaseEpoch, long slots,
             BlockStoreInterface store, List<BranchGeneration> generations) {
         if (releaseEpoch < 0 || slots <= 0) {
             return false;

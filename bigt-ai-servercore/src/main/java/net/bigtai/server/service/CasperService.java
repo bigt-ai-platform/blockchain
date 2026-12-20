@@ -1296,82 +1296,53 @@ public class CasperService {
         } catch (Exception e) {
             return false;
         }
-        // C4: never finalize beyond what this node itself justified. A peer's
-        // claim may not outrun local evidence, which is what let one peer push a
-        // node onto a minority branch that then refused the majority chain.
-        Checkpoint justified = getJustifiedCheckpoint(store);
-        if (justified == null) {
-            // A node with a local finalized root but no justified row still has
-            // local evidence; a node with neither does not.
-            justified = getLastFinalizedCheckpoint(store);
-        }
-        if (justified == null) {
-            // 2026-12-09 review: adoption must rest on LOCAL justification. With
-            // no checkpoint at all, a peer quorum has nothing to check the claim
-            // against.
-            log.warn("anchor adoption refused: epoch {} has no local justification", epoch);
-            return false;
-        }
-        // FIN-3 (review 2026-12-05): genesis is always justified, so the old
-        // `justified.epoch > 0` exemption let a cold node adopt a peer claim
-        // with NO local evidence at all. Require either a local checkpoint at
-        // or above the claimed epoch, or chain-derived justification for it on
-        // our own confirmed ancestry.
-        boolean localEvidence = justified.epoch >= epoch;
-        // Review of d843bc856: votes older than the lookback are no longer on
-        // the chain, so an epoch that deep cannot be justified locally — the
-        // very case adoption exists for. Its boundary is already a confirmed
-        // block on OUR chain (checked above), so adopting it only stops a reorg
-        // more than a lookback deep, it cannot move this node to another branch.
-        long ownChainEpoch = -1L;
-        try {
-            TXReward head = store.getMaxConfirmedReward();
-            if (head != null && networkParameters != null && networkParameters.getSlotsPerEpoch() > 0) {
-                ownChainEpoch = head.getChainLength() / networkParameters.getSlotsPerEpoch();
-            }
-        } catch (Exception ignore) {
-            ownChainEpoch = -1L;
-        }
-        boolean deepAdoption = !localEvidence && ownChainEpoch >= 0
-                && epoch <= ownChainEpoch - ATTESTATION_LOOKBACK_EPOCHS;
-        if (deepAdoption) {
-            // FIN-N12/FCX-2 (2026-12-17 review): a deep anchor is not local
-            // evidence just because it is old. Require the chain's own finality
-            // proof and DO NOT fall through to the justification-only fallback
-            // below: that fallback would adopt the anchor on a stale/justified
-            // claim alone, which is exactly the rule this check replaced.
-            boolean proven = false;
+        // C4 + F-4: a peer quorum is only a TRIGGER. Finality evidence must be
+        // an FFG certificate on OUR OWN confirmed reward ancestry, never a local
+        // justification map entry (a local justified checkpoint at a later epoch
+        // is not a certificate for epoch E) and never the peer claim itself.
+        Checkpoint justifiedEntry = getJustifiedCheckpoint();
+        if (justifiedEntry != null && justifiedEntry.blockHash != null) {
+            boolean onChain;
             try {
-                TXReward tip = store.getMaxConfirmedReward();
-                Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
-                if (tipBlock != null) {
-                    AncestryFinality proof = finalityOnAncestry(tipBlock, store,
-                            networkParameters.getSlotsPerEpoch(), epoch);
-                    proven = proof != null && proof.highestFinalizedEpoch >= epoch;
+                onChain = store.getRewardConfirmed(justifiedEntry.blockHash);
+                if (onChain) {
+                    TXReward head = store.getMaxConfirmedReward();
+                    if (head != null && head.getBlockHash() != null
+                            && !head.getBlockHash().equals(justifiedEntry.blockHash)) {
+                        onChain = descendsFrom(head.getBlockHash(), justifiedEntry.blockHash, store);
+                    }
                 }
             } catch (Exception e) {
-                proven = false;
+                onChain = false;
             }
-            if (!proven) {
-                log.warn("anchor adoption refused: deep epoch {} has no chain finality proof", epoch);
+            if (!onChain) {
+                log.warn("anchor adoption refused: local justified checkpoint epoch={} block={} "
+                                + "is not on the current confirmed chain",
+                        justifiedEntry.epoch, justifiedEntry.blockHash);
                 return false;
             }
-            localEvidence = true;
-        } else if (!localEvidence) {
-            try {
-                TXReward tip = store.getMaxConfirmedReward();
-                Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
-                localEvidence = tipBlock != null
-                        && highestJustifiedEpochOnAncestry(tipBlock, epoch + 1L, store) >= epoch;
-            } catch (Exception e) {
-                // Unreadable ancestry is not evidence; refuse (the peer claim can
-                // be re-offered on the next pass).
-                localEvidence = false;
-            }
         }
-        if (!localEvidence) {
-            log.warn("anchor adoption refused: epoch {} has no local justification (checkpoint {} )",
-                    epoch, justified.epoch);
+        // Chain-derived finality certificate for EXACTLY this epoch (or a later
+        // finalized epoch on the same ancestry, which implies E's certificate):
+        // a supermajority E->E+1 link with the canonical boundaries. When the
+        // ancestry is unreadable or the proof is absent, refuse and defer (the
+        // slot tick re-offers the peer claim on the next pass).
+        boolean proven = false;
+        try {
+            TXReward tip = store.getMaxConfirmedReward();
+            Block tipBlock = tip != null ? store.get(tip.getBlockHash()) : null;
+            if (tipBlock != null && networkParameters != null
+                    && networkParameters.getSlotsPerEpoch() > 0) {
+                AncestryFinality proof = finalityOnAncestry(tipBlock, store,
+                        networkParameters.getSlotsPerEpoch(), epoch);
+                proven = proof != null && proof.highestFinalizedEpoch >= epoch;
+            }
+        } catch (Exception e) {
+            proven = false;
+        }
+        if (!proven) {
+            log.warn("anchor adoption refused: epoch {} has no chain-derived finality proof "
+                    + "on the confirmed ancestry", epoch);
             return false;
         }
         // The anchor must extend the finalized anchor we already hold. A
@@ -2038,7 +2009,7 @@ public class CasperService {
      * (never the wrapper instance). Null is one shared key so a caller that has
      * not resolved a store yet still has a place to record evidence.
      */
-    static Object storeKey(BlockStoreInterface store) {
+    public static Object storeKey(BlockStoreInterface store) {
         if (store == null) {
             return UNKNOWN_STORE_KEY;
         }

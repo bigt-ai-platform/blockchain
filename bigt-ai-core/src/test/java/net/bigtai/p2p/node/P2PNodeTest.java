@@ -306,8 +306,16 @@ class P2PNodeTest {
         assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_ATTESTATION, (64 << 10) + 1));
         assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_TX, 4 << 20));
         assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_TX, (4 << 20) + 1));
-        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, 16 << 20));
-        assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, (16 << 20) + 1));
+        int blockCap = P2PNode.maxPayloadBytes(InventoryItem.TYPE_BLOCK);
+        assertTrue(blockCap >= net.bigtai.params.NetworkParameters.MAX_REWARD_BLOCK_SIZE,
+                "the block payload cap must cover the consensus maximum");
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, 20 << 20),
+                "a consensus-valid 20 MiB block must pass the P2P payload cap");
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK,
+                net.bigtai.params.NetworkParameters.MAX_DEFAULT_BLOCK_SIZE));
+        assertTrue(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, blockCap));
+        assertFalse(P2PNode.payloadWithinCap(InventoryItem.TYPE_BLOCK, blockCap + 1),
+                "a block above the consensus maximum envelope must be rejected");
     }
 
     @Test

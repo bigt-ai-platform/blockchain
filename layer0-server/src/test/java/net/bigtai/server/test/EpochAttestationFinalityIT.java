@@ -109,6 +109,8 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         assertEquals(0, casperService.notYetEmbedded(votes, tip.getHash(), store).size(),
                 "votes already carried by an ancestor beacon must not be embedded again");
 
+        // C1 epoch-end stake snapshot at (epoch+1)*spe-1.
+        beacon(tip, (epoch + 1) * spe - 1, null);
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);
         assertTrue(casperService.isCheckpointJustified(epoch),
@@ -132,7 +134,8 @@ public class EpochAttestationFinalityIT extends AbstractIntegrationTest {
         SlotData sd = new SlotData(v.getSlot(), epoch, 0, checkpoint.getHash());
         sd.setAttestations(List.of(v));
         sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(v)));
-        beacon(checkpoint, epoch * spe + 1, sd);
+        Block voteBeacon = beacon(checkpoint, epoch * spe + 1, sd);
+        beacon(voteBeacon, (epoch + 1) * spe - 1, null);
 
         casperService.ensureCheckpoint(epoch, checkpoint.getHash());
         casperService.finalizeCheckpoint(epoch, store);

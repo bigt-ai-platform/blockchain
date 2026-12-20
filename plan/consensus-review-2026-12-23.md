@@ -3798,3 +3798,207 @@ performed by this verification pass; all local mesh/Docker drills used committed
 TEST validator identities. With the above gates passing, the remaining cut gate
 is operational (fresh production genesis plus one coordinated image), not an
 outstanding approval-gated code change.
+
+## Latest review follow-up — 2026-12-20 (F-1/F-3/F-5 closure, parity hardening, verification)
+
+This pass closes the four remaining review findings on the working tree built on
+`f2f11f023` and records the verification evidence. No consensus rule is
+activated by test execution and no production genesis/image rollout was
+performed.
+
+### Fixes
+
+- **F-5 cache-key identity (was a regression).** Removed the
+  `WeakHashMap<NetworkParameters, String>` parameter-digest cache, which used
+  the id-only `NetworkParameters.equals/hashCode` and collided two parameter
+  instances with different consensus rules. `verificationCacheKey` now
+  computes the digest directly from `consensusDigestHex()`; non-database store
+  identities are keyed by object identity through an identity-keyed weak map,
+  and `clearVerificationCaches()` clears that map. `VerificationCacheContextIsolationTest`
+  now asserts the two contexts' cache keys are distinct for identical block
+  bytes, and that the slotsPerEpoch 8 verdict is not reused under slotsPerEpoch
+  16. Before: same key/verdict leaked; after: distinct keys, context B rejects.
+- **F-1 re-stake lifecycle parity.** Added
+  `StakeService.stakeResteakAcceptedOnBranch`, sharing the fold's accepted
+  generation and `AncestryFold.releaseFinalizedBefore` rule. The verifier now
+  accepts a re-stake of an exited (never slashed) generation once that
+  generation's withdrawal release epoch is finalized, treating the replacement
+  as a new generation for credentials and RANDAO commitment; slashed keys and
+  unreleased exits remain permanent `Invalid`. `applyStakeBlockChanged` uses
+  the same replacement predicate in both the branch-confirmed and legacy
+  direct-apply paths. Regression: `BranchDerivedValidityDbTest.releasedFinalizedExitedKeyReStakePassesValidationAndApply`
+  (validation and apply accept, fresh credentials/commitment, new block
+  identity). Before: verifier rejected as retired; after: both agree.
+- **F-1 local-row fallback restriction.** `stakeGenerationOnBranch` now returns
+  `null` for a readable branch with no STAKE/EXIT/SLASHING evidence instead of
+  consulting the node-local stake row; only the explicit legacy zero/genesis
+  anchor or a genesis-seed fixture row keeps the compatibility fallback (the
+  first pass still treated a real `BLOCKTYPE_INITIAL` genesis anchor as legacy;
+  that residual is closed in the second pass below). The
+  legacy direct-apply path preserves local H6 retirement only when the branch
+  has no lifecycle evidence at all (fixture compatibility), so the existing
+  `TwoNodeConvergenceDbTest` H6 tests remain green. Regression:
+  `BranchDerivedValidityDbTest.readableBranchWithoutLifecycleEventsDoesNotLeakLocalStakeRow`
+  asserts both an applied node with a sibling slashed row and a fold-only node
+  derive `null` and agree the first STAKE on the shared empty branch is valid.
+- **F-3 domain token dual-identity indexing.** `BranchFacts.recordTokenIssuanceFact`
+  now writes a versioned fact carrying `tokenId` plus both reverse-index
+  identities: `(tokenid, index)` for every issuance and
+  `(tokenname, domainPred, index)` for domain issuances. `BranchIssuance.matches`
+  matches token identity by `(tokenid, index)` even when the issuer is a domain
+  token, and domain identity by its domain fields. Regression extended in
+  `BranchDerivedValidityDbTest.tokenAndDomainReplayUseCandidateBranchNotLocalIndexes`:
+  a second domain token reusing the same `(tokenid, index)` with a different
+  name/domain predecessor is rejected on both fold-only and locally-confirmed
+  stores. Before: fold-only store accepted it; after: both reject.
+- **Test determinism (no consensus change).** `JustificationWindowTest.FakeStore`
+  now pins block timestamps so two independently constructed `FakeStore`
+  instances for the same branch produce identical block hashes instead of
+  straddling a wall-clock second boundary (observed as a one-off full-suite
+  flake).
+- F-2/F-4/F-6 remain as implemented in the tree (branch-derived EXIT nonce,
+  chain-derived finality certificate with on-chain justified entry check, and
+  consensus-derived P2P payload cap with configured fail-closed bound).
+
+### Verification (current tree)
+
+Evidence retained under `plan/verification/2026-12-20-review-followup/`.
+
+- Targeted regressions: `BranchDerivedValidityDbTest` 7/7,
+  `AdoptAnchorTest` 7/7, `VerificationCacheContextIsolationTest` 1/1,
+  `StakeLifecycleRejectionTest` 2/2, `P2PNodeTest` 15/15,
+  `TwoNodeConvergenceDbTest` 4/4, `JustificationWindowTest` 6/6.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -q -DskipTests package` — exit 0 on the final tree.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 26:59 min,
+  failures 0, errors 0 (retained log `mvn-verify.log.gz`).
+- Local 5-node production-parameter mesh drill on the final executable jar
+  (SHA-256 `d705daee9a48f6b09234783b10ce4f7091d633412052366da3f86de8aaa851ed`,
+  `Layer0Params` Mainnet 12s slots/8-slot epochs) — **PASS**, exit 0,
+  2026-12-20T14:50:54Z–15:06:29Z: fresh five-node finality reached epoch 1;
+  node kill `-9`/restart converged; 2/5 outage advanced live nodes from cl35 to
+  cl37 while finalized epoch 2 stayed `6b808fa9…`; restart converged all five
+  at finalized epoch 3 `4f158596…`; node 5 empty-database replay converged to
+  the same finalized checkpoint; equal-length competing branches A `4e48894c…`
+  and B `a91f565a…` at cl43 healed to finalized epoch 4 `e771173d…` / head
+  `2f97b062…`; final snapshot all five on the same head/finalized epoch 4,
+  zero slashed validators. Retained: `local-mesh-summary.json`,
+  `local-mesh-commands.log`.
+- **Docker acceptance gap (superseded by the second pass below).** At the time
+  of this pass `helper/fulltest/run-tests.sh` and
+  `helper/fulltest/fault-drill-5.sh` could not be run because
+  `/var/run/docker.sock` was absent, `unshare -Ur` failed with
+  `Operation not permitted`, `rootlesskit` could not map IDs (`newuidmap`
+  absent), and `sudo -n` was blocked by the no-new-privileges flag (diagnostics
+  in `docker-feasibility.txt`). A host Docker daemon became reachable during
+  the second pass; both scripts were then run unmodified against the final
+  image and passed. See `plan/verification/2026-12-20-review-followup/docker/README.md`.
+
+### Approval / deployment note
+
+The working-tree parity changes touch consensus validation/adoption evidence
+(F-1..F-4). Under `AGENTS.md`, changing a consensus rule on an existing chain
+requires explicit user confirmation and a fresh genesis (or a new explicitly
+designed mechanism); every node must also run one coordinated image with
+identical image/jar SHA-256 because a mixed mesh forks. No fresh production
+L0/ORDER genesis and no coordinated production image rollout was performed by
+this verification pass; all drills used committed TEST validator identities.
+Source changes remain uncommitted in the working tree.
+
+## Review follow-up — 2026-12-20 (second pass: genesis-parent parity, admission-fact write failures, Docker acceptance gate)
+
+This pass closes the remaining high findings (F-1/F-3 genesis-parent local-row
+divergence and silent admission-fact write failures) and executes the required
+Docker harness scripts on the final image. No production genesis cut or
+coordinated production image rollout was performed.
+
+### Fixes
+
+- **F-1/F-3 real genesis parent was still treated as a legacy fixture.**
+  `StakeService.isLegacyAncestryAnchor` previously returned true for every
+  stored `BLOCKTYPE_INITIAL` parent, so for a STAKE parented directly on the
+  real chain genesis `stakeGenerationOnBranch` returned the node-local
+  `stake_deposits` row from a sibling genesis child even though the branch had
+  no lifecycle evidence. It now recognizes only the synthetic zero/empty
+  anchor as legacy; a stored genesis is readable ancestry with no lifecycle
+  evidence, and the no-evidence path falls back only to a genesis-seed row.
+  `BranchIssuance.branchIsAuthoritative` similarly treats any stored anchor
+  block (including a real genesis) as authoritative, so a sibling branch's
+  locally confirmed token/domain index can no longer veto a valid issuance;
+  unresolvable synthetic anchors retain the local index fallback, and read
+  errors defer via `TransientCheckException` instead of choosing a verdict.
+  Regression: `BranchDerivedValidityDbTest.genesisParentSiblingLocalRowsDoNotDetermineValidity`
+  (two stores on a genesis parent, one holding a slashed sibling local stake
+  row with different credentials/commitment plus sibling confirmed token and
+  domain indexes, one fold-only; both derive `null` for the stake generation
+  and accept the candidate STAKE, token identity and domain identity).
+  `TokenReissueReplayDbTest` was updated to confirm the issuer on a real
+  beacon branch so it tests an actual confirmed replay rather than a
+  genesis-sibling local index.
+- **Admission-time EXIT nonce and token issuance facts failed silently.**
+  `BranchFacts.recordExitNonceFact`, `recordTokenIssuanceFact` and the outer
+  `recordActionFact` used to catch every exception and continue even though
+  `savePosState` throws a checked `BlockStoreException`; a transient failure
+  still stored the block but permanently lost the EXIT nonce index or token
+  issuance fact/index, letting a fold-only node later accept a replay.
+  Malformed fixture payloads are still tolerated for compatibility, but store
+  write failures now propagate as retryable `TransientCheckException`
+  (the action-fact write is isolated so a malformed fixture's derivation error
+  still falls back to the block-body fold). `BranchFacts.record` now also
+  rewrites the EXIT nonce and token/domain issuance facts/indexes for every
+  accepted block at confirmation, repairing an earlier missed admission write.
+  Regression: `BranchFactsWriteFailureDbTest` (2 tests). Injecting the first
+  `savePosState` failure during EXIT admission makes `put` defer; after
+  confirmation repairs the fact/index both stores reject the same-nonce
+  replay. Injecting the first write failure during a domain-token issuer
+  admission likewise defers; after confirmation both stores reject the token
+  `(tokenid, index)` replay and the domain identity replay.
+- `BondBurnBranchVisibilityDbTest` remains green: malformed fixture SLASHING
+  payloads are still ignored at admission derivation while real action-fact
+  write failures propagate.
+
+### Verification (final tree)
+
+- Targeted regressions: `BranchDerivedValidityDbTest` 8/8,
+  `BranchFactsWriteFailureDbTest` 2/2, `TokenReissueReplayDbTest` 1/1,
+  `BondBurnBranchVisibilityDbTest` 3/3, `TwoNodeConvergenceDbTest` 4/4,
+  `DomainIssuanceReplayDbTest` 1/1, `ExitNonceReplayDbTest` 1/1.
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`.
+- `mvn -B verify` — **BUILD SUCCESS**, all 8 reactor modules, 29:40 min,
+  finished `2026-12-20T18:25:03+01:00`, failures 0, errors 0
+  (`plan/verification/2026-12-20-review-followup/mvn-verify-20261220-final.log.gz`,
+  exit 0).
+- Final executable jar `layer0-server/target/layer0-server-0.6.120-exec.jar`
+  SHA-256 `c7764453a8636ae7f80c5f9cce8fc86a3ead759ea4f4f77817934c681005b6ea`.
+- Final Docker image `layer0-server:review-2026-12-20-followup`, image ID
+  `sha256:89306f1bb698dae8c1c0f4e64537fef17c9776247951b49ef015e11052434f1c`,
+  built from `helper/bigt-ai/Dockerfile` (`image-build.log`); `/app/app.jar`
+  SHA-256 matches the host jar.
+- **Docker `helper/fulltest/run-tests.sh` — PASS**, exit 0,
+  `2026-12-20T17:26:10Z`–`17:33:46Z`, `KAFKA_STREAMS=0`,
+  `L0_TEST_DB_PORT=5432`, `test2s` host-network override and host PostgreSQL
+  container `test-bigtai-postgres`. `commands.log` ends with `All tests
+  passed.` / `Done.`; archived surefire reports contain 42 classes / 288
+  tests, 0 failures, 0 errors, 11 skipped. Evidence:
+  `plan/verification/2026-12-20-review-followup/docker/run-tests/`.
+- **Docker `helper/fulltest/fault-drill-5.sh` — PASS**, exit 0,
+  `2026-12-20T17:34:38Z`–`17:45:16Z`, command `KEEP_MESH=1
+  RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400
+  L0_IMAGE=layer0-server:review-2026-12-20-followup bash
+  helper/fulltest/fault-drill-5.sh`. Pre-outage all five nodes were at
+  chainlength 24 / finalized epoch 1 (`7750e270d9ca3465…`); stopping
+  `l0-svr-1` and `l0-svr-2` (2/5 of stake) kept the three live nodes
+  advancing chainlength 25 -> 26 with the finalized checkpoint unchanged;
+  restarting them resumed finality (epoch 1 -> 2) and all five agreed on
+  finalized
+  `0f2914459f3ec6187ce98ff8473974747ef56dffacc5019cad55dbeb312133cb`, head
+  `16cd3ea2b62f8715100b75e1396357d887c8f284b9bd310fafba1c3d9380c70e` at
+  chainlength 40 / justified epoch 4. `final-snapshot.txt` records every node
+  at that same head/finalized epoch and every `stake_deposits` aggregate as
+  `5|0|160000000000`. Evidence:
+  `plan/verification/2026-12-20-review-followup/docker/fault-drill-5/`.
+- Both helper scripts were executed unmodified; host-network compose
+  overrides, the database-reset wrapper and snapshot capture are retained in
+  `plan/verification/2026-12-20-review-followup/docker/README.md` and its run
+  directories. The earlier no-Docker note in `docker-feasibility.txt` is
+  annotated as superseded by these passing runs.

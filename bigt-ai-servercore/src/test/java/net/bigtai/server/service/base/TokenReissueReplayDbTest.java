@@ -10,6 +10,9 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -91,8 +94,15 @@ public class TokenReissueReplayDbTest {
         String tokenHex = "ab12cd34";
         byte[] tokenId = Utils.HEX.decode(tokenHex);
         BigInteger amount = BigInteger.valueOf(1_000);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
+        store.updateBlockEvaluationChainlength(genesis.getHash(), 0L);
+        store.updateBlockEvaluationConfirmed(genesis.getHash(), true);
+        store.updateBlockEvaluationSolid(genesis.getHash(), 2L);
+        store.insertReward(genesis.getHash(), genesis.getHash(), 0L);
+        store.updateRewardConfirmed(genesis.getHash(), true);
 
-        Block issuer = tokenCreationBlock(tokenHex, amount, 0);
+        Block issuer = tokenCreationBlock(genesis, tokenHex, amount, 0);
         store.put(issuer);
         // The issuer carries the confirmed (tokenid, index 1) row. The
         // convenience insertToken(hash, token) hardcodes confirmed=false, so the
@@ -100,9 +110,21 @@ public class TokenReissueReplayDbTest {
         store.insertToken(issuer.getHash(), true, tokenHex, 1L, amount, "ReplayToken", null, null,
                 1, TokenType.token.ordinal(), false, issuer.getHash(), null, false, null, null, 0,
                 "domain-prev");
+        // The issuer is confirmed on this branch by a beacon. A reissue that
+        // shares the confirmed issuer's parent ancestry therefore conflicts
+        // with it; the uniqueness check reads the branch, not just the local row.
+        long chainlength = 2L * params.getSlotsPerEpoch();
+        Block parent = beacon(genesis, chainlength, Set.of(issuer.getHash()));
+        store.put(parent);
+        store.updateBlockEvaluationChainlength(parent.getHash(), chainlength);
+        store.updateBlockEvaluationConfirmed(parent.getHash(), false);
+        store.insertReward(parent.getHash(), genesis.getHash(), chainlength);
+        store.updateRewardConfirmed(parent.getHash(), false);
+        net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(parent,
+                List.of(issuer), store);
 
         // R': a DIFFERENT block carrying the same signed issuance data.
-        Block replay = tokenCreationBlock(tokenHex, amount, 1);
+        Block replay = tokenCreationBlock(parent, tokenHex, amount, 1);
 
         org.junit.jupiter.api.Assertions.assertNotNull(
                 store.getTokenIssuingConfirmedBlock(tokenHex, 1L),
@@ -136,10 +158,22 @@ public class TokenReissueReplayDbTest {
         return token;
     }
 
-    private Block tokenCreationBlock(String tokenHex, BigInteger amount, long timeOffset) throws Exception {
+    private Block beacon(Block parent, long chainlength, Set<Sha256Hash> refs) throws Exception {
+        Block block = Block.createBlock(params, parent, parent);
+        block.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        block.setHeight(chainlength);
+        Transaction tx = new Transaction(params);
+        tx.setData(new net.bigtai.core.RewardInfo(parent.getHash(), new HashSet<>(refs), chainlength)
+                .toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private Block tokenCreationBlock(Block parent, String tokenHex, BigInteger amount, long timeOffset)
+            throws Exception {
         byte[] tokenId = Utils.HEX.decode(tokenHex);
-        Block genesis = UtilGeneseBlock.createGenesis(params);
-        Block block = Block.createBlock(params, genesis, genesis);
+        Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_TOKEN_CREATION);
         block.setTime(block.getTimeSeconds() + timeOffset);
 

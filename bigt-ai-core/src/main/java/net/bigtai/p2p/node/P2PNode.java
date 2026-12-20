@@ -35,6 +35,7 @@ import net.bigtai.p2p.wire.P2PHandshake;
 import net.bigtai.p2p.wire.P2PMessage;
 import net.bigtai.p2p.wire.P2PProtocolException;
 import net.bigtai.p2p.wire.VersionMessage;
+import net.bigtai.params.NetworkParameters;
 
 /**
  * Bitcoin-style P2P node: one TCP port carries handshake, addr discovery,
@@ -673,6 +674,14 @@ public final class P2PNode {
             LOG.log(Level.FINE, "dropping oversized " + key + " (" + payload.length + " bytes)");
             return;
         }
+        // Fail closed above the operator-configured frame cap too: the codec
+        // rejects such frames on read, but an in-process or replayed payload
+        // must not bypass the configured bound either.
+        if (config.maxMessageBytes() > 0 && payload.length > config.maxMessageBytes()) {
+            LOG.log(Level.FINE, "dropping payload above configured cap " + key
+                    + " (" + payload.length + " bytes)");
+            return;
+        }
         if (knownInventory.contains(key)) {
             return;
         }
@@ -717,11 +726,18 @@ public final class P2PNode {
 
     /**
      * Per-type payload cap applied before hashing/storing/relaying. Blocks are
-     * the largest legitimate object; an attestation is a small JSON record.
+     * the largest legitimate object: the consensus maximum is
+     * {@link NetworkParameters#MAX_REWARD_BLOCK_SIZE} (the largest per-type
+     * block limit, for beacons) plus the wire frame envelope allowance. The
+     * old fixed 16 MiB cap was below the 20 MiB consensus block limit and
+     * silently dropped valid 16-20 MiB blocks on the P2P path.
      */
+    private static final int BLOCK_ENVELOPE_ALLOWANCE = P2PCodec.HEADER_SIZE;
+
     static int maxPayloadBytes(int type) {
         return switch (type) {
-            case InventoryItem.TYPE_BLOCK -> 16 << 20;
+            case InventoryItem.TYPE_BLOCK ->
+                    NetworkParameters.MAX_REWARD_BLOCK_SIZE + BLOCK_ENVELOPE_ALLOWANCE;
             case InventoryItem.TYPE_TX -> 4 << 20;
             case InventoryItem.TYPE_ATTESTATION -> 64 << 10;
             default -> 0;

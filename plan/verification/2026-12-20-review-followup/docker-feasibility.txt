@@ -1,0 +1,11 @@
+Docker harness feasibility on this host (2026-12-20):
+docker socket: ls: cannot access '/var/run/docker.sock': No such file or directory
+unprivileged userns: unshare: write failed /proc/self/uid_map: Operation not permitted (exit 1)
+rootlesskit: [rootlesskit:parent] error: failed to start the child: fork/exec /proc/self/exe: operation not permitted
+newuidmap: absent
+sudo -n: sudo: The "no new privileges" flag is set, which prevents sudo from running as root.
+Result: helper/fulltest/run-tests.sh and helper/fulltest/fault-drill-5.sh could not be executed on this host.
+Update (2026-12-20T17:45Z): a host Docker daemon became reachable at
+/var/run/docker.sock. Both required scripts were rerun unmodified against the
+final image and passed; see docker/README.md, docker/run-tests/ and
+docker/fault-drill-5/.

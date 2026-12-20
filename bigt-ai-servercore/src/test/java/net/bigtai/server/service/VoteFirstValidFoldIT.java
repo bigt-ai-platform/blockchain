@@ -81,7 +81,9 @@ public class VoteFirstValidFoldIT {
         PostgreSQLFullBlockStore storeA = openStore(DB_A);
         PostgreSQLFullBlockStore storeB = openStore(DB_B);
 
-        long tipChainlength = 2L * spe + 3L;
+        // C1 epoch-end stake snapshots require the chain to reach the fixed end
+        // of epoch 2 ((2+1)*spe - 1) before epoch 2 can justify.
+        long tipChainlength = 3L * spe + 3L;
         Map<Long, Block> blocks = buildChain(tipChainlength);
         Block tip = blocks.get(tipChainlength);
         for (Block b : blocks.values()) {

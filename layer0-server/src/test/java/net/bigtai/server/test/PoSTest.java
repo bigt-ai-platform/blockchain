@@ -262,7 +262,10 @@ public class PoSTest extends AbstractIntegrationTest {
         v.setBlockType(BlockType.BLOCKTYPE_BEACON);
         Transaction vrtx = new Transaction(networkParameters);
         RewardInfo vri = new RewardInfo();
-        vri.setChainlength(be + 1);
+        // C1 epoch-end stake snapshot: epoch 1's fixed snapshot position is
+        // (1+1)*be - 1, so the inclusion tip must reach it for the vote to count.
+        long voteChainlength = 2L * be - 1L;
+        vri.setChainlength(voteChainlength);
         vri.setPrevRewardHash(c.getHash());
         vri.setBlocks(new java.util.HashSet<>());
         vrtx.setData(vri.toByteArray());
@@ -275,7 +278,7 @@ public class PoSTest extends AbstractIntegrationTest {
         Transaction slotTx = slotDataTx(sd);
         v.addTransaction(slotTx);
         store.put(v);
-        store.insertReward(v.getHash(), c.getHash(), be + 1);
+        store.insertReward(v.getHash(), c.getHash(), voteChainlength);
         store.updateRewardConfirmed(v.getHash(), true);
 
         // Pre-create the checkpoint for epoch 1 at C's hash, then finalize —

@@ -179,6 +179,7 @@ class JustificationWindowTest {
             Block genesis = Block.setBlock7(params, Sha256Hash.ZERO_HASH,
                     Sha256Hash.of(name.getBytes(StandardCharsets.UTF_8)),
                     BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
+            genesis.setTime(1_600_000_000L);
             RewardInfo genesisRi = new RewardInfo(Sha256Hash.ZERO_HASH, new HashSet<>(), 0);
             Transaction genesisTx = new Transaction(params);
             genesisTx.setDataClassName("RewardInfo");
@@ -191,6 +192,10 @@ class JustificationWindowTest {
                 Sha256Hash self = hashOf(name, cl);
                 Block b = Block.setBlock7(params, prev, Sha256Hash.of(name.getBytes(StandardCharsets.UTF_8)),
                         BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+                // Deterministic time so two FakeStore instances for the same
+                // branch construct identical block hashes (setBlock7 defaults
+                // to wall-clock seconds and could straddle a boundary).
+                b.setTime(1_600_000_000L + cl);
                 RewardInfo ri = new RewardInfo(prev, new HashSet<>(), cl);
                 Transaction tx = new Transaction(params);
                 tx.setDataClassName("RewardInfo");

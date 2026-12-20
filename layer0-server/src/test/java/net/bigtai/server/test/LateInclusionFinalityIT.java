@@ -82,6 +82,8 @@ public class LateInclusionFinalityIT extends AbstractIntegrationTest {
             tip = beacon(tip, epoch * spe + 1 + i, sd);
         }
 
+        // C1 epoch-end stake snapshot at (epoch+1)*spe-1.
+        beacon(tip, (epoch + 1) * spe - 1, null);
         // A later evaluation of the same epoch must observe the late votes.
         casperService.finalizeCheckpoint(epoch, store);
         assertTrue(casperService.isCheckpointJustified(epoch),

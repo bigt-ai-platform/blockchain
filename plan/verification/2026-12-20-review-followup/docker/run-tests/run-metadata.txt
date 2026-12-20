@@ -1,0 +1,9 @@
+run=run-tests
+profile=test2s host-network override, host PostgreSQL (layer0_selftest tests)
+image=layer0-server:review-2026-12-20-followup
+image_id=sha256:89306f1bb698dae8c1c0f4e64537fef17c9776247951b49ef015e11052434f1c
+jar_sha256=c7764453a8636ae7f80c5f9cce8fc86a3ead759ea4f4f77817934c681005b6ea
+command=KAFKA_STREAMS=0 L0_TEST_DB_PORT=5432 L0_IMAGE=layer0-server:review-2026-12-20-followup bash helper/fulltest/run-tests.sh
+surefire=42 reports, 288 tests, 0 failures, 0 errors, 11 skipped
+start_utc=2026-12-20T17:26:10Z
+end_utc=2026-12-20T17:33:46Z exit=0

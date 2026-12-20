@@ -75,11 +75,308 @@ public final class BranchFacts {
 
     /** Per-block lifecycle fields, persisted when the block is admitted to the store. */
     record ActionFact(char kind, byte[] pubkey, BigInteger amount, byte[] withdrawalCredentials,
-            Sha256Hash txHash, long activation, long evaluationEpoch, long bondOutputIndex) {
+            Sha256Hash txHash, long activation, long evaluationEpoch, long bondOutputIndex,
+            byte[] randaoCommitment) {
         LifecycleFact lifecycle(long position, Sha256Hash blockHash, Sha256Hash confirmingBeacon) {
             return new LifecycleFact(position, blockHash, kind, pubkey, amount,
                     withdrawalCredentials, txHash, activation, evaluationEpoch,
                     confirmingBeacon, bondOutputIndex, true);
+        }
+    }
+
+    /** One issuance identity carried by a TOKEN_CREATION block on a branch. */
+    public record TokenIssuanceFact(Sha256Hash blockHash, String tokenId, long tokenIndex,
+            boolean domain, String tokenName, String domainPred) {
+    }
+
+    private static final String EXIT_NONCE_PREFIX = "xn_";
+    private static final String EXIT_NONCE_INDEX_PREFIX = "xi_";
+    private static final String TOKEN_FACT_PREFIX = "ti_";
+    private static final String TOKEN_INDEX_PREFIX = "tx_";
+
+    private static String exitNonceKey(Sha256Hash block) {
+        return EXIT_NONCE_PREFIX + Utils.HEX.encode(block.getBytes());
+    }
+
+    private static String tokenFactKey(Sha256Hash block) {
+        return TOKEN_FACT_PREFIX + Utils.HEX.encode(block.getBytes());
+    }
+
+    private static String tokenIdentity(String tokenId, long tokenIndex, boolean domain,
+            String tokenName, String domainPred) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(domain ? "D" : "T").append('|');
+        sb.append(java.util.Base64.getEncoder().encodeToString(
+                (domain || tokenId == null ? "" : tokenId).getBytes(StandardCharsets.UTF_8))).append('|');
+        sb.append(tokenIndex).append('|');
+        sb.append(java.util.Base64.getEncoder().encodeToString(
+                (tokenName == null ? "" : tokenName).getBytes(StandardCharsets.UTF_8))).append('|');
+        sb.append(java.util.Base64.getEncoder().encodeToString(
+                (domainPred == null ? "" : domainPred).getBytes(StandardCharsets.UTF_8)));
+        return sb.toString();
+    }
+
+    private static String tokenIndexPrefix(String identity) {
+        return TOKEN_INDEX_PREFIX + Sha256Hash.of(identity.getBytes(StandardCharsets.UTF_8)) + "_";
+    }
+
+    /**
+     * Admit-time EXIT nonce fact. A signed EXIT request is unique on its
+     * branch; the fact lets a pruned node reject a same-nonce replay without
+     * loading the old EXIT body.
+     */
+    public static void recordExitNonceFact(Block block, BlockStoreInterface store) {
+        if (block == null || block.getHash() == null || store == null
+                || block.getBlockType() != BlockType.BLOCKTYPE_EXIT
+                || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return;
+        }
+        long nonce;
+        String pubHex = null;
+        try {
+            Transaction tx = block.getTransactions().get(0);
+            if (!StakeService.EXIT_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+                return;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
+                    .readValue(tx.getData(), Map.class);
+            if (data == null || data.get("nonce") == null) {
+                return;
+            }
+            nonce = Long.parseLong(data.get("nonce").toString());
+            Object pub = data.get("pubkey");
+            if (pub != null) {
+                pubHex = pub.toString();
+            }
+        } catch (Exception malformed) {
+            // Malformed payloads are rejected by validation; fixtures may not
+            // carry a nonce at all.
+            return;
+        }
+        try {
+            byte[] rawNonce = Long.toString(nonce).getBytes(StandardCharsets.UTF_8);
+            store.savePosState(SERVICE, exitNonceKey(block.getHash()), rawNonce);
+            if (pubHex != null) {
+                String prefix = EXIT_NONCE_INDEX_PREFIX + pubHex + ":" + nonce + ":";
+                store.savePosState(SERVICE, prefix + Utils.HEX.encode(block.getHash().getBytes()),
+                        block.getHash().getBytes());
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            // F-2: this index is consensus-critical (replay rejection must be a
+            // function of the branch). A write failure must surface as retryable
+            // state, never a silently stored block with a permanently missing
+            // nonce fact.
+            throw new TransientCheckException(
+                    "EXIT nonce fact could not be recorded for " + block.getHash(), e);
+        }
+    }
+
+    /** The recorded EXIT nonce for a block, or null when absent/legacy. */
+    public static Long readExitNonceFact(Sha256Hash blockHash, BlockStoreInterface store) {
+        if (blockHash == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(SERVICE, exitNonceKey(blockHash));
+            if (raw == null) {
+                return null;
+            }
+            return Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
+        } catch (UnsupportedOperationException ignore) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException("exit nonce fact is not readable for " + blockHash, e);
+        }
+    }
+
+    /** Confirmed-candidate EXIT blocks indexed for one (pubkey, nonce), or null when unsupported. */
+    public static java.util.List<Sha256Hash> exitNonceCandidates(String pubkeyHex, long nonce,
+            BlockStoreInterface store) {
+        if (pubkeyHex == null || store == null) {
+            return null;
+        }
+        String prefix = EXIT_NONCE_INDEX_PREFIX + pubkeyHex + ":" + nonce + ":";
+        try {
+            java.util.Set<String> keys = store.getPosStateKeysByServicePrefix(SERVICE, prefix);
+            if (keys == null) {
+                return java.util.List.of();
+            }
+            java.util.List<Sha256Hash> out = new java.util.ArrayList<>();
+            for (String key : keys) {
+                if (key != null && key.length() > prefix.length()) {
+                    try {
+                        out.add(Sha256Hash.wrap(key.substring(prefix.length())));
+                    } catch (Exception ignore) {
+                        // skip malformed index key
+                    }
+                }
+            }
+            return out;
+        } catch (UnsupportedOperationException ignore) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "exit nonce index is not readable for " + pubkeyHex, e);
+        }
+    }
+
+    private static final String TOKEN_FACT_FORMAT = "F2|";
+
+    private static String tokenFactText(String tokenId, long tokenIndex, boolean domain,
+            String tokenName, String domainPred) {
+        return TOKEN_FACT_FORMAT
+                + Base64.getEncoder().encodeToString(
+                        (tokenId == null ? "" : tokenId).getBytes(StandardCharsets.UTF_8)) + "|"
+                + tokenIndex + "|" + (domain ? "1" : "0") + "|"
+                + Base64.getEncoder().encodeToString(
+                        (tokenName == null ? "" : tokenName).getBytes(StandardCharsets.UTF_8)) + "|"
+                + Base64.getEncoder().encodeToString(
+                        (domainPred == null ? "" : domainPred).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Admit-time token issuance fact plus reverse indexes by issuance identity.
+     * A domain token carries BOTH a domain identity ({@code (name, domainPred,
+     * index)}) and its token identity ({@code (tokenid, index)}); indexing only
+     * the domain identity let a fold-only node accept a second domain token
+     * reusing {@code (tokenid, index)} under a different domain predecessor.
+     */
+    public static void recordTokenIssuanceFact(Block block, BlockStoreInterface store) {
+        if (block == null || block.getHash() == null || store == null
+                || block.getBlockType() != BlockType.BLOCKTYPE_TOKEN_CREATION
+                || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return;
+        }
+        String tokenId;
+        long tokenIndex;
+        boolean domain;
+        String name;
+        String domainPred;
+        try {
+            Transaction tx = block.getTransactions().get(0);
+            if (tx == null || tx.getData() == null) {
+                return;
+            }
+            net.bigtai.core.TokenInfo info = new net.bigtai.core.TokenInfo().parse(tx.getData());
+            net.bigtai.core.Token token = info == null ? null : info.getToken();
+            if (token == null || token.getTokenid() == null) {
+                return;
+            }
+            domain = token.isTokenDomainname();
+            tokenId = token.getTokenid();
+            tokenIndex = token.getTokenindex();
+            name = domain ? token.getTokenname() : null;
+            domainPred = domain ? token.getDomainNameBlockHash() : null;
+        } catch (Exception malformed) {
+            // Malformed issuances are rejected by validation.
+            return;
+        }
+        try {
+            String blockHashHex = Utils.HEX.encode(block.getHash().getBytes());
+            store.savePosState(SERVICE, tokenFactKey(block.getHash()),
+                    tokenFactText(tokenId, tokenIndex, domain, name,
+                            domainPred).getBytes(StandardCharsets.UTF_8));
+            String tokenIndexIdentity = tokenIdentity(tokenId, tokenIndex, false, null, null);
+            store.savePosState(SERVICE, tokenIndexPrefix(tokenIndexIdentity) + blockHashHex,
+                    block.getHash().getBytes());
+            if (domain) {
+                String domainIndexIdentity = tokenIdentity(null, tokenIndex, true,
+                        name, domainPred);
+                store.savePosState(SERVICE, tokenIndexPrefix(domainIndexIdentity) + blockHashHex,
+                        block.getHash().getBytes());
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            // F-3: the issuance fact and reverse identities are consensus-
+            // critical. Surface a write failure as retryable state instead of
+            // admitting a block whose issuance replay evidence is missing.
+            throw new TransientCheckException(
+                    "token issuance fact could not be recorded for " + block.getHash(), e);
+        }
+    }
+
+    /** Read a block's recorded token issuance fact, or null. */
+    public static TokenIssuanceFact readTokenIssuanceFact(Sha256Hash blockHash, BlockStoreInterface store) {
+        if (blockHash == null || store == null) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(SERVICE, tokenFactKey(blockHash));
+            if (raw == null) {
+                return null;
+            }
+            String text = new String(raw, StandardCharsets.UTF_8);
+            if (text.startsWith(TOKEN_FACT_FORMAT)) {
+                String[] p = text.split("\\|", -1);
+                if (p.length < 6) {
+                    return null;
+                }
+                String tokenId = new String(java.util.Base64.getDecoder().decode(p[1]),
+                        StandardCharsets.UTF_8);
+                long index = Long.parseLong(p[2]);
+                boolean domain = "1".equals(p[3]);
+                String name = new String(java.util.Base64.getDecoder().decode(p[4]),
+                        StandardCharsets.UTF_8);
+                String pred = new String(java.util.Base64.getDecoder().decode(p[5]),
+                        StandardCharsets.UTF_8);
+                return new TokenIssuanceFact(blockHash, tokenId.isEmpty() ? null : tokenId,
+                        index, domain, domain ? name : null, domain ? pred : null);
+            }
+            String[] p = text.split("\\|", -1);
+            if (p.length < 5 || p[0].isEmpty()) {
+                return null;
+            }
+            boolean domain = "D".equals(p[0]);
+            String tokenId = new String(java.util.Base64.getDecoder().decode(p[1]),
+                    StandardCharsets.UTF_8);
+            long index = Long.parseLong(p[2]);
+            String name = new String(java.util.Base64.getDecoder().decode(p[3]),
+                    StandardCharsets.UTF_8);
+            String pred = new String(java.util.Base64.getDecoder().decode(p[4]),
+                    StandardCharsets.UTF_8);
+            return new TokenIssuanceFact(blockHash, tokenId, index, domain,
+                    domain ? name : null, domain ? pred : null);
+        } catch (UnsupportedOperationException ignore) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "token issuance fact is not readable for " + blockHash, e);
+        }
+    }
+
+    /** Candidate issuer block hashes indexed for one issuance identity, or null when unsupported. */
+    public static java.util.List<Sha256Hash> tokenIssuanceCandidates(String tokenId, long tokenIndex,
+            boolean domain, String tokenName, String domainPred, BlockStoreInterface store) {
+        if (store == null) {
+            return null;
+        }
+        String prefix = tokenIndexPrefix(tokenIdentity(tokenId, tokenIndex, domain, tokenName,
+                domainPred));
+        try {
+            java.util.Map<String, byte[]> rows = store.getPosStateByServicePrefix(SERVICE, prefix);
+            if (rows == null) {
+                return java.util.List.of();
+            }
+            java.util.List<Sha256Hash> out = new java.util.ArrayList<>();
+            for (String key : rows.keySet()) {
+                if (key != null && key.length() > prefix.length()) {
+                    try {
+                        out.add(Sha256Hash.wrap(key.substring(prefix.length())));
+                    } catch (Exception ignore) {
+                        // skip malformed index key
+                    }
+                }
+            }
+            return out;
+        } catch (UnsupportedOperationException ignore) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "token issuance index is not readable for " + tokenId, e);
         }
     }
 
@@ -97,10 +394,18 @@ public final class BranchFacts {
             return;
         }
         BlockType type = block.getBlockType();
+        if (type == BlockType.BLOCKTYPE_TOKEN_CREATION) {
+            recordTokenIssuanceFact(block, store);
+            return;
+        }
         if (type != BlockType.BLOCKTYPE_STAKE && type != BlockType.BLOCKTYPE_EXIT
                 && type != BlockType.BLOCKTYPE_SLASHING) {
             return;
         }
+        if (type == BlockType.BLOCKTYPE_EXIT) {
+            recordExitNonceFact(block, store);
+        }
+        String text;
         try {
             NetworkParameters p = params != null ? params : store.getParams();
             LifecycleFact fact = lifecycleFact(block, block, 0L, store, p,
@@ -115,18 +420,29 @@ public final class BranchFacts {
                     activation = base.getActivatedEpoch();
                 }
             }
-            String text = fact.kind() + "|" + (fact.pubkey() == null ? "-" : Utils.HEX.encode(fact.pubkey()))
+            byte[] commitment = fact.kind() == 'S'
+                    ? StakeService.randaoCommitmentFromStakeBlock(block) : null;
+            text = fact.kind() + "|" + (fact.pubkey() == null ? "-" : Utils.HEX.encode(fact.pubkey()))
                     + "|" + (fact.amount() == null ? "0" : fact.amount().toString())
                     + "|" + (fact.withdrawalCredentials() == null ? "-"
                             : Utils.HEX.encode(fact.withdrawalCredentials()))
                     + "|" + (fact.txHash() == null ? "-" : fact.txHash())
                     + "|" + activation + "|" + fact.evaluationEpoch() + "|"
-                    + fact.bondOutputIndex();
-            store.savePosState(SERVICE, actionKey(block.getHash()),
-                    text.getBytes(StandardCharsets.UTF_8));
+                    + fact.bondOutputIndex() + "|"
+                    + (commitment == null ? "-" : Utils.HEX.encode(commitment));
         } catch (Exception ignore) {
             // Store fixtures / partially initialised test stores may not have
-            // pos_state yet; the fold still has the body fallback.
+            // valid block payloads; the fold still has the body fallback.
+            return;
+        }
+        try {
+            store.savePosState(SERVICE, actionKey(block.getHash()),
+                    text.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            // F-2: a real store write failure must surface as retryable state
+            // instead of admitting a block with a permanently missing fact.
+            throw new TransientCheckException(
+                    "action fact could not be recorded for " + block.getHash(), e);
         }
     }
 
@@ -148,7 +464,8 @@ public final class BranchFacts {
                     new BigInteger(p[2]),
                     "-".equals(p[3]) ? null : Utils.HEX.decode(p[3]),
                     "-".equals(p[4]) ? null : Sha256Hash.wrap(p[4]),
-                    Long.parseLong(p[5]), Long.parseLong(p[6]), Long.parseLong(p[7]));
+                    Long.parseLong(p[5]), Long.parseLong(p[6]), Long.parseLong(p[7]),
+                    p.length > 8 && !"-".equals(p[8]) ? Utils.HEX.decode(p[8]) : null);
         } catch (UnsupportedOperationException ignore) {
             return null;
         } catch (Exception e) {
@@ -321,6 +638,17 @@ public final class BranchFacts {
             }
             store.savePosState(SERVICE, key(beacon.getHash()),
                     sb.toString().getBytes(StandardCharsets.UTF_8));
+            // F-2/F-3 repair: the confirmation path owns the branch's confirmed
+            // EXIT/TOKEN evidence. Rewrite those admission-time facts/indexes
+            // for every accepted block so a transient admission write failure
+            // can never leave a confirmed branch block permanently unindexed.
+            for (Block b : sorted) {
+                if (b.getBlockType() == BlockType.BLOCKTYPE_EXIT) {
+                    recordExitNonceFact(b, store);
+                } else if (b.getBlockType() == BlockType.BLOCKTYPE_TOKEN_CREATION) {
+                    recordTokenIssuanceFact(b, store);
+                }
+            }
         } catch (TransientCheckException e) {
             throw e;
         } catch (Exception e) {

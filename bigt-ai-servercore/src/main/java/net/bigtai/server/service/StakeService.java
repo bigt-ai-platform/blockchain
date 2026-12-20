@@ -979,9 +979,28 @@ public class StakeService {
         // may not silently re-point them. Without this, a deposit made under an
         // attacker-chosen creds could be followed by the victim's own top-up
         // while every leak mint and slash refund still paid the attacker.
-        StakeRecord existingForCreds = store.getStakeDeposit(pubkey);
+        StakeRecord localExisting = store.getStakeDeposit(pubkey);
+        StakeRecord existingForCreds;
         Block branchBeacon = confirmingBeacon;
         Boolean branchAccepted = null;
+        if (branchBeacon != null) {
+            Sha256Hash branchAnchor = branchAnchorBefore(branchBeacon.getHash(), store);
+            existingForCreds = stakeGenerationOnBranch(pubkey, branchAnchor, store);
+        } else {
+            Sha256Hash branchAnchor = block.getPrevBlockHash();
+            if (branchAnchor == null) {
+                existingForCreds = localExisting;
+            } else {
+                existingForCreds = stakeGenerationOnBranch(pubkey, branchAnchor, store);
+                if (existingForCreds == null
+                        && !stakeBranchHasLifecycleEvidence(branchAnchor, store)) {
+                    // Legacy direct-apply fixture with no branch lifecycle
+                    // evidence at all: preserve the local-row H6/credential
+                    // behavior. A branch with evidence always wins above.
+                    existingForCreds = localExisting;
+                }
+            }
+        }
         if (branchBeacon != null) {
             branchAccepted = stakeAcceptedOnBranch(block, branchBeacon, store);
             if (!branchAccepted) {
@@ -991,23 +1010,8 @@ public class StakeService {
             }
             // A branch-accepted re-stake replaces the previous (retired)
             // generation even when this node still holds its old local row.
-            if (existingForCreds != null && !isGenesisSeed(existingForCreds)
-                    && existingForCreds.getBlockHash() != null
-                    && !existingForCreds.getBlockHash().equals(block.getHash())
-                    && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
-                long releaseAt = existingForCreds.getWithdrawableEpoch() >= 0 && networkParameters != null
-                        ? existingForCreds.getWithdrawableEpoch() * networkParameters.getSlotsPerEpoch()
-                        : -1L;
-                List<net.bigtai.core.StakeBond> oldBonds = store.getStakeBonds(pubkey);
-                if (oldBonds != null) {
-                    for (net.bigtai.core.StakeBond oldBond : oldBonds) {
-                        if (oldBond != null && oldBond.getBlockHash() != null && oldBond.getTxHash() != null) {
-                            store.markStakeBondBurned(oldBond.getBlockHash(), oldBond.getTxHash(),
-                                    oldBond.getOutputIndex(), releaseAt, Sha256Hash.ZERO_HASH);
-                        }
-                    }
-                }
-                store.deleteStakeDeposit(pubkey);
+            if (isRetiredGeneration(existingForCreds, block.getHash())) {
+                retireOldGeneration(pubkey, existingForCreds, store);
                 existingForCreds = null;
             }
         } else {
@@ -1018,9 +1022,19 @@ public class StakeService {
             // R-12 (2026-12-15 review): a slashed/exited seed is retired too. The
             // old seed exemption let it re-stake, activate at epoch 0 and escape the
             // slash state forever.
+            // The one exception is the same finalized-release re-stake predicate
+            // the verifier and fold use: a branch-accepted replacement generation.
             if (existingForCreds != null && (existingForCreds.isSlashed() || existingForCreds.isExiting())) {
-                log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
-                return false;
+                boolean acceptedReStake = !existingForCreds.isSlashed()
+                        && isRetiredGeneration(existingForCreds, block.getHash())
+                        && block.getPrevBlockHash() != null
+                        && stakeResteakAcceptedOnBranch(pubkey, block.getPrevBlockHash(), store);
+                if (!acceptedReStake) {
+                    log.warn("STAKE for slashed/exited key {} rejected (H6)", Utils.HEX.encode(pubkey));
+                    return false;
+                }
+                retireOldGeneration(pubkey, existingForCreds, store);
+                existingForCreds = null;
             }
         }
         if (existingForCreds != null && !isGenesisSeed(existingForCreds)
@@ -1090,7 +1104,18 @@ public class StakeService {
         // churn cap needs a chain-ordered activation queue (tracked as a
         // follow-up); the delay itself bounds the rate a new deposit can join.
         long activatedEpoch = activationEpoch;
-        StakeRecord existing = store.getStakeDeposit(pubkey);
+        // The aggregate must be updated against the branch-derived generation,
+        // not a stale node-local row left by a different confirmed branch.
+        // A configured/seeded genesis identity has no STAKE generation yet and
+        // remains the one local row that is a chain fixture, not mutable state.
+        StakeRecord existing;
+        if (existingForCreds != null) {
+            existing = existingForCreds;
+        } else if (isGenesisSeed(localExisting)) {
+            existing = localExisting;
+        } else {
+            existing = null;
+        }
         boolean changed = false;
         if (bondModel) {
             // C6: the aggregate is derived from the bond SET. A top-up adds a
@@ -1201,6 +1226,30 @@ public class StakeService {
             return a == b;
         }
         return Arrays.equals(a, b);
+    }
+
+    private static boolean isRetiredGeneration(StakeRecord existing, Sha256Hash candidateHash) {
+        return existing != null && !isGenesisSeed(existing)
+                && existing.getBlockHash() != null
+                && !existing.getBlockHash().equals(candidateHash)
+                && (existing.isSlashed() || existing.isExiting());
+    }
+
+    private void retireOldGeneration(byte[] pubkey, StakeRecord old, BlockStoreInterface store)
+            throws Exception {
+        long releaseAt = old.getWithdrawableEpoch() >= 0 && networkParameters != null
+                ? old.getWithdrawableEpoch() * networkParameters.getSlotsPerEpoch()
+                : -1L;
+        List<net.bigtai.core.StakeBond> oldBonds = store.getStakeBonds(pubkey);
+        if (oldBonds != null) {
+            for (net.bigtai.core.StakeBond oldBond : oldBonds) {
+                if (oldBond != null && oldBond.getBlockHash() != null && oldBond.getTxHash() != null) {
+                    store.markStakeBondBurned(oldBond.getBlockHash(), oldBond.getTxHash(),
+                            oldBond.getOutputIndex(), releaseAt, Sha256Hash.ZERO_HASH);
+                }
+            }
+        }
+        store.deleteStakeDeposit(pubkey);
     }
 
     private void applyBondToAggregate(byte[] pubkey, byte[] creds, BigInteger bondAmount, Block block,
@@ -1336,6 +1385,102 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "exit nonce ledger is not readable for " + pubkeyHex, e);
         }
+    }
+
+    /**
+     * Branch-derived EXIT nonce uniqueness. The used nonce is a property of
+     * the candidate EXIT block's parent ancestry, never this node's global
+     * ledger: a node that applied a sibling branch's exit must still accept
+     * the exit its own branch confirmed, and vice versa. The legacy per-node
+     * ledger is consulted only when the ancestry is unavailable (legacy
+     * fixture) and only when its block is actually on the branch.
+     */
+    public static boolean exitNonceUsedOnBranch(Block candidate, String pubkeyHex, long nonce,
+            BlockStoreInterface store) {
+        if (candidate == null || candidate.getHash() == null || pubkeyHex == null || store == null) {
+            return false;
+        }
+        Sha256Hash candidateHash = candidate.getHash();
+        Sha256Hash anchor = candidate.getPrevBlockHash();
+        if (anchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "EXIT nonce ancestry is unavailable for " + candidateHash);
+        }
+        AncestryFold fold;
+        try {
+            fold = branchFoldFor(anchor, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "EXIT nonce ancestry is not readable for " + candidateHash, e);
+        }
+        Map<Sha256Hash, Long> confirmed = fold.confirmedBlocks();
+        java.util.List<Sha256Hash> indexed = BranchFacts.exitNonceCandidates(pubkeyHex, nonce, store);
+        if (indexed != null) {
+            for (Sha256Hash usedBy : indexed) {
+                if (usedBy == null || usedBy.equals(candidateHash)) {
+                    continue;
+                }
+                if (confirmed.containsKey(usedBy)) {
+                    return true;
+                }
+            }
+        }
+        // The node-local ledger is only a CACHE HINT: a row can confirm a
+        // conflict only when its block is actually confirmed on this ancestry.
+        // A sibling branch's row never vetoes this branch, and the cache miss
+        // path still relies on the branch fact index above.
+        try {
+            byte[] row = store.getPosState(EXIT_NONCE_SERVICE, pubkeyHex + ":" + nonce);
+            if (row != null) {
+                Sha256Hash usedBy = Sha256Hash.wrap(row);
+                if (usedBy.equals(candidateHash)) {
+                    return false;
+                }
+                return confirmed.containsKey(usedBy);
+            }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "exit nonce ledger is not readable for " + pubkeyHex, e);
+        }
+        return false;
+    }
+
+    /**
+     * True when the folded ancestry at {@code anchor} carries any lifecycle
+     * evidence (a generation or a lifecycle event). Used only by the legacy
+     * direct-apply path to decide whether a local stake row is a fixture row.
+     */
+    private static boolean stakeBranchHasLifecycleEvidence(Sha256Hash anchor, BlockStoreInterface store) {
+        if (anchor == null || store == null) {
+            return false;
+        }
+        try {
+            AncestryFold fold = branchFoldFor(anchor, store);
+            AncestryFold.Derived derived = fold.derive(store);
+            return (derived.generations() != null && !derived.generations().isEmpty())
+                    || (derived.lifecycleEvents() != null && !derived.lifecycleEvents().isEmpty());
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake branch lifecycle evidence is not readable at " + anchor, e);
+        } catch (RuntimeException e) {
+            throw e;
+        }
+    }
+
+    /**
+     * True only for the synthetic no-parent legacy fixture shape (a zero
+     * anchor). A real {@code BLOCKTYPE_INITIAL} genesis is a chain block whose
+     * ancestry has no lifecycle evidence yet, not a licence to read the node's
+     * local stake table: a sibling genesis child's row is branch-local state.
+     */
+    static boolean isLegacyAncestryAnchor(Sha256Hash anchor, BlockStoreInterface store) {
+        return anchor == null || Sha256Hash.ZERO_HASH.equals(anchor);
     }
 
     /** The recorded activation of a STAKE block, or {@code -1} when this node never applied it. */
@@ -3019,6 +3164,16 @@ public class StakeService {
         return branchFold(anchorHash, store, null);
     }
 
+    /** Public branch fold for branch-derived validators outside this service. */
+    public static AncestryFold branchFoldFor(Sha256Hash anchorHash, BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        if (anchorHash == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch fold anchor is unavailable");
+        }
+        return branchFold(anchorHash, store);
+    }
+
     private static AncestryFold branchFold(Sha256Hash anchorHash, BlockStoreInterface store,
             NetworkParameters anchorParams) throws net.bigtai.exception.BlockStoreException {
         long anchorChainlength = store.getRewardChainLength(anchorHash);
@@ -3240,6 +3395,182 @@ public class StakeService {
             // made one node consume a slash no-op while its peers applied it.
             throw new net.bigtai.server.data.TransientCheckException(
                     "bond release ancestry is not readable for " + Utils.HEX.encode(pubkey), e);
+        }
+    }
+
+    /**
+     * Branch-derived existing STAKE generation at {@code branchAnchor},
+     * including slashed/exited state, withdrawal credentials, activation and
+     * RANDAO commitment. This is the single consensus source used by both the
+     * STAKE verifier and the STAKE apply path. When the branch carries no
+     * lifecycle evidence at all (legacy/manual fixture), the local stake row is
+     * kept as an explicit compatibility fallback; if the ancestry itself is
+     * unavailable, a retryable TransientCheckException is thrown.
+     */
+    public static StakeRecord stakeGenerationOnBranch(byte[] pubkey, Sha256Hash branchAnchor,
+            BlockStoreInterface store) {
+        if (pubkey == null || store == null) {
+            return null;
+        }
+        if (branchAnchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake branch ancestry is unavailable for " + Utils.HEX.encode(pubkey));
+        }
+        AncestryFold fold;
+        AncestryFold.Derived derived;
+        try {
+            fold = branchFoldFor(branchAnchor, store);
+            derived = fold.derive(store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            if (isLegacyAncestryAnchor(branchAnchor, store)) {
+                return localStakeDeposit(store, pubkey);
+            }
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            if (isLegacyAncestryAnchor(branchAnchor, store)) {
+                return localStakeDeposit(store, pubkey);
+            }
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake branch ancestry is not readable at " + branchAnchor, e);
+        } catch (RuntimeException e) {
+            if (isLegacyAncestryAnchor(branchAnchor, store)) {
+                return localStakeDeposit(store, pubkey);
+            }
+            throw e;
+        }
+        String pubHex = Utils.HEX.encode(pubkey);
+        boolean branchHasEvidence = (derived.generations() != null && !derived.generations().isEmpty())
+                || (derived.lifecycleEvents() != null && !derived.lifecycleEvents().isEmpty());
+        if (!branchHasEvidence) {
+            // A readable branch with no lifecycle events is an empty branch
+            // state, not permission to consult this node's local row: a node
+            // that applied a stake on a sibling branch would otherwise judge
+            // this candidate from that sibling's credentials/flags while a
+            // fold-only node sees null. Only a synthetic legacy anchor keeps
+            // the compatibility fallback, and a genesis-seed row is a chain
+            // fixture with no STAKE generation yet. A real genesis parent is
+            // readable (the fold stops at BLOCKTYPE_INITIAL), so a sibling
+            // local non-seed row is never returned for it.
+            if (isLegacyAncestryAnchor(branchAnchor, store)) {
+                return localStakeDeposit(store, pubkey);
+            }
+            StakeRecord local = localStakeDeposit(store, pubkey);
+            return isGenesisSeed(local) ? local : null;
+        }
+        StakeRecord branchRecord = derived.stakes() == null ? null : derived.stakes().get(pubHex);
+        if (branchRecord != null) {
+            StakeRecord record = new StakeRecord(branchRecord.getPubkey(),
+                    branchRecord.getAmount(), branchRecord.getWithdrawalCredentials());
+            record.setBlockHash(branchRecord.getBlockHash());
+            record.setTxHash(branchRecord.getTxHash());
+            record.setActivatedEpoch(branchRecord.getActivatedEpoch());
+            record.setRandaoCommitment(branchRecord.getRandaoCommitment());
+            record.setSlashed(derived.slashed() != null && derived.slashed().containsKey(pubHex));
+            record.setExiting(derived.exited() != null && derived.exited().containsKey(pubHex));
+            long bestStart = -1L;
+            long withdrawable = -1L;
+            if (derived.generations() != null) {
+                for (AncestryFold.BranchGeneration g : derived.generations()) {
+                    if (g != null && pubHex.equals(g.pubkeyHex()) && g.startPosition() >= bestStart) {
+                        bestStart = g.startPosition();
+                        withdrawable = g.withdrawableEpoch();
+                    }
+                }
+            }
+            record.setWithdrawableEpoch(withdrawable);
+            return record;
+        }
+        boolean slashed = false;
+        boolean exited = false;
+        boolean sawLifecycle = false;
+        if (derived.lifecycleEvents() != null) {
+            for (AncestryFold.LifecycleEvent e : derived.lifecycleEvents()) {
+                if (e == null || e.pubkey() == null
+                        || !java.util.Arrays.equals(e.pubkey(), pubkey)) {
+                    continue;
+                }
+                sawLifecycle = true;
+                if (e.kind() == 'L') {
+                    slashed = true;
+                } else if (e.kind() == 'X') {
+                    exited = true;
+                }
+            }
+        }
+        if (sawLifecycle && (slashed || exited)) {
+            StakeRecord retired = new StakeRecord(pubkey, java.math.BigInteger.ZERO, null);
+            retired.setSlashed(slashed);
+            retired.setExiting(exited);
+            return retired;
+        }
+        return null;
+    }
+
+    /**
+     * True when a candidate STAKE at {@code branchAnchor} is a branch-accepted
+     * replacement generation: the latest accepted generation for the key
+     * exited (never slashed) and its deterministic withdrawal release epoch is
+     * finalized on this branch. Shared by the verifier so a valid re-stake is
+     * not permanently Invalid; missing ancestry defers.
+     */
+    public static boolean stakeResteakAcceptedOnBranch(byte[] pubkey, Sha256Hash branchAnchor,
+            BlockStoreInterface store) {
+        if (pubkey == null || store == null) {
+            return false;
+        }
+        if (branchAnchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake re-stake ancestry is unavailable for " + Utils.HEX.encode(pubkey));
+        }
+        try {
+            AncestryFold fold = branchFoldFor(branchAnchor, store);
+            AncestryFold.Derived derived = fold.derive(store);
+            if (derived == null || derived.generations() == null
+                    || derived.generations().isEmpty()) {
+                return false;
+            }
+            String pubHex = Utils.HEX.encode(pubkey);
+            AncestryFold.BranchGeneration latest = null;
+            for (AncestryFold.BranchGeneration g : derived.generations()) {
+                if (g == null || !pubHex.equals(g.pubkeyHex())) {
+                    continue;
+                }
+                if (latest == null || g.startPosition() >= latest.startPosition()) {
+                    latest = g;
+                }
+            }
+            if (latest == null || latest.slashPosition() >= 0
+                    || latest.exitPosition() < 0 || latest.releaseEpoch() < 0) {
+                return false;
+            }
+            if (derived.slashed() != null && derived.slashed().containsKey(pubHex)) {
+                return false;
+            }
+            NetworkParameters params = store.getParams();
+            long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+            if (slots <= 0) {
+                return false;
+            }
+            return AncestryFold.releaseFinalizedBefore(branchAnchor, latest.releaseEpoch(),
+                    slots, store, derived.generations());
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "stake re-stake ancestry is not readable at " + branchAnchor, e);
+        } catch (RuntimeException e) {
+            throw e;
+        }
+    }
+
+    private static StakeRecord localStakeDeposit(BlockStoreInterface store, byte[] pubkey) {
+        try {
+            return store.getStakeDeposit(pubkey);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "local stake deposit is not readable for " + Utils.HEX.encode(pubkey), e);
         }
     }
 

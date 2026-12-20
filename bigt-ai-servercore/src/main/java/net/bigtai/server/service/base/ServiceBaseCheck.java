@@ -126,16 +126,108 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	private static final java.util.Set<Sha256Hash> BOOTSTRAP_FAIL_LOGGED =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+	// F-5: a verification verdict is a function of the block bytes, the CHAIN
+	// STATE it was evaluated against, and the consensus parameters. Keying the
+	// process-wide caches by the block hash alone let two stores/parameter sets
+	// in one JVM reuse a verdict computed under different state or rules.
+	/**
+	 * Identity-keyed weak map key. {@link java.util.WeakHashMap} uses key
+	 * equals/hashCode, and {@link NetworkParameters} equality is id-only, so
+	 * two parameter instances with different consensus rules would collide.
+	 * Store and parameter identity must use object identity.
+	 */
+	private static final class VerificationIdentityKey<T>
+			extends java.lang.ref.WeakReference<T> {
+		private final int hash;
+
+		VerificationIdentityKey(T referent, java.lang.ref.ReferenceQueue<T> queue) {
+			super(referent, queue);
+			this.hash = System.identityHashCode(referent);
+		}
+
+		@Override
+		public int hashCode() {
+			return hash;
+		}
+
+		@Override
+		public boolean equals(Object other) {
+			if (this == other) {
+				return true;
+			}
+			if (!(other instanceof VerificationIdentityKey<?> key)) {
+				return false;
+			}
+			T referent = get();
+			return referent != null && referent == key.get();
+		}
+	}
+
+	private static final java.lang.ref.ReferenceQueue<Object> VERIFY_IDENTITY_QUEUE =
+			new java.lang.ref.ReferenceQueue<>();
+	private static final java.util.Map<VerificationIdentityKey<Object>, Long> VERIFY_STORE_IDS =
+			new java.util.HashMap<>();
+	private static final java.util.concurrent.atomic.AtomicLong NEXT_VERIFY_STORE_ID =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	private static void expungeVerificationIdentityKeys() {
+		VerificationIdentityKey<?> cleared;
+		while ((cleared = (VerificationIdentityKey<?>) VERIFY_IDENTITY_QUEUE.poll()) != null) {
+			VERIFY_STORE_IDS.remove(cleared);
+		}
+	}
+
+	private static String verificationStoreIdentity(BlockStoreInterface store) {
+		if (store == null) {
+			return "no-store";
+		}
+		BlockStoreInterface raw = ReferenceVerdicts.rawStore(store);
+		if (raw instanceof net.bigtai.store.DatabaseFullBlockStoreBase) {
+			return "db:" + net.bigtai.server.service.CasperService.storeKey(raw);
+		}
+		synchronized (VERIFY_STORE_IDS) {
+			expungeVerificationIdentityKeys();
+			Long id = VERIFY_STORE_IDS.get(new VerificationIdentityKey<>(raw, null));
+			if (id == null) {
+				id = NEXT_VERIFY_STORE_ID.incrementAndGet();
+				VERIFY_STORE_IDS.put(new VerificationIdentityKey<>(raw, VERIFY_IDENTITY_QUEUE),
+						id);
+			}
+			return "obj:" + id;
+		}
+	}
+
+	private static String verificationParamDigest(NetworkParameters params) {
+		if (params == null) {
+			return "no-params";
+		}
+		// Compute directly: identity-keying a cache would still have to avoid
+		// NetworkParameters' id-only equals, and a stale/wrong digest here is a
+		// cross-context verdict collision.
+		return params.consensusDigestHex();
+	}
+
+	private Sha256Hash verificationCacheKey(Block block, BlockStoreInterface store) {
+		Sha256Hash artifact = block.validationArtifactKey();
+		return Sha256Hash.of((verificationStoreIdentity(store) + "|"
+				+ verificationParamDigest(networkParameters) + "|" + artifact)
+				.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+	}
+
 	/**
 	 * Clears the process-wide verification caches. Test isolation only: the
-	 * caches are keyed by block hash and a deterministic test block can carry a
-	 * stale verdict into the next test method.
+	 * caches are keyed by chain/store identity, parameters and block hash, but a
+	 * deterministic test block can still carry a stale verdict into the next
+	 * test method.
 	 */
 	public static void clearVerificationCaches() {
 		PROPOSER_SIG_CACHE.clear();
 		SLOTDATA_CACHE.clear();
 		EMBEDDED_ATT_CACHE.clear();
 		BOOTSTRAP_FAIL_LOGGED.clear();
+		synchronized (VERIFY_STORE_IDS) {
+			VERIFY_STORE_IDS.clear();
+		}
 		ServiceVerifyReward.clearBranchAwaiting();
 		// Parsed instances outlive the store rows they were read from, so a
 		// reset must drop them too — otherwise getBlock() keeps answering for
@@ -308,8 +400,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
 					continue;
 				}
-				if (PROPOSER_SIG_CACHE.containsKey(b.validationArtifactKey())
-						&& SLOTDATA_CACHE.containsKey(b.validationArtifactKey())) {
+				Sha256Hash preworKKey = verificationCacheKey(b, workerStores.get(0));
+				if (PROPOSER_SIG_CACHE.containsKey(preworKKey)
+						&& SLOTDATA_CACHE.containsKey(preworKKey)) {
 					continue;
 				}
 				futures.add(CRYPTO_PREWARM_POOL.submit(() -> {
@@ -330,14 +423,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						if (net.bigtai.server.service.SlotService.storedRewardParent(b, s) == null) {
 							return;
 						}
-						cachedCheck(PROPOSER_SIG_CACHE, b.validationArtifactKey(), () -> {
+						Sha256Hash cacheKey = verificationCacheKey(b, s);
+						cachedCheck(PROPOSER_SIG_CACHE, cacheKey, () -> {
 							try {
 								return verifyProposerSignature(b, s);
 							} catch (Exception e) {
 								return false;
 							}
 						}, () -> electionDecidable(b, s));
-						cachedCheck(SLOTDATA_CACHE, b.validationArtifactKey(), () -> {
+						cachedCheck(SLOTDATA_CACHE, cacheKey, () -> {
 							try {
 								return verifyBeaconSlotData(b, s);
 							} catch (Exception e) {
@@ -938,8 +1032,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// 2026-12-21 review item 33: a signed exit is unique. Without this a
 			// replay inside the +/-1 nonce window was valid again; the ledger row
 			// is written when the first exit applies and cleared on its revert.
-			if (store != null && net.bigtai.server.service.StakeService.exitNonceAlreadyUsed(
-					store, pubkeyHex, nonce, block.getHash())) {
+			if (store != null && net.bigtai.server.service.StakeService.exitNonceUsedOnBranch(
+					block, pubkeyHex, nonce, store)) {
 				throw new BlockInvalidException("EXIT request nonce was already used");
 			}
 			byte[] pubkey = net.bigtai.core.Utils.HEX.decode(pubkeyHex);
@@ -1773,7 +1867,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// embedding chainlength or the reward-parent membership set, so a
 		// message-hash key let a second beacon reuse the first one's verdict.
 		// A block hash names exactly one beacon and one reward header.
-		return cachedCheck(EMBEDDED_ATT_CACHE, block.validationArtifactKey(), () -> {
+		return cachedCheck(EMBEDDED_ATT_CACHE, verificationCacheKey(block, store), () -> {
 			long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
 			long chainEpoch = -1L;
 			// The inclusion-age rule is a function of the EMBEDDING block's
@@ -2584,8 +2678,23 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// 2026-12-21 review item 34: apply silently drops a STAKE for a
 			// slashed/exiting key or one that changes the withdrawal credentials.
 			// The verifier must match, or the block confirms with no effect.
-			net.bigtai.core.StakeRecord existing = store.getStakeDeposit(declaredPubkey);
-			if (stakeLifecycleRejects(existing, depositParts[1])) {
+			// The existing generation is a function of the candidate STAKE
+			// block's parent ancestry (slashed/exited state, credentials,
+			// activation and RANDAO commitment). Using the node-local stake
+			// row let nodes that applied different branches disagree on the
+			// same candidate. Missing ancestry defers (retryable), never Invalid.
+			net.bigtai.core.StakeRecord existing =
+					net.bigtai.server.service.StakeService.stakeGenerationOnBranch(
+							declaredPubkey, block.getPrevBlockHash(), store);
+			// A released exited generation may be replaced by a new generation:
+			// apply and the ancestry fold accept that re-stake once the prior
+			// release epoch is finalized on the branch. Use the same shared
+			// predicate here so validation does not reject a block apply accepts.
+			boolean acceptedReStake = existing != null && existing.isExiting()
+					&& !existing.isSlashed()
+					&& net.bigtai.server.service.StakeService.stakeResteakAcceptedOnBranch(
+							declaredPubkey, block.getPrevBlockHash(), store);
+			if (stakeLifecycleRejects(existing, depositParts[1], acceptedReStake)) {
 				if (throwExceptions)
 					throw new BlockInvalidException(
 							"STAKE deposit is for a retired key or changes its withdrawal credentials");
@@ -2594,13 +2703,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// 2026-12-23 decision 3: the RANDAO proposer commitment is fixed by
 			// the first registration; match the apply rule so a top-up that
 			// tries to replace it is Invalid rather than a confirmed no-op.
+			// An accepted re-stake is a NEW generation and may set fresh
+			// credentials and commitment, matching applyStakeBlockChanged.
 			byte[] stakeCommitment = requiredCommitment;
-			if (stakeCommitment != null && existing != null) {
-				byte[] existingCommitment = existing.getRandaoCommitment();
-				if (existingCommitment == null && existing.getBlockHash() != null) {
+			net.bigtai.core.StakeRecord commitmentBase = acceptedReStake ? null : existing;
+			if (stakeCommitment != null && commitmentBase != null) {
+				byte[] existingCommitment = commitmentBase.getRandaoCommitment();
+				if (existingCommitment == null && commitmentBase.getBlockHash() != null) {
 					try {
 						existingCommitment = net.bigtai.server.service.StakeService
-								.randaoCommitmentFromStakeBlock(store.get(existing.getBlockHash()));
+								.randaoCommitmentFromStakeBlock(store.get(commitmentBase.getBlockHash()));
 					} catch (Exception e) {
 						throw new TransientCheckException(
 								"existing STAKE RANDAO commitment is not readable", e);
@@ -2665,11 +2777,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	/** 2026-12-21 item 34: the same lifecycle rule applyStakeBlock enforces. */
 	static boolean stakeLifecycleRejects(net.bigtai.core.StakeRecord existing, byte[] credentials) {
+		return stakeLifecycleRejects(existing, credentials, false);
+	}
+
+	/**
+	 * Lifecycle rejection with the shared finalized-release re-stake rule.
+	 * {@code acceptedReStake} is true only when the prior exited (never
+	 * slashed) generation's withdrawal release is finalized on the candidate's
+	 * branch at the verifier's anchor, matching {@code stakeAcceptedOnBranch}.
+	 */
+	static boolean stakeLifecycleRejects(net.bigtai.core.StakeRecord existing, byte[] credentials,
+			boolean acceptedReStake) {
 		if (existing == null) {
 			return false;
 		}
-		if (existing.isSlashed() || existing.isExiting()) {
+		if (existing.isSlashed()) {
 			return true;
+		}
+		if (existing.isExiting() && !acceptedReStake) {
+			return true;
+		}
+		if (acceptedReStake) {
+			return false;
 		}
 		return !net.bigtai.server.service.StakeService.isGenesisSeed(existing)
 				&& !net.bigtai.server.service.StakeService.sameCredentials(
@@ -2941,7 +3070,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		long __rsStart = System.currentTimeMillis();
 		boolean __psok;
 		try {
-			__psok = cachedCheck(PROPOSER_SIG_CACHE, block.validationArtifactKey(),
+			__psok = cachedCheck(PROPOSER_SIG_CACHE, verificationCacheKey(block, store),
 					() -> verifyProposerSignature(block, store),
 					() -> electionDecidable(block, store));
 		} catch (TransientCheckException e) {
@@ -2978,7 +3107,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		final BlockStoreInterface __st = store;
 		boolean __rok;
 		try {
-			__rok = cachedCheck(SLOTDATA_CACHE, block.validationArtifactKey(),
+			__rok = cachedCheck(SLOTDATA_CACHE, verificationCacheKey(block, store),
 					() -> verifyBeaconSlotData(__blk, __st),
 					() -> electionDecidable(block, store));
 		} catch (TransientCheckException e) {
@@ -3500,9 +3629,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// is unique too. The old DOMAINISSUANCE arm was dead, so two blocks could
 		// create the same domain identity.
 		if (currentToken.getToken().isTokenDomainname()
-				&& domainIssuanceReplay(store, currentToken.getToken().getTokenname(),
+				&& domainIssuanceReplay(block, store,
+						currentToken.getToken().getTokenname(),
 						currentToken.getToken().getDomainNameBlockHash(),
-						currentToken.getToken().getTokenindex(), block.getHash())) {
+						currentToken.getToken().getTokenindex())) {
 			if (throwExceptions)
 				throw new InvalidTransactionDataException("Domain token is already confirmed");
 			return SolidityState.getFailState();
@@ -3516,14 +3646,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// the amount again and bypassing tokenstop / the multisig. The confirmed
 		// issuer for this exact (tokenid, index) must be THIS block.
 		{
-			BlockWrap confirmedIssuer = store.getTokenIssuingConfirmedBlock(
-					currentToken.getToken().getTokenid(), currentToken.getToken().getTokenindex());
-			if (duplicateInitialIssuance(
-					confirmedIssuer == null ? null : confirmedIssuer.getBlockHash(), block.getHash())) {
+			Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
+					block, net.bigtai.server.service.BranchIssuance.Identity.forToken(
+							currentToken.getToken().getTokenid(),
+							currentToken.getToken().getTokenindex()),
+					store);
+			if (duplicateInitialIssuance(confirmedIssuer, block.getHash())) {
 				if (throwExceptions)
 					throw new InvalidTransactionDataException(
-							"Token issuance is already confirmed in "
-									+ confirmedIssuer.getBlockHash());
+							"Token issuance is already confirmed in " + confirmedIssuer);
 				return SolidityState.getFailState();
 			}
 		}
@@ -4434,6 +4565,36 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		BlockWrap existing = store.getDomainIssuingConfirmedBlock(tokenName, domainPred, index);
 		return existing != null && duplicateInitialIssuance(existing.getBlockHash(), candidate);
+	}
+
+	/**
+	 * Branch-derived DOMAIN identity replay: the confirmed issuers are those
+	 * accepted on the candidate block's parent ancestry, not this node's local
+	 * confirmation index. Missing ancestry defers; the local index is used only
+	 * by the legacy no-lineage fixture fallback inside BranchIssuance.
+	 */
+	public static boolean domainIssuanceReplay(Block candidate, BlockStoreInterface store,
+			String tokenName, String domainPred, long index) throws BlockStoreException {
+		if (candidate == null || store == null || tokenName == null || tokenName.isEmpty()
+				|| domainPred == null || domainPred.isEmpty()) {
+			return false;
+		}
+		Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
+				candidate, net.bigtai.server.service.BranchIssuance.Identity.forDomain(
+						tokenName, domainPred, index), store);
+		return duplicateInitialIssuance(confirmedIssuer, candidate.getHash());
+	}
+
+	/** Branch-derived token issuance replay (see {@link #domainIssuanceReplay}). */
+	public static boolean tokenIssuanceReplay(Block candidate, BlockStoreInterface store,
+			String tokenId, long index) throws BlockStoreException {
+		if (candidate == null || store == null || tokenId == null || tokenId.isEmpty()) {
+			return false;
+		}
+		Sha256Hash confirmedIssuer = net.bigtai.server.service.BranchIssuance.confirmedIssuer(
+				candidate, net.bigtai.server.service.BranchIssuance.Identity.forToken(
+						tokenId, index), store);
+		return duplicateInitialIssuance(confirmedIssuer, candidate.getHash());
 	}
 
 	static boolean duplicateInitialIssuance(Sha256Hash confirmedIssuer, Sha256Hash candidate) {

@@ -231,6 +231,13 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
                 sd.setAttestationRoot(CasperService.computeAttestationRoot(List.of(vote)));
                 tip = beacon(tip, vote.getSlot(), ++chainlength, sd);
             }
+            // C1 epoch-end stake snapshot: reach the fixed end of this epoch
+            // before evaluating finality for it.
+            long epochEnd = (epoch + 1L) * spe - 1L;
+            if (chainlength < epochEnd) {
+                tip = beacon(tip, epochEnd, epochEnd, null);
+                chainlength = epochEnd;
+            }
             casperService.ensureCheckpoint(epoch, checkpoint.getHash());
             // Drive the production epoch step (SlotTickService calls the same
             // method); the test must not bypass it with a bare finalize call.

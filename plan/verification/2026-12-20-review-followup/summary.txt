@@ -1,0 +1,10 @@
+Full Maven verify: BUILD SUCCESS, all 8 modules, total 29:40, finished 2026-12-20T18:25:03+01:00, failures 0, errors 0
+Reactor: bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server, l1-order-server, l1-payment-server, l1-social-server all SUCCESS
+Final verify log: mvn-verify-20261220-final.log.gz (exit 0 in mvn-verify-20261220-final.exit)
+Targeted regressions: BranchDerivedValidityDbTest (8/8), BranchFactsWriteFailureDbTest (2/2), TokenReissueReplayDbTest (1/1), BondBurnBranchVisibilityDbTest (3/3), TwoNodeConvergenceDbTest (4/4), DomainIssuanceReplayDbTest (1/1), ExitNonceReplayDbTest (1/1)
+helper/check-layer-deps.sh: layer-dependency guard: OK
+Final executable jar: layer0-server/target/layer0-server-0.6.120-exec.jar SHA-256 c7764453a8636ae7f80c5f9cce8fc86a3ead759ea4f4f77817934c681005b6ea
+Final Docker image: layer0-server:review-2026-12-20-followup ID sha256:89306f1bb698dae8c1c0f4e64537fef17c9776247951b49ef015e11052434f1c; /app/app.jar SHA-256 matches the host jar
+Docker helper/fulltest/run-tests.sh: PASS, exit 0, 2026-12-20T17:26:10Z-17:33:46Z, 42 surefire reports / 288 tests, 0 failures, 0 errors, 11 skipped; commands.log ends All tests passed. / Done.
+Docker helper/fulltest/fault-drill-5.sh: PASS, exit 0, 2026-12-20T17:34:38Z-17:45:16Z; pre-outage cl24 finalizedEpoch=1 7750e270d9ca3465; 2/5 outage live cl25->26 with unchanged finalized; rejoin finalizedEpoch=2 at cl40 finalized=0f2914459f3ec6187ce98ff8473974747ef56dffacc5019cad55dbeb312133cb head=16cd3ea2b62f8715100b75e1396357d887c8f284b9bd310fafba1c3d9380c70e; all five db snapshots 5|0|160000000000
+Evidence: plan/verification/2026-12-20-review-followup/docker/README.md and run directories

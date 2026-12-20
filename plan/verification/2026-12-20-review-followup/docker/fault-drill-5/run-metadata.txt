@@ -1,0 +1,10 @@
+run=fault-drill-5
+profile=production (Mainnet 12s slots, 8-slot epochs, POS_SINGLEPROPOSER=false, per-node REQUESTER, gossip peers on 19093-19097, -Dpos.warmupSlots=1, host-network override, host PostgreSQL)
+image=layer0-server:review-2026-12-20-followup
+image_id=sha256:89306f1bb698dae8c1c0f4e64537fef17c9776247951b49ef015e11052434f1c
+jar_sha256=c7764453a8636ae7f80c5f9cce8fc86a3ead759ea4f4f77817934c681005b6ea
+command=KEEP_MESH=1 RUNKAFKASTREAM=false PRE_FINALITY_ATTEMPTS=400 L0_IMAGE=layer0-server:review-2026-12-20-followup bash helper/fulltest/fault-drill-5.sh
+note=Unmodified helper script; host-network override and host PostgreSQL container test-bigtai-postgres (layer0_0..layer0_4 reset per run). Final state captured before explicit compose down.
+start_utc=2026-12-20T17:34:38Z
+end_utc=2026-12-20T17:45:16Z exit=0
+result=PASS pre-outage cl24 finalizedEpoch=1 7750e270d9ca3465; 2/5 outage live cl25->26 with unchanged finalized; rejoin finalizedEpoch 1->2 at cl40 finalized=0f2914459f3ec6187ce98ff8473974747ef56dffacc5019cad55dbeb312133cb justifiedEpoch=4 head=16cd3ea2b62f8715100b75e1396357d887c8f284b9bd310fafba1c3d9380c70e; every db 5|0|160000000000

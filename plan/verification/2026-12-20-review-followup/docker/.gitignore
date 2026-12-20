@@ -1,0 +1,5 @@
+# Host-local generated compose overrides and PostgreSQL reset logs.
+run-tests/docker-compose.override.yml
+fault-drill-5/docker-compose.override.yml
+run-tests/db-reset.log
+fault-drill-5/db-reset.log

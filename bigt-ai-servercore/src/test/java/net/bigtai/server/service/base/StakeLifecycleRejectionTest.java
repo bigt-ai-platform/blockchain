@@ -28,6 +28,10 @@ class StakeLifecycleRejectionTest {
         StakeRecord exiting = new StakeRecord(new byte[] { 9 }, BigInteger.TEN, CREDS);
         exiting.setExiting(true);
         assertTrue(ServiceBaseCheck.stakeLifecycleRejects(exiting, CREDS));
+        assertFalse(ServiceBaseCheck.stakeLifecycleRejects(exiting, new byte[] { 4, 5, 6 }, true),
+                "a branch-accepted re-stake after a finalized release starts a new generation");
+        assertTrue(ServiceBaseCheck.stakeLifecycleRejects(slashed, CREDS, true),
+                "a slashed generation can never be replaced by a re-stake");
     }
 
     @Test
