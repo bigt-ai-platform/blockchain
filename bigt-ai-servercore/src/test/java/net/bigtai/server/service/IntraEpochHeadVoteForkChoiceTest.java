@@ -279,6 +279,36 @@ class IntraEpochHeadVoteForkChoiceTest {
                 "antisymmetry: both directions defer, so re-hashing cannot force adoption");
         assertEquals(sameBase.getHash(), sameGhost.executeGhost(sameBase.getHash(), store),
                 "GHOST defers on indistinguishable siblings instead of hash-picking a side");
+
+        // Same-slot siblings with DIFFERENT block times still defer: block time
+        // is a proposer-controlled header field inside the slot window, so an
+        // equivocating proposer must not flip the winner with an earlier stamp.
+        blocks = new HashMap<>();
+        stakeByTip = new HashMap<>();
+        childrenByParent = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        Block timeBase = beaconAt(genesis, genesis.getHash(), 1, spe, 1, 1_700_000_300L);
+        Block timeMidA = beaconAt(timeBase, timeBase.getHash(), 2, 2 * spe, 40,
+                1_700_000_310L);
+        Block timeMidB = beaconAt(timeBase, timeBase.getHash(), 2, 2 * spe, 41,
+                1_700_000_320L);
+        Block timeTipA = beaconAt(timeMidA, timeMidA.getHash(), 3, 3 * spe, 42,
+                1_700_000_330L);
+        Block timeTipB = beaconAt(timeMidB, timeMidB.getHash(), 3, 3 * spe, 43,
+                1_700_000_340L);
+        assertTrue(timeMidA.getTimeSeconds() < timeMidB.getTimeSeconds(),
+                "precondition: one same-slot sibling has an earlier block time");
+        stakeByTip.put(timeTipA.getHash(), List.of(stake));
+        stakeByTip.put(timeTipB.getHash(), List.of(stake));
+        GhostService timeGhost = ghostAt(timeBase.getHash());
+        assertEquals(GhostService.AdoptDecision.UNKNOWN,
+                timeGhost.decideAdoptBranch(store, timeTipB.getHash(), timeTipA.getHash(), 1),
+                "same-slot siblings with different times defer instead of picking the earlier time");
+        assertEquals(GhostService.AdoptDecision.UNKNOWN,
+                timeGhost.decideAdoptBranch(store, timeTipA.getHash(), timeTipB.getHash(), 1),
+                "antisymmetry: the earlier timestamp cannot win in either caller direction");
+        assertEquals(timeBase.getHash(), timeGhost.executeGhost(timeBase.getHash(), store),
+                "GHOST defers on same-slot different-time siblings instead of time-picking");
     }
 
     private static void set(Object target, String name, Object value) throws Exception {
