@@ -154,7 +154,8 @@ public class OkHttp3Util {
         }
         long declared = body.contentLength();
         if (declared > max) {
-            throw new IOException("response from " + url + " is too large: " + declared + " bytes");
+            throw new net.bigtai.exception.ResponseTooLargeException(
+                    "response from " + url + " is too large: " + declared + " bytes");
         }
         try (java.io.InputStream in = body.byteStream();
                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
@@ -164,7 +165,8 @@ public class OkHttp3Util {
             while ((read = in.read(buffer)) >= 0) {
                 total += read;
                 if (total > max) {
-                    throw new IOException("response from " + url + " exceeds " + max + " bytes");
+                    throw new net.bigtai.exception.ResponseTooLargeException(
+                            "response from " + url + " exceeds " + max + " bytes");
                 }
                 out.write(buffer, 0, read);
             }

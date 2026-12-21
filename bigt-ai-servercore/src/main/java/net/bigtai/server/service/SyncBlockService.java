@@ -3340,13 +3340,11 @@ public class SyncBlockService {
 	static boolean isResponseCapFailure(Throwable error) {
 		Throwable cursor = error;
 		for (int depth = 0; cursor != null && depth < 8; depth++) {
-			String message = cursor.getMessage();
-			if (message != null) {
-				String lower = message.toLowerCase(java.util.Locale.ROOT);
-				if (lower.contains("response from")
-						&& (lower.contains("is too large") || lower.contains("exceeds"))) {
-					return true;
-				}
+			// 2026-12-21 C2: typed. A peer error envelope whose message contains
+			// "response from ... is too large" is a peer failure, not our local
+			// page-size signal.
+			if (cursor instanceof net.bigtai.exception.ResponseTooLargeException) {
+				return true;
 			}
 			cursor = cursor.getCause();
 		}
