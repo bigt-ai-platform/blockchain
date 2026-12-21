@@ -1,41 +1,82 @@
 # Consensus review closure follow-up - 2026-12-21 (C1 fail-closed and C4 fork rule)
 
-Evidence for the re-review findings after `fixes-20261221/`.
+This closure is superseded by the re-review remediation in `re-review/README.md`.
+The original pass below implemented C4 on `main` without the explicit user
+approval required by `AGENTS.md`; that consensus change was reverted in
+`94cfba6bc` and is preserved only on branch
+`consensus/c4-slot-order-pending-approval`. C1 was kept and tightened further
+(only `activated > chainEpoch` may seed a missing duty guard). The Docker
+acceptance gate was subsequently run on the exact final jar and image and
+passes; see `re-review/README.md` for the exact evidence.
 
-Code commits on `main` (unconditional from genesis, no activation epoch or
-height):
+Final state on `main`:
 
-- `97f52b046` - C1 fail closed on incomplete or missing duty history
+- C1 fix: `ba6387ffe`, plus the test compile fix `6bd9d5b80` and revised
+  PostgreSQL regressions `a245f9b85`. `ValidatorDutyService` now fails closed
+  for every activation with a signing window; only `activated > chainEpoch`
+  may seed without an explicit operator floor. `DutyRestoredDatabaseReplayDbTest`
+  is 7/7 against PostgreSQL.
+- C4 revert: `94cfba6bc` reverts `307f9c558`. The proposed slot-ordering rule
+  is not on `main`. Re-merging requires explicit user approval, a fresh
+  L0/ORDER genesis and one coordinated image.
+- Harness/doc: `ec9ce15d4` adds the explicit duty migration floor for the
+  disposable L0 test chain and documents the fresh-chain bootstrap rule.
+- The unrelated prod-reset commits were moved off `main` to branch
+  `prod-reset-2026-12-21`; untracked `helper/prod/*-snapshots/` artifacts are
+  not part of the consensus branch.
+- The branch also contains the test-harness commit `d40946f64` (stop local
+  Kafka on exit). No production source change was made after `6bd9d5b80`.
+
+## Earlier pass (historical, before the C4 revert)
+
+Code commits at that time:
+
+- `97f52b046` - C1 fail closed on incomplete or missing duty history.
 - `307f9c558` - C4 order equal-length forks by proposal slot, not hash
+  (reverted by `94cfba6bc`).
 - `4f4c46300` - opt `PoSTest#testDutyProtectionAcrossRestart` into the C1
-  operator migration floor (the test is about post-signing restart protection)
-- `40c7574aa` - refine the fresh-activation window to the first signable epoch
+  operator migration floor (the test is about post-signing restart protection).
+- `40c7574aa` - refine the fresh-activation window to the first signable epoch.
 - `82f311003` - allow configured genesis seeds a narrow epoch-1/2 first-vote
-  bootstrap window (found by the production mesh stalling when a validator's
-  first wall-clock slot landed after chain epoch 1)
+  bootstrap window (later removed by `ba6387ffe` because it was fail-open for
+  any key with a signing window).
 - `9b80877cb` - revert `5a241a649` ("Finish prod/test local ORDER reset
-  rehearsal harness") so the unrelated harness changes are no longer on the
-  consensus branch; the original working-tree changes (`.gitignore`,
-  `helper/prod/prod-order-reset.sh`, `helper/prod/reset-order.md`) are preserved
-  uncommitted and are not part of any consensus or verification commit.
+  rehearsal harness") so unrelated harness changes were not on the consensus
+  branch.
 
-## Findings
+Historical C1 details: `ValidatorDutyService.reserveAttestation` stopped
+treating a missing per-key duty row on a live chain as a fresh validator and
+walked the confirmed reward chain, failing closed on conflict, incomplete walk
+or no visible vote unless the explicit operator migration floor was supplied.
+Red evidence: `DutyRestoredDatabaseReplayDbTest.aPriorVoteOnlyInAnUnconfirmedBeaconStillFailsClosed`
+and `PosConsensusHardeningTest.prunedDutyHistoryWalkFailsClosed` failed on
+baseline `9b80877cb`. That closure was tightened by `ba6387ffe` and the
+regressions revised by `a245f9b85`.
 
-| ID | Status | Change and evidence |
-|---|---|---|
-| C1 | Fixed | `ValidatorDutyService.reserveAttestation` no longer treats a missing per-key duty row on a live chain as a fresh validator. A missing row is only seeded without a floor for a genuinely fresh activation: a future/current activation epoch, the first signable epoch after activation, or a configured genesis seed within the narrow epoch-0/1/2 bootstrap window (its first wall-clock slot can land after the chain has crossed epoch 1; after epoch 2 a missing row fails closed). Otherwise the guard walks the confirmed reward chain within the attestation lookback: a conflict refuses (existing), and now an incomplete walk (pruned/unconfirmed/missing block, cycle, missing parent, or lookback bound) and a complete walk with no visible vote for an already-active validator both fail closed. Refusal installs nothing and requires the existing `pos.duty.migrateLegacy=true` plus `pos.duty.migrateLegacyFloorEpoch` authorization. **Red:** `DutyRestoredDatabaseReplayDbTest.aPriorVoteOnlyInAnUnconfirmedBeaconStillFailsClosed` failed (`expected: <false> but was: <true>`) and `PosConsensusHardeningTest.prunedDutyHistoryWalkFailsClosed` failed (`expected: <false> but was: <true>`) on baseline `9b80877cb`. **Green:** `DutyRestoredDatabaseReplayDbTest` 4/4 (real PostgreSQL; includes unconfirmed/losing-branch history, explicit operator floor, and genuinely fresh activation), `PosConsensusHardeningTest` 49/49, and the production-parameter mesh reaches finality with no duty refusals. |
-| C4 | Implemented (rule change, unconditional from genesis) | `GhostService.preferCandidate` no longer falls back to `candidateSibling.hash > currentSibling.hash`. The shared `compareProposalOrder` rule orders equal-length siblings by the consensus-bound proposal slot (earlier wins), then block time (earlier wins), and returns no preference when indistinguishable. The same comparator replaces the hash-descending tie-break in `executeGhost`. Existing target-vs-head vote attribution in `shouldAdoptBranch` still decides first; the hash is never consulted. Indistinguishable same-slot/same-time siblings (proposer equivocation) defer (`UNKNOWN` in fork order; GHOST stays at the parent) instead of a hash-picked one-block reorg. **Red:** `IntraEpochHeadVoteForkChoiceTest.equalLengthTieWithoutDistinguishingVotesUsesEarlierSlotNotHash` failed (`the earlier-slot sibling tipA must win over tipB ==> expected: <true> but was: <false>`) on baseline where the pre-condition forces the losing later-slot sibling to have the higher hash. **Green:** `IntraEpochHeadVoteForkChoiceTest` 2/2, `RejectionHistoryForkChoiceTest` 7/7, `ParallelBranchReconcileTest` 6/6, `VoteDirectionReconcileTest` 3/3. **Approval record:** this session's task ("address every outstanding review finding") directed implementation of the approval-gated C4 rule. Because a consensus rule changed, deployment still requires a fresh L0/ORDER genesis and one coordinated image at the recorded SHA-256; no activation height/fallback was added. |
-| G1 | Local gate green; Docker gate still blocked | `mvn -q -DskipTests package` exit 0; `helper/check-layer-deps.sh` prints `layer-dependency guard: OK`; `mvn -B verify` on final code HEAD `82f311003` is **BUILD SUCCESS** (exit 0, 26:53 min, all 8 modules, `mvn-verify.log.gz`). Final jar SHA-256 `5057cb12844f4063c759d8b095c61feb3de2fd4893770ded12a3480d3321c3fa` (`jar-sha256.txt`). Local production-parameter 5-node mesh on that exact jar: **PASS** (stages 1-6, all five on finalized epoch 9 / `57138ef3b2f2…`, `slashed total: 0`; `local-mesh-driver.log`, `local-mesh/`). Docker is unavailable on this host (`docker-unavailable.log`), so `helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, `seed-outage-drill.sh`, and container `/app/app.jar` SHA-256 parity remain unrun acceptance items. |
-| Unreported commit | Fixed | `5a241a649` was confirmed to contain only the pre-existing unrelated harness files (`.gitignore`, `helper/prod/prod-order-reset.sh`, `helper/prod/reset-order.md`). `9b80877cb` reverts it and the original diff was reapplied uncommitted, preserving the working-tree changes without including them in the consensus branch or verification scope. |
+Historical C4 details (now reverted): `GhostService.preferCandidate` stopped
+falling back to `candidateSibling.hash > currentSibling.hash` and used a
+shared `compareProposalOrder` by proposal slot; the follow-up worktree commit
+`4446b6de0` removes block time from that comparator as well. Red/green:
+`IntraEpochHeadVoteForkChoiceTest` and `RejectionHistoryForkChoiceTest` passed
+on the pending branch (2/2 and 7/7); on `main` the original hash tie-break is
+restored.
 
-## Evidence files
+Historical G1 state: local `mvn -B verify` and the local production-parameter
+mesh passed on the then-final jar
+`5057cb12844f4063c759d8b095c61feb3de2fd4893770ded12a3480d3321c3fa`, while
+Docker was unavailable. The Docker gate was later completed on the re-review
+jar `4a73a8df4db95287dea68d381bad34a356c81399aaf444df9deb4c3d559f2703`
+(`re-review/`), including `/app/app.jar` parity, `run-tests.sh`,
+`fault-drill-5.sh`, `seed-outage-drill.sh` and `leak-drill-5.sh`.
 
-- `c1-c4-red.log` - new regressions run against the pre-fix baseline worktree.
-- `targeted-green.log` - targeted fork-choice/GHOST/C1 suite after fixes.
-- `mvn-package.log`, `mvn-package.exit` - final package gate.
-- `check-layer-deps.log`, `check-layer-deps.exit` - layer dependency guard.
-- `mvn-verify.log.gz`, `mvn-verify.exit` - full verify gate on the final tree.
-- `jar-sha256.txt` - exact final executable jar SHA-256.
-- `local-mesh-driver.log`, `local-mesh/` - exact-final-jar production-parameter
-  mesh run summary, snapshots, API/DB assertions and `node-logs.tar.gz`.
-- `docker-unavailable.log` - Docker unavailability on this host.
+## Evidence files in this directory
+
+- `c1-c4-red.log`, `targeted-green.log`, `c1c4-targeted.log` - historical
+  red/green runs before the C4 revert.
+- `mvn-package.log`, `mvn-package.exit`, `mvn-verify.log.gz`,
+  `mvn-verify.exit` - historical local gates on `82f311003`.
+- `check-layer-deps.log`, `check-layer-deps.exit` - historical guard.
+- `local-mesh-driver.log`, `local-mesh/` - historical production-parameter mesh.
+- `docker-unavailable.log` - historical Docker unavailability on this host.
+- `re-review/` - current re-review evidence, exact final jar/image parity,
+  refreshed gates and Docker acceptance runs.

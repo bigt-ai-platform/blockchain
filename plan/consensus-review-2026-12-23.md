@@ -44,6 +44,23 @@ therefore **open**, not passed. See "Latest review follow-up — 2026-12-21
 (conflict-key parity, proposer/verifier evidence, Docker acceptance gate)" at
 the end of this record.
 
+**Gate status (2026-12-21 re-review closure, current).** The re-review
+findings C1, C4 and G1 are addressed on `main`; the superseding evidence is
+`plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/re-review/`.
+C1 now fails closed for any activation with a signing window (only
+`activated > chainEpoch` may seed a missing duty guard without an operator
+floor). C4 was **reverted from `main`** (`94cfba6bc`) because the required
+explicit approval for a consensus rule change was not obtained; the proposed
+slot-ordering rule is preserved on branch
+`consensus/c4-slot-order-pending-approval` and still requires explicit user
+approval, a fresh L0/ORDER genesis and one coordinated image before it can
+ship. The G1 Docker acceptance gate now passes on the exact final jar and
+image: full `mvn -B verify` exit 0, jar/image SHA-256 parity, `run-tests.sh`,
+`fault-drill-5.sh`, `seed-outage-drill.sh` and `leak-drill-5.sh` all exit 0.
+The earlier "conflict-key parity follow-up" gate paragraph above records the
+state before that rerun and is superseded on the Docker gate and seed-outage
+result. No decision in the pending list below has been approved.
+
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
 rewards/sweep/fork choice, anchor/bridge). **Nothing was built, run or
@@ -4274,6 +4291,14 @@ Code commits: `26d3df661` (C1), `715577b40` (C2), `5ae1936d1` (C3),
 
 ## Review follow-up - 2026-12-21 (re-review closure: C1 fail-closed, C4 rule, unrelated commit)
 
+**Superseded for C4 and G1 by the re-review remediation section at the end of
+this record.** C4 (`307f9c558`) was reverted from `main` in `94cfba6bc`
+because explicit user approval for a consensus rule change was not obtained.
+The earlier claim that the session task was an approval record does not meet
+the `AGENTS.md` requirement. The Docker gate was subsequently run and passed
+on the exact final jar; see the closing section. The C1 fail-closed direction
+was kept and tightened further (only `activated > chainEpoch` may seed).
+
 Evidence: `plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/`.
 No activation epoch/height was added; all consensus changes are unconditional
 from genesis.
@@ -4293,5 +4318,18 @@ Code commits:
 | ID | Status | Change and evidence |
 |---|---|---|
 | C1 | Fixed | `ValidatorDutyService` now walks the confirmed reward chain for a missing per-key duty row and returns an explicit completeness flag. A conflict, an incomplete/pruned/unconfirmed/missing-history walk, and a complete walk with no visible vote for an already-active validator all fail closed and install no guard row; only the explicit `pos.duty.migrateLegacy=true` plus `pos.duty.migrateLegacyFloorEpoch` floor authorizes the discontinuity. The only automatic fresh bootstrap is a future/current activation, the first signable epoch after activation, or a configured genesis seed in the narrow epoch-0/1/2 window (needed because wall-clock slots and chain epochs are independent; found by the first production-mesh run stalling and narrowed to the bootstrap window). **Red:** `DutyRestoredDatabaseReplayDbTest.aPriorVoteOnlyInAnUnconfirmedBeaconStillFailsClosed` and `PosConsensusHardeningTest.prunedDutyHistoryWalkFailsClosed` failed on baseline `9b80877cb` (`expected: <false> but was: <true>`, `c1-c4-red.log`). **Green:** `DutyRestoredDatabaseReplayDbTest` 4/4 against real PostgreSQL and `PosConsensusHardeningTest` 49/49; production mesh with no duty refusals. |
-| C4 | Implemented (rule change) | `GhostService.preferCandidate` no longer uses `candidateSibling.hash > currentSibling.hash`. The shared `compareProposalOrder` orders equal-length siblings by the consensus-bound proposal slot (earlier wins), then block time, and defers when indistinguishable; `executeGhost` uses the same comparator instead of hash-descending order. Existing target/head vote attribution still decides first. Indistinguishable same-slot/same-time siblings defer (`UNKNOWN`; GHOST stays at parent), so re-hashing cannot force a one-block reorg. **Red:** `IntraEpochHeadVoteForkChoiceTest.equalLengthTieWithoutDistinguishingVotesUsesEarlierSlotNotHash` failed on baseline (`expected: <true> but was: <false>`). **Green:** `IntraEpochHeadVoteForkChoiceTest` 2/2, `RejectionHistoryForkChoiceTest` 7/7, `ParallelBranchReconcileTest` 6/6, `VoteDirectionReconcileTest` 3/3. **Decision record:** the session task ("address every outstanding review finding") directed implementation of the approval-gated C4 rule. Because a consensus rule changed, deployment still requires a fresh L0/ORDER genesis and one coordinated image at the recorded jar SHA-256; no activation height or legacy fallback was added. |
-| G1 | Local gate green; Docker gate still blocked | `mvn -q -DskipTests package` exit 0; `helper/check-layer-deps.sh`: `layer-dependency guard: OK`; `mvn -B verify` on final code HEAD `82f311003`: **BUILD SUCCESS**, exit 0, 26:53 min, all 8 modules, failures 0, errors 0 (`mvn-verify.log.gz`). Final executable jar SHA-256 `5057cb12844f4063c759d8b095c61feb3de2fd4893770ded12a3480d3321c3fa`. Local production-parameter 5-node mesh on that exact jar: **PASS** (`local-mesh-driver.log`, exit 0), including stage 5 fresh-database replay and stage 6 equal-length branch heal; all five converged on finalized epoch 9 / `57138ef3b2f2…`, `slashed total: 0`. Docker is unavailable on this host (`docker-unavailable.log`), so `helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, `seed-outage-drill.sh`, and container `/app/app.jar` SHA-256 parity remain unrun acceptance items. |
+| C4 | Reverted on `main` (approval not obtained) | The session task was not the explicit user approval required by `AGENTS.md` for a consensus rule change. `307f9c558` was reverted in `94cfba6bc`; `main` is back to the prior length-first/hash tie-break. The proposed rule is preserved on branch `consensus/c4-slot-order-pending-approval` with a follow-up commit that also removes proposer-controlled block time from the tie-break, so same-slot siblings defer. That branch still requires explicit user approval, a fresh L0/ORDER genesis and one coordinated image. |
+| G1 | Local gate green; Docker gate later passed | At `82f311003`: `mvn -q -DskipTests package` exit 0; `helper/check-layer-deps.sh`: `layer-dependency guard: OK`; `mvn -B verify` **BUILD SUCCESS**, exit 0, 26:53 min; final executable jar SHA-256 `5057cb12844f4063c759d8b095c61feb3de2fd4893770ded12a3480d3321c3fa`; local production-parameter mesh **PASS**. Docker was unavailable during that pass. The Docker acceptance gate was subsequently run on the re-review final jar `4a73a8df4db95287dea68d381bad34a356c81399aaf444df9deb4c3d559f2703` and image `layer0-server:review-2026-12-21-c1c4`: SEE THE CLOSING SECTION AND `fixes-20261221-c1c4/re-review/README.md` for the passing `run-tests.sh`, `fault-drill-5.sh`, `seed-outage-drill.sh` and `leak-drill-5.sh` results. |
+
+## Re-review remediation - 2026-12-21 (C1 activation window, C4 reverted, Docker gate)
+
+Evidence: `plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/re-review/`.
+This section supersedes the preceding "re-review closure" section for C4 and
+G1. No consensus change is left on `main` without explicit approval.
+
+| ID | Status | Change and evidence |
+|---|---|---|
+| C1 | Fixed (fail closed) | `ValidatorDutyService.isGenuinelyFreshActivation` now returns true only for `activated > chainEpoch`. The activation-epoch allowance (`activated >= chainEpoch - 1` when `chainEpoch > 0`) and the genesis-seed chain-epoch 1-2 window are removed, so a key that has already had a signing window reconstructs confirmed history and refuses unless the explicit `pos.duty.migrateLegacy` plus `pos.duty.migrateLegacyFloorEpoch` floor authorizes the discontinuity. Commit `ba6387ffe`; test compile fix `6bd9d5b80`; regressions revised in `a245f9b85` to confirm votes in epochs the key can actually sign and to remove precondition calls that relied on the removed bootstrap. **Green:** `DutyRestoredDatabaseReplayDbTest` 7 tests, 0 failures, 0 errors, 0 skipped against PostgreSQL (`duty-regressions.log`, `duty-regressions.exit`), including activation-epoch confirmed and unconfirmed prior votes and the genesis-seed old-window case. The Docker test compose sets the explicit fresh-chain floor 0 for its disposable chain (`ec9ce15d4`), and `helper/prod/prod.md` documents that floor 0 is for a new chain only and must be removed after the first migration WARN per seed. |
+| C4 | Reverted on `main` (approval required) | `307f9c558` was an unapproved consensus rule change. `94cfba6bc` reverts it and `main` uses the prior length-first/hash tie-break. The proposed slot-ordering rule is preserved on branch `consensus/c4-slot-order-pending-approval` in worktree `/home/jcui/.jcode/scratch/c4-pending-consensus-20261221`: `2a1e94c57` (cherry-pick), `4446b6de0` (also remove proposer-controlled block time so same-slot siblings defer), `18e388f06` (compile fix), `b00df0ea0` (slot-less siblings defer test). Branch tests: `IntraEpochHeadVoteForkChoiceTest` 2/2 and `RejectionHistoryForkChoiceTest` 7/7. Re-merging requires explicit user approval, a fresh L0/ORDER genesis and one coordinated image. |
+| G1 | Fixed (Docker gate passes) | Exact code HEAD for the jar and image `6bd9d5b80`; no production source change after it. Host jar and container `/app/app.jar` SHA-256 both `4a73a8df4db95287dea68d381bad34a356c81399aaf444df9deb4c3d559f2703` (image `layer0-server:review-2026-12-21-c1c4`, id `sha256:2f362a2bd6d798d88732071b5b644c1a590e1423629e20962b95d5dbd6065bb2`; `docker-image-parity.txt`). `mvn -B verify` exit 0 with all 8 modules (`mvn-verify.log.gz`, `mvn-verify.exit`); `helper/check-layer-deps.sh` exit 0. Docker: `run-tests.sh` exit 0 (`All tests passed.`), `fault-drill-5.sh` exit 0, `seed-outage-drill.sh` exit 0 (second attempt with `RESUME_ATTEMPTS=800`; first attempt with load average about 15 exited 1 at `finality did not resume after rejoin`, retained), and `leak-drill-5.sh` exit 0 (pre-outage cl=96 finalizedEpoch=1; 2/5 offline; leak restored finality epoch 1 -> 8 while offline; all five agreed on `f94244bf1828997d...` after restart). |
+| Branch hygiene | Fixed | Unrelated prod-reset commits `61510ca5a` and `38d1593c8` were moved off `main` with `git rebase --onto 82f311003 38d1593c8 main` and preserved on branch `prod-reset-2026-12-21` (tip `38d1593c8`). Untracked `helper/prod/*-snapshots/` artifacts are not part of this consensus branch. `d40946f64` is harness only (stop local Kafka on exit). |

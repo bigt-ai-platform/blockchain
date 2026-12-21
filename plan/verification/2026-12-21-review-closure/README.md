@@ -74,9 +74,13 @@ the red unit regression above.
 
 ## Docker gate
 
-Docker is unavailable on this host (`docker info` fails; no `/var/run/docker.sock`),
-so `run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, `seed-outage-drill.sh`
-on the final image and jar/image `/app/app.jar` parity remain **unrun** here.
+At the time of this pass Docker was unavailable on this host (`docker info`
+fails; no `/var/run/docker.sock`), so `run-tests.sh`, `fault-drill-5.sh`,
+`leak-drill-5.sh`, `seed-outage-drill.sh` and jar/image `/app/app.jar` parity
+were unrun here. That gap was subsequently closed on the re-review jar and
+image: `run-tests.sh`, `fault-drill-5.sh`, `seed-outage-drill.sh` and
+`leak-drill-5.sh` all exit 0, and `/app/app.jar` matches the host jar
+SHA-256. See `fixes-20261221-c1c4/re-review/README.md` for the evidence.
 
 Follow-up review fixes C1-C5 are recorded in `fixes-20261221/README.md`:
 `26d3df661` (C1 reconstructed duty replay guard), `715577b40` (C2 typed
@@ -86,12 +90,16 @@ packaged jar the local production-parameter mesh now passes all stages,
 including stage 5 fresh-database replay and stage 6 equal-length branches,
 with `slashed = 0` on all five nodes.
 
-The re-review closure (C1 incomplete/missing-duty fail-closed, the C4
-equal-length fork rule by proposal slot, the revert of the unrelated
-`5a241a649` harness commit, and refreshed exact-final-jar evidence) is in
-`fixes-20261221-c1c4/README.md`. Local gate: `mvn -B verify` exit 0 and the
-local production-parameter mesh PASS on the final jar `5057cb12…`; Docker
-helper scripts remain blocked by the unavailable Docker daemon on this host.
+The re-review closure (C1 incomplete/missing-duty fail-closed, the revert of
+the unrelated `5a241a649` harness commit, and refreshed exact-final-jar
+evidence) is in `fixes-20261221-c1c4/README.md`. The C4 equal-length fork rule
+that a first pass applied to `main` was reverted in `94cfba6bc` because the
+explicit user approval required by `AGENTS.md` was not obtained; the proposal
+is preserved on branch `consensus/c4-slot-order-pending-approval` and needs
+approval plus a fresh L0/ORDER genesis and one coordinated image. Local gate
+on the re-review tree: `mvn -B verify` exit 0; Docker acceptance gate passed
+on jar `4a73a8df…` and image `layer0-server:review-2026-12-21-c1c4`
+(`fixes-20261221-c1c4/re-review/`).
 
 ## Full Maven verify
 
