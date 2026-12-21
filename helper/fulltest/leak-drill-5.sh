@@ -189,6 +189,17 @@ log "the 3 live nodes agree on the leaked-chain finalized hash ${hashes:0:16}...
 
 info "restarting l0-svr-1 and l0-svr-2; all five must converge"
 docker start l0-svr-1 l0-svr-2 >/dev/null
+# Catch-up replay is the critical path on a 4-core single-host mesh. CPU
+# shares are relative weights under contention (no core reservation), so bias
+# them toward the two rejoining nodes and their Postgres while the three live
+# nodes keep producing. Disable with REJOIN_CPU_BIAS=0.
+if [ "${REJOIN_CPU_BIAS:-1}" = "1" ]; then
+    info "biasing CPU shares toward rejoining nodes (REJOIN_CPU_SHARES=${REJOIN_CPU_SHARES:-4096})"
+    docker update --cpu-shares "${REJOIN_CPU_SHARES:-4096}" l0-svr-1 l0-svr-2 >/dev/null 2>&1 || true
+    docker update --cpu-shares "${REJOIN_PG_CPU_SHARES:-2048}" l0-pg-1 l0-pg-2 >/dev/null 2>&1 || true
+    docker update --cpu-shares "${LIVE_CPU_SHARES:-512}" \
+        l0-svr-0 l0-svr-3 l0-svr-4 l0-pg-0 l0-pg-3 l0-pg-4 >/dev/null 2>&1 || true
+fi
 wait_up 8082 8083
 
 converged=0

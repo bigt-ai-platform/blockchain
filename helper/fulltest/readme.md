@@ -213,7 +213,9 @@ A 5-node mesh on a single 4-core/16 GB developer host needs lean defaults.
   node.
 
 `leak-drill-5.sh` also prints progress during the pre-finality and inactivity
-leak waits and tolerates transient API hiccups while polling.
+leak waits and tolerates transient API hiccups while polling. On rejoin it
+biases Docker CPU shares toward the restarting nodes and their Postgres
+(`REJOIN_CPU_BIAS=0` disables, `REJOIN_CPU_SHARES`/`LIVE_CPU_SHARES` tune).
 
 ## Test Scripts
 
