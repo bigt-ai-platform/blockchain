@@ -239,22 +239,17 @@ public class DutyRestoredDatabaseReplayDbTest {
         stake.setActivatedEpoch(1L);
         store.saveStakeDeposit(stake);
 
-        // At chain epoch 0 the activation epoch is still in the future, so this
-        // key has no signing window and may seed its guard.
+        // The key signed its first vote for target epoch 1 while it was in its
+        // activation epoch; the vote is confirmed in the same epoch. A restored
+        // database has the chain but no per-key guard row.
         AttestationData signed = vote(key, 0, 1, "head-a");
         AttestationSigner.sign(signed, key, params);
-        ValidatorDutyService duty = new ValidatorDutyService();
-        assertTrue(duty.reserveAttestation(signed, store),
-                "precondition: a future-activation key signs before its activation epoch");
-
-        // Confirm the vote so the chain is now at the activation epoch itself.
         confirmVoteInBeacon(signed, slotsPerEpoch);
         assertEquals(1L, SlotService.currentChainEpoch(store, slotsPerEpoch),
                 "precondition: current chain epoch equals the activation epoch");
 
         String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
-        store.deletePosState("duty", guardKey);
-        store.deletePosState("duty", "attested");
+        assertNull(store.getPosState("duty", guardKey));
 
         ValidatorDutyService restored = new ValidatorDutyService();
         assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
@@ -274,12 +269,6 @@ public class DutyRestoredDatabaseReplayDbTest {
         stake.setActivatedEpoch(1L);
         store.saveStakeDeposit(stake);
 
-        AttestationData signed = vote(key, 0, 1, "head-a");
-        AttestationSigner.sign(signed, key, params);
-        ValidatorDutyService duty = new ValidatorDutyService();
-        assertTrue(duty.reserveAttestation(signed, store),
-                "precondition: a future-activation key signs before its activation epoch");
-
         // Another validator confirms the chain into epoch 1 (the activation epoch).
         PQKey anchor = PQKey.createNew();
         ValidatorPubkeyIndex.register(anchor.getPubKey());
@@ -289,11 +278,13 @@ public class DutyRestoredDatabaseReplayDbTest {
         assertEquals(1L, SlotService.currentChainEpoch(store, slotsPerEpoch),
                 "precondition: current chain epoch equals the activation epoch");
 
-        // The key's prior vote is only in an unconfirmed beacon (a losing branch).
+        // The key signed a target epoch 1 vote in its activation epoch, but it
+        // is only in an unconfirmed beacon (a losing branch).
+        AttestationData signed = vote(key, 0, 1, "head-a");
+        AttestationSigner.sign(signed, key, params);
         store.put(unconfirmedBeaconEmbedding(signed));
         String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
-        store.deletePosState("duty", guardKey);
-        store.deletePosState("duty", "attested");
+        assertNull(store.getPosState("duty", guardKey));
 
         ValidatorDutyService restored = new ValidatorDutyService();
         assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
@@ -316,23 +307,19 @@ public class DutyRestoredDatabaseReplayDbTest {
         assertTrue(StakeService.isGenesisSeed(seed), "precondition: block-less genesis seed");
         store.saveStakeDeposit(seed);
 
-        AttestationData signed = vote(key, 0, 1, "head-a");
+        // The seed signed target epoch 2 while the chain was in the old
+        // genesis-seed bootstrap window (chain epochs 1-2).
+        AttestationData signed = vote(key, 1, 2, "head-a");
         AttestationSigner.sign(signed, key, params);
-        ValidatorDutyService duty = new ValidatorDutyService();
-        assertTrue(duty.reserveAttestation(signed, store),
-                "precondition: a genesis seed signs while the chain has no confirmed history");
-
-        // Chain epoch 2 is inside the old genesis-seed bootstrap window.
         confirmVoteInBeacon(signed, 2L * slotsPerEpoch);
         assertEquals(2L, SlotService.currentChainEpoch(store, slotsPerEpoch),
                 "precondition: chain epoch 2");
 
         String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
-        store.deletePosState("duty", guardKey);
-        store.deletePosState("duty", "attested");
+        assertNull(store.getPosState("duty", guardKey));
 
         ValidatorDutyService restored = new ValidatorDutyService();
-        assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
+        assertFalse(restored.reserveAttestation(vote(key, 1, 2, "head-b"), store),
                 "a genesis seed with confirmed prior history must not auto-seed inside epochs 1-2");
         assertNull(store.getPosState("duty", guardKey),
                 "a refused vote must not seed the guard row");
