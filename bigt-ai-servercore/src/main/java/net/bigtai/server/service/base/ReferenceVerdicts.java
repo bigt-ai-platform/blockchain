@@ -70,6 +70,10 @@ public final class ReferenceVerdicts {
         BlockStoreInterface rawStore();
     }
 
+    /** Marker for the branch-effects overlay proxy built by {@link #effectiveStore}. */
+    private interface EffectsOverlay {
+    }
+
     /**
      * Marker for call-scoped strict confirmation stores. The public
      * ServiceBaseCheck entry points auto-wrap a plain store in a validation
@@ -1945,7 +1949,8 @@ public final class ReferenceVerdicts {
         if (!rejected) {
             Set<Sha256Hash> alreadyRejected = new HashSet<>(vetoedSoFar);
             alreadyRejected.addAll(conflicts.branchVetoed);
-            BlockStoreInterface effective = effectiveStore(store, effects, alreadyRejected);
+            BlockStoreInterface effective = effectiveStore(store, effects, alreadyRejected,
+                    conflicts.acceptedOnAncestry, ancestryAnchor);
             rejected = !preConfirmAllows(block, beaconChainlength, ancestryAnchor, alreadyRejected,
                     effective, base);
         }
@@ -1994,8 +1999,22 @@ public final class ReferenceVerdicts {
         if (handler.isEmpty()) {
             return true;
         }
+        BlockStoreInterface branchRead = store;
+        if (store != null && !(store instanceof EffectsOverlay)) {
+            Set<Sha256Hash> accepted = Collections.emptySet();
+            Set<Sha256Hash> losing = Collections.emptySet();
+            if (ancestryAnchor != null) {
+                ReferenceConflicts conflicts = new ReferenceConflicts(store, base, ancestryAnchor,
+                        isValidationView(store));
+                conflicts.preload();
+                accepted = conflicts.acceptedOnAncestry;
+                losing = conflicts.branchVetoed;
+            }
+            branchRead = effectiveStore(store, new Effects(beaconChainlength), losing, accepted,
+                    ancestryAnchor);
+        }
         SolidityContext ctx = SolidityContext.builder()
-                .block(referenced).store(store).blockHash(referenced.getHash())
+                .block(referenced).store(branchRead).blockHash(referenced.getHash())
                 .height(referenced.getHeight()).chainlength(beaconChainlength)
                 .confirmation(false).rejectedReferences(rejectedReferences)
                 .branchAnchor(ancestryAnchor).base(base).build();
@@ -2018,17 +2037,26 @@ public final class ReferenceVerdicts {
      * are layered on top.
      */
     static BlockStoreInterface effectiveStore(BlockStoreInterface delegate, Effects effects) {
-        return effectiveStore(delegate, effects, Collections.emptySet());
+        return effectiveStore(delegate, effects, Collections.emptySet(),
+                Collections.emptySet(), null);
     }
 
     static BlockStoreInterface effectiveStore(BlockStoreInterface delegate, Effects effects,
             Set<Sha256Hash> branchVetoed) {
+        return effectiveStore(delegate, effects, branchVetoed, Collections.emptySet(), null);
+    }
+
+    static BlockStoreInterface effectiveStore(BlockStoreInterface delegate, Effects effects,
+            Set<Sha256Hash> branchVetoed, Set<Sha256Hash> branchAccepted, Sha256Hash branchAnchor) {
         if (delegate == null || effects == null) {
             return delegate;
         }
+        final Set<Sha256Hash> acceptedOnBranch = branchAccepted == null
+                ? Collections.emptySet() : branchAccepted;
+        final Map<Sha256Hash, Long> derivedPositions = new HashMap<>();
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
-                new Class<?>[] { BlockStoreInterface.class, ValidationView.class },
+                new Class<?>[] { BlockStoreInterface.class, ValidationView.class, EffectsOverlay.class },
                 (proxy, method, args) -> {
                     if (method.getDeclaringClass() == ValidationView.class) {
                         if ("validationBase".equals(method.getName())) {
@@ -2070,11 +2098,26 @@ public final class ReferenceVerdicts {
                                     }
                                     return BlockEvaluation.build(h, height, -1L, 0L, 0L, -1L, false);
                                 }
-                                // Local solid<0 parking is NOT a branch fact:
-                                // normalize it away for the branch evaluation.
-                                if (real instanceof BlockEvaluation e && e.getSolid() < 0) {
-                                    return BlockEvaluation.build(h, e.getHeight(), e.getChainlength() < 0 ? 0L
-                                            : e.getChainlength(), 0L, 0L, 0L, false);
+                                if (acceptedOnBranch.contains(h)) {
+                                    if (real instanceof BlockEvaluation e && e.isConfirmed()) {
+                                        return e;
+                                    }
+                                    long height = real instanceof BlockEvaluation e ? e.getHeight()
+                                            : blockHeightOf(delegate, h);
+                                    long cl = derivedPositions.computeIfAbsent(h,
+                                            k -> branchConfirmationChainlength(delegate, branchAnchor, k));
+                                    if (cl < 0) {
+                                        cl = effects.beaconChainlength;
+                                    }
+                                    return BlockEvaluation.build(h, height, cl, 0L, 0L, 2L, true);
+                                }
+                                if (real instanceof BlockEvaluation e) {
+                                    // A local confirmed/Invalid flag for a block that is
+                                    // NOT accepted on this branch is not a branch fact.
+                                    if (e.isConfirmed() || e.getSolid() < 0) {
+                                        return BlockEvaluation.build(h, e.getHeight(), -1L,
+                                                0L, 0L, -1L, false);
+                                    }
                                 }
                                 return real;
                             }
@@ -2084,7 +2127,10 @@ public final class ReferenceVerdicts {
                                 if (verdict != null) {
                                     return verdict;
                                 }
-                                break;
+                                if (branchVetoed != null && branchVetoed.contains(h)) {
+                                    return false;
+                                }
+                                return acceptedOnBranch.contains(h);
                             }
                             case "getBlockWrap": {
                                 Sha256Hash h = (Sha256Hash) args[0];
@@ -2102,7 +2148,38 @@ public final class ReferenceVerdicts {
                                                     -1L, 0L, 0L, -1L, false);
                                     return b == null ? null : new BlockWrap(b, eval, b.getParams());
                                 }
-                                break;
+                                Object real = invoke(delegate, method, args);
+                                BlockWrap wrap = real instanceof BlockWrap w ? w : null;
+                                Block b = wrap != null ? wrap.getBlock()
+                                        : (Block) invoke(delegate, net.bigtai.store.BlockStoreInterface.class
+                                                .getMethod("get", Sha256Hash.class), new Object[] { h });
+                                if (b == null) {
+                                    return null;
+                                }
+                                if (branchVetoed != null && branchVetoed.contains(h)) {
+                                    return new BlockWrap(b, BlockEvaluation.build(h, b.getHeight(),
+                                            -1L, 0L, 0L, -1L, false), b.getParams());
+                                }
+                                if (acceptedOnBranch.contains(h)) {
+                                    if (wrap != null && wrap.getBlockEvaluation() != null
+                                            && wrap.getBlockEvaluation().isConfirmed()) {
+                                        return wrap;
+                                    }
+                                    long cl = derivedPositions.computeIfAbsent(h,
+                                            k -> branchConfirmationChainlength(delegate, branchAnchor, k));
+                                    if (cl < 0) {
+                                        cl = effects.beaconChainlength;
+                                    }
+                                    return new BlockWrap(b, BlockEvaluation.build(h, b.getHeight(), cl,
+                                            0L, 0L, 2L, true), b.getParams());
+                                }
+                                if (wrap != null && wrap.getBlockEvaluation() != null
+                                        && (wrap.getBlockEvaluation().isConfirmed()
+                                                || wrap.getBlockEvaluation().getSolid() < 0)) {
+                                    return new BlockWrap(b, BlockEvaluation.build(h, b.getHeight(),
+                                            -1L, 0L, 0L, -1L, false), b.getParams());
+                                }
+                                return wrap != null ? wrap : real;
                             }
                             case "getUserDataListByBlocktype": {
                                 int blocktype = (Integer) args[0];
@@ -2202,9 +2279,15 @@ public final class ReferenceVerdicts {
                                 if (real instanceof List<?> list) {
                                     for (Object row : list) {
                                         Token token = (Token) row;
-                                        if (token.getBlockHash() != null
-                                                && effects.confirmedTokensByBlock.containsKey(token.getBlockHash())) {
+                                        Sha256Hash tokenBlock = token.getBlockHash();
+                                        boolean branchConfirmed = tokenBlock != null
+                                                && (effects.confirmedTokensByBlock.containsKey(tokenBlock)
+                                                    || acceptedOnBranch.contains(tokenBlock));
+                                        if (branchConfirmed) {
                                             token.setConfirmed(true);
+                                        } else if (tokenBlock != null
+                                                && storedLocalBlock(delegate, tokenBlock)) {
+                                            token.setConfirmed(false);
                                         }
                                         merged.add(token);
                                     }
@@ -2296,6 +2379,82 @@ public final class ReferenceVerdicts {
                         throw cause;
                     }
                 });
+    }
+
+    private static long blockHeightOf(BlockStoreInterface store, Sha256Hash hash) {
+        try {
+            Block block = store == null ? null : store.get(hash);
+            return block == null ? 0L : block.getHeight();
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
+    /** True when the block bytes exist locally (so a local token flag can be reconciled). */
+    private static boolean storedLocalBlock(BlockStoreInterface store, Sha256Hash hash) {
+        try {
+            return store != null && store.get(hash) != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * The chainlength of the confirming beacon that accepted {@code target} on
+     * the branch ending at {@code branchAnchor}, or -1 when it cannot be
+     * derived from the branch summaries. Branch summaries are cumulative, so
+     * the OLDEST beacon present on this branch whose summary accepts the target
+     * is its confirming position.
+     */
+    private static long branchConfirmationChainlength(BlockStoreInterface store, Sha256Hash branchAnchor,
+            Sha256Hash target) {
+        if (store == null || branchAnchor == null || target == null) {
+            return -1L;
+        }
+        Set<Sha256Hash> visited = new HashSet<>();
+        Sha256Hash cursor = branchAnchor;
+        long found = -1L;
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && visited.add(cursor)) {
+            Block block;
+            try {
+                block = store.get(cursor);
+            } catch (Exception e) {
+                return found;
+            }
+            if (block == null || block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            byte[] summary;
+            try {
+                summary = store.getPosState(OUTCOME_SERVICE, summaryKey(cursor));
+            } catch (Exception e) {
+                return found;
+            }
+            if (summary == null) {
+                break;
+            }
+            Set<Sha256Hash> accepted = new HashSet<>();
+            try {
+                parseSummary(new String(summary, java.nio.charset.StandardCharsets.UTF_8),
+                        new HashMap<>(), accepted, new HashSet<>());
+            } catch (Exception e) {
+                return found;
+            }
+            if (!accepted.contains(target)) {
+                break;
+            }
+            try {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+                if (ri != null) {
+                    found = ri.getChainlength();
+                }
+            } catch (Exception ignore) {
+                // leave the last derived position
+            }
+            cursor = rewardParentOf(cursor, store);
+        }
+        return found;
     }
 
     private static boolean containsRow(List<UserData> rows, UserData candidate) {
