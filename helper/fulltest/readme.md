@@ -194,6 +194,27 @@ All configuration is via environment variables (defined in `layer0-server/src/ma
 | `POS_VALIDATOR_KEY` | (empty) | Hex-encoded validator private key |
 | `POS_DUTY_ENABLED` | true | This process proposes/attests (validator duties) |
 
+## Test mesh CPU/memory tuning
+
+A 5-node mesh on a single 4-core/16 GB developer host needs lean defaults.
+`docker-compose.l0-test.yml` therefore:
+
+- keeps node logging at `INFO` (`LOGGING_LEVEL_BIGTANGLE`, default `INFO`) so
+  per-tick DEBUG lines do not flood stdout;
+- exposes the latency knobs for local tuning: `L0_TEST_SLOT_MS` (default
+  `2000`), `L0_TEST_SYNC_RATE_MS` (default `2000`) and
+  `L0_TEST_UPCHAIN_RATE_MS` (default `1000`); raise them to trade test speed
+  for lower CPU;
+- runs each disposable test Postgres with `shared_buffers=256MB` (5 x 1GB
+  pushed the host into swap), `max_wal_size=2GB` and `fsync=off /
+  synchronous_commit=off / full_page_writes=off`. Those durability knobs only
+  affect crash recovery; compose tears the volumes down with `-v` and no test
+  relies on surviving a Postgres crash. Do not copy these settings to a real
+  node.
+
+`leak-drill-5.sh` also prints progress during the pre-finality and inactivity
+leak waits and tolerates transient API hiccups while polling.
+
 ## Test Scripts
 
 ### `run-tests.sh`

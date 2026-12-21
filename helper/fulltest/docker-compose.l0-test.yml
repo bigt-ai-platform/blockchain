@@ -17,17 +17,24 @@ services:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: layer0
+    # Disposable test stores: the durability knobs below only affect crash
+    # recovery (compose tears down with -v), not commit visibility, so they
+    # are traded for CPU/IO headroom on a single-host 5-node mesh. Keep
+    # shared_buffers small: 5 x 1GB pushed this 4-core/16GB host into swap.
     command: >
       postgres
-      -c shared_buffers=1GB
+      -c shared_buffers=256MB
       -c wal_buffers=16MB
-      -c max_wal_size=4GB
+      -c max_wal_size=2GB
       -c wal_compression=lz4
       -c checkpoint_timeout=15min
       -c checkpoint_completion_target=0.9
-      -c maintenance_work_mem=256MB
-      -c effective_io_concurrency=4
-      -c max_connections=200
+      -c maintenance_work_mem=64MB
+      -c effective_io_concurrency=2
+      -c max_connections=100
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
@@ -42,17 +49,24 @@ services:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: layer0
+    # Disposable test stores: the durability knobs below only affect crash
+    # recovery (compose tears down with -v), not commit visibility, so they
+    # are traded for CPU/IO headroom on a single-host 5-node mesh. Keep
+    # shared_buffers small: 5 x 1GB pushed this 4-core/16GB host into swap.
     command: >
       postgres
-      -c shared_buffers=1GB
+      -c shared_buffers=256MB
       -c wal_buffers=16MB
-      -c max_wal_size=4GB
+      -c max_wal_size=2GB
       -c wal_compression=lz4
       -c checkpoint_timeout=15min
       -c checkpoint_completion_target=0.9
-      -c maintenance_work_mem=256MB
-      -c effective_io_concurrency=4
-      -c max_connections=200
+      -c maintenance_work_mem=64MB
+      -c effective_io_concurrency=2
+      -c max_connections=100
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
@@ -67,17 +81,24 @@ services:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: layer0
+    # Disposable test stores: the durability knobs below only affect crash
+    # recovery (compose tears down with -v), not commit visibility, so they
+    # are traded for CPU/IO headroom on a single-host 5-node mesh. Keep
+    # shared_buffers small: 5 x 1GB pushed this 4-core/16GB host into swap.
     command: >
       postgres
-      -c shared_buffers=1GB
+      -c shared_buffers=256MB
       -c wal_buffers=16MB
-      -c max_wal_size=4GB
+      -c max_wal_size=2GB
       -c wal_compression=lz4
       -c checkpoint_timeout=15min
       -c checkpoint_completion_target=0.9
-      -c maintenance_work_mem=256MB
-      -c effective_io_concurrency=4
-      -c max_connections=200
+      -c maintenance_work_mem=64MB
+      -c effective_io_concurrency=2
+      -c max_connections=100
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
@@ -101,9 +122,12 @@ services:
       REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
-      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SLOT_INTERVAL_MS: "${L0_TEST_SLOT_MS:-2000}"
       POS_SINGLEPROPOSER: "true"
       JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+      # Keep test-node logs at INFO by default (DEBUG here floods stdout and
+      # adds formatting/IO overhead). Override with LOGGING_LEVEL_BIGTANGLE.
+      LOGGING_LEVEL_BIGTANGLE: "${LOGGING_LEVEL_BIGTANGLE:-INFO}"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-0
       DB_PORT: 5432
@@ -113,10 +137,10 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
-      SERVICE_SYNC_RATE: "2000"
+      SERVICE_SYNC_RATE: "${L0_TEST_SYNC_RATE_MS:-2000}"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
-      SERVICE_SCHEDULE_UPCHAINRATE: 1000
+      SERVICE_SCHEDULE_UPCHAINRATE: "${L0_TEST_UPCHAIN_RATE_MS:-1000}"
       SERVICE_SYNC: "true"
       SERVICE_INITSYNC: "true"
       SYNCBLOCKS: 1000
@@ -143,9 +167,12 @@ services:
       REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
-      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SLOT_INTERVAL_MS: "${L0_TEST_SLOT_MS:-2000}"
       POS_SINGLEPROPOSER: "true"
       JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+      # Keep test-node logs at INFO by default (DEBUG here floods stdout and
+      # adds formatting/IO overhead). Override with LOGGING_LEVEL_BIGTANGLE.
+      LOGGING_LEVEL_BIGTANGLE: "${LOGGING_LEVEL_BIGTANGLE:-INFO}"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-1
       DB_PORT: 5432
@@ -157,10 +184,10 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
-      SERVICE_SYNC_RATE: "2000"
+      SERVICE_SYNC_RATE: "${L0_TEST_SYNC_RATE_MS:-2000}"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
-      SERVICE_SCHEDULE_UPCHAINRATE: 1000
+      SERVICE_SCHEDULE_UPCHAINRATE: "${L0_TEST_UPCHAIN_RATE_MS:-1000}"
       SERVICE_SYNC: "true"
       SERVICE_INITSYNC: "true"
       SYNCBLOCKS: 1000
@@ -187,9 +214,12 @@ services:
       REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
-      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SLOT_INTERVAL_MS: "${L0_TEST_SLOT_MS:-2000}"
       POS_SINGLEPROPOSER: "true"
       JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+      # Keep test-node logs at INFO by default (DEBUG here floods stdout and
+      # adds formatting/IO overhead). Override with LOGGING_LEVEL_BIGTANGLE.
+      LOGGING_LEVEL_BIGTANGLE: "${LOGGING_LEVEL_BIGTANGLE:-INFO}"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-2
       DB_PORT: 5432
@@ -201,10 +231,10 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
-      SERVICE_SYNC_RATE: "2000"
+      SERVICE_SYNC_RATE: "${L0_TEST_SYNC_RATE_MS:-2000}"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
-      SERVICE_SCHEDULE_UPCHAINRATE: 1000
+      SERVICE_SCHEDULE_UPCHAINRATE: "${L0_TEST_UPCHAIN_RATE_MS:-1000}"
       SERVICE_SYNC: "true"
       SERVICE_INITSYNC: "true"
       SYNCBLOCKS: 1000
@@ -222,17 +252,24 @@ services:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: layer0
+    # Disposable test stores: the durability knobs below only affect crash
+    # recovery (compose tears down with -v), not commit visibility, so they
+    # are traded for CPU/IO headroom on a single-host 5-node mesh. Keep
+    # shared_buffers small: 5 x 1GB pushed this 4-core/16GB host into swap.
     command: >
       postgres
-      -c shared_buffers=1GB
+      -c shared_buffers=256MB
       -c wal_buffers=16MB
-      -c max_wal_size=4GB
+      -c max_wal_size=2GB
       -c wal_compression=lz4
       -c checkpoint_timeout=15min
       -c checkpoint_completion_target=0.9
-      -c maintenance_work_mem=256MB
-      -c effective_io_concurrency=4
-      -c max_connections=200
+      -c maintenance_work_mem=64MB
+      -c effective_io_concurrency=2
+      -c max_connections=100
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
@@ -253,9 +290,12 @@ services:
       REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
-      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SLOT_INTERVAL_MS: "${L0_TEST_SLOT_MS:-2000}"
       POS_SINGLEPROPOSER: "true"
       JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+      # Keep test-node logs at INFO by default (DEBUG here floods stdout and
+      # adds formatting/IO overhead). Override with LOGGING_LEVEL_BIGTANGLE.
+      LOGGING_LEVEL_BIGTANGLE: "${LOGGING_LEVEL_BIGTANGLE:-INFO}"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-3
       DB_PORT: 5432
@@ -265,10 +305,10 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
-      SERVICE_SYNC_RATE: "2000"
+      SERVICE_SYNC_RATE: "${L0_TEST_SYNC_RATE_MS:-2000}"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
-      SERVICE_SCHEDULE_UPCHAINRATE: 1000
+      SERVICE_SCHEDULE_UPCHAINRATE: "${L0_TEST_UPCHAIN_RATE_MS:-1000}"
       SERVICE_SYNC: "true"
       SERVICE_INITSYNC: "true"
       SYNCBLOCKS: 1000
@@ -287,17 +327,24 @@ services:
       POSTGRES_USER: root
       POSTGRES_PASSWORD: test1234
       POSTGRES_DB: layer0
+    # Disposable test stores: the durability knobs below only affect crash
+    # recovery (compose tears down with -v), not commit visibility, so they
+    # are traded for CPU/IO headroom on a single-host 5-node mesh. Keep
+    # shared_buffers small: 5 x 1GB pushed this 4-core/16GB host into swap.
     command: >
       postgres
-      -c shared_buffers=1GB
+      -c shared_buffers=256MB
       -c wal_buffers=16MB
-      -c max_wal_size=4GB
+      -c max_wal_size=2GB
       -c wal_compression=lz4
       -c checkpoint_timeout=15min
       -c checkpoint_completion_target=0.9
-      -c maintenance_work_mem=256MB
-      -c effective_io_concurrency=4
-      -c max_connections=200
+      -c maintenance_work_mem=64MB
+      -c effective_io_concurrency=2
+      -c max_connections=100
+      -c fsync=off
+      -c synchronous_commit=off
+      -c full_page_writes=off
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U root -d layer0"]
       interval: 5s
@@ -318,9 +365,12 @@ services:
       REQUESTER: "http://l0-svr-4:8085"
       POS_GOSSIP_PEERS: "l0-svr-0:8081,l0-svr-1:8082,l0-svr-2:8083,l0-svr-3:8084,l0-svr-4:8085"
       SERVER_NET: Test
-      POS_SLOT_INTERVAL_MS: "2000"
+      POS_SLOT_INTERVAL_MS: "${L0_TEST_SLOT_MS:-2000}"
       POS_SINGLEPROPOSER: "true"
       JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+      # Keep test-node logs at INFO by default (DEBUG here floods stdout and
+      # adds formatting/IO overhead). Override with LOGGING_LEVEL_BIGTANGLE.
+      LOGGING_LEVEL_BIGTANGLE: "${LOGGING_LEVEL_BIGTANGLE:-INFO}"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-4
       DB_PORT: 5432
@@ -330,10 +380,10 @@ services:
       DBTYPE: postgresql
       SERVICE_MINING: "false"
       SERVICE_CHAINLENGTH: "true"
-      SERVICE_SYNC_RATE: "2000"
+      SERVICE_SYNC_RATE: "${L0_TEST_SYNC_RATE_MS:-2000}"
       SERVICE_MICROBATCH: "true"
       SERVICE_BLOCKBATCH: "true"
-      SERVICE_SCHEDULE_UPCHAINRATE: 1000
+      SERVICE_SCHEDULE_UPCHAINRATE: "${L0_TEST_UPCHAIN_RATE_MS:-1000}"
       SERVICE_SYNC: "true"
       SERVICE_INITSYNC: "true"
       SYNCBLOCKS: 1000
