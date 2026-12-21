@@ -11,7 +11,9 @@ import org.springframework.stereotype.Service;
 import jakarta.annotation.PostConstruct;
 import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Utils;
@@ -383,6 +385,111 @@ public class ValidatorDutyService {
     }
 
     /**
+     * True when the store already has confirmed reward-chain history beyond
+     * genesis. A validator with no per-key duty record on such a chain cannot be
+     * assumed fresh: its database may have been restored from a peer, and its
+     * previous signature history is unknown (the 2026-12-21 mesh stage-5
+     * double vote).
+     */
+    static boolean hasConfirmedChainHistory(BlockStoreInterface store)
+            throws net.bigtai.exception.BlockStoreException {
+        net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+        return tip != null && tip.getChainLength() > 0;
+    }
+
+    /**
+     * Recover this validator's last signed vote that is already embedded in a
+     * confirmed beacon. Used when the per-key duty row is missing on a live
+     * chain (a database restored from a peer, or a fresh validator joining an
+     * existing chain): the chain's embedded, signature-valid attestations are
+     * the only durable evidence of what this key already signed.
+     */
+    static AttestationData reconstructChainVisibleLastVote(byte[] validatorPubkey,
+            BlockStoreInterface store) throws Exception {
+        if (validatorPubkey == null || validatorPubkey.length == 0) {
+            return null;
+        }
+        net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+        if (tip == null || tip.getBlockHash() == null) {
+            return null;
+        }
+        long slotsPerEpoch = store.getParams() != null
+                ? store.getParams().getSlotsPerEpoch()
+                : net.bigtai.server.service.SlotService.SLOTS_PER_EPOCH_DEFAULT;
+        long maxSteps = Math.max(1L, CasperService.ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch);
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        Sha256Hash cursor = tip.getBlockHash();
+        AttestationData latest = null;
+        long steps = 0;
+        while (cursor != null && visited.add(cursor) && steps < maxSteps) {
+            steps++;
+            Block b = store.get(cursor);
+            if (b == null) {
+                if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
+                    break;
+                }
+                throw new net.bigtai.exception.BlockStoreException(
+                        "duty-history reconstruction missing confirmed block " + cursor);
+            }
+            if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                break;
+            }
+            for (AttestationData a : CasperService.embeddedAttestationsOf(b)) {
+                if (a != null && java.util.Arrays.equals(a.getValidatorPubkey(), validatorPubkey)
+                        && (latest == null || a.getSlot() > latest.getSlot())) {
+                    latest = a;
+                }
+            }
+            RewardInfo ri = new RewardInfo().parseChecked(b.getTransactions().get(0).getData());
+            if (ri == null) {
+                throw new net.bigtai.exception.BlockStoreException(
+                        "duty-history reconstruction unreadable header at " + cursor);
+            }
+            cursor = ri.getPrevRewardHash();
+        }
+        return latest;
+    }
+
+    /**
+     * Explicit operator-gated migration: seed this key's guard with the
+     * candidate vote only when the operator supplies a floor strictly below its
+     * target epoch. Used for a legacy row and for a reconstructed chain-visible
+     * conflict.
+     */
+    private boolean migrateDutyHistoryAndSign(AttestationData att, BlockStoreInterface store,
+            String key, byte[] legacy, String history) throws Exception {
+        if (!legacyDutyMigrationEnabled()) {
+            log.error("Refusing to sign: {} requires explicit migration"
+                    + " (set pos.duty.migrateLegacy=true and pos.duty.migrateLegacyFloorEpoch)"
+                    + " for validator {}", history, shortPubkey(att.getValidatorPubkey()));
+            return false;
+        }
+        long floorEpoch = legacyDutyMigrationFloorEpoch();
+        if (floorEpoch < 0) {
+            log.error("Refusing to sign: {} migration requires an operator-supplied"
+                    + " floor epoch (pos.duty.migrateLegacyFloorEpoch) for validator {}",
+                    history, shortPubkey(att.getValidatorPubkey()));
+            return false;
+        }
+        if (att.getTargetEpoch() <= floorEpoch) {
+            log.error("Refusing to sign: {} migration floor epoch {} is not below"
+                    + " candidate target epoch {} for validator {}", history, floorEpoch,
+                    att.getTargetEpoch(), shortPubkey(att.getValidatorPubkey()));
+            return false;
+        }
+        log.warn("Migrating {} for validator {} above floor {}: legacy={}"
+                        + " -> signing targetEpoch={} slot={}",
+                history, shortPubkey(att.getValidatorPubkey()),
+                floorEpoch,
+                legacy == null ? "<none>"
+                        : new String(legacy, java.nio.charset.StandardCharsets.UTF_8),
+                att.getTargetEpoch(), att.getSlot());
+        store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
+        store.commitDatabaseBatchWrite();
+        return true;
+    }
+
+    /**
      * Legacy duty migration fails closed by default. An operator restoring a
      * node from a peer must opt in with {@code pos.duty.migrateLegacy=true} and
      * supply {@code pos.duty.migrateLegacyFloorEpoch=<epoch>}; signing is only
@@ -423,40 +530,23 @@ public class ValidatorDutyService {
         try {
             byte[] saved = store.getPosState("duty", key);
             byte[] legacy = saved == null ? store.getPosState("duty", "attested") : null;
-            if (needsLegacyDutyMigration(saved, legacy)) {
-                if (!legacyDutyMigrationEnabled()) {
-                    log.error("Refusing to sign: legacy duty history requires explicit migration"
-                            + " (set pos.duty.migrateLegacy=true and pos.duty.migrateLegacyFloorEpoch)"
-                            + " for validator {}", shortPubkey(att.getValidatorPubkey()));
-                    return false;
+            boolean legacyRow = needsLegacyDutyMigration(saved, legacy);
+            if (legacyRow) {
+                // The legacy row is another key's / pre-migration history: it
+                // cannot say what THIS key signed, so require the operator floor.
+                return migrateDutyHistoryAndSign(att, store, key, legacy, "legacy duty history");
+            }
+            if (saved == null && hasConfirmedChainHistory(store)) {
+                AttestationData reconstructed =
+                        reconstructChainVisibleLastVote(att.getValidatorPubkey(), store);
+                if (reconstructed != null && guardWouldRefuse(reconstructed, att)) {
+                    // A restored database has no local guard row but the
+                    // confirmed chain still carries this validator's last vote.
+                    // Never sign a conflicting same-target/regressing vote; an
+                    // operator floor may explicitly authorize the discontinuity.
+                    return migrateDutyHistoryAndSign(att, store, key, null,
+                            "chain-reconstructed duty history");
                 }
-                long floorEpoch = legacyDutyMigrationFloorEpoch();
-                if (floorEpoch < 0) {
-                    log.error("Refusing to sign: legacy duty migration requires an operator-supplied"
-                            + " floor epoch (pos.duty.migrateLegacyFloorEpoch) for validator {}",
-                            shortPubkey(att.getValidatorPubkey()));
-                    return false;
-                }
-                if (att.getTargetEpoch() <= floorEpoch) {
-                    log.error("Refusing to sign: legacy duty migration floor epoch {} is not below"
-                            + " candidate target epoch {} for validator {}", floorEpoch,
-                            att.getTargetEpoch(), shortPubkey(att.getValidatorPubkey()));
-                    return false;
-                }
-                // Seed THIS key's guard with the candidate vote and sign it: the
-                // legacy row (another key's, or a pre-migration one) is replaced
-                // by a per-validator, monotonic record above the operator's
-                // floor. The discontinuity is logged so the operator can audit
-                // it.
-                log.warn("Migrating legacy duty history for validator {} above floor {}: legacy={}"
-                                + " -> signing targetEpoch={} slot={}",
-                        shortPubkey(att.getValidatorPubkey()),
-                        floorEpoch,
-                        new String(legacy, java.nio.charset.StandardCharsets.UTF_8),
-                        att.getTargetEpoch(), att.getSlot());
-                store.savePosState("duty", key, Json.jsonmapper().writeValueAsBytes(att));
-                store.commitDatabaseBatchWrite();
-                return true;
             }
             if (saved != null) {
                 AttestationData previous = Json.jsonmapper().readValue(saved, AttestationData.class);

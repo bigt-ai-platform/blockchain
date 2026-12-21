@@ -296,6 +296,7 @@ public class PosConsensusHardeningTest {
                     records.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
                     yield null;
                 }
+                case "getMaxConfirmedReward" -> null;
                 case "commitDatabaseBatchWrite" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
