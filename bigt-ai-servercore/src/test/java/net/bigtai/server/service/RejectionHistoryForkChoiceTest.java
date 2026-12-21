@@ -48,10 +48,9 @@ class RejectionHistoryForkChoiceTest {
         Block root = block("root");
         Block childA = block("child-a");
         Block childB = block("child-b");
-        // Equal-weight siblings with no SlotData are ordered by the earlier
-        // block time (never by the hash).
-        String expected = childA.getTimeSeconds() <= childB.getTimeSeconds()
-                ? childA.getHash().toString() : childB.getHash().toString();
+        // Equal-weight siblings with no SlotData are indistinguishable: the
+        // slot-only order defers to the parent (never the hash or block time).
+        String expected = root.getHash().toString();
 
         FakeStore shared = new FakeStore();
         shared.blocks.put(root.getHash(), root);
@@ -68,7 +67,8 @@ class RejectionHistoryForkChoiceTest {
 
         Sha256Hash tipA = nodeA.executeGhost(root.getHash(), shared.proxy());
         Sha256Hash tipB = nodeB.executeGhost(root.getHash(), shared.proxy());
-        assertEquals(expected, tipA.toString(), "retry hints must not change GHOST");
+        assertEquals(expected, tipA.toString(),
+                "retry hints must not change GHOST; slot-less siblings defer to the parent");
         assertEquals(tipA, tipB, "delivery/rejection history must not split fork choice");
     }
 
