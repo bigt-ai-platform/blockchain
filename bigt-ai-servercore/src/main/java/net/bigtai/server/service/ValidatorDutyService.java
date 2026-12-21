@@ -404,14 +404,33 @@ public class ValidatorDutyService {
      * existing chain): the chain's embedded, signature-valid attestations are
      * the only durable evidence of what this key already signed.
      */
-    static AttestationData reconstructChainVisibleLastVote(byte[] validatorPubkey,
+    /**
+     * Outcome of walking the confirmed reward chain for this key's latest
+     * embedded vote. {@code complete} is false when the walk could not reach
+     * genesis (pruned/unconfirmed/missing block, cycle, or lookback bound) and
+     * therefore cannot prove that no prior vote exists: the signer must then
+     * fail closed unless an operator floor authorizes the discontinuity.
+     */
+    static final class DutyHistory {
+        final AttestationData lastVote;
+        final boolean complete;
+        final String incompleteReason;
+
+        DutyHistory(AttestationData lastVote, boolean complete, String incompleteReason) {
+            this.lastVote = lastVote;
+            this.complete = complete;
+            this.incompleteReason = incompleteReason;
+        }
+    }
+
+    static DutyHistory reconstructChainVisibleDutyHistory(byte[] validatorPubkey,
             BlockStoreInterface store) throws Exception {
         if (validatorPubkey == null || validatorPubkey.length == 0) {
-            return null;
+            return new DutyHistory(null, false, "validator pubkey missing");
         }
         net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
         if (tip == null || tip.getBlockHash() == null) {
-            return null;
+            return new DutyHistory(null, true, null);
         }
         long slotsPerEpoch = store.getParams() != null
                 ? store.getParams().getSlotsPerEpoch()
@@ -421,18 +440,24 @@ public class ValidatorDutyService {
         Sha256Hash cursor = tip.getBlockHash();
         AttestationData latest = null;
         long steps = 0;
-        while (cursor != null && visited.add(cursor) && steps < maxSteps) {
+        while (cursor != null && steps < maxSteps) {
+            if (!visited.add(cursor)) {
+                return new DutyHistory(latest, false, "cycle at reward block " + cursor);
+            }
             steps++;
             Block b = store.get(cursor);
             if (b == null) {
-                if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
-                    break;
+                if (store.isBlockPruned(cursor)) {
+                    return new DutyHistory(latest, false, "pruned reward block " + cursor);
+                }
+                if (!store.getRewardConfirmed(cursor)) {
+                    return new DutyHistory(latest, false, "unconfirmed reward block " + cursor);
                 }
                 throw new net.bigtai.exception.BlockStoreException(
                         "duty-history reconstruction missing confirmed block " + cursor);
             }
             if (b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                break;
+                return new DutyHistory(latest, true, null);
             }
             for (AttestationData a : CasperService.embeddedAttestationsOf(b)) {
                 if (a != null && java.util.Arrays.equals(a.getValidatorPubkey(), validatorPubkey)
@@ -445,9 +470,47 @@ public class ValidatorDutyService {
                 throw new net.bigtai.exception.BlockStoreException(
                         "duty-history reconstruction unreadable header at " + cursor);
             }
-            cursor = ri.getPrevRewardHash();
+            Sha256Hash prev = ri.getPrevRewardHash();
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                return new DutyHistory(latest, false,
+                        "reward chain ended before genesis at " + cursor);
+            }
+            cursor = prev;
         }
-        return latest;
+        return new DutyHistory(latest, false,
+                "reward history walk exceeded lookback bound " + maxSteps + " blocks before genesis");
+    }
+
+    /**
+     * Backwards-compatible read-only view of the reconstructed vote (ignores
+     * completeness). The signing guard uses the full {@link DutyHistory}.
+     */
+    static AttestationData reconstructChainVisibleLastVote(byte[] validatorPubkey,
+            BlockStoreInterface store) throws Exception {
+        return reconstructChainVisibleDutyHistory(validatorPubkey, store).lastVote;
+    }
+
+    /**
+     * True only for a key that cannot yet have signed in the confirmed chain's
+     * history: it has an activated stake record whose activation epoch is
+     * strictly beyond the current confirmed chain epoch. A missing duty row for
+     * any validator that was already active is NOT a fresh validator — its
+     * database may have been restored from a peer.
+     */
+    static boolean isGenuinelyFreshActivation(byte[] validatorPubkey, BlockStoreInterface store)
+            throws Exception {
+        if (validatorPubkey == null || validatorPubkey.length == 0) {
+            return false;
+        }
+        StakeRecord stake = store.getStakeDeposit(validatorPubkey);
+        if (stake == null || stake.isRefundLock()) {
+            return false;
+        }
+        long slotsPerEpoch = store.getParams() != null
+                ? store.getParams().getSlotsPerEpoch()
+                : net.bigtai.server.service.SlotService.SLOTS_PER_EPOCH_DEFAULT;
+        long chainEpoch = SlotService.currentChainEpoch(store, slotsPerEpoch);
+        return stake.getActivatedEpoch() > chainEpoch;
     }
 
     /**
@@ -537,15 +600,35 @@ public class ValidatorDutyService {
                 return migrateDutyHistoryAndSign(att, store, key, legacy, "legacy duty history");
             }
             if (saved == null && hasConfirmedChainHistory(store)) {
-                AttestationData reconstructed =
-                        reconstructChainVisibleLastVote(att.getValidatorPubkey(), store);
-                if (reconstructed != null && guardWouldRefuse(reconstructed, att)) {
-                    // A restored database has no local guard row but the
-                    // confirmed chain still carries this validator's last vote.
-                    // Never sign a conflicting same-target/regressing vote; an
-                    // operator floor may explicitly authorize the discontinuity.
-                    return migrateDutyHistoryAndSign(att, store, key, null,
-                            "chain-reconstructed duty history");
+                if (!isGenuinelyFreshActivation(att.getValidatorPubkey(), store)) {
+                    DutyHistory history =
+                            reconstructChainVisibleDutyHistory(att.getValidatorPubkey(), store);
+                    if (!history.complete) {
+                        // A pruned/unconfirmed/missing ancestor means the walk
+                        // cannot prove the key has no prior vote. Fail closed
+                        // exactly like a restored database; only an explicit
+                        // operator floor may authorize the discontinuity.
+                        return migrateDutyHistoryAndSign(att, store, key, null,
+                                "incomplete chain-reconstructed duty history: "
+                                        + history.incompleteReason);
+                    }
+                    if (history.lastVote != null && guardWouldRefuse(history.lastVote, att)) {
+                        // A restored database has no local guard row but the
+                        // confirmed chain still carries this validator's last vote.
+                        // Never sign a conflicting same-target/regressing vote; an
+                        // operator floor may explicitly authorize the discontinuity.
+                        return migrateDutyHistoryAndSign(att, store, key, null,
+                                "chain-reconstructed duty history");
+                    }
+                    if (history.lastVote == null) {
+                        // The validator was already active in confirmed history
+                        // but no vote is visible: it may be a fresh active key or
+                        // a restored node whose prior vote was only in an
+                        // unconfirmed/losing beacon. Without an operator floor the
+                        // guard cannot distinguish them, so it fails closed.
+                        return migrateDutyHistoryAndSign(att, store, key, null,
+                                "missing duty history on a live chain for an active validator");
+                    }
                 }
             }
             if (saved != null) {

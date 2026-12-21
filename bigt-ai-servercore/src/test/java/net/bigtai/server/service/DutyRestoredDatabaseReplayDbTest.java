@@ -1,6 +1,7 @@
 package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -199,12 +200,16 @@ public class DutyRestoredDatabaseReplayDbTest {
         AttestationSigner.sign(otherVote, other, params);
         confirmVoteInBeacon(otherVote);
 
+        // Genuinely fresh activation: the stake record only becomes active AFTER
+        // the confirmed chain epoch, so this key cannot have signed anything in
+        // the chain's history. A missing duty row is safe to seed.
         PQKey fresh = PQKey.createNew();
         ValidatorPubkeyIndex.register(fresh.getPubKey());
         StakeRecord stake = new StakeRecord(fresh.getPubKey(), StakeService.MIN_STAKE,
                 fresh.getPubKeyHash());
         stake.setBlockHash(genesis.getHash());
-        stake.setActivatedEpoch(0);
+        long chainEpoch = SlotService.currentChainEpoch(store, params.getSlotsPerEpoch());
+        stake.setActivatedEpoch(chainEpoch + 1);
         store.saveStakeDeposit(stake);
 
         AttestationData first = vote(fresh, 0, 1, "fresh-head");
@@ -216,6 +221,64 @@ public class DutyRestoredDatabaseReplayDbTest {
         assertNotNull(store.getPosState("duty", guardKey));
         assertFalse(duty.reserveAttestation(vote(fresh, 0, 1, "fresh-conflict"), store),
                 "after bootstrapping, the same-target-epoch guard applies normally");
+    }
+
+    @Test
+    public void aPriorVoteOnlyInAnUnconfirmedBeaconStillFailsClosed() throws Exception {
+        PQKey key = PQKey.createNew();
+        ValidatorPubkeyIndex.register(key.getPubKey());
+        StakeRecord stake = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
+                key.getPubKeyHash());
+        stake.setBlockHash(genesis.getHash());
+        stake.setActivatedEpoch(0);
+        store.saveStakeDeposit(stake);
+
+        // The key signs its first vote while the chain has no confirmed history
+        // yet (the local guard row exists at that point).
+        AttestationData signed = vote(key, 0, 1, "head-a");
+        AttestationSigner.sign(signed, key, params);
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertTrue(duty.reserveAttestation(signed, store), "precondition: first vote signed");
+
+        // A live confirmed chain exists (from another validator's vote).
+        PQKey anchor = PQKey.createNew();
+        ValidatorPubkeyIndex.register(anchor.getPubKey());
+        AttestationData anchorVote = vote(anchor, 0, 1, "anchor-head");
+        AttestationSigner.sign(anchorVote, anchor, params);
+        Block anchorBeacon = confirmVoteInBeacon(anchorVote);
+        assertEquals(1L, store.getRewardChainLength(anchorBeacon.getHash()),
+                "precondition: the confirmed chain has history past genesis");
+
+        // The key's own prior vote is only in an UNCONFIRMED beacon (a losing
+        // branch), then its local duty rows are lost.
+        store.put(unconfirmedBeaconEmbedding(signed));
+        String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
+        store.deletePosState("duty", guardKey);
+        store.deletePosState("duty", "attested");
+
+        ValidatorDutyService restored = new ValidatorDutyService();
+        assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
+                "an active validator with no chain-visible vote must still fail closed");
+        assertNull(store.getPosState("duty", guardKey),
+                "a refused vote must not seed the guard row");
+    }
+
+    private Block unconfirmedBeaconEmbedding(AttestationData att) throws Exception {
+        Block beacon = Block.createBlock(params, genesis, genesis);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        RewardInfo ri = new RewardInfo();
+        ri.setChainlength(1L);
+        ri.setPrevRewardHash(genesis.getHash());
+        ri.setBlocks(new HashSet<>());
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setData(ri.toByteArray());
+        beacon.addTransaction(rewardTx);
+        SlotData sd = new SlotData(params.getSlotsPerEpoch(), 1L, 0L, genesis.getHash());
+        sd.setAttestations(new ArrayList<>(List.of(att)));
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
+        beacon.addTransaction(SlotDataCodec.toTransaction(params, sd));
+        store.put(beacon);
+        return beacon;
     }
 
     private AttestationData vote(PQKey key, long sourceEpoch, long targetEpoch,

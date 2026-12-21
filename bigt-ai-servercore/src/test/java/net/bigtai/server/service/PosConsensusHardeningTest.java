@@ -62,6 +62,16 @@ public class PosConsensusHardeningTest {
     }
 
     @Test
+    public void prunedDutyHistoryWalkFailsClosed() {
+        PrunedHistoryStore store = new PrunedHistoryStore();
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertFalse(duty.reserveAttestation(signingVote(101, 2, 3, 7), store.proxy()),
+                "a pruned confirmed-history walk cannot prove absence of a prior vote");
+        assertFalse(store.records.containsKey("duty/attestation_guard_"
+                + Sha256Hash.of(new byte[] { 1, 2, 3 })));
+    }
+
+    @Test
     public void legacyDutyMigrationFailsClosedWithoutAnExplicitFloor() {
         String migrate = System.getProperty("pos.duty.migrateLegacy");
         String floor = System.getProperty("pos.duty.migrateLegacyFloorEpoch");
@@ -300,6 +310,54 @@ public class PosConsensusHardeningTest {
                 case "commitDatabaseBatchWrite" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
+        }
+    }
+
+    private static class PrunedHistoryStore implements java.lang.reflect.InvocationHandler {
+        private final java.util.Map<String, byte[]> records = new java.util.HashMap<>();
+        private final Sha256Hash tip = h(77);
+
+        net.bigtai.store.BlockStoreInterface proxy() {
+            return (net.bigtai.store.BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] { net.bigtai.store.BlockStoreInterface.class }, this);
+        }
+
+        @Override
+        public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] arguments) {
+            switch (method.getName()) {
+                case "getPosState":
+                    return records.get(arguments[0] + "/" + arguments[1]);
+                case "savePosState":
+                    records.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
+                    return null;
+                case "getMaxConfirmedReward":
+                    return new net.bigtai.core.TXReward(tip, true, false, h(76), null, 1L);
+                case "get":
+                    return null;
+                case "isBlockPruned":
+                    return true;
+                case "getRewardConfirmed":
+                    return true;
+                case "getStakeDeposit": {
+                    StakeRecord stake = new StakeRecord((byte[]) arguments[0],
+                            net.bigtai.server.service.StakeService.MIN_STAKE,
+                            Sha256Hash.of((byte[]) arguments[0]).getBytes());
+                    stake.setActivatedEpoch(0);
+                    return stake;
+                }
+                case "getParams":
+                    return net.bigtai.params.TestParams.get();
+                case "commitDatabaseBatchWrite":
+                    return null;
+                case "toString":
+                    return "PrunedHistoryStore";
+                case "hashCode":
+                    return System.identityHashCode(proxy);
+                case "equals":
+                    return proxy == arguments[0];
+                default:
+                    throw new UnsupportedOperationException(method.getName());
+            }
         }
     }
 
