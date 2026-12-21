@@ -6672,6 +6672,9 @@ public class CasperService {
         }
         ensureCheckpoint(epoch - 1, store);
         Checkpoint parent = checkpoints.get(epoch - 1);
+        Block targetBlockForAncestry = store.get(target.blockHash);
+        long targetChainlengthForAncestry = targetBlockForAncestry == null
+                ? -1L : chainlengthOfBlock(targetBlockForAncestry, store);
 
         // One chain-read inclusion set per evaluation: justification and both
         // finalization rules read the same confirmed tip, so the 320-slot walk
@@ -6710,6 +6713,10 @@ public class CasperService {
         // this node's live/confirmed table.
         BigInteger totalStake = leakedTotalStake(store, epoch, target.blockHash);
         if (totalStake.compareTo(BigInteger.ZERO) <= 0) {
+            if (log.isDebugEnabled()) {
+                log.debug("Finality diagnostics: targetEpoch={} targetBlock={} no active stake ({}); skipping",
+                        epoch, target.blockHash, totalStake);
+            }
             return;
         }
         BigInteger twoThirds = justificationThreshold(totalStake);
@@ -6717,13 +6724,30 @@ public class CasperService {
         Sha256Hash countedBlockHash = target.blockHash;
         Sha256Hash countedParentHash = parent != null ? parent.blockHash : null;
 
+        if (log.isDebugEnabled()) {
+            Checkpoint localJustified = getJustifiedCheckpoint();
+            Checkpoint localFinalized = getLastFinalizedCheckpoint();
+            long chainEpoch = targetChainlengthForAncestry >= 0
+                    ? targetChainlengthForAncestry / Math.max(1L, networkParameters.getSlotsPerEpoch())
+                    : -1L;
+            log.debug("Finality diagnostics: targetEpoch={} targetBlock={} targetChainEpoch={} "
+                    + "localJustifiedEpoch={} localJustifiedBlock={} localFinalizedEpoch={} "
+                    + "localFinalizedBlock={} targetJustified={} parentEpoch={} parentJustified={} "
+                    + "parentFinalized={} totalStake={} includedVotes={} voteSources={}",
+                    epoch, target.blockHash, chainEpoch,
+                    localJustified == null ? null : localJustified.epoch,
+                    localJustified == null ? null : localJustified.blockHash,
+                    localFinalized == null ? null : localFinalized.epoch,
+                    localFinalized == null ? null : localFinalized.blockHash,
+                    target.justified, parent == null ? null : parent.epoch,
+                    parent != null && parent.justified, parent != null && parent.finalized,
+                    totalStake, included.size(), voteSourceDistribution(included, epoch));
+        }
+
         // FIN-N5 (2026-12-15 review): finality must use the chain-derived
         // justified set on the target's ancestry, not the node-local
         // `parent.justified` flag. Compute it once for both justification and
         // the finalization link.
-        Block targetBlockForAncestry = store.get(target.blockHash);
-        long targetChainlengthForAncestry = targetBlockForAncestry == null
-                ? -1L : chainlengthOfBlock(targetBlockForAncestry, store);
         Set<Long> justifiedOnTargetAncestry = null;
         if (!target.justified) {
             // C4 (latest review): the source base is the highest epoch JUSTIFIED
@@ -6752,6 +6776,13 @@ public class CasperService {
                 // pending votes. Counting is per (validator, target-epoch):
                 // later votes in newer epochs never erase this epoch's votes.
                 BigInteger votedStake = votedStakeFor(target, null, store, included);
+                if (log.isDebugEnabled()) {
+                    log.debug("Justification diagnostics: targetEpoch={} sourceEpoch={} "
+                            + "ancestryJustified={} votedStake={}/{} need={} voteSources={}",
+                            epoch, sourceEpoch, new java.util.TreeSet<>(ancestryJustified),
+                            votedStake, totalStake, twoThirds,
+                            voteSourceDistribution(included, epoch));
+                }
                 if (isSupermajority(votedStake, totalStake)
                         && canSwitchJustification(target, justifySource, store)) {
                     if (!checkpointStillCounted(target, epoch, countedBlockHash)) {
@@ -6786,9 +6817,22 @@ public class CasperService {
 							currentInclusionTip(store, target.blockHash),
 							networkParameters.getSlotsPerEpoch(), store);
 		}
+		if (log.isDebugEnabled() && target.justified && parent != null && !parent.finalized) {
+			log.debug("Finalization diagnostics: targetEpoch={} parentEpoch={} parentJustified={} "
+					+ "parentOnTargetAncestry={} voteSources={}",
+					epoch, parent.epoch, parent.justified,
+					justifiedOnTargetAncestry.contains(parent.epoch),
+					voteSourceDistribution(included, epoch));
+		}
 		if (target.justified && parent != null && !parent.finalized
 				&& justifiedOnTargetAncestry.contains(parent.epoch)) {
 			BigInteger link = votedStakeFor(target, parent.blockHash, store, included);
+			if (log.isDebugEnabled()) {
+				log.debug("Finalization link: targetEpoch={} parentEpoch={} parentBlock={} "
+						+ "linkWeight={}/{} voteSources={}",
+						epoch, parent.epoch, parent.blockHash, link, totalStake,
+						voteSourceDistribution(included, epoch));
+			}
 			if (isSupermajority(link, totalStake)) {
 				if (!checkpointStillCounted(target, epoch, countedBlockHash)
 						|| !checkpointStillCounted(parent, parent.epoch, countedParentHash)) {
@@ -6807,6 +6851,25 @@ public class CasperService {
 				pruneEpochVotes(parent.epoch, store);
 			}
 		}
+	}
+
+	/**
+	 * C1 diagnostic (review: consensus critic): only reads the in-memory
+	 * inclusion map to describe the vote-source distribution for one target
+	 * epoch. Never mutates state; used exclusively behind debug logging so a
+	 * stalled finality run can be diagnosed from node logs.
+	 */
+	static String voteSourceDistribution(Map<String, AttestationData> included, long targetEpoch) {
+		if (included == null || included.isEmpty()) {
+			return "{}";
+		}
+		java.util.Map<Long, Integer> counts = new java.util.TreeMap<>();
+		for (AttestationData att : included.values()) {
+			if (att != null && att.getTargetEpoch() == targetEpoch) {
+				counts.merge(att.getSourceEpoch(), 1, Integer::sum);
+			}
+		}
+		return counts.toString();
 	}
 
     /**

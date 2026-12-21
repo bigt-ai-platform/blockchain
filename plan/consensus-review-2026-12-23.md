@@ -4221,3 +4221,24 @@ Evidence: `plan/verification/2026-12-20-anchor-fix/`.
   diagnostic capture (`docker-seed-outage-drill-default.log`,
   `docker-seed-outage-drill.log`, `docker-seed-outage-drill-diagnostic.log`,
   `docker-seed-outage-drill-diagnostic-finality.txt`).
+
+## Review follow-up — 2026-12-21 (C1–C4 implementation pass)
+
+Baseline was `1cf6a8125`; no L0 consensus rule was changed in this pass. The
+unrelated working-tree diagnostics were preserved.
+
+| ID | Status | Change and evidence |
+|---|---|---|
+| C2 | Fixed locally | `BlockStoreService.applyConfirmedBeaconChainState` now derives the epoch axis from each confirmed beacon's `RewardInfo.chainlength` (`chainlength / slotsPerEpoch`, boundary `-1`), sorts beacons by reward chainlength, snapshots validators at the chain boundary, and applies the inactivity leak once per closed chain epoch in the batch. Confirm-time `finalityEpochs` now carry chain epochs only. Removed the wall-clock `getEpochForSlot(sd.getSlot())` leak/finality keys. **Test:** `ConfirmLeakEpochDomainDbTest` (2/2, real PostgreSQL store) with a far-future wall slot: chain-epoch leak/checkpoint keys only, no wall-epoch leak/pending/casper keys, one leak application per closed epoch anchored at the earliest reward-chainlength beacon, chain epochs fed to `finalizeCheckpoint`. |
+| C4 | Fixed (advisory) | `DispatcherController.hasStrictSupermajority` mirrors the consensus strict predicate `3 * voted > 2 * total`; `getOptimisticFinality` uses it instead of `>= 2/3`. **Test:** `OptimisticFinalitySupermajorityTest` (3/3 boundary cases: below 2/3, exactly 2/3, strictly above). |
+| C1 | Open — diagnostics only, no rule change | Added debug-only diagnostics in `CasperService.finalizeCheckpointLocked` (target/chain epoch, local justified/finalized, parent flags, ancestry justified set, vote weight/link weight, vote-source distribution) and `SlotTickService` epoch finality tick start/end. Added `SeedOutageFinalityRecoveryDbTest` (1/1 against real PostgreSQL): an epoch with 3/5 votes then rejoin with 5/5 chain-derived sources resumes finality through the consecutive link. That test is **green at baseline**, so it does not reproduce the live stall and is not claimed as C1 red evidence. The live Docker `seed-outage-drill.sh` failure remains the open evidence: all five nodes at chainlength 209–213, `justifiedEpoch=3`, `finalizedEpoch=1`, after a 120s 2/5 outage. Root cause is not yet proven; candidate causes include restart/range-sync slowness preventing restarted validators from attesting promptly, vote-source/finality-link recovery over the outage gap, and the confirm-path wall-epoch defect (now fixed). Any rule change requires explicit user confirmation, a fresh genesis plan and one coordinated image. |
+| C3 | Open — verification gap | No new real proposer/verifier/confirm/connect drive-through tests for the 12-23 helper/mock-only closure list were added in this pass. `ConfirmLeakEpochDomainDbTest` closes the C2 side of the gap by driving the real confirm-path handler against real PostgreSQL; `SeedOutageFinalityRecoveryDbTest` drives real `CasperService.finalizeCheckpoint` but is not the live outage harness. |
+
+### Verification run in this pass
+
+- `mvn -q -pl bigt-ai-servercore -am -Dtest=ConfirmLeakEpochDomainDbTest,SeedOutageFinalityRecoveryDbTest -Dsurefire.failIfNoSpecifiedTests=false test`: both classes passed (`ConfirmLeakEpochDomainDbTest` 2/2, `SeedOutageFinalityRecoveryDbTest` 1/1) against local PostgreSQL.
+- `mvn -q -pl layer0-server -am -Dtest=OptimisticFinalitySupermajorityTest -Dsurefire.failIfNoSpecifiedTests=false test`: 3/3 passed.
+- `mvn -q -DskipTests package`: exit 0.
+- Related finality/leak suites: `LeakFinalityDeterminismDbTest` 1/1, `LeakFailureRetryTest` 1/1, `LeakRecordDomainTest` 3/3, `LeakFinalityCarryForwardDbTest` 1/1, `FinalityRetryWindowTest` 3/3 — all green.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- Docker acceptance gate was not run on this host (no Docker available in this environment): `run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh` and `seed-outage-drill.sh` remain open evidence items. `mvn -B verify` full gate and exact final jar/image parity remain to be run after the C1/C3 work is complete.

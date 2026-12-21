@@ -462,9 +462,12 @@ public class DispatcherController extends BaseDispatcherController {
 				java.math.BigInteger total = stakeService.getTotalActiveStake(store);
 				resp.setHeadVoteWeight(String.valueOf(weight));
 				resp.setTotalStake(total.toString());
-				resp.setSupermajority(total.signum() > 0 && java.math.BigInteger.valueOf(weight)
-						.multiply(java.math.BigInteger.valueOf(3))
-						.compareTo(total.multiply(java.math.BigInteger.valueOf(2))) >= 0);
+				// C4 (review: consensus critic): consensus uses the STRICT
+				// Casper rule 3 * voted > 2 * total. Reporting >= 2/3 made this
+				// read-only diagnostic claim a supermajority at exactly 2/3,
+				// where justification/finalization would refuse. Mirror the
+				// consensus predicate exactly so the diagnostic cannot mislead.
+				resp.setSupermajority(hasStrictSupermajority(java.math.BigInteger.valueOf(weight), total));
 			}
 			CasperService.Checkpoint justified = casperService.getJustifiedCheckpoint(store);
 			if (justified != null) {
@@ -515,6 +518,20 @@ public class DispatcherController extends BaseDispatcherController {
 		default:
 			return false;
 		}
+	}
+
+	/**
+	 * The read-only optimistic-finality diagnostic must use the SAME strict
+	 * {@code 3 * voted > 2 * total} predicate as consensus justification and
+	 * finalization, not {@code >=}. Package-private so the threshold boundary is
+	 * directly testable without spinning a server.
+	 */
+	static boolean hasStrictSupermajority(java.math.BigInteger voted, java.math.BigInteger total) {
+		if (voted == null || total == null || total.signum() <= 0) {
+			return false;
+		}
+		return voted.multiply(java.math.BigInteger.valueOf(3))
+				.compareTo(total.multiply(java.math.BigInteger.valueOf(2))) > 0;
 	}
 
 	@Override

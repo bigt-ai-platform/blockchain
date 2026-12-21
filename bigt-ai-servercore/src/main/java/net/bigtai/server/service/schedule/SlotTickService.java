@@ -81,6 +81,10 @@ public class SlotTickService {
         // older epoch could still become permanently ineligible when E-1
         // justified in the same tick.
         long oldest = Math.max(0L, chainEpoch - 1 - FINALITY_RETRY_EPOCHS);
+        if (log.isDebugEnabled()) {
+            log.debug("Finality tick evaluate: chainEpoch={} oldestEpoch={} newestEpoch={} retryEpochs={}",
+                    chainEpoch, oldest, chainEpoch - 1, finalityRetryEpochs(chainEpoch));
+        }
         for (long e = oldest; e <= chainEpoch - 1; e++) {
             if (e == chainEpoch - 1) {
                 slotService.processEpoch(e, store);
@@ -257,6 +261,20 @@ public class SlotTickService {
                     }
                 }
                 if (chainEpoch != lastProcessedEpoch) {
+                    if (log.isDebugEnabled()) {
+                        net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+                        if (casper != null) {
+                            net.bigtai.server.service.CasperService.Checkpoint beforeJ =
+                                    casper.getJustifiedCheckpoint(store);
+                            net.bigtai.server.service.CasperService.Checkpoint beforeF =
+                                    casper.getLastFinalizedCheckpoint(store);
+                            log.debug("Epoch tick finality start: chainEpoch={} lastProcessedEpoch={} "
+                                    + "justifiedEpoch={} finalizedEpoch={}",
+                                    chainEpoch, lastProcessedEpoch,
+                                    beforeJ == null ? null : beforeJ.getEpoch(),
+                                    beforeF == null ? null : beforeF.getEpoch());
+                        }
+                    }
                     // Evaluate the just-COMPLETED chain epoch: only its
                     // attestations are complete. Evaluating the current
                     // epoch (which has no votes yet at its first tick) would
@@ -267,6 +285,19 @@ public class SlotTickService {
                     // core lookback window under the strict-finality gate so a
                     // late vote can still justify its epoch.
                     evaluateFinalityForTick(slotService, chainEpoch, store);
+                    if (log.isDebugEnabled()) {
+                        net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+                        if (casper != null) {
+                            net.bigtai.server.service.CasperService.Checkpoint afterJ =
+                                    casper.getJustifiedCheckpoint(store);
+                            net.bigtai.server.service.CasperService.Checkpoint afterF =
+                                    casper.getLastFinalizedCheckpoint(store);
+                            log.debug("Epoch tick finality end: chainEpoch={} justifiedEpoch={} finalizedEpoch={}",
+                                    chainEpoch,
+                                    afterJ == null ? null : afterJ.getEpoch(),
+                                    afterF == null ? null : afterF.getEpoch());
+                        }
+                    }
                     lastProcessedEpoch = chainEpoch;
                 }
                 epochConsecutiveFailures.set(0);

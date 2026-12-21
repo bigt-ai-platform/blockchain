@@ -3792,38 +3792,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						chainBeacons.add(new Object[] { chainlength, b });
 					}
 				}
-				chainBeacons.sort(Comparator.comparingLong(o -> (Long) o[0]));
-				for (Object[] entry : chainBeacons) {
-					Block blk = ((BlockWrap) entry[1]).getBlock();
-					// Fail-closed: a persistence error aborts the batch.
-					net.bigtai.core.SlotData sd = slotDataOf(blk);
-					if (sd != null) {
-						long boundaryEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 1;
-						// Proposer selection two epochs later reads this immutable
-						// snapshot instead of each node's live local set.
-						net.bigtai.server.service.SlotService slotService = slotServiceProvider.getIfAvailable();
-						if (slotService != null) {
-							slotService.snapshotValidatorsForEpoch(boundaryEpoch, blockStore,
-									networkParameters.getSlotsPerEpoch());
-						}
-						// Real inactivity leak: applied at the epoch boundary
-						// (keyed to this beacon) when finality is stalled, so the
-						// balance bleed is a deterministic chain function and is
-						// reverted on unconfirm.
-						net.bigtai.server.service.CasperService casperLeak =
-								casperServiceProvider.getIfAvailable();
-						if (casperLeak != null) {
-							casperLeak.applyInactivityLeak(boundaryEpoch, blk, blockStore);
-						}
-						// Chain-driven finality is evaluated AFTER the commit
-						// (see below): the two most recently completed slot-epochs
-						// have complete votes. Only collect the epochs here.
-						long slotEpoch = networkParameters.getEpochForSlot(sd.getSlot());
-						for (long e = Math.max(0, slotEpoch - 2); e < slotEpoch; e++) {
-							finalityEpochs.add(e);
-						}
-					}
-				}
+				finalityEpochs.addAll(applyConfirmedBeaconChainState(chainBeacons,
+						networkParameters.getSlotsPerEpoch(),
+						slotServiceProvider.getIfAvailable(),
+						casperServiceProvider.getIfAvailable(), blockStore));
 			}
 
 			// Withdrawable epochs for SLASHING/EXIT blocks are set when the
@@ -3953,6 +3925,67 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		} finally {
 			blockStore.defaultDatabaseBatchWrite();
 		}
+	}
+
+	/**
+	 * C2 (review: consensus critic): the epoch axis of confirmed chain state
+	 * (inactivity leak, validator snapshot, finality) is the CHAIN epoch
+	 * derived from each beacon's reward chainlength. The beacon's wall-clock
+	 * slot epoch is a different, ~10^5x larger axis: feeding it to
+	 * {@code applyInactivityLeak} persisted owner_/base_/pending_&lt;wallEpoch&gt;
+	 * rows, and feeding it to {@code finalizeCheckpoint} no-op'd against every
+	 * chain checkpoint. Derive the just-closed boundary epoch from the reward
+	 * position instead, matching
+	 * {@code PosTransitionService.applyChainOrderedTransitions}
+	 * (chainlength / slotsPerEpoch - 1) and {@code SlotService.currentChainEpoch}.
+	 *
+	 * <p>Beacons are processed in ascending reward-chainlength order so the
+	 * first beacon of the following epoch freezes the boundary deterministically
+	 * and each closed epoch applies its leak exactly once in this batch. Returns
+	 * the chain epochs to re-evaluate for finality after the confirm commit.
+	 */
+	static java.util.Set<Long> applyConfirmedBeaconChainState(List<Object[]> chainBeacons,
+			long slotsPerEpoch, net.bigtai.server.service.SlotService slotService,
+			net.bigtai.server.service.CasperService casperLeak, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		java.util.Set<Long> finalityEpochs = new java.util.TreeSet<>();
+		if (chainBeacons == null || chainBeacons.isEmpty() || slotsPerEpoch <= 0) {
+			return finalityEpochs;
+		}
+		List<Object[]> ordered = new ArrayList<>(chainBeacons);
+		ordered.sort(Comparator.comparingLong(o -> (Long) o[0]));
+		java.util.Set<Long> leakEpochsThisBatch = new java.util.HashSet<>();
+		for (Object[] entry : ordered) {
+			long beaconChainlength = (Long) entry[0];
+			Block blk = ((BlockWrap) entry[1]).getBlock();
+			if (beaconChainlength < 0) {
+				continue;
+			}
+			long chainEpoch = beaconChainlength / slotsPerEpoch;
+			long boundaryEpoch = chainEpoch - 1;
+			if (boundaryEpoch >= 0) {
+				// Proposer selection two epochs later reads this immutable
+				// snapshot instead of each node's live local set.
+				if (slotService != null) {
+					slotService.snapshotValidatorsForEpoch(boundaryEpoch, blockStore, slotsPerEpoch);
+				}
+				// Real inactivity leak: applied at the epoch boundary (keyed to
+				// this beacon) when finality is stalled, so the balance bleed is
+				// a deterministic chain function and is reverted on unconfirm.
+				// One canonical application per closed epoch in this batch;
+				// applyInactivityLeak is idempotent per epoch across batches.
+				if (casperLeak != null && leakEpochsThisBatch.add(boundaryEpoch)) {
+					casperLeak.applyInactivityLeak(boundaryEpoch, blk, blockStore);
+				}
+			}
+			// Chain-driven finality is evaluated AFTER the commit (see above):
+			// the two most recently completed chain epochs have complete votes.
+			// Only collect the epochs here.
+			for (long e = Math.max(0, chainEpoch - 2); e < chainEpoch; e++) {
+				finalityEpochs.add(e);
+			}
+		}
+		return finalityEpochs;
 	}
 
 	/**
