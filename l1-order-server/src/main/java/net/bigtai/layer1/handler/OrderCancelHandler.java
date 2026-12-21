@@ -37,7 +37,7 @@ public class OrderCancelHandler implements BlockTypeHandler {
 		if (!new OrderValidationSupport(params, ctx.store()).checkOrderCancelAuthorized(ctx.block(), hardened)) {
 			return false;
 		}
-		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
+		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay(params);
 		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), params, ctx.store(), limit);
 	}
 

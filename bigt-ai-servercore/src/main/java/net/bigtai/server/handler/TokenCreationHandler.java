@@ -89,7 +89,8 @@ public class TokenCreationHandler implements BlockTypeHandler {
 			return true;
 		}
 		long limit = ctx.chainlength()
-				- net.bigtai.server.stablecoin.StablecoinPolicySupport.policyDelay();
+				- net.bigtai.server.stablecoin.StablecoinPolicySupport.policyDelay(
+						ctx.base().getNetworkParameters());
 		return net.bigtai.server.stablecoin.StablecoinTransferHandler.mintOutputsEligible(
 				ctx.block(), ctx.store(), ctx.base().getNetworkParameters(), limit);
 	}

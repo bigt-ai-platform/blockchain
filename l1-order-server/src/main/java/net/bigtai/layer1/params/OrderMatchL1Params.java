@@ -32,6 +32,9 @@ public class OrderMatchL1Params extends MainNetParams {
      */
     public static final long MONEY_FORMAT_ACTIVATION_CHAINLENGTH = 0L;
 
+    /** Stablecoin policy blocks bind from genesis on the fresh ORDER chain. */
+    public static final long STABLECOIN_POLICY_ACTIVATION_CHAINLENGTH = 0L;
+
     public OrderMatchL1Params() {
         this("ordermatch");
     }
@@ -46,6 +49,13 @@ public class OrderMatchL1Params extends MainNetParams {
         setSingleProposer(false);
         setHardeningChainlength(HARDENING_ACTIVATION_CHAINLENGTH);
         setMoneyFormatChainlength(MONEY_FORMAT_ACTIVATION_CHAINLENGTH);
+        // A stablecoin policy must be at least one finality window old before
+        // it binds value. Finality is ~2 epochs (2 * slotsPerEpoch slots at
+        // 12s/slot); chainlength advances with the beacon chain, so pin the
+        // delay to that chain-derived window instead of the 1-block test
+        // default.
+        setStablecoinPolicyDelay((int) Math.max(1L, 2L * getSlotsPerEpoch()));
+        setStablecoinPolicyActivationChainlength(STABLECOIN_POLICY_ACTIVATION_CHAINLENGTH);
         validateActivationHeights(this);
     }
 
@@ -66,6 +76,10 @@ public class OrderMatchL1Params extends MainNetParams {
         if (params.getMoneyFormatChainlength() != 0L) {
             throw new IllegalStateException("ORDER v3 money format must bind from block 0, not "
                     + params.getMoneyFormatChainlength());
+        }
+        if (params.getStablecoinPolicyActivationChainlength() != 0L) {
+            throw new IllegalStateException("ORDER stablecoin policy must bind from block 0, not "
+                    + params.getStablecoinPolicyActivationChainlength());
         }
     }
 

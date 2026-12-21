@@ -32,9 +32,8 @@ Implemented in this slice:
   no local PostgreSQL is reachable (same pattern as `OutputsIdempotencyDbTest`).
 
 Not yet implemented (see §12): dedicated SQL tables (v1 uses `userdata`),
-same-version conflict detection, height-gated activation, seize, policy admin
-API/UI, token-profile issuance tooling, live-token integration test, and a
-policy cache.
+seize, policy admin API/UI, token-profile issuance tooling, live-token
+integration test, and a persistent (cross-block) policy cache.
 
 Goal: make issuer address blocking **consensus-enforced** for Track B native
 HKD, with an optional seizure path. This is a hard-fork feature: old nodes do
@@ -148,14 +147,14 @@ Rules:
 - `policyVersion = latest.policyVersion + 1`; reject gaps, rollback or replay.
 - `previousPolicyHash` must equal the latest confirmed policy block hash.
 - `entries` must be sorted, unique, and hash to `listRoot`.
-- Address hash = `SHA-256(hash160)`, where `hash160` is derived from the
-  **connected output script** (never the stored `UTXO.fromaddress`):
-  P2PKH → its hash160; P2PK (incl. PQ keys) → `hash160(pubkey)`, so the same
-  key maps to the same entry regardless of script form. Do not store raw
-  addresses on chain.
-- Scripts that cannot be normalized to one hash160 (bare multisig, P2SH,
-  unknown) are **rejected** for stablecoin inputs and outputs once a policy
-  exists; otherwise a denylisted holder escapes by moving to such a script.
+- Address hash = double SHA-256 of the canonical literal address string
+  (`StablecoinPolicy.addressHash`), so raw holder addresses are not stored on
+  chain. A PQ key can expose two literal forms (script address base58 and
+  `PQAddress` hex); order/payout checks evaluate both forms with deny-final
+  semantics. Scripts that cannot resolve to a canonical address are rejected
+  for stablecoin inputs and outputs once a policy exists. A future version can
+  replace literal-string hashing with `SHA-256(hash160)` script normalization
+  if a single key form is required across legacy/PQ scripts.
 - `asset.class=stablecoin` lives in `TokenKeyValues`, which is
   issuer-supplied. The classification of the **first** issuance (tokenindex
   0) is authoritative and immutable; reissuances cannot drop it.
@@ -276,12 +275,12 @@ for `BLOCKTYPE_TRANSFER` on `L1-order`:
   is `checkPreConfirm` at the confirming chainlength `L`.
 - Effective rule: a transfer confirmed at `L` is checked against the highest
   version policy confirmed at or before `L - policyDelay`
-  (`StablecoinPolicySupport.activePolicy`). `policyDelay` is the consensus
-  constant `StablecoinPolicySupport.POLICY_DELAY_BLOCKS` (1 block). It used to
-  be a `-D` system property; that let two validators compute different
-  policy-in-force heights from the same beacon, so changing it now requires a
-  coordinated release. The policy row's confirmation chainlength comes from
-  the block evaluation; no schema change is needed.
+  (`StablecoinPolicySupport.activePolicy`). `policyDelay` is a consensus chain
+  parameter (`NetworkParameters.stablecoinPolicyDelay`): default 1 on test/L0
+  parameters, and `OrderMatchL1Params` pins it to `2 * slotsPerEpoch` (two
+  epochs, the finality window on ORDER) instead of the old fixed 1-block
+  constant. The policy row's confirmation chainlength comes from the block
+  evaluation; no schema change is needed.
 - No policy in force: allow (non-stablecoin transfer, or pre-activation).
 - For each transaction, determine the stablecoin token ids present in inputs
   and outputs. Resolve each token's own policy; never apply issuer A's policy
@@ -780,48 +779,44 @@ consensus blockers below are fixed.**
   stablecoin handlers.
 - **Per-token transfer batching** so a confirmation veto cannot sink unrelated
   transfers.
+- **Chain-parameter policy delay and activation:** `NetworkParameters`
+  carries `stablecoinPolicyDelay` (default 1) and
+  `stablecoinPolicyActivationChainlength` (default 0); ORDER pins the delay to
+  `2 * slotsPerEpoch` and activation to genesis. Every handler derives the
+  in-force limit from the chain parameters instead of a JVM property.
+- **Stateless formal checks:** `StablecoinPolicyHandler.checkFormal` no longer
+  reads the store; store-dependent token/authority checks stay in `checkFull`.
+- **Performance:** `StablecoinPolicy.isEligible` reuses a transient entry set
+  instead of rebuilding a `HashSet` per input/output, and confirmation/mint
+  checks cache the active policy per token id for the pass.
+- **Classification freeze:** `latestToken` reads confirmed rows only;
+  `firstIssuanceToken` / `isStablecoinTokenId` freeze `asset.class=stablecoin`
+  on the confirmed first issuance so a reissue cannot disable enforcement.
 
 ### Remaining — production readiness
 
-1. **Production tuning / ordering tests.** `policyDelay` defaults to 1 block;
-   set it at least to the finality depth in production. Add tests for two nodes
-   observing policy/transfer events in opposite order and for the
-   effective-height boundary.
-2. **Adversarial review of the new confirmation path.** Exercise reorg across
-   a policy height, a policy that confirms while a matching payout is being
-   built, and a stablecoin order that is cancelled while paused.
-3. **Policy cache / performance.** Each confirmation check re-reads policy rows
-   and block evaluations; add a per-block cache keyed by
-   `(tokenid, maxChainlength)`.
+1. **Adversarial / ordering tests.** Add tests for two nodes observing
+   policy/transfer events in opposite order, reorg across a policy height, a
+   policy that confirms while a matching payout is being built, and a
+   stablecoin order that is cancelled while paused.
+2. **Persistent policy cache.** The per-pass policy cache is in place; a
+   cross-block cache keyed by `(tokenid, maxChainlength)` is still needed for
+   steady-state confirmation throughput.
 
 ### Remaining — hardening / operational
 
-5. **Formal checks read the database.** `checkFormal` performs the full policy
-   lookup, so the same work runs twice and a "formal" (stateless) check depends
-   on DB state. Keep `checkFormal` to parsing/ordering/authority-shape checks
-   and enforce store-dependent policy only in `checkFull`.
-6. **Performance/DoS.** Every stablecoin transfer re-reads all policy versions,
-   calls `getBlockWrap` per row, parses every entry, and `isEligible` rebuilds a
-   `HashSet` per call (O(n) per input and output). Add a per-block policy cache
-   and build the eligibility set once per policy.
-7. **Token lookup consistency.** `latestToken` falls back to an unconfirmed
-   token while policies are read confirmed-only; a reissue that drops
-   `asset.class` would silently disable enforcement. Freeze the stablecoin flag
-   on the first issuance and read it confirmed-only.
-8. **Activation height.** The block type is allowed on `L1-order` immediately;
-   add a chain-level activation height and reject pre-activation blocks.
-9. **Storage hardening.** Replace `UserData` rows with dedicated
+3. **Storage hardening.** Replace `UserData` rows with dedicated
    `stablecoin_policy`/`stablecoin_policy_entry` tables when the schema is
    frozen; keep the confirmed filter and add a policy cache.
-10. **Token creation tooling.** `Wallet.createStablecoinToken(...)` sets the
+4. **Token creation tooling.** `Wallet.createStablecoinToken(...)` sets the
     metadata; still add the operator/API flow that publishes the first policy.
-11. **M-of-N builder.** `Wallet.createStablecoinPolicyTransaction` adds one
+5. **M-of-N builder.** `Wallet.createStablecoinPolicyTransaction` adds one
     signature; add a merge/sign flow for the issuer threshold.
-12. **Redemption/pause semantics.** Define whether burn/redeem is allowed while
+6. **Redemption/pause semantics.** Define whether burn/redeem is allowed while
     paused.
-13. **Seize.** Optional `BLOCKTYPE_STABLECOIN_SEIZE` with legal ref, timelock,
+7. **Seize.** Optional `BLOCKTYPE_STABLECOIN_SEIZE` with legal ref, timelock,
     and burn/treasury outputs.
-14. **Remote e2e hardening.** Run the same flow on L1-order once its
+8. **Remote e2e hardening.** Run the same flow on L1-order once its
     transfer-block fork/confirmation instability is fixed, add policy v2, and
     promote the test from `-Dbigtangle.stablecoin.e2e=true` to a required gate.
     Run with:

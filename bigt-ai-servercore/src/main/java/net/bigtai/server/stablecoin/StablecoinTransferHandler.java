@@ -10,7 +10,6 @@ import org.slf4j.LoggerFactory;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.StablecoinPolicy;
-import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
@@ -116,16 +115,22 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                 }
             }
         }
-        final long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
+        final long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay(params);
+        final Map<String, StablecoinPolicy> policyCache = new HashMap<>();
         ScrollablePolicyLookup lookup = tokenid -> {
             if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 // Native BIG is never a stablecoin; avoid a policy query on the
                 // hot path for ordinary fee payments/transfers.
                 return null;
             }
+            if (policyCache.containsKey(tokenid)) {
+                return policyCache.get(tokenid);
+            }
             StablecoinPolicySupport.ActivePolicy active =
                     StablecoinPolicySupport.activePolicy(store, tokenid, limit);
-            return active == null ? null : active.policy;
+            StablecoinPolicy policy = active == null ? null : active.policy;
+            policyCache.put(tokenid, policy);
+            return policy;
         };
         for (Transaction tx : ctx.block().getTransactions()) {
             if (!checkTransaction(tx, null, store, params, lookup)) {
@@ -163,10 +168,9 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
         if (tx == null || store == null) {
             return true;
         }
-        Map<String, Token> tokenCache = new HashMap<>();
         Map<String, StablecoinPolicy> policyCache = new HashMap<>();
         return checkTransaction(tx, inputUtxos, store, params,
-                tokenid -> policy(store, tokenid, tokenCache, policyCache));
+                tokenid -> policy(store, tokenid, policyCache));
     }
 
     /**
@@ -179,13 +183,19 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
         if (tx == null || store == null) {
             return true;
         }
+        Map<String, StablecoinPolicy> policyCache = new HashMap<>();
         ScrollablePolicyLookup lookup = tokenid -> {
             if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                 return null;
             }
+            if (policyCache.containsKey(tokenid)) {
+                return policyCache.get(tokenid);
+            }
             StablecoinPolicySupport.ActivePolicy active =
                     StablecoinPolicySupport.activePolicy(store, tokenid, maxChainlength);
-            return active == null ? null : active.policy;
+            StablecoinPolicy policy = active == null ? null : active.policy;
+            policyCache.put(tokenid, policy);
+            return policy;
         };
         return checkTransaction(tx, null, store, params, lookup);
     }
@@ -201,6 +211,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
         if (block == null || store == null) {
             return true;
         }
+        Map<String, StablecoinPolicy> policyCache = new HashMap<>();
         for (Transaction tx : block.getTransactions()) {
             for (TransactionOutput out : tx.getOutputs()) {
                 if (out.getValue() == null) {
@@ -210,12 +221,19 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                 if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
                     continue;
                 }
-                StablecoinPolicySupport.ActivePolicy active =
-                        StablecoinPolicySupport.activePolicy(store, tokenid, maxChainlength);
-                if (active == null) {
+                StablecoinPolicy policy;
+                if (policyCache.containsKey(tokenid)) {
+                    policy = policyCache.get(tokenid);
+                } else {
+                    StablecoinPolicySupport.ActivePolicy active =
+                            StablecoinPolicySupport.activePolicy(store, tokenid, maxChainlength);
+                    policy = active == null ? null : active.policy;
+                    policyCache.put(tokenid, policy);
+                }
+                if (policy == null) {
                     continue;
                 }
-                if (active.policy.isPaused()) {
+                if (policy.isPaused()) {
                     return false;
                 }
                 String address = null;
@@ -226,7 +244,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                     address = null;
                 }
                 byte[] hash = StablecoinPolicySupport.addressHash(address);
-                if (hash == null || !active.policy.isEligible(hash)) {
+                if (hash == null || !policy.isEligible(hash)) {
                     return false;
                 }
             }
@@ -307,8 +325,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
     }
 
     private static StablecoinPolicy policy(BlockStoreInterface store, String tokenid,
-            Map<String, Token> tokenCache, Map<String, StablecoinPolicy> policyCache)
-            throws BlockStoreException {
+            Map<String, StablecoinPolicy> policyCache) throws BlockStoreException {
         if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
             // Native BIG is never a stablecoin; skip the token lookup on the
             // mempool hot path for ordinary fee payments.
@@ -317,13 +334,8 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
         if (policyCache.containsKey(tokenid)) {
             return policyCache.get(tokenid);
         }
-        Token token = tokenCache.get(tokenid);
-        if (token == null) {
-            token = StablecoinPolicySupport.latestToken(store, tokenid);
-            tokenCache.put(tokenid, token);
-        }
         StablecoinPolicy policy = null;
-        if (token != null && StablecoinPolicySupport.isStablecoinToken(token)) {
+        if (StablecoinPolicySupport.isStablecoinTokenId(store, tokenid)) {
             policy = StablecoinPolicySupport.latestPolicy(store, tokenid, true);
             log.debug("stablecoin policy lookup token {} -> {}", tokenid,
                     policy == null ? "none" : policy.getPolicyversion());

@@ -347,7 +347,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		Map<Sha256Hash, OrderRecord> sortedNewOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
 		final boolean moneyFormat = networkParameters.isMoneyFormatActive(beaconChainlength);
-		final long policyLimit = beaconChainlength - StablecoinPolicySupport.policyDelay();
+		final long policyLimit = beaconChainlength - StablecoinPolicySupport.policyDelay(networkParameters);
 		final boolean hardenedPayout = networkParameters.isHardeningActive(beaconChainlength);
 		HashMap<Sha256Hash, OrderRecord> remainingOrders = blockStore.getOrderMatchingIssuedOrders(prevHash);
 		// A version-3 order is invalid below the money-format height. The

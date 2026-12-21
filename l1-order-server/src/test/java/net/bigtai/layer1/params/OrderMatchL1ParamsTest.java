@@ -38,6 +38,17 @@ public class OrderMatchL1ParamsTest {
     }
 
     @Test
+    public void stablecoinPolicyDelayCoversAFinalityWindow() {
+        OrderMatchL1Params params = new OrderMatchL1Params();
+        assertEquals(2 * params.getSlotsPerEpoch(), params.getStablecoinPolicyDelay(),
+                "a policy must age at least two epochs before it binds value");
+        assertTrue(params.getStablecoinPolicyDelay() > 1,
+                "production ORDER must not use the 1-block test default");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> params.setStablecoinPolicyDelay(0));
+    }
+
+    @Test
     public void hardeningBindsFromGenesisOnTheFreshChain() {
         assertEquals(0L, OrderMatchL1Params.HARDENING_ACTIVATION_CHAINLENGTH);
         assertTrue(new OrderMatchL1Params().isHardeningActive(0L));
@@ -71,6 +82,12 @@ public class OrderMatchL1ParamsTest {
         money.setMoneyFormatChainlength(1L);
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                 () -> OrderMatchL1Params.validateActivationHeights(money));
+
+        OrderMatchL1Params stablecoin = new OrderMatchL1Params();
+        stablecoin.setStablecoinPolicyActivationChainlength(1L);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> OrderMatchL1Params.validateActivationHeights(stablecoin));
+        assertTrue(new OrderMatchL1Params().isStablecoinPolicyActive(0L));
 
         assertTrue(new OrderMatchL1Params().isHardeningActive(0L),
                 "a valid instance still passes the guard");

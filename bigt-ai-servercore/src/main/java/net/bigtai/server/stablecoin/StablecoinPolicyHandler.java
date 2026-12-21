@@ -28,12 +28,13 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
 
     @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-        return validate(ctx);
+        return validateFull(ctx);
     }
 
     @Override
     public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
-        return validate(ctx);
+        return validateStateless(ctx.block()) == null
+                ? SolidityState.getFailState() : SolidityState.getSuccessState();
     }
 
     @Override
@@ -78,62 +79,91 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
         return false;
     }
 
-    private SolidityState validate(SolidityContext ctx) throws BlockStoreException {
-        if (ctx.store() == null) {
-            // Formal checks can run without a store; the full check enforces
-            // the policy when the store is available.
-            return SolidityState.getSuccessState();
+    /**
+     * Stateless checks shared by formal and full validation: block/transaction
+     * shape, BIG-only fee inputs/outputs, policy payload parses, sorted list
+     * root and hex token id. Deliberately NEVER reads the store; database
+     * state belongs in {@link #validateFull}.
+     */
+    private StablecoinPolicy validateStateless(Block block) {
+        if (block == null) {
+            return null;
         }
-        Block block = ctx.block();
         Transaction tx = StablecoinPolicySupport.onlyTransaction(block);
         if (tx == null || tx.getData() == null
                 || !StablecoinPolicySupport.DATA_CLASS_NAME.equals(tx.getDataClassName())) {
-            return SolidityState.getFailState();
+            return null;
         }
         // Policy blocks now pay the normal BIG fee, so the single transaction
         // has a BIG input and change output. It must not move any other token.
-        for (TransactionOutput out : tx.getOutputs()) {
-            if (out.getValue() == null || !out.getValue().isBIG()) {
-                return SolidityState.getFailState();
+        if (tx.getOutputs() != null) {
+            for (TransactionOutput out : tx.getOutputs()) {
+                if (out.getValue() == null || !out.getValue().isBIG()) {
+                    return null;
+                }
             }
         }
-        for (TransactionInput in : tx.getInputs()) {
-            if (in.getOutpoint() == null) {
-                return SolidityState.getFailState();
-            }
-            UTXO utxo = ctx.store().getTransactionOutput(in.getOutpoint().getBlockHash(),
-                    in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
-            if (utxo == null || utxo.getValue() == null || !utxo.getValue().isBIG()) {
-                return SolidityState.getFailState();
+        if (tx.getInputs() != null) {
+            for (TransactionInput in : tx.getInputs()) {
+                if (in == null || in.getOutpoint() == null) {
+                    return null;
+                }
             }
         }
-
         StablecoinPolicy policy;
         try {
             policy = new StablecoinPolicy().parse(tx.getData());
         } catch (Exception e) {
-            return SolidityState.getFailState();
+            return null;
         }
         if (policy.getTokenid() == null || policy.getTokenid().isEmpty()
-                || policy.getPolicyversion() <= 0 || !policy.isValidList()) {
-            return SolidityState.getFailState();
+                || policy.getPolicyversion() <= 0 || policy.getTokenBlockHash() == null
+                || !policy.isValidList()) {
+            return null;
         }
         try {
             // Token ids are hex public keys; reject anything that could break
             // the store lookup or inject SQL.
             net.bigtai.core.Utils.HEX.decode(policy.getTokenid());
         } catch (RuntimeException e) {
+            return null;
+        }
+        return policy;
+    }
+
+    private SolidityState validateFull(SolidityContext ctx) throws BlockStoreException {
+        StablecoinPolicy policy = validateStateless(ctx.block());
+        if (policy == null) {
             return SolidityState.getFailState();
+        }
+        if (ctx.store() == null) {
+            // Preserve the store-less full-check behaviour: the stateless
+            // verdict above is the only one derivable without a store.
+            return SolidityState.getSuccessState();
+        }
+        if (ctx.base() != null && ctx.base().getNetworkParameters() != null
+                && !ctx.base().getNetworkParameters().isStablecoinPolicyActive(ctx.chainlength())) {
+            return SolidityState.getFailState();
+        }
+        Transaction tx = StablecoinPolicySupport.onlyTransaction(ctx.block());
+        if (tx.getInputs() != null) {
+            for (TransactionInput in : tx.getInputs()) {
+                UTXO utxo = ctx.store().getTransactionOutput(in.getOutpoint().getBlockHash(),
+                        in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+                if (utxo == null || utxo.getValue() == null || !utxo.getValue().isBIG()) {
+                    return SolidityState.getFailState();
+                }
+            }
         }
 
         Token token = StablecoinPolicySupport.latestToken(ctx.store(), policy.getTokenid());
-        if (token == null || !StablecoinPolicySupport.isStablecoinToken(token)
-                || policy.getTokenBlockHash() == null
+        Token first = StablecoinPolicySupport.firstIssuanceToken(ctx.store(), policy.getTokenid());
+        if (token == null || first == null || !StablecoinPolicySupport.isStablecoinToken(first)
                 || !policy.getTokenBlockHash().equals(token.getBlockHash())) {
             return SolidityState.getFailState();
         }
         String chainId = ctx.base() == null ? null : ctx.base().getNetworkParameters().getChainId();
-        if (!StablecoinPolicySupport.verifyAuthority(block, token, ctx.store(), chainId)) {
+        if (!StablecoinPolicySupport.verifyAuthority(ctx.block(), token, ctx.store(), chainId)) {
             return SolidityState.getFailState();
         }
 
@@ -149,11 +179,17 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
         if (ctx.store() == null) {
             return true;
         }
+        if (ctx.base() != null && ctx.base().getNetworkParameters() != null
+                && !ctx.base().getNetworkParameters().isStablecoinPolicyActive(ctx.chainlength())) {
+            return false;
+        }
         StablecoinPolicy policy = StablecoinPolicySupport.parsePolicy(ctx.block());
         if (policy == null) {
             return false;
         }
-        long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
+        long limit = ctx.chainlength()
+                - StablecoinPolicySupport.policyDelay(
+                        ctx.base() == null ? null : ctx.base().getNetworkParameters());
         StablecoinPolicySupport.ActivePolicy inForce = StablecoinPolicySupport
                 .activePolicy(ctx.store(), policy.getTokenid(), limit, ctx.blockHash());
         if (policy.getPolicyversion() == 1) {

@@ -39,6 +39,8 @@ public class StablecoinPolicy extends DataClass implements java.io.Serializable 
     private Sha256Hash listRoot = Sha256Hash.ZERO_HASH;
     private List<byte[]> entries = new ArrayList<>();
     private String legalRefHash;
+    /** Transient lookup set for the current entries (never serialized). */
+    private transient volatile Set<ByteArrayKey> entrySetCache;
 
     public String getTokenid() {
         return tokenid;
@@ -114,6 +116,7 @@ public class StablecoinPolicy extends DataClass implements java.io.Serializable 
 
     public void setEntries(List<byte[]> entries) {
         this.entries = entries == null ? new ArrayList<>() : entries;
+        this.entrySetCache = null;
     }
 
     public String getLegalRefHash() {
@@ -204,11 +207,17 @@ public class StablecoinPolicy extends DataClass implements java.io.Serializable 
     }
 
     private Set<ByteArrayKey> entrySet() {
-        Set<ByteArrayKey> set = new HashSet<>();
-        for (byte[] entry : entries) {
-            if (entry != null) {
-                set.add(new ByteArrayKey(entry));
+        Set<ByteArrayKey> set = entrySetCache;
+        if (set == null) {
+            set = new HashSet<>();
+            if (entries != null) {
+                for (byte[] entry : entries) {
+                    if (entry != null) {
+                        set.add(new ByteArrayKey(entry));
+                    }
+                }
             }
+            entrySetCache = set;
         }
         return set;
     }
@@ -274,6 +283,7 @@ public class StablecoinPolicy extends DataClass implements java.io.Serializable 
             for (int i = 0; i < size; i++) {
                 entries.add(Utils.readNBytes(dis));
             }
+            entrySetCache = null;
             legalRefHash = Utils.readNBytesString(dis);
             return this;
         }

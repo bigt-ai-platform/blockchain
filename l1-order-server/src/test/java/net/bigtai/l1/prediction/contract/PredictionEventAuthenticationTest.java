@@ -369,13 +369,13 @@ class PredictionEventAuthenticationTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID("coll-token")).thenReturn(List.of(collateral));
 
-        assertThrows(IllegalStateException.class, () -> executor.enforceCollateralPolicy(store, cfg, 10));
+        assertThrows(IllegalStateException.class, () -> executor.enforceCollateralPolicy(store, cfg, 10, params));
 
         // Native BIG collateral is unaffected.
         PredictionConfig bigCfg = new PredictionConfig("contract", new BigInteger("1000"),
                 NetworkParameters.BIGT_AI_TOKENID_STRING, "yes-token", "no-token", "q?", 1000, 100, 500,
                 BigInteger.TEN, List.of("r1", "r2", "r3"), 2);
-        executor.enforceCollateralPolicy(store, bigCfg, 10);
+        executor.enforceCollateralPolicy(store, bigCfg, 10, params);
     }
 
     @Test
@@ -1283,6 +1283,7 @@ class PredictionEventAuthenticationTest {
 
     private static Token stablecoinToken(String tokenid) {
         Token token = new Token(tokenid, "USDX");
+        token.setConfirmed(true);
         TokenKeyValues values = new TokenKeyValues();
         KeyValue kv = new KeyValue();
         kv.setKey(StablecoinPolicySupport.ASSET_CLASS_KEY);

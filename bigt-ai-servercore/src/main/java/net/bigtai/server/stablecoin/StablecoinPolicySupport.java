@@ -79,18 +79,55 @@ public final class StablecoinPolicySupport {
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
-        Token latestAny = null;
         Token latestConfirmed = null;
         for (Token token : tokens) {
-            if (latestAny == null || token.getTokenindex() > latestAny.getTokenindex()) {
-                latestAny = token;
-            }
-            if (token.isConfirmed()
+            if (token != null && token.isConfirmed()
                     && (latestConfirmed == null || token.getTokenindex() > latestConfirmed.getTokenindex())) {
                 latestConfirmed = token;
             }
         }
-        return latestConfirmed != null ? latestConfirmed : latestAny;
+        return latestConfirmed;
+    }
+
+    /**
+     * The confirmed first issuance (lowest token index) for a token id. The
+     * stablecoin classification is frozen on this row: a later reissue that
+     * drops {@code asset.class} must not silently disable policy enforcement,
+     * and an unconfirmed row must not enable it early.
+     */
+    public static Token firstIssuanceToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        List<Token> tokens = store.getTokenID(tokenid);
+        if (tokens == null || tokens.isEmpty()) {
+            return null;
+        }
+        Token first = null;
+        for (Token token : tokens) {
+            if (token == null || !token.isConfirmed()) {
+                continue;
+            }
+            if (first == null
+                    || token.getTokenindex() < first.getTokenindex()
+                    || (token.getTokenindex() == first.getTokenindex()
+                        && compareBlockHash(token, first) < 0)) {
+                first = token;
+            }
+        }
+        return first;
+    }
+
+    private static int compareBlockHash(Token a, Token b) {
+        String ah = a.getBlockHash() == null ? "" : a.getBlockHash().toString();
+        String bh = b.getBlockHash() == null ? "" : b.getBlockHash().toString();
+        return ah.compareTo(bh);
+    }
+
+    /**
+     * Chain-derived stablecoin classification: true only when the confirmed
+     * first issuance carries {@code asset.class=stablecoin}. Later reissues
+     * inherit the classification; unconfirmed rows do not activate it.
+     */
+    public static boolean isStablecoinTokenId(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        return isStablecoinToken(firstIssuanceToken(store, tokenid));
     }
 
     public static StablecoinPolicy parsePolicy(Block block) {
@@ -173,20 +210,16 @@ public final class StablecoinPolicySupport {
     }
 
     /**
-     * Number of blocks a confirmed policy waits before it binds transfers.
-     * Fixed at 1 so a policy and a transfer confirmed in the same beacon do
-     * not race on insertion order.
-     *
-     * <p>This is a consensus constant, not a tuning knob: when it was a JVM
-     * system property two validators with different {@code -D} values computed
-     * different policy-in-force heights for the same beacon. Changing it is a
-     * coordinated chain upgrade (a new release), never an operator setting.</p>
+     * Number of chainlength blocks a confirmed policy waits before it binds.
+     * The delay lives in {@link NetworkParameters} so every validator on the
+     * chain derives the same in-force height from its chain parameters, not
+     * from a JVM property or local setting.
      */
-    public static int policyDelay() {
-        return POLICY_DELAY_BLOCKS;
+    public static int policyDelay(NetworkParameters params) {
+        return params == null ? POLICY_DELAY_BLOCKS : Math.max(1, params.getStablecoinPolicyDelay());
     }
 
-    /** Consensus constant for {@link #policyDelay()} — see its contract. */
+    /** Default delay for callers without chain parameters (tests/L0). */
     public static final int POLICY_DELAY_BLOCKS = 1;
 
     /** A policy together with the confirmation position that makes it binding. */

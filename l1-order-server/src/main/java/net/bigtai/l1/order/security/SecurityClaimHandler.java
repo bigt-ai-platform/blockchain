@@ -161,7 +161,8 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         // not just the first qualifying entitlement output — and applies to
         // vote claims too (they still spend).
         if (hardening && !StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
-                ctx.base().getNetworkParameters(), ctx.chainlength() - StablecoinPolicySupport.policyDelay())) {
+                ctx.base().getNetworkParameters(),
+                ctx.chainlength() - StablecoinPolicySupport.policyDelay(ctx.base().getNetworkParameters()))) {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();

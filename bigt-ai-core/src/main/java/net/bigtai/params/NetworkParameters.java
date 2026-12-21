@@ -155,6 +155,52 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Chainlength delay between a confirmed stablecoin policy block and the
+	 * point where that policy binds transfers, mints and orders. This is a
+	 * CONSENSUS parameter: every node on the chain must ship the same value.
+	 *
+	 * <p>Default 1 preserves the original test-chain behaviour. Production
+	 * chains should pin this to at least their finality depth (see
+	 * {@code OrderMatchL1Params}), so a policy queued for confirmation at N
+	 * cannot race a transfer confirmed before the policy is irreversible.</p>
+	 */
+	protected int stablecoinPolicyDelay = 1;
+
+	public int getStablecoinPolicyDelay() {
+		return stablecoinPolicyDelay;
+	}
+
+	public void setStablecoinPolicyDelay(int chainlength) {
+		if (chainlength < 1) {
+			throw new IllegalArgumentException("stablecoinPolicyDelay must be >= 1, got " + chainlength);
+		}
+		this.stablecoinPolicyDelay = chainlength;
+	}
+
+	/**
+	 * First chainlength at which {@code BLOCKTYPE_STABLECOIN_POLICY} blocks are
+	 * valid. Chains re-cut from genesis pin 0; a running chain pins the agreed
+	 * coordinated-upgrade height. Default 0 keeps the fresh-chain behaviour.
+	 */
+	protected long stablecoinPolicyActivationChainlength = 0L;
+
+	public long getStablecoinPolicyActivationChainlength() {
+		return stablecoinPolicyActivationChainlength;
+	}
+
+	public void setStablecoinPolicyActivationChainlength(long chainlength) {
+		if (chainlength < 0) {
+			throw new IllegalArgumentException(
+					"stablecoinPolicyActivationChainlength must be >= 0, got " + chainlength);
+		}
+		this.stablecoinPolicyActivationChainlength = chainlength;
+	}
+
+	public boolean isStablecoinPolicyActive(long chainlength) {
+		return chainlength >= stablecoinPolicyActivationChainlength;
+	}
+
+	/**
 	 * The set of {@link BlockType}s that a node running these parameters will
 	 * accept. Layer 0 accepts the full settlement set; a Layer 1 sub-chain
 	 * accepts only the types that belong to it. Enforced in

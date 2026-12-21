@@ -30,8 +30,8 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		if (ctx.store() == null || ctx.base() == null) {
 			return true;
 		}
-		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay();
 		net.bigtai.params.NetworkParameters params = ctx.base().getNetworkParameters();
+		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay(params);
 		boolean moneyFormat = params.isMoneyFormatActive(ctx.chainlength());
 		// D3/F7: ORDER hardening binds from block 0 (enforced at startup), so
 		// this is the unconditional rule; the height test only preserves the

@@ -144,7 +144,7 @@ public class PredictionContractExecutor implements ContractExecutor {
                     "prediction settlement beacon chainlength is unavailable");
         }
         final boolean hardening = true;
-        validateVaultTokens(store, cfg, beaconChainlength, hardening);
+        validateVaultTokens(store, cfg, beaconChainlength, hardening, networkParameters);
         PredictionState state = loadPrevState(prevResult);
         if (hardening) {
             // A checkpoint written below activation may hold the same resolver
@@ -384,7 +384,7 @@ public class PredictionContractExecutor implements ContractExecutor {
     }
 
     static void validateVaultTokens(BlockStoreInterface store, PredictionConfig cfg, long chainlength,
-            boolean hardening) throws BlockStoreException {
+            boolean hardening, NetworkParameters networkParameters) throws BlockStoreException {
         if (hardening) {
             requireDistinctOutcomes(cfg);
         }        for (String outcome : cfg.outcomeTokenids) {
@@ -413,9 +413,10 @@ public class PredictionContractExecutor implements ContractExecutor {
         // never pass the stablecoin transfer handler. A policy-controlled token
         // on either side would settle around a pause or a denylist, so such a
         // market is unsupported (rejected before any settlement is applied).
-        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength);
+        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength,
+                networkParameters);
         for (String outcome : cfg.outcomeTokenids) {
-            enforceNotPolicyControlled(store, cfg.contractid, "outcome", outcome, chainlength);
+            enforceNotPolicyControlled(store, cfg.contractid, "outcome", outcome, chainlength, networkParameters);
         }
     }
 
@@ -430,19 +431,18 @@ public class PredictionContractExecutor implements ContractExecutor {
         PredictionConfig cfg = PredictionConfig.fromToken(contractid, contract);
         // D3/F7: no activation height on ORDER. A negative chainlength still
         // takes the deferral path (no policy check without a chain height).
-        validateVaultTokens(store, cfg, chainlength, chainlength >= 0);
+        validateVaultTokens(store, cfg, chainlength, chainlength >= 0, networkParameters);
     }
 
     private static void enforceNotPolicyControlled(BlockStoreInterface store, String contractid, String role,
-            String tokenid, long chainlength) throws BlockStoreException {
+            String tokenid, long chainlength, NetworkParameters networkParameters) throws BlockStoreException {
         if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
             return;
         }
-        Token token = firstToken(store, tokenid);
-        boolean policyControlled = token != null && StablecoinPolicySupport.isStablecoinToken(token);
+        boolean policyControlled = StablecoinPolicySupport.isStablecoinTokenId(store, tokenid);
         if (!policyControlled) {
             policyControlled = StablecoinPolicySupport.activePolicy(store, tokenid,
-                    chainlength - StablecoinPolicySupport.policyDelay()) != null;
+                    chainlength - StablecoinPolicySupport.policyDelay(networkParameters)) != null;
         }
         if (policyControlled) {
             throw new IllegalStateException("prediction contract " + contractid + ": stablecoin " + role + " token "
@@ -450,9 +450,10 @@ public class PredictionContractExecutor implements ContractExecutor {
         }
     }
 
-    void enforceCollateralPolicy(BlockStoreInterface store, PredictionConfig cfg, long chainlength)
-            throws BlockStoreException {
-        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength);
+    void enforceCollateralPolicy(BlockStoreInterface store, PredictionConfig cfg, long chainlength,
+            NetworkParameters networkParameters) throws BlockStoreException {
+        enforceNotPolicyControlled(store, cfg.contractid, "collateral", cfg.collateralTokenid, chainlength,
+                networkParameters);
     }
 
     private static boolean isCollateralAllowed(BlockStoreInterface store, String collateralTokenid)

@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
@@ -209,6 +210,27 @@ class StablecoinPolicyHandlerTest {
 
         SolidityState state = new StablecoinPolicyHandler().checkFull(context(block, store, base));
         assertEquals(SolidityState.State.Success, state.getState());
+    }
+
+    @Test
+    void formalCheckIsStateless() throws Exception {
+        PQKey issuer = PQKey.createNew();
+        String tokenid = Utils.HEX.encode(issuer.getPubKey());
+        Sha256Hash tokenBlockHash = Sha256Hash.of("token-block-formal".getBytes(StandardCharsets.UTF_8));
+        StablecoinPolicy policy = new StablecoinPolicy();
+        policy.setTokenid(tokenid);
+        policy.setTokenBlockHash(tokenBlockHash);
+        policy.setPolicyversion(1);
+        policy.setEntries(List.of());
+        policy.setListRoot(StablecoinPolicy.computeListRoot(policy.getEntries()));
+        Block block = policyBlock(policy, issuer);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        ServiceBase base = mock(ServiceBase.class);
+        when(base.getNetworkParameters()).thenReturn(params);
+        SolidityState state = new StablecoinPolicyHandler().checkFormal(context(block, store, base));
+        assertEquals(SolidityState.State.Success, state.getState());
+        verifyNoInteractions(store);
     }
 
     @Test

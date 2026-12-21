@@ -3,6 +3,7 @@ package net.bigtai.server.stablecoin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -81,6 +82,48 @@ class StablecoinPolicySupportTest {
         values.addKeyvalue(kv);
         token.setTokenKeyValues(values);
         return token;
+    }
+
+    @Test
+    void stablecoinClassificationIsFrozenAtTheConfirmedFirstIssuance() throws Exception {
+        Token first = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
+        first.setTokenindex(0);
+        first.setConfirmed(true);
+        first.setBlockHash(Sha256Hash.of("first".getBytes()));
+
+        // A later reissue that drops asset.class must not disable enforcement.
+        Token reissue = tokenWithClass("utility");
+        reissue.setTokenindex(1);
+        reissue.setConfirmed(true);
+        reissue.setBlockHash(Sha256Hash.of("reissue".getBytes()));
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("token")).thenReturn(List.of(reissue, first));
+        assertTrue(StablecoinPolicySupport.isStablecoinTokenId(store, "token"));
+        assertEquals(first, StablecoinPolicySupport.firstIssuanceToken(store, "token"));
+        assertEquals(reissue, StablecoinPolicySupport.latestToken(store, "token"));
+    }
+
+    @Test
+    void unconfirmedFirstIssuanceDoesNotActivateClassification() throws Exception {
+        Token first = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
+        first.setTokenindex(0);
+        first.setConfirmed(false);
+        first.setBlockHash(Sha256Hash.of("unconfirmed".getBytes()));
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("token")).thenReturn(List.of(first));
+        assertNull(StablecoinPolicySupport.firstIssuanceToken(store, "token"));
+        assertFalse(StablecoinPolicySupport.isStablecoinTokenId(store, "token"));
+    }
+
+    @Test
+    void policyDelayIsAChainParameter() {
+        TestParams params = new TestParams();
+        assertEquals(1, StablecoinPolicySupport.policyDelay(params));
+        params.setStablecoinPolicyDelay(16);
+        assertEquals(16, StablecoinPolicySupport.policyDelay(params));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> params.setStablecoinPolicyDelay(0));
     }
 
     @Test
