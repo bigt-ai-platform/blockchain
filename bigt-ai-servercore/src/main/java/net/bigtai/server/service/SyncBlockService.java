@@ -1923,10 +1923,9 @@ public class SyncBlockService {
 		// advertised head so a node syncing from a longer but minority fork
 		// (1/3 of validators) prefers the majority chain instead of forever
 		// pulling its own minority fork. Longest-chain remains the tie-break.
-		// R4: collect every admissible remote first so the target can be a
-		// length supported by a quorum, not whichever peer advertises the most.
+		// Collect every admissible remote first, then rank them by local
+		// fork-choice weight (length only breaks a weight tie).
 		List<Object[]> admissible = new ArrayList<>();
-		List<Long> advertised = new ArrayList<>();
 		// 2026-12-20 review item 16: never let this node's own URL or the same
 		// peer listed twice cast a second vote for a sync target.
 		java.util.Set<String> seenHosts = new java.util.HashSet<>();
@@ -1966,15 +1965,10 @@ public class SyncBlockService {
 						continue;
 					}
 					admissible.add(new Object[] { requester, aTXRewardResponse });
-					advertised.add(aTXRewardResponse.getTxReward().getChainLength());
 				}
 			} catch (Exception e) {
 				log.debug("", e);
 			}
-		}
-		long supported = supportedChainLength(advertised);
-		if (supported < 0 && !advertised.isEmpty()) {
-			log.debug("no quorum-supported sync target among {} peer(s): {}", advertised.size(), advertised);
 		}
 		for (Object[] entry : admissible) {
 			String s = (String) entry[0];
@@ -3271,66 +3265,6 @@ public class SyncBlockService {
 					"sync page local-chain link is not decidable", e);
 		}
 		return false;
-	}
-
-	/**
-	 * R4: the length the node should treat as the sync UPPER BOUND, resisting one
-	 * inflated advertisement.
-	 *
-	 * <p>2026-12-20 review item 16: the caller only uses this to EXCLUDE peers
-	 * above the value. Returning a low quorum therefore excluded honest peers
-	 * one or two blocks ahead — two colluding low adverts beat the honest
-	 * majority. Never exclude downward on a low advert:
-	 * <ul>
-	 * <li>No quorum: return the median only when the maximum is a clear outlier
-	 * (more than twice the median), otherwise -1 (no filtering).</li>
-	 * <li>Quorum equals the maximum: return it (everyone agrees).</li>
-	 * <li>Quorum below the maximum: return the quorum ONLY when the maximum is a
-	 * clear outlier above it; otherwise -1, so a peer one/two blocks ahead is
-	 * followed by the normal fork-choice selection.</li>
-	 * </ul>
-	 * A claimed head is additionally required to carry a hash before it is
-	 * admissible, and the caller excludes this node's own URL and dedups by
-	 * host.
-	 */
-	static long supportedChainLength(List<Long> advertised) {
-		if (advertised == null || advertised.size() < 2) {
-			return -1L;
-		}
-		java.util.TreeMap<Long, Integer> counts = new java.util.TreeMap<>();
-		for (Long length : advertised) {
-			if (length != null && length >= 0) {
-				counts.merge(length, 1, Integer::sum);
-			}
-		}
-		if (counts.isEmpty()) {
-			return -1L;
-		}
-		java.util.List<Long> sorted = new ArrayList<>(advertised);
-		sorted.sort(Long::compareTo);
-		long median = sorted.get((sorted.size() - 1) / 2);
-		long max = sorted.get(sorted.size() - 1);
-		long quorum = -1L;
-		for (java.util.Map.Entry<Long, Integer> entry : counts.entrySet()) {
-			if (entry.getValue() >= 2 && entry.getKey() > quorum) {
-				quorum = entry.getKey();
-			}
-		}
-		if (quorum < 0) {
-			return max > median * 2 ? median : -1L;
-		}
-		if (quorum >= max) {
-			return quorum;
-		}
-		// The quorum is below the maximum. Only an obviously inflated top value
-		// may be excluded; a small spread stays unfiltered so honest peers ahead
-		// are not excluded downward. 2026-12-21 item 25: a tiny quorum (e.g. two
-		// peers at 0 while the rest are near N) must not cap the target at 0 —
-		// that excluded every honest peer.
-		if (quorum <= median / 2) {
-			return -1L;
-		}
-		return max > quorum * 2 ? quorum : -1L;
 	}
 
 	/**
