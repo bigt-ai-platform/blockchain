@@ -742,8 +742,8 @@ public class SyncBlockService {
 					newBytes += block.getMessageSize();
 				}
 			}
-			if (all.size() + newBlocks.size() > MAX_DENSE_BLOCKS
-					|| totalBytes + newBytes > MAX_DENSE_BYTES) {
+			if (all.size() + newBlocks.size() > maxDenseBlocks()
+					|| totalBytes + newBytes > maxDenseBytes()) {
 				String badPeer = chunkPage.sourcePeer;
 				IOException budgetFailure = new IOException("dense chainlength window "
 						+ start + ".." + end + " exceeded the block/byte budget");
@@ -757,10 +757,17 @@ public class SyncBlockService {
 				continue;
 			}
 			overBudgetFailure = null;
+			// C3: a valid page is not a peer success until the caller has
+			// accepted it inside the cumulative budget. Recording success here
+			// (in the fallback) let an over-budget peer reset its failure score
+			// every cycle and avoid quarantine.
+			if (chunkPage.sourcePeer != null) {
+				syncPeerFailures.recordSuccess(chunkPage.sourcePeer);
+			}
 			pages++;
-			if (pages > MAX_DENSE_PAGES) {
+			if (pages > maxDensePages()) {
 				throw new IOException("dense chainlength window " + start + ".." + end
-						+ " exceeded " + MAX_DENSE_PAGES + " pages");
+						+ " exceeded " + maxDensePages() + " pages");
 			}
 			// The fallback already validated this page and recorded a peer
 			// failure before returning. Remember ONLY the specific anchored
@@ -890,7 +897,23 @@ public class SyncBlockService {
 					lastIo = new IOException("invalid paged response from " + candidate);
 					continue;
 				}
-				syncPeerFailures.recordSuccess(candidate);
+				// C3: per-page byte check before the caller retains this page.
+				long pageBytes = 0L;
+				for (Block block : page) {
+					if (block != null) {
+						pageBytes += block.getMessageSize();
+					}
+				}
+				if (pageBytes > maxDenseBytes()) {
+					log.warn("sync peer {} returned a page of {} bytes above the byte budget "
+							+ "for range {}..{}; trying next peer", candidate, pageBytes, start, end);
+					syncPeerFailures.recordFailure(candidate, now);
+					lastIo = new IOException("sync peer " + candidate
+							+ " returned a page exceeding the byte budget");
+					continue;
+				}
+				// C3: success is recorded by the caller after its cumulative
+				// budget check, not here.
 				return new ValidatedPage(page, validation.coveringRun, candidate);
 			} catch (IOException e) {
 				if (isResponseCapFailure(e)) {
@@ -1857,6 +1880,19 @@ public class SyncBlockService {
 
 	int syncPageLimit() {
 		return SYNC_PAGE_LIMIT;
+	}
+
+	/** Overridable for tests; defaults to the production dense-window bounds. */
+	int maxDensePages() {
+		return MAX_DENSE_PAGES;
+	}
+
+	int maxDenseBlocks() {
+		return MAX_DENSE_BLOCKS;
+	}
+
+	long maxDenseBytes() {
+		return MAX_DENSE_BYTES;
 	}
 
 	public static class MaxConfirmedReward {
