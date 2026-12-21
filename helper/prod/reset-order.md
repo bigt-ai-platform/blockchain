@@ -104,26 +104,28 @@ the snapshot.
   `reset`: a re-run against already-emptied databases would snapshot 0 BIG and
   remove the carry-over inputs.
 
-## All-UTXO and token-creation carry-over (`prod-order-reset.sh`)
+## All-UTXO and token-creation carry-over (`prod-reset.sh --chain l1-order`)
 
-`prod-order.sh reset` only carries BIG. `helper/prod/prod-order-reset.sh`
+`prod-order.sh reset` only carries BIG. `helper/prod/prod-reset.sh`
 extends the reset to every non-BIG token and every confirmed unspent token
-output while still delegating BIG to the genesis carry-over above.
+output while still delegating BIG to the genesis carry-over above. The script
+defaults to `--chain l1-order`; pass `--chain l0` (or positional `l0`) for the
+L0 settlement chain (see the L0 section below).
 
 ```bash
 # 1. Read-only snapshot + full preflight (keys, domains, fee funding) before
 #    anything is destroyed. Equivalent to the start of `reset`.
-helper/prod/prod-order-reset.sh snapshot
+helper/prod/prod-reset.sh snapshot
 
 # 2. Destructive reset + post-reset staking + token recreation + verification.
 ORDER_RESET_SIGNER_KEYS="/path/issuer.json:/path/root-domain.json" \
 ORDER_RESET_FEE_KEY="/path/fee-wallet.json" \
 IMAGE_TAG=<tag> \
-helper/prod/prod-order-reset.sh reset --yes
+helper/prod/prod-reset.sh reset --yes
 
 # Resume/verify after a partial run (the snapshot directory is retained):
-helper/prod/prod-order-reset.sh carryover --snapshot-dir <dir>
-helper/prod/prod-order-reset.sh verify    --snapshot-dir <dir>
+helper/prod/prod-reset.sh carryover --snapshot-dir <dir>
+helper/prod/prod-reset.sh verify    --snapshot-dir <dir>
 ```
 
 What it snapshots from node 0 **before** the drop (and compares across every
@@ -163,6 +165,112 @@ Key requirements:
 - Orders, predictions, stake records, contract/EVM state, stablecoin policies
   and security actions are **not** carried over by this script; back those up
   separately before using it. Unconfirmed UTXOs are not carried over.
+
+## Local rehearsal of the production reset (`prod-reset.sh prod|test`)
+
+`prod-reset.sh` also takes an input parameter selecting the data source
+and runs the carry-over against **one local `l1-order-server`** built from the
+local working tree, without touching production:
+
+```bash
+# Read PRODUCTION order snapshot READ-ONLY, copy the BIG ledger + token
+# snapshot to this machine, boot one local l1-order node with that data as the
+# fresh genesis carry-over, recreate all tokens locally, and verify locally.
+helper/prod/prod-reset.sh prod
+
+# Same thing with a local snapshot instead of talking to production (default).
+# With no command at all the script runs this `test` form. With no
+# --snapshot-dir it is an empty-chain smoke test; with an existing snapshot
+# directory it replays that snapshot locally.
+helper/prod/prod-reset.sh
+helper/prod/prod-reset.sh test
+helper/prod/prod-reset.sh test --snapshot-dir <snapshot-dir>
+
+# Long form for scripts:
+helper/prod/prod-reset.sh local-test --source prod
+helper/prod/prod-reset.sh local-test --source test
+
+# Stop the local node and drop the local test database (snapshots are kept):
+helper/prod/prod-reset.sh local-test-down
+```
+
+What `local-test` does:
+
+1. `SOURCE=prod` uses the same read-only snapshot code as `snapshot` (token
+   metadata, exact non-BIG UTXOs, old genesis) plus the confirmed BIG ledger
+   and L0 vault skip list from production node 0. Production is never written.
+   `SOURCE=test` uses `--snapshot-dir DIR` when given, otherwise creates an
+   empty snapshot for a chain/reset smoke test.
+2. Starts a dedicated local Postgres (`order-reset-local-pg`, port
+   `ORDER_RESET_LOCAL_PG_PORT`, default 55433) and recreates a fresh local
+   `ordermatch_reset_local` database.
+3. Writes `local-genesis-carryover.csv` (the prod BIG ledger addresses, plus a
+   local-only validator/fee funding row) and starts **one** `l1-order-server`
+   from the newest `l1-order-server/target/*-exec.jar` (or
+   `ORDER_RESET_LOCAL_JAR`; `ORDER_RESET_BUILD=1` rebuilds it with Maven).
+   The local node is a single genesis-bootstrap validator using
+   `helper/test/wallet/l1-validator.json` (`GENESIS_VALIDATORS` +
+   `POS_VALIDATOR_KEY`), with Kafka disabled.
+4. Waits for the local BEACON, reads the new local genesis hash, and runs the
+   same `OrderTokenCarryoverTool` preflight/carryover/verify flow used by the
+   real reset against `http://127.0.0.1:${ORDER_RESET_LOCAL_PORT}`. The local
+   validator wallet is the default fee wallet (`ORDER_RESET_FEE_KEY`); token
+   issuer/domain keys still come from `ORDER_RESET_SIGNER_KEYS` (the committed
+   root-domain test key is appended automatically when present).
+5. Prints the local API URL, database, snapshot directory, node log and
+   `local-test.env`. The node is kept running for inspection by default
+   (`ORDER_RESET_LOCAL_KEEP=0` stops it at the end). `local-test-down` stops
+   it and drops the local database; set `ORDER_RESET_LOCAL_REMOVE_PG=1` to also
+   remove the local Postgres container.
+
+What "prod data to local" means here: the exact carry-over inputs the real
+production reset uses (confirmed BIG ledger + all token creations and non-BIG
+UTXOs), not a copy of the production chain history/database. That is enough to
+exercise the new `l1-order` build, the fresh genesis carry-over, token
+recreation and exact UTXO verification on one local node. The local genesis
+adds one synthetic local validator/fee output
+(`ORDER_RESET_LOCAL_FUND_SAT`, default 100000000000 sat) so the local chain
+has a funded fee wallet; this output exists only on the local test chain.
+
+Local ports/container/database can be overridden with
+`ORDER_RESET_LOCAL_PORT` (18086), `ORDER_RESET_LOCAL_GOSSIP_PORT` (19295),
+`ORDER_RESET_LOCAL_PEER_UDP` (31517), `ORDER_RESET_LOCAL_PEER_TCP` (31518),
+`ORDER_RESET_LOCAL_PG_CONTAINER`, `ORDER_RESET_LOCAL_PG_PORT`,
+`ORDER_RESET_LOCAL_DB`, and `ORDER_RESET_LOCAL_XMX` (2g).
+
+## L0 chain (`prod-reset.sh --chain l0`)
+
+`--chain l0` (or `helper/prod/prod-reset.sh l0 ...`) applies the same
+snapshot/reset/verify/local-test commands to the L0 settlement chain. L0 only
+carries BIG (it does not issue tokens), so the carry-over is the exact
+confirmed unspent BIG ledger written as a `GENESIS_CSV`:
+
+- `snapshot` reads the confirmed, unspent BIG ledger from node 0, compares the
+  ledger bytes across every L0 node (refusing divergence unless
+  `ALLOW_BIG_SNAPSHOT_DIVERGENCE=true`), records the old genesis hash, and
+  writes `big-ledger.tsv` plus `l0-genesis-carryover.csv`
+  (`address,pubkey,value`). Non-BIG token state or unaddressable BIG rows are
+  refused (set `ALLOW_CARRYOVER_UNSAFE=true` for the latter).
+- `reset --yes` snapshots first, then calls
+  `GENESIS_CSV=<snapshot>/l0-genesis-carryover.csv helper/prod/prod.sh reset --yes`.
+  `prod.sh` stages that identical CSV on every L0 host, drops the L0
+  databases, purges the L0 Kafka topics, and starts the fresh chain from the
+  carried-over ledger. `GENESIS_VALIDATORS` is inherited from the running
+  mesh exactly as in `prod.sh reset`.
+- After the reset the script waits for a confirmed BEACON and verifies that
+  every snapshot address is present on the fresh chain with at least its old
+  balance (`verify` re-runs it; `carryover` on L0 is just this verification —
+  there is no token recreation). L0 validators still need to stake on the
+  fresh chain (`add-validator.sh register --chain l0 ...`).
+- `local-test [prod|test]` snapshots the L0 ledger (or reuses a local snapshot)
+  and starts **one local `layer0-server`** from
+  `layer0-server/target/*-exec.jar` with `-Dbigtangle.genesis.csv` pointing at
+  the local carry-over CSV (prod BIG addresses plus the local-only validator
+  funding row). The default local validator wallet is
+  `helper/test/wallet/l0-validator.json`, the default local port is 18082 and
+  the default local database is `layer0_reset_local`. The first `l0 prod` run
+  carries the whole L0 ledger (currently ~17k addresses), so allow a few
+  minutes for genesis/beacon startup.
 
 ## Checklist
 

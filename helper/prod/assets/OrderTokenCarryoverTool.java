@@ -53,7 +53,7 @@ import net.bigtai.wallet.Wallet;
  * OrderTokenCarryoverTool — recreate every confirmed non-BIG token creation and
  * its exact unspent-output distribution on a freshly reset L1 ORDER chain.
  *
- * <p>The reset itself is done by {@code prod-order-reset.sh} through
+ * <p>The reset itself is done by {@code prod-reset.sh} through
  * {@code prod-order.sh reset} (which carries the BIG ledger into the new
  * genesis). This tool runs:
  * <ul>
@@ -66,7 +66,7 @@ import net.bigtai.wallet.Wallet;
  *
  * Snapshot files are pipe-delimited files written from the OLD node's
  * PostgreSQL {@code tokens}, {@code blocks}, {@code multisignaddress} and
- * {@code outputs} tables (see {@code prod-order-reset.sh}).
+ * {@code outputs} tables (see {@code prod-reset.sh}).
  *
  * Env:
  *   L1_URL                       ORDER API base (old chain for preflight, new

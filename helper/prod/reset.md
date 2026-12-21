@@ -12,6 +12,11 @@ Companion to `prod.md` (deployment) and `golive-plan.md`.
 > consensus gates active at epoch 0 — is planned in
 > `plan/fresh-reset-l0-order.md`. This runbook covers the L0-only reset that
 > keeps L1 running.
+>
+> To carry the exact confirmed unspent BIG ledger into the fresh L0 genesis
+> (instead of the code-default ceremony mint), use
+> `helper/prod/prod-reset.sh --chain l0 reset --yes`; see
+> `reset-order.md` §"L0 chain".
 
 ---
 
