@@ -523,6 +523,14 @@ public class ValidatorDutyService {
         if (activated > chainEpoch) {
             return true;
         }
+        // A configured genesis seed (activation epoch 0, no STAKE block) may
+        // reach its first signable wall-clock slot only after the chain has
+        // already crossed into epoch 1 or 2 (wall slots and chain epochs are
+        // independent). Allow that narrow bootstrap window only; a restored
+        // database on an established chain (epoch > 2) still fails closed.
+        if (StakeService.isGenesisSeed(stake) && chainEpoch > 0 && chainEpoch <= 2) {
+            return true;
+        }
         return chainEpoch > 0 && activated >= chainEpoch - 1;
     }
 
