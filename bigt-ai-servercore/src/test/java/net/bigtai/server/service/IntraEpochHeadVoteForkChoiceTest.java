@@ -46,6 +46,7 @@ class IntraEpochHeadVoteForkChoiceTest {
     private PQKey voter;
     private Map<Sha256Hash, Block> blocks;
     private Map<Sha256Hash, List<StakeRecord>> stakeByTip;
+    private Map<Sha256Hash, List<Sha256Hash>> childrenByParent;
     private Block shared;
     private Block midA;
     private Block midB;
@@ -60,6 +61,7 @@ class IntraEpochHeadVoteForkChoiceTest {
         CasperService.useAttestationPolicy(params);
         blocks = new HashMap<>();
         stakeByTip = new HashMap<>();
+        childrenByParent = new HashMap<>();
         Block genesis = UtilGeneseBlock.createGenesis(params);
         blocks.put(genesis.getHash(), genesis);
         shared = beacon(genesis, genesis.getHash(), 1, 1);
@@ -150,8 +152,15 @@ class IntraEpochHeadVoteForkChoiceTest {
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength, int discriminator) {
+        return beaconAt(parent, prevReward, chainlength,
+                chainlength * params.getSlotsPerEpoch(), discriminator, 1_700_000_000L + discriminator);
+    }
+
+    private Block beaconAt(Block parent, Sha256Hash prevReward, long chainlength, long slot,
+            int discriminator, long timeSeconds) {
         Block b = Block.createBlock(params, parent, parent);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        b.setTime(timeSeconds);
         RewardInfo ri = new RewardInfo();
         ri.setChainlength(chainlength);
         ri.setPrevRewardHash(prevReward);
@@ -159,8 +168,8 @@ class IntraEpochHeadVoteForkChoiceTest {
         Transaction rtx = new Transaction(params);
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
-        SlotData sd = new SlotData(chainlength * params.getSlotsPerEpoch(),
-                chainlength, discriminator, parent.getHash());
+        SlotData sd = new SlotData(slot, params.getEpochForSlot(slot),
+                discriminator, parent.getHash());
         sd.setAttestations(new ArrayList<>());
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
         try {
@@ -169,18 +178,107 @@ class IntraEpochHeadVoteForkChoiceTest {
             throw new AssertionError(e);
         }
         blocks.put(b.getHash(), b);
+        childrenByParent.computeIfAbsent(prevReward, k -> new ArrayList<>()).add(b.getHash());
         return b;
     }
 
     private GhostService ghost() throws Exception {
+        return ghostAt(shared.getHash());
+    }
+
+    private GhostService ghostAt(Sha256Hash anchor) throws Exception {
         GhostService g = new GhostService();
         set(g, "networkParameters", params);
         CasperService casper = mock(CasperService.class);
-        CasperService.Checkpoint cp = new CasperService.Checkpoint(shared.getHash(), 0);
+        CasperService.Checkpoint cp = new CasperService.Checkpoint(anchor, 0);
         when(casper.getLastFinalizedCheckpoint(any())).thenReturn(cp);
         when(casper.getJustifiedCheckpoint(any())).thenReturn(cp);
         set(g, "casperService", casper);
         return g;
+    }
+
+    @Test
+    void equalLengthTieWithoutDistinguishingVotesUsesEarlierSlotNotHash() throws Exception {
+        blocks = new HashMap<>();
+        stakeByTip = new HashMap<>();
+        childrenByParent = new HashMap<>();
+        long spe = params.getSlotsPerEpoch();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        blocks.put(genesis.getHash(), genesis);
+        Block base = beaconAt(genesis, genesis.getHash(), 1, spe, 1, 1_700_000_100L);
+        // First-divergent siblings: A is proposed in an EARLIER slot than B.
+        Block midA = beaconAt(base, base.getHash(), 2, 2 * spe, 2, 1_700_000_110L);
+        int discr = 3;
+        Block midB = beaconAt(base, base.getHash(), 2, 2 * spe + 1, discr, 1_700_000_120L);
+        while (midB.getHash().toString().compareTo(midA.getHash().toString()) <= 0) {
+            blocks.remove(midB.getHash());
+            List<Sha256Hash> kids = childrenByParent.get(base.getHash());
+            if (kids != null) {
+                kids.remove(midB.getHash());
+            }
+            midB = beaconAt(base, base.getHash(), 2, 2 * spe + 1, ++discr, 1_700_000_120L);
+        }
+        assertTrue(midB.getHash().toString().compareTo(midA.getHash().toString()) > 0,
+                "precondition: the old hash tie-break would pick the later-slot sibling");
+        Block tipA = beaconAt(midA, midA.getHash(), 3, 3 * spe, 4, 1_700_000_130L);
+        Block tipB = beaconAt(midB, midB.getHash(), 3, 3 * spe + 1, 5, 1_700_000_140L);
+        // No distinguishing vote (the validator voted for the shared ancestor),
+        // so only the fork-order tie-break can decide.
+        StakeRecord stake = new StakeRecord(voter.getPubKey(), BigInteger.valueOf(100),
+                voter.getPubKeyHash());
+        stake.setActivatedEpoch(0);
+        stakeByTip.put(tipA.getHash(), List.of(stake));
+        stakeByTip.put(tipB.getHash(), List.of(stake));
+        GhostService ghost = ghostAt(base.getHash());
+        BlockStoreInterface store = store();
+
+        assertTrue(ghost.shouldAdoptBranch(store, tipB.getHash(), tipA.getHash(), 1),
+                "the earlier-slot sibling tipA must win over tipB");
+        assertFalse(ghost.shouldAdoptBranch(store, tipA.getHash(), tipB.getHash(), 1),
+                "the later-slot sibling tipB must not displace tipA");
+        assertEquals(tipA.getHash(), ghost.executeGhost(base.getHash(), store),
+                "GHOST must use the same earlier-slot tie-break as fork order");
+
+        // Re-hash the LOSING branch by changing content/discriminator while
+        // keeping its slot and time. The winner must not change.
+        Block rehashedMidB = beaconAt(base, base.getHash(), 2, 2 * spe + 1, 900,
+                1_700_000_120L);
+        Block rehashedTipB = beaconAt(rehashedMidB, rehashedMidB.getHash(), 3, 3 * spe + 1,
+                901, 1_700_000_140L);
+        stakeByTip.put(rehashedTipB.getHash(), List.of(stake));
+        assertTrue(ghost.shouldAdoptBranch(store, rehashedTipB.getHash(), tipA.getHash(), 1),
+                "re-hashing the losing sibling must not change the winner");
+        assertFalse(ghost.shouldAdoptBranch(store, tipA.getHash(), rehashedTipB.getHash(), 1),
+                "tipA still wins against the re-hashed later-slot sibling");
+        assertEquals(tipA.getHash(), ghost.executeGhost(base.getHash(), store),
+                "re-hashing the losing sibling must not change the GHOST head");
+
+        // Same-slot, same-time siblings with no distinguishing vote are
+        // indistinguishable (proposer equivocation): defer, never hash-pick.
+        blocks = new HashMap<>();
+        stakeByTip = new HashMap<>();
+        childrenByParent = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        Block sameBase = beaconAt(genesis, genesis.getHash(), 1, spe, 1, 1_700_000_200L);
+        Block sameMidA = beaconAt(sameBase, sameBase.getHash(), 2, 2 * spe, 20,
+                1_700_000_210L);
+        Block sameMidB = beaconAt(sameBase, sameBase.getHash(), 2, 2 * spe, 21,
+                1_700_000_210L);
+        Block sameTipA = beaconAt(sameMidA, sameMidA.getHash(), 3, 3 * spe, 22,
+                1_700_000_220L);
+        Block sameTipB = beaconAt(sameMidB, sameMidB.getHash(), 3, 3 * spe, 23,
+                1_700_000_220L);
+        stakeByTip.put(sameTipA.getHash(), List.of(stake));
+        stakeByTip.put(sameTipB.getHash(), List.of(stake));
+        GhostService sameGhost = ghostAt(sameBase.getHash());
+        assertEquals(GhostService.AdoptDecision.UNKNOWN,
+                sameGhost.decideAdoptBranch(store, sameTipB.getHash(), sameTipA.getHash(), 1),
+                "indistinguishable same-slot siblings defer instead of picking by hash");
+        assertEquals(GhostService.AdoptDecision.UNKNOWN,
+                sameGhost.decideAdoptBranch(store, sameTipA.getHash(), sameTipB.getHash(), 1),
+                "antisymmetry: both directions defer, so re-hashing cannot force adoption");
+        assertEquals(sameBase.getHash(), sameGhost.executeGhost(sameBase.getHash(), store),
+                "GHOST defers on indistinguishable siblings instead of hash-picking a side");
     }
 
     private static void set(Object target, String name, Object value) throws Exception {
@@ -220,7 +318,8 @@ class IntraEpochHeadVoteForkChoiceTest {
                     return records != null ? new ArrayList<>(records) : new ArrayList<StakeRecord>();
                 }
                 case "getRewardChainChildren":
-                    return new ArrayList<Sha256Hash>();
+                    return new ArrayList<>(childrenByParent.getOrDefault(
+                            (Sha256Hash) args[0], List.of()));
                 case "getBlockEvaluationsByhashs":
                     return null;
                 case "getPosState":

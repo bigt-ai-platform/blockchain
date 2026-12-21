@@ -48,7 +48,9 @@ class RejectionHistoryForkChoiceTest {
         Block root = block("root");
         Block childA = block("child-a");
         Block childB = block("child-b");
-        String expected = childA.getHash().toString().compareTo(childB.getHash().toString()) > 0
+        // Equal-weight siblings with no SlotData are ordered by the earlier
+        // block time (never by the hash).
+        String expected = childA.getTimeSeconds() <= childB.getTimeSeconds()
                 ? childA.getHash().toString() : childB.getHash().toString();
 
         FakeStore shared = new FakeStore();
