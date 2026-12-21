@@ -7,6 +7,8 @@
 logs/
 # BIG ledger snapshots written by prod-order.sh reset (operational records)
 helper/prod/big-snapshots/
+# prod-order-reset.sh snapshots and local-test node state (contain keys/snapshots)
+helper/prod/order-reset-snapshots/
 /.idea/
 *.class
 
