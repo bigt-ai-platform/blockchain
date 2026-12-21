@@ -332,37 +332,21 @@ public class GhostService {
 
             Sha256Hash bestChild = null;
             long bestWeight = -1;
-            boolean bestTieIndistinguishable = false;
 
-            // Deterministic equal-weight tie-break: the sibling proposed in the
-            // EARLIER slot (then earlier block time) wins. Those fields are
-            // consensus-bound chain facts (the slot is fixed by proposer election
-            // and validated against the slot sequence), so a proposer cannot flip
-            // the winner by re-hashing a sibling. The old hash-descending order
-            // was deterministic but grindable: one extra nonce/content variant
-            // reversed the head. When two equal-weight siblings are
-            // indistinguishable on those fields (same slot/proposer equivocation)
-            // the walk stops at the parent instead of letting a hash pick a side.
-            // The SAME comparator is used by preferCandidate, so GHOST and the
-            // proposer/verifier fork order never disagree.
-            for (Sha256Hash child : children) {
+            // Deterministic tie-break (by hash, descending) so every node
+            // selects the SAME GHOST head on equal-weight forks — required for
+            // cross-node convergence (getBlocksByPrevHash has no ORDER BY).
+            List<Sha256Hash> sorted = new ArrayList<>(children);
+            sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString).reversed());
+            for (Sha256Hash child : sorted) {
                 long weight = subtreeWeight(child, weights, accumulated, accumulating, store);
                 if (weight > bestWeight) {
                     bestWeight = weight;
                     bestChild = child;
-                    bestTieIndistinguishable = false;
-                } else if (weight == bestWeight && bestChild != null) {
-                    int order = compareProposalOrder(store, bestChild, child);
-                    if (order > 0) {
-                        bestChild = child;
-                        bestTieIndistinguishable = false;
-                    } else if (order == 0) {
-                        bestTieIndistinguishable = true;
-                    }
                 }
             }
 
-            if (bestChild == null || bestTieIndistinguishable) break;
+            if (bestChild == null) break;
             head = bestChild;
         }
         return head;
@@ -1440,56 +1424,6 @@ public class GhostService {
     }
 
     /**
-     * Deterministic, non-grindable order for two equal-length reward siblings.
-     *
-     * <p>The consensus-bound proposal slot decides first (strictly increasing
-     * along the reward chain and bound to the elected proposer), then the block
-     * time (bound to the slot window). The block HASH is never consulted: a
-     * proposer can re-hash a sibling by changing transaction order or other
-     * content without changing its slot, so a hash tie-break let one extra
-     * variant force a one-block reorg (2026-12-23 review item 16).
-     *
-     * @return -1 when {@code first} is preferred (earlier), +1 when
-     *         {@code second} is preferred, 0 when they are indistinguishable
-     *         (same slot and time, or metadata unreadable)
-     */
-    private static int compareProposalOrder(BlockStoreInterface store, Sha256Hash first,
-            Sha256Hash second) throws Exception {
-        if (first == null || second == null || first.equals(second)) {
-            return 0;
-        }
-        Block a = store.get(first);
-        Block b = store.get(second);
-        if (a == null || b == null) {
-            return 0;
-        }
-        long sa = beaconSlotOf(a);
-        long sb = beaconSlotOf(b);
-        if (sa != sb) {
-            if (sa < 0 || sb < 0) {
-                return 0;
-            }
-            return sa < sb ? -1 : 1;
-        }
-        long ta = a.getTimeSeconds();
-        long tb = b.getTimeSeconds();
-        if (ta != tb) {
-            return ta < tb ? -1 : 1;
-        }
-        return 0;
-    }
-
-    /** Consensus SlotData slot of a block, or -1 when the block carries none. */
-    private static long beaconSlotOf(Block block) {
-        try {
-            net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
-            return sd == null ? -1L : sd.getSlot();
-        } catch (Exception e) {
-            return -1L;
-        }
-    }
-
-    /**
      * Which side of the split {@code fp} the vote target {@code target} lies
      * on: {@code 1} = descends from the candidate's first sibling,
      * {@code -1} = from the current branch's, {@code 0} = indeterminate (the
@@ -1555,12 +1489,10 @@ public class GhostService {
      * when no stake supermajority exists: {@code null} when no order applies
      * (equal tips, ancestor relation, walk bound, or no live finality anchor),
      * otherwise TRUE iff the candidate's branch wins the fork order. The order
-     * is LENGTH-FIRST — the LONGER branch wins — with the first block each
-     * branch adds after the split proposed in the EARLIER slot (then earlier
-     * block time) as the equal-length tie-break. That is the same direction as
-     * {@link #executeGhost}'s equal-weight tie-break, and the block hash is
-     * never consulted, so a proposer cannot force a reorg by re-hashing a
-     * sibling. Length-first is
+     * is LENGTH-FIRST — the LONGER branch wins — with the block each branch adds
+     * after the split with the HIGHER hash as the equal-length tie-break (the
+     * same direction as {@link #executeGhost}'s equal-weight tie-break, so GHOST
+     * and reconciliation never disagree on an equal-length tie). Length-first is
      * required for convergence: a shorter candidate is rejected outright (see
      * {@link #shouldAdoptBranch}'s monotone-length rule), so a hash-only order
      * that elected the shorter sibling left the longer side unable to adopt it
@@ -1626,7 +1558,7 @@ public class GhostService {
                 return null;
             }
             // Deterministic, LENGTH-AWARE fork order: prefer the LONGER branch,
-            // with the earlier-slot first-divergent sibling as the equal-length
+            // with the higher first-divergent sibling hash as the equal-length
             // tie-break. The candidate must otherwise be rejected when shorter
             // (the caller also enforces "never discard confirmed length"), so a
             // hash-only order that elected the SHORTER sibling deadlocked: the
@@ -1660,15 +1592,7 @@ public class GhostService {
             if (candStake != null && curStake != null && candStake.compareTo(curStake) != 0) {
                 return candStake.compareTo(curStake) > 0;
             }
-            // Equal length and equal vote/stake weight: order by the
-            // consensus-bound proposal slot (earlier wins), then time — never
-            // the grindable sibling hash. Indistinguishable siblings defer
-            // (null) instead of letting a re-hash force a reorg.
-            int siblingOrder = compareProposalOrder(store, fp.currentSibling, fp.candidateSibling);
-            if (siblingOrder == 0) {
-                return null;
-            }
-            return siblingOrder > 0;
+            return fp.candidateSibling.toString().compareTo(fp.currentSibling.toString()) > 0;
         } catch (net.bigtai.server.data.TransientCheckException e) {
             // R5: an unreadable fork-point/length is a retry, not a tie.
             throw e;
