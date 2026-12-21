@@ -47,7 +47,8 @@ class LeakFailureRetryTest {
         // test isolates the failure path.
         CasperService casper = new CasperService() {
             @Override
-            Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface s) {
+            public Block canonicalLeakBoundary(long leakEpoch, Block reference,
+                    BlockStoreInterface s) {
                 return reference;
             }
         };
