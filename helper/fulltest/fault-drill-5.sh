@@ -14,6 +14,12 @@ COMPOSE="${SCRIPT_DIR}/docker-compose.l0-test.yml"
 L0_IMAGE="${L0_IMAGE:-layer0-server:review-2026-12-03b}"
 export L0_IMAGE
 export RUNKAFKASTREAM=false
+# Slow-host budgets (defaults unchanged). The pre-finality wait already has an
+# env override; expose the post-rejoin waits the same way for hosts where five
+# JVMs do not keep up with the 2s test slot cadence (production-profile runs
+# pass PRE_FINALITY_ATTEMPTS=400 and longer values here).
+RESUME_ATTEMPTS="${RESUME_ATTEMPTS:-120}"
+CONVERGE_ATTEMPTS="${CONVERGE_ATTEMPTS:-200}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[OK]${NC} $1"; }
@@ -138,7 +144,7 @@ wait_up 8082 8083
 # Finality must resume: a strictly later finalized epoch must appear on all
 # five nodes, and all five must name the same finalized hash.
 resumed=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 "${RESUME_ATTEMPTS}"); do
     epoch=$(finality 8081 | awk '{print $2}')
     if [ "$epoch" -gt "$pre_fin" ] 2>/dev/null; then resumed=1; break; fi
     sleep 3
@@ -151,7 +157,7 @@ converged=0
 hashes=""
 detail=""
 target_epoch=$((pre_fin + 1))
-for _ in $(seq 1 200); do
+for _ in $(seq 1 "${CONVERGE_ATTEMPTS}"); do
     hashes=""
     detail=""
     ok=1

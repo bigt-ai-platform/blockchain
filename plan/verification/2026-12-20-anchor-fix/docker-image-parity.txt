@@ -1,0 +1,6 @@
+final-tree executable jar: layer0-server/target/layer0-server-0.6.120-exec.jar
+jar sha256: cc0cc454f81bfb4f98ccc4e2f38610dc9adf0eb5bc819258642f2480c2928152
+image tag: ghcr.io/bigt-ai-platform/layer0-server:review-2026-12-23-parity
+image id: sha256:aefff922741d91eac78c0d7e71dc172e894e9f72b1a8cf0e0c4d07107b23d011
+in-container /app/app.jar sha256: cc0cc454f81bfb4f98ccc4e2f38610dc9adf0eb5bc819258642f2480c2928152
+jar==app.jar: yes

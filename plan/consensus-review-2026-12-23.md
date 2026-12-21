@@ -30,6 +30,20 @@ reveal, and the bridge signer/vault redesign require explicit user approval,
 a fresh genesis and one coordinated image. See "Latest-review closure —
 2026-12-19" for the finding fixes.
 
+**Gate status (2026-12-21 conflict-key parity follow-up).** The cross-beacon
+domain duplicate finding and the duplicate-issuance red/green evidence finding
+are closed with a PostgreSQL-backed proposer/validation/confirmation parity
+test, complete red/green logs and a full `mvn -B verify` on the final tree.
+The Docker evidence finding was rerun on the exact final jar: the image matches
+`/app/app.jar`, `helper/fulltest/run-tests.sh` and `fault-drill-5.sh` pass, and
+`leak-drill-5.sh` passes with extended slow-host wait budgets. However
+`seed-outage-drill.sh` still fails: after a 120s 2/5-validator outage the
+restarted nodes do not resume finality (`finality did not resume after
+rejoin`) at default or extended wait budgets. The Docker acceptance gate is
+therefore **open**, not passed. See "Latest review follow-up — 2026-12-21
+(conflict-key parity, proposer/verifier evidence, Docker acceptance gate)" at
+the end of this record.
+
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
 rewards/sweep/fork choice, anchor/bridge). **Nothing was built, run or
@@ -4099,11 +4113,11 @@ H10 `AnchorCopyBranchTest`/`VoteAttribution` conflict-key paths; H11
 - Node-local parking/recovery and the verification-cost/duplicate-churn
   economics remain the recorded residual design items; no node-local verdict
   decides a branch acceptance in this pass.
-- Docker is unavailable in this session (`docker info` fails; no
-  `/var/run/docker.sock`), so `helper/fulltest/run-tests.sh`,
-  `fault-drill-5.sh`, `leak-drill-5.sh` and `seed-outage-drill.sh` were not
-  rerun on this tree. The retained Docker evidence from the 2026-12-20
-  follow-up remains on the older build and is not claimed for this tree.
+- Docker was unavailable during the 2026-12-20 third pass (`docker info`
+  failed; no `/var/run/docker.sock`), so the helper drills were not rerun then.
+  Docker was available in the 2026-12-21 follow-up: its exact-final-jar
+  harness and drill results (including the still-failing seed-outage drill) are
+  recorded in the 2026-12-21 section at the end of this record.
 
 ### Verification on this tree
 
@@ -4137,3 +4151,61 @@ Evidence: `plan/verification/2026-12-20-anchor-fix/`.
   finalized epoch 4, agreed head `d11441d2…`, zero slashed validators and
   `5|0|160000000000` deposit aggregate on every node (`local-mesh/summary.json`,
   `local-mesh/commands.log`).
+
+## Latest review follow-up — 2026-12-21 (conflict-key parity, proposer/verifier evidence, Docker acceptance gate)
+
+Baseline at pass start was `97482ef6d`; the shared verdict fix, its parity
+regression and the complete red/green evidence are commit `651d70e04`. No
+activation epoch/height or legacy fallback was added: the conflict-key
+persistence fix is unconditional from genesis.
+
+### Findings
+
+| ID | Finding | Resolution | Evidence / status |
+|---|---|---|---|
+| P1 | A domain-token block carries more than one uniqueness identity (its token identity and its domain `(name, predecessor, index)` identity). `ReferenceVerdicts.evaluate` already rejected intra-beacon duplicates using all `referenceConflictKeys`, but the branch `Outcome`, branch `winners`, serialized summary and `refout` rows persisted only `conflictKeys.get(0)`. After a domain issuer A confirmed via beacon B1, a later beacon B2 naming a different-tokenid duplicate under the secondary domain identity was accepted by the shared validation/proposal verdict and then rejected as `Invalid` at confirmation, so the shared predicate and the full verifier disagreed. | `ReferenceVerdicts.Outcome` now carries every conflict key (the single-key constructors remain source-compatible). Branch `winners`, the serialized summary and every per-beacon `refout` row are written for all keys, and `evaluate` records all keys through `recordOutcomeKeys` so ancestry sees every identity. Commit `651d70e04`. | New PostgreSQL-backed `TokenReissueReplayDbTest.crossBeaconDuplicateDomainIdentityIsVetoedBeforeConfirmation` confirms domain issuer A via B1, then checks a different-tokenid duplicate under B2 through `SettlementReferences.resolveForValidation`, `resolveForBeacon`, `resolveForProposal`, `ServiceVerifyReward.checkReferencedSolidity` and `verifyRewardChainConfirmReferenced`; all veto/reject the duplicate before confirmation. Pre-fix red (compile clean, assertion only): `the shared validation verdict must veto the cross-beacon duplicate domain identity ==> expected: <true> but was: <false>` (`token-domain-parity-red.log`). Post-fix green: 3/3 (`token-domain-parity-green.log`). **Closed.** |
+| P2 | The final tree lacked the required Docker acceptance evidence (`run-tests.sh`, fault/leak/seed drills, jar == image `/app/app.jar`). The earlier Docker-unavailable note no longer holds on this host. | Built the image from the exact final jar and ran the harness and drills on it. Harness, fault drill and leak drill pass; **the seed-outage drill still fails**, so the Docker acceptance gate remains open. | Image `ghcr.io/bigt-ai-platform/layer0-server:review-2026-12-23-parity`, ID `sha256:aefff922741d91eac78c0d7e71dc172e894e9f72b1a8cf0e0c4d07107b23d011`; final jar and in-container `/app/app.jar` SHA-256 both `cc0cc454f81bfb4f98ccc4e2f38610dc9adf0eb5bc819258642f2480c2928152` (`docker-image-parity.txt`). `helper/fulltest/run-tests.sh` exit 0 (`docker-run-tests-parity.log.gz`, `All tests passed`). `fault-drill-5.sh` exit 0: the 3 live nodes advanced without rival finality and finality resumed epoch 1 -> 2 with all five agreed (`docker-fault-drill-5.log`). `leak-drill-5.sh` needed extended slow-host budgets (`PRE_FINALITY_ATTEMPTS=400`, `LEAK_MAX_WAIT=7200`, `CONVERGE_MAX_WAIT=3600`) and then exited 0: finality resumed epoch 1 -> 2 while 2/5 stayed offline and all five agreed on `fe81a7950914ccf1…` (`docker-leak-drill-5.log`). `seed-outage-drill.sh` exited 1 at default budgets and at `PRE_FINALITY_ATTEMPTS=400 RESUME_ATTEMPTS=400 CONVERGE_ATTEMPTS=400`: `finality did not resume after rejoin` (`docker-seed-outage-drill-default.log`, `docker-seed-outage-drill.log`). `helper/fulltest/fault-drill-5.sh` now exposes `RESUME_ATTEMPTS`/`CONVERGE_ATTEMPTS` as env overrides with defaults unchanged. **Gate open (seed drill).** |
+| P3 | The retained duplicate-issuance red/green evidence was incomplete and did not exercise the full proposer/validation/confirmation path; the same-beacon test also assumed creation-order winner selection. | Extended `TokenReissueReplayDbTest`: the same-beacon test now asserts the deterministic lower-hash winner, and a full proposer/verifier parity test drives the shared verdict and `ServiceVerifyReward` confirmation path. Retained complete red/green logs with test counts. Commit `651d70e04`. | `token-duplicate-red.log` (pre-fix `only one issuance ... expected: <1> but was: <2>`) and `token-duplicate-green.log` (complete green 3/3 surefire summary, same run as `token-domain-parity-green.log`). `mvn -B verify` on the final tree: **BUILD SUCCESS**, exit 0, 38:29 min, all 8 reactor modules: `bigt-ai-core` 529 (8 skipped), `bigt-ai-servercore` 1158 surefire + 16 failsafe, `bigt-ai-bridge` 26, `layer0-server` 231 (10 skipped) + 97 failsafe (1 skipped), `l1-order-server` 218 (8 skipped) + 3 failsafe, `l1-payment-server` 3, `l1-social-server` 61; failures 0, errors 0 (`mvn-verify-parity.log.gz`). `helper/check-layer-deps.sh` prints `layer-dependency guard: OK`. **Closed.** |
+
+### Remaining gap — Docker seed-outage drill
+
+The exact-final-jar Docker image passes the full harness, the 5-node fault
+drill and the 5-node inactivity-leak drill (the leak drill requires the
+extended slow-host budgets noted above). The `seed-outage-drill.sh` scenario
+stops `l0-svr-1` and `l0-svr-2` for 120s, checks that the three live nodes keep
+advancing without moving their finalized checkpoint, restarts the two, and
+then requires a strictly later finalized epoch on `l0-svr-0` plus all-five
+convergence on the same finalized hash. That post-rejoin finality resume did
+not happen with the default budgets, with `RESUME_ATTEMPTS=400` (20 minutes),
+or in a diagnostic rerun; the failure is `finality did not resume after
+rejoin`. This is an open acceptance-gate item on the exact final tree and is
+not claimed as passed.
+
+### Verification on this tree
+
+Evidence: `plan/verification/2026-12-20-anchor-fix/`.
+
+- Conflict-key parity fix and regression: `651d70e04`; red/green logs
+  `token-domain-parity-red.log`, `token-domain-parity-green.log`,
+  `token-duplicate-red.log`, `token-duplicate-green.log` (3 tests green).
+- Related reference/conflict suites passed after the fix:
+  `TokenReissueReplayDbTest`, `UnconfirmedParentDerivedConflictTest`,
+  `UnconfirmedParentConflictTwoNodeDbTest`, `DeferredReferenceSummaryTest`,
+  `ReferenceSummaryMissingStateTest`, `IntraBeaconLifecycleConflictTest`,
+  `SettlementReferencesTest`, `PrunedRecordedReferenceVetoTest`,
+  `UnconfirmedParentAncestorVetoDbTest`.
+- Full `mvn -B verify` on the final tree: **BUILD SUCCESS**, 38:29 min, all 8
+  modules, failures 0, errors 0; module totals as in the P3 row;
+  `mvn-verify-parity.log.gz`.
+- Final executable jar
+  `layer0-server/target/layer0-server-0.6.120-exec.jar` SHA-256
+  `cc0cc454f81bfb4f98ccc4e2f38610dc9adf0eb5bc819258642f2480c2928152`
+  (`jar-sha256.txt`).
+- `helper/check-layer-deps.sh` — `layer-dependency guard: OK`
+  (`check-layer-deps.log`).
+- Exact-final-jar Docker acceptance: image/jar equality
+  (`docker-image-parity.txt`), harness pass
+  (`docker-run-tests-parity.log.gz`), fault drill pass
+  (`docker-fault-drill-5.log`), leak drill pass with extended budgets
+  (`docker-leak-drill-5.log`), and seed-outage drill failure
+  (`docker-seed-outage-drill-default.log`, `docker-seed-outage-drill.log`).
