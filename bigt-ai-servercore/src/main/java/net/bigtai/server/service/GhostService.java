@@ -224,7 +224,7 @@ public class GhostService {
         }
         // Only active, bonded validators contribute weight to fork choice.
         // Unknown or slashed validators get ZERO weight, never a default.
-        long weight = stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
+        long weight = voteWeight(att, store, new HashMap<>());
         if (weight <= 0) {
             return;
         }
@@ -309,9 +309,12 @@ public class GhostService {
         }
         // Never exclude an in-memory rejection history here: fork choice is a
         // function of the confirmed chain and verified block state only.
-        // Fork-choice weight: the confirmed chain's LMD head votes unioned with
-        // the gossip-observed view.
-        Map<Sha256Hash, Long> weights = applyProposerBoost(effectiveForkChoiceWeights(store), store);
+        // Fork-choice weight: LMD over the votes embedded in the stored reward
+        // DAG rooted at the (chain-derived) fork-choice root unioned with the
+        // gossip-observed view. Never the node's confirmed tip, local stake
+        // rows, or a wall-clock proposer boost: two nodes holding the same
+        // blocks must compute the same head at any local confirmation position.
+        Map<Sha256Hash, Long> weights = effectiveForkChoiceWeights(root, store);
         // LMD-GHOST walks by ACCUMULATED subtree weight: a validator voting for
         // a deep head implicitly supports every ancestor on its branch, so the
         // weight of a child is the sum of all votes in its subtree. Comparing
@@ -621,27 +624,48 @@ public class GhostService {
             if (chainEquivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
                 continue; // discard equivocating validators (PR #2845)
             }
-            long w = 0;
-            try {
-                w = stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
-            } catch (net.bigtai.server.data.TransientCheckException e) {
-                throw e;
-            } catch (Exception e) {
-                if (isTransientReadFailure(e)) {
-                    // FC-N1 (2026-12-11 review): a failed stake read is missing
-                    // data, not zero weight. Zeroing it silently under-counts a
-                    // branch and can hand the fork choice to the other side.
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "fork-choice stake read failed", e);
-                }
-                w = 0;
-            }
+            long w = voteWeight(att, store, new HashMap<>());
             if (w <= 0) {
                 continue;
             }
             weights.merge(att.getBeaconBlockHash(), w, Long::sum);
         }
         return weights;
+    }
+
+    /**
+     * Effective stake of the attesting validator as a fact of the vote's target
+     * branch (the block the attestation names), derived from that branch's own
+     * ancestry, never this node's local stake row. When the target block is not
+     * stored (legacy/gossip-only fixtures with no branch bytes) the local
+     * fallback matches the previous behaviour; a stored target always uses the
+     * branch-derived active set.
+     */
+    private long voteWeight(AttestationData att, BlockStoreInterface store,
+            Map<Sha256Hash, BranchStake> branchCache) {
+        if (att == null || att.getValidatorPubkey() == null || att.getBeaconBlockHash() == null) {
+            return 0L;
+        }
+        String pk = Utils.HEX.encode(att.getValidatorPubkey());
+        Sha256Hash target = att.getBeaconBlockHash();
+        try {
+            Block targetBlock = store.get(target);
+            if (targetBlock != null) {
+                BranchStake stake = branchCache.computeIfAbsent(target,
+                        h -> branchStake(store, h));
+                return stake.weightOf(pk).longValue();
+            }
+            return stakeService == null ? 0L
+                    : stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            if (isTransientReadFailure(e)) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice stake read failed", e);
+            }
+            return 0L;
+        }
     }
 
     /**
@@ -666,40 +690,37 @@ public class GhostService {
 
     /**
      * Fork-choice weights for GHOST: LMD over the UNION of (a) attestations
-     * embedded in the confirmed chain and (b) the gossip-observed view from
-     * every ingested beacon ({@link #observeBeacon}). Per validator only the
-     * HIGHEST-slot vote counts across both sources, so a validator present in
-     * both contributes exactly once — no double counting. Memoized per
-     * (confirmed tip, observation version).
+     * embedded in the stored reward DAG below {@code root} and (b) the
+     * gossip-observed view from every ingested beacon ({@link #observeBeacon}).
+     * Per validator only the HIGHEST-slot vote counts across both sources, so
+     * a validator present in both contributes exactly once — no double
+     * counting. The root is the chain-derived fork-choice anchor (justified
+     * checkpoint / finalized checkpoint / genesis), never this node's local
+     * confirmed tip. Memoized per (root, observation version).
      */
-    private Map<Sha256Hash, Long> effectiveForkChoiceWeights(BlockStoreInterface store)
+    private Map<Sha256Hash, Long> effectiveForkChoiceWeights(Sha256Hash root, BlockStoreInterface store)
             throws Exception {
-        Sha256Hash tipHash;
+        // Readability probe only: a failed tip read is missing chain state
+        // (FC-N7), never "the chain has no votes". The VALUE is deliberately
+        // not used: fork choice must not depend on this node's local
+        // confirmation progress.
         try {
-            TXReward tip = store.getMaxConfirmedReward();
-            tipHash = tip != null ? tip.getBlockHash() : null;
+            store.getMaxConfirmedReward();
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
-            // FC-N7 (2026-12-12 review): a failed tip read is missing chain
-            // state, not "the confirmed chain has no votes". Falling back to the
-            // gossip view alone under-counts the chain on this node only.
             throw new net.bigtai.server.data.TransientCheckException(
                     "fork-choice confirmed tip is not readable", e);
         }
-        String key = (tipHash == null ? "null" : tipHash.toString())
+        Sha256Hash effectiveRoot = root != null ? root : getDagRoot(store);
+        String key = (effectiveRoot == null ? "null" : effectiveRoot.toString())
                 + "#" + observedVersion.get() + "#" + equivocationVersion.get();
         synchronized (effLock) {
             if (key.equals(effCacheKey)) {
                 return effCache;
             }
         }
-        Map<String, AttestationData> latest = new HashMap<>();
-        if (tipHash != null) {
-            // Throws when the walk hits an unreadable/missing ancestry block, so
-            // the result below is only cached when the whole view was readable.
-            latest.putAll(deriveChainLatestHeadFrom(tipHash, store));
-        }
+        Map<String, AttestationData> latest = collectDagLatestVotes(effectiveRoot, store);
         observedLatestVotes.forEach((pk, att) -> {
             AttestationData cur = latest.get(pk);
             if (cur == null || att.getSlot() > cur.getSlot()) {
@@ -712,6 +733,62 @@ public class GhostService {
             effCache = fresh;
         }
         return fresh;
+    }
+
+    /**
+     * Latest embedded attestation per validator across the stored reward DAG
+     * below {@code root}. Reads only block bytes and reward-chain rows, so
+     * nodes holding the same blocks derive the same votes regardless of local
+     * confirmation position.
+     */
+    private Map<String, AttestationData> collectDagLatestVotes(Sha256Hash root, BlockStoreInterface store) {
+        Map<String, AttestationData> latest = new HashMap<>();
+        if (root == null || store == null) {
+            return latest;
+        }
+        java.util.ArrayDeque<Sha256Hash> stack = new java.util.ArrayDeque<>();
+        Set<Sha256Hash> visited = new HashSet<>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            Sha256Hash hash = stack.pop();
+            if (hash == null || !visited.add(hash)) {
+                continue;
+            }
+            Block block;
+            try {
+                block = store.get(hash);
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice DAG block is not readable at " + hash, e);
+            }
+            if (block != null) {
+                for (AttestationData att : embeddedAttestationsOf(block)) {
+                    if (att == null || att.getValidatorPubkey() == null) {
+                        continue;
+                    }
+                    String pk = Utils.HEX.encode(att.getValidatorPubkey());
+                    AttestationData existing = latest.get(pk);
+                    if (existing == null || att.getSlot() > existing.getSlot()) {
+                        latest.put(pk, att);
+                    }
+                }
+            }
+            List<Sha256Hash> children;
+            try {
+                children = getChildren(hash, store);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice DAG children are not readable at " + hash, e);
+            }
+            for (Sha256Hash child : children) {
+                if (child != null) {
+                    stack.push(child);
+                }
+            }
+        }
+        return latest;
     }
 
     /**
@@ -766,7 +843,7 @@ public class GhostService {
                 if (chainEquivocatingValidators.contains(pk)) {
                     continue;
                 }
-                if (stakeService.getEffectiveStake(att.getValidatorPubkey(), store) <= 0) {
+                if (voteWeight(att, store, new HashMap<>()) <= 0) {
                     continue;
                 }
                 AttestationData cur = observedLatestVotes.get(pk);
@@ -1858,39 +1935,6 @@ public class GhostService {
             }
         }
         return List.of();
-    }
-
-    /**
-     * Proposer boost (Ethereum PROPOSER_SCORE_BOOST): adds 40% of total active
-     * stake to the current slot proposer's beacon so a just-proposed block is
-     * not cheaply reorged. Local fork-choice defense, not a consensus rule.
-     */
-    private Map<Sha256Hash, Long> applyProposerBoost(Map<Sha256Hash, Long> weights, BlockStoreInterface store) {
-        try {
-            long slot = slotService.getCurrentSlot();
-            byte[] existing = store.getPosState("pos", "slotsight_" + slot);
-            if (existing == null) {
-                return weights;
-            }
-            String s = new String(existing, java.nio.charset.StandardCharsets.UTF_8);
-            String[] parts = s.split(",");
-            if (parts.length == 0 || parts[0].isEmpty()) {
-                return weights;
-            }
-            Sha256Hash beacon = Sha256Hash.wrap(Utils.HEX.decode(parts[0]));
-            java.math.BigInteger total = stakeService.getTotalActiveStake(store);
-            long boost = total.multiply(java.math.BigInteger.valueOf(40))
-                    .divide(java.math.BigInteger.valueOf(100)).longValue();
-            if (boost <= 0) {
-                return weights;
-            }
-            Map<Sha256Hash, Long> boosted = new HashMap<>(weights);
-            boosted.merge(beacon, boost, Long::sum);
-            return boosted;
-        } catch (Exception e) {
-            log.debug("Proposer boost skipped: {}", e.getMessage());
-            return weights;
-        }
     }
 
     public List<Sha256Hash> getTwoTips(BlockStoreInterface store) throws Exception {
