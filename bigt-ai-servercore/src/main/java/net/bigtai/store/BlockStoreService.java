@@ -3794,7 +3794,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				}
 				finalityEpochs.addAll(applyConfirmedBeaconChainState(chainBeacons,
 						networkParameters.getSlotsPerEpoch(),
-						slotServiceProvider.getIfAvailable(),
 						casperServiceProvider.getIfAvailable(), blockStore));
 			}
 
@@ -3945,8 +3944,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 * the chain epochs to re-evaluate for finality after the confirm commit.
 	 */
 	static java.util.Set<Long> applyConfirmedBeaconChainState(List<Object[]> chainBeacons,
-			long slotsPerEpoch, net.bigtai.server.service.SlotService slotService,
-			net.bigtai.server.service.CasperService casperLeak, BlockStoreInterface blockStore)
+			long slotsPerEpoch, net.bigtai.server.service.CasperService casperLeak,
+			BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		java.util.Set<Long> finalityEpochs = new java.util.TreeSet<>();
 		if (chainBeacons == null || chainBeacons.isEmpty() || slotsPerEpoch <= 0) {
@@ -3965,17 +3964,37 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			long boundaryEpoch = chainEpoch - 1;
 			if (boundaryEpoch >= 0) {
 				// Proposer selection two epochs later reads this immutable
-				// snapshot instead of each node's live local set.
-				if (slotService != null) {
-					slotService.snapshotValidatorsForEpoch(boundaryEpoch, blockStore, slotsPerEpoch);
+				// snapshot instead of each node's live local set. C2 follow-up:
+				// the 3-arg overload passed a null boundary beacon, which made
+				// the 5-arg writer return early (a silent no-op). Use the same
+				// boundary-keyed row the live writer
+				// (ServiceVerifyReward.processConfirmedPosState) and the reader
+				// (RandaoService.boundaryHashForSnapshot + SlotService
+				// .getValidatorSnapshot) resolve. The KEY epoch is the beacon's
+				// slot election epoch - 1 (writer/reader contract); the ACTIVE
+				// SET query is the boundary beacon's CHAIN epoch, so an
+				// activation-delay deposit can never enter the frozen set.
+				Long slotEpoch = beaconSlotEpoch(blk, slotsPerEpoch);
+				if (slotEpoch != null && slotEpoch > 0) {
+					net.bigtai.server.service.SlotService.snapshotValidatorsForEpoch(
+							slotEpoch - 1, blk.getHash(), blockStore, slotsPerEpoch, chainEpoch);
 				}
 				// Real inactivity leak: applied at the epoch boundary (keyed to
 				// this beacon) when finality is stalled, so the balance bleed is
 				// a deterministic chain function and is reverted on unconfirm.
 				// One canonical application per closed epoch in this batch;
-				// applyInactivityLeak is idempotent per epoch across batches.
+				// applyInactivityLeak normalizes the anchor to the canonical
+				// crossing beacon and is idempotent per epoch across batches.
 				if (casperLeak != null && leakEpochsThisBatch.add(boundaryEpoch)) {
-					casperLeak.applyInactivityLeak(boundaryEpoch, blk, blockStore);
+					// Medium (2026-12-23 review): normalize the anchor to the
+					// canonical epoch-crossing beacon BEFORE handing it to the
+					// leak, exactly like PosTransitionService's chain-ordered
+					// path. Passing the earliest beacon this batch happened to
+					// contain made a custom/extension CasperService apply the
+					// leak from a different ancestry view than the live path.
+					Block leakAnchor = casperLeak.canonicalLeakBoundary(boundaryEpoch, blk, blockStore);
+					casperLeak.applyInactivityLeak(boundaryEpoch,
+							leakAnchor != null ? leakAnchor : blk, blockStore);
 				}
 			}
 			// Chain-driven finality is evaluated AFTER the commit (see above):
@@ -3986,6 +4005,28 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			}
 		}
 		return finalityEpochs;
+	}
+
+	/**
+	 * The beacon's slot election epoch ({@code SlotData.slot / slotsPerEpoch}),
+	 * or null when the block carries no signed SlotData. The election snapshot
+	 * writer and reader both key their boundary rows by this domain; using
+	 * {@code null} keeps the writer from inventing a key for a block that the
+	 * live writer would also skip.
+	 */
+	private static Long beaconSlotEpoch(Block block, long slotsPerEpoch) {
+		if (block == null || slotsPerEpoch <= 0) {
+			return null;
+		}
+		try {
+			net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec.of(block);
+			if (sd == null || sd.getSlot() < 0) {
+				return null;
+			}
+			return sd.getSlot() / slotsPerEpoch;
+		} catch (Exception e) {
+			return null;
+		}
 	}
 
 	/**

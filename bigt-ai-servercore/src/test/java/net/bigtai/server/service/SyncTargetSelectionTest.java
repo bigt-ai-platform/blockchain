@@ -43,6 +43,15 @@ class SyncTargetSelectionTest {
     }
 
     @Test
+    void twoEqualLowAdvertsAtFourPeersDoNotExcludeTheHonestPair() {
+        // 2026-12-23 review: the two-low quorum case was only exercised at
+        // n=3/n=5. At n=4 two equal lows are exactly half the peers, not a
+        // quorum; they must not cap the target below the two honest values.
+        assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(18L, 18L, 19L, 20L)));
+        assertEquals(-1L, SyncBlockService.supportedChainLength(List.of(20L, 20L, 21L, 22L)));
+    }
+
+    @Test
     void twoZeroAdvertsDoNotCapTheTargetAtZero() {
         // 2026-12-21 item 25: [0,0,N,N+1,N+2] used to return 0 and exclude
         // every honest peer.

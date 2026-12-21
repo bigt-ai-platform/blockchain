@@ -25,6 +25,7 @@ import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.Transaction;
@@ -100,12 +101,19 @@ public class ConfirmLeakEpochDomainDbTest {
                 "precondition: production-shaped wall-clock slot epoch dwarfs the chain epoch");
 
         Block beacon = beacon(chainlength, wallSlot, wallSlotEpoch);
+        store.put(beacon);
+        // Seed one active deposit so the snapshot writer does not take its
+        // "never freeze an empty set" early return and the row assertion below
+        // observes the real writer output.
+        StakeRecord active = new StakeRecord(new byte[] { 0x11 }, java.math.BigInteger.TEN, null);
+        active.setActivatedEpoch(0);
+        store.saveStakeDeposit(active);
         RecordingCasper casper = new RecordingCasper();
         List<Object[]> chainBeacons = new ArrayList<>();
         chainBeacons.add(new Object[] { chainlength, wrap(beacon) });
 
         Set<Long> finalityEpochs = BlockStoreService.applyConfirmedBeaconChainState(
-                chainBeacons, slots, null, casper, store);
+                chainBeacons, slots, casper, store);
 
         assertEquals(List.of(2L), casper.leakEpochs,
                 "the confirm inactivity leak must be keyed by the closed CHAIN epoch, not the wall slot epoch");
@@ -134,6 +142,13 @@ public class ConfirmLeakEpochDomainDbTest {
                 "the chain-epoch checkpoint row was written");
         assertNull(store.getPosState("casper", "ckpt_" + wallSlotEpoch),
                 "no casper checkpoint row may be keyed by the wall-clock slot epoch");
+        // C2 follow-up: the boundary snapshot write must NOT be a no-op. The
+        // key uses the slot election domain shared with the live writer/reader,
+        // while the active-set query used the beacon's chain epoch.
+        assertNotNull(store.getPosState("posvalidators",
+                        net.bigtai.server.service.SlotService.boundarySnapshotKey(
+                                wallSlotEpoch - 1, beacon.getHash())),
+                "a non-null boundary beacon must produce a real _chain snapshot row");
     }
 
     @Test
@@ -142,6 +157,8 @@ public class ConfirmLeakEpochDomainDbTest {
         long secondChainlength = 3L * slots + slots - 1L; // same chain epoch 3
         Block first = beacon(firstChainlength, 5_000_000L * slots + 1L, 5_000_000L);
         Block second = beacon(secondChainlength, 5_000_000L * slots + 2L, 5_000_000L);
+        store.put(first);
+        store.put(second);
 
         RecordingCasper casper = new RecordingCasper();
         // Deliberately pass the newer beacon first: the handler must sort by
@@ -151,7 +168,7 @@ public class ConfirmLeakEpochDomainDbTest {
         chainBeacons.add(new Object[] { firstChainlength, wrap(first) });
 
         Set<Long> finalityEpochs = BlockStoreService.applyConfirmedBeaconChainState(
-                chainBeacons, slots, null, casper, store);
+                chainBeacons, slots, casper, store);
 
         assertEquals(List.of(2L), casper.leakEpochs,
                 "one leak application per closed chain epoch in the confirm batch");
@@ -197,6 +214,14 @@ public class ConfirmLeakEpochDomainDbTest {
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
+        }
+
+        @Override
+        public Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface store) {
+            // The synthetic beacons in this test are not persisted in the real
+            // store; the canonical boundary normalization is covered by
+            // ConfirmSnapshotLeakDomainTest with a full fake ancestry.
+            return reference;
         }
 
         @Override

@@ -3783,7 +3783,7 @@ public class CasperService {
      * crossed the target position (derived boundary {@code null}) is itself the
      * canonical floor.
      */
-    Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface store) {
+    public Block canonicalLeakBoundary(long leakEpoch, Block reference, BlockStoreInterface store) {
         if (reference == null || store == null || networkParameters == null) {
             return reference;
         }

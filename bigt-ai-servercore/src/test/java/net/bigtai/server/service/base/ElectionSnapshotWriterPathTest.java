@@ -89,6 +89,25 @@ class ElectionSnapshotWriterPathTest {
                 .contains(Utils.HEX.encode(future)),
                 "a deposit activated at chain epoch 10 must not enter the epoch-2 boundary set");
 
+        // C2 follow-up: prove the wall-slot key convention is not a dangling
+        // duplicate domain. A real reader on the next epoch's ancestry resolves
+        // the exact boundary row this writer produced and selects the frozen
+        // validator, not the later-activating deposit.
+        Block anchor = beacon(beacon.getHash(), 2 * spe + 1, 7 * spe);
+        store.put(anchor);
+        org.junit.jupiter.api.Assertions.assertEquals(beacon.getHash(),
+                net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(
+                        anchor, 7 * spe, spe, store.proxy()),
+                "the reader must resolve the same boundary beacon the writer keyed");
+        List<StakeRecord> selected = SlotService.getValidatorSnapshot(5L,
+                net.bigtai.server.service.RandaoService.boundaryHashForSnapshot(
+                        anchor, 7 * spe, spe, store.proxy()),
+                store.proxy(), spe);
+        assertNotNull(selected, "the reader must load the frozen boundary row");
+        assertTrue(new String(frozen, java.nio.charset.StandardCharsets.UTF_8)
+                        .contains(Utils.HEX.encode(base.getPubkey())),
+                "the frozen set must contain the active validator");
+
         // At the deposit's activation epoch the same writer freezes it.
         Block later = beacon(10 * spe, 12 * spe);
         store.put(later);
@@ -114,16 +133,21 @@ class ElectionSnapshotWriterPathTest {
     private Block beacon(long chainlength, long slot) throws Exception {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         store.put(genesis);
-        Block b = Block.createBlock(params, genesis, genesis);
+        return beacon(genesis.getHash(), chainlength, slot);
+    }
+
+    private Block beacon(Sha256Hash prevReward, long chainlength, long slot) throws Exception {
+        Block parent = store.blocks.get(prevReward);
+        Block b = Block.createBlock(params, parent, parent);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
         RewardInfo ri = new RewardInfo();
         ri.setChainlength(chainlength);
-        ri.setPrevRewardHash(genesis.getHash());
+        ri.setPrevRewardHash(prevReward);
         ri.setBlocks(new java.util.HashSet<>());
         Transaction rtx = new Transaction(params);
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
-        SlotData sd = new SlotData(slot, slot / spe, 1, genesis.getHash());
+        SlotData sd = new SlotData(slot, slot / spe, 1, prevReward);
         b.addTransaction(SlotDataCodec.toTransaction(params, sd));
         return b;
     }

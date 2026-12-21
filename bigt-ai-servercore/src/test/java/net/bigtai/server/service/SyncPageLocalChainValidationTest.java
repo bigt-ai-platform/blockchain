@@ -386,14 +386,30 @@ class SyncPageLocalChainValidationTest {
 
     @Test
     void aDivergentFrontierSyncStartsAtTheLocalFinalizedAnchor() {
-        assertEquals(0L, SyncBlockService.rangeSyncStart(12L, 30L, 0L),
-                "a head that diverged above genesis must sync from the finalized genesis anchor");
         assertEquals(10L, SyncBlockService.rangeSyncStart(10L, 20L, 10L),
                 "a finalized anchor equal to the local head is the normal start");
         assertEquals(10L, SyncBlockService.rangeSyncStart(10L, 20L, -1L),
                 "an underivable finalized anchor must not move the start");
         assertEquals(10L, SyncBlockService.rangeSyncStart(20L, 15L, 10L),
                 "a shorter preferred remote is still walked from the shared finalized anchor");
+    }
+
+    /**
+     * C1 (2026-12-23 seed-outage): a remote that is merely LONGER than the
+     * local head is the ordinary forward-sync case. Re-fetching and re-queueing
+     * the whole chain from the local finalized checkpoint every sync tick made
+     * a rejoined validator crawl (page 32 of 212 for 27s) and miss the epoch's
+     * attestation slot, so finality could not resume. The finalized anchor is
+     * only needed when the remote cannot be an extension of the local chain
+     * (equal-length fork or shorter preferred branch) or as a retry when the
+     * head-anchored page is rejected.
+     */
+    @Test
+    void aForwardSyncAboveTheFinalizedAnchorStartsAtTheLocalHead() {
+        assertEquals(210L, SyncBlockService.rangeSyncStart(210L, 213L, 32L),
+                "a longer remote must forward-sync from the local head, not refetch from finalized");
+        assertEquals(0L, SyncBlockService.rangeSyncStart(12L, 12L, 0L),
+                "an equal-length fork still needs the finalized anchor");
     }
 
     private static Sha256Hash anyHash() {

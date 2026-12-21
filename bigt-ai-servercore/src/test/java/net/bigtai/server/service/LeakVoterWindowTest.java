@@ -95,6 +95,32 @@ class LeakVoterWindowTest {
                 "physical pruning must not change the inactivity-leak online voter set");
     }
 
+    /**
+     * 2026-12-23 review (C3): the leak voter window must REFUSE a vote whose
+     * target is canonical for the leak epoch but whose source checkpoint is not
+     * justified on the chain. This drives the real fold path, not a helper.
+     */
+    @Test
+    void aCanonicalTargetVoteWithAnUnjustifiedSourceIsNotOnline() throws Exception {
+        LeakBondFixture fixture = new LeakBondFixture();
+        PQKey coalition = PQKey.createNew();
+        PQKey finalityVoter = PQKey.createNew();
+        // The coalition votes for LEAK_EPOCH but sources epoch 8, which the
+        // chain never justified (only epochs 1..4 are finalized).
+        fixture.buildChain(List.of(finalityVoter),
+                List.of(LeakBondFixture.OnlineVote.unjustifiedSource(coalition,
+                        LeakBondFixture.LEAK_EPOCH, 8L, null)),
+                null);
+        fixture.deposit(finalityVoter, net.bigtai.server.service.StakeService.MIN_STAKE);
+        fixture.deposit(coalition, net.bigtai.server.service.StakeService.MIN_STAKE);
+
+        Set<String> voters = CasperService.votersInEpochWindow(LeakBondFixture.LEAK_EPOCH,
+                fixture.boundary, fixture.proxy(), fixture.slots, null);
+
+        assertFalse(voters.contains(Utils.HEX.encode(coalition.getPubKey())),
+                "a vote with an unjustified source checkpoint must not prove the validator online");
+    }
+
     @Test
     void anExcludedEquivocatorStaysOut() throws Exception {
         LeakBondFixture fixture = new LeakBondFixture();

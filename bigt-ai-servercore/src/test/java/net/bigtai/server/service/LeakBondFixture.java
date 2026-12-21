@@ -120,11 +120,20 @@ final class LeakBondFixture implements InvocationHandler {
         final PQKey key;
         final long targetEpoch;
         final boolean equivocate;
+        final Long sourceEpochOverride;
+        final Sha256Hash sourceCheckpointOverride;
 
         OnlineVote(PQKey key, long targetEpoch, boolean equivocate) {
+            this(key, targetEpoch, equivocate, null, null);
+        }
+
+        OnlineVote(PQKey key, long targetEpoch, boolean equivocate,
+                Long sourceEpochOverride, Sha256Hash sourceCheckpointOverride) {
             this.key = key;
             this.targetEpoch = targetEpoch;
             this.equivocate = equivocate;
+            this.sourceEpochOverride = sourceEpochOverride;
+            this.sourceCheckpointOverride = sourceCheckpointOverride;
         }
 
         static OnlineVote target(PQKey key, long targetEpoch) {
@@ -133,6 +142,12 @@ final class LeakBondFixture implements InvocationHandler {
 
         static OnlineVote equivocating(PQKey key, long targetEpoch) {
             return new OnlineVote(key, targetEpoch, true);
+        }
+
+        /** Vote for the right target epoch but an UNJUSTIFIED source checkpoint. */
+        static OnlineVote unjustifiedSource(PQKey key, long targetEpoch, long sourceEpoch,
+                Sha256Hash sourceCheckpoint) {
+            return new OnlineVote(key, targetEpoch, false, sourceEpoch, sourceCheckpoint);
         }
     }
 
@@ -178,7 +193,7 @@ final class LeakBondFixture implements InvocationHandler {
         if (onlineVotes != null) {
             for (OnlineVote spec : onlineVotes) {
                 AttestationData onlineVote = canonicalOnlineVote(spec.key, spec.targetEpoch,
-                        bogusOnlineTarget);
+                        bogusOnlineTarget, spec.sourceEpochOverride, spec.sourceCheckpointOverride);
                 boundaryVotes.add(onlineVote);
                 if (spec.equivocate) {
                     AttestationData conflicting = canonicalOnlineVote(spec.key, spec.targetEpoch, false);
@@ -201,13 +216,22 @@ final class LeakBondFixture implements InvocationHandler {
     }
 
     private AttestationData canonicalOnlineVote(PQKey key, long targetEpoch, boolean bogusOnlineTarget) {
+        return canonicalOnlineVote(key, targetEpoch, bogusOnlineTarget, null, null);
+    }
+
+    private AttestationData canonicalOnlineVote(PQKey key, long targetEpoch, boolean bogusOnlineTarget,
+            Long sourceEpochOverride, Sha256Hash sourceCheckpointOverride) {
+        long sourceEpoch = sourceEpochOverride != null ? sourceEpochOverride : FINALIZED_EPOCH;
+        Block sourceBlock = sourceCheckpointOverride != null ? null : blockAt(sourceEpoch);
         AttestationData onlineVote = vote(key, targetEpoch,
-                blockAt(targetEpoch), blockAt(FINALIZED_EPOCH));
+                blockAt(targetEpoch), sourceBlock != null ? sourceBlock : blockAt(FINALIZED_EPOCH));
         // 2026-12-22 item 7: an online vote must carry a canonical and
         // JUSTIFIED source. The fixture finalizes epochs 1..4, so the
-        // boundary vote sources the last finalized checkpoint.
-        onlineVote.setSourceEpoch(FINALIZED_EPOCH);
-        onlineVote.setSourceCheckpoint(blockAt(FINALIZED_EPOCH).getHash());
+        // boundary vote sources the last finalized checkpoint unless the test
+        // deliberately overrides it.
+        onlineVote.setSourceEpoch(sourceEpoch);
+        onlineVote.setSourceCheckpoint(sourceCheckpointOverride != null
+                ? sourceCheckpointOverride : blockAt(sourceEpoch).getHash());
         if (bogusOnlineTarget) {
             onlineVote.setTargetCheckpoint(Sha256Hash.of("not-the-boundary".getBytes()));
         }

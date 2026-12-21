@@ -862,6 +862,7 @@ public class SyncBlockService {
 		RuntimeException lastDense = null;
 		List<String> emptyCandidates = new ArrayList<>();
 		boolean sawEmpty = false;
+		boolean sawInvalidPage = false;
 		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
 			if (excludedPeers != null && excludedPeers.contains(candidate)) {
@@ -885,6 +886,7 @@ public class SyncBlockService {
 					log.warn("sync peer {} returned an invalid paged response for range {}..{}; "
 							+ "trying next peer", candidate, start, end);
 					syncPeerFailures.recordFailure(candidate, now);
+					sawInvalidPage = true;
 					lastIo = new IOException("invalid paged response from " + candidate);
 					continue;
 				}
@@ -935,6 +937,10 @@ public class SyncBlockService {
 		}
 		if (lastDense != null) {
 			throw lastDense;
+		}
+		if (sawInvalidPage) {
+			throw new InvalidSyncPageException(
+					"no sync peer returned a locally anchored page for range " + start + ".." + end);
 		}
 		if (lastIo != null) {
 			throw lastIo;
@@ -2573,21 +2579,22 @@ public class SyncBlockService {
 					+ " ghostPreferred=" + ghostPreferred);
 
 			long localMin = Math.min(myLength, remoteLength);
-			long first = rangeSyncStart(myLength, remoteLength,
-					localFinalizedChainlength(store));
+			long finalizedStart = localFinalizedChainlength(store);
+			long first = rangeSyncStart(myLength, remoteLength, finalizedStart);
 			if (first < localMin) {
 				log.info("range sync from {} starts at local finalized chainlength {} instead of {} "
 						+ "(local head {}) to recover a divergent local branch",
 						aMaxConfirmedReward.server, first, localMin, myLength);
 			}
+			String server = aMaxConfirmedReward.server;
+			for (int attempt = 0; ; attempt++) {
 			long last = Math.max(myLength, remoteLength);
 			if (last - first > MAX_SYNC_RANGE) {
 				log.warn("Capping sync range from {}: {}..{} exceeds {}; continuing next pass",
-						aMaxConfirmedReward.server, first, last, MAX_SYNC_RANGE);
+						server, first, last, MAX_SYNC_RANGE);
 				last = first + MAX_SYNC_RANGE;
 			}
 			int step = serverConfiguration.getSyncblocks();
-			String server = aMaxConfirmedReward.server;
 			// Pipeline: the next page is fetched and its beacon crypto prewarmed
 			// while this page connects. Both stages are serial otherwise, and
 			// connect leaves the crypto cores idle (and vice versa).
@@ -2598,6 +2605,7 @@ public class SyncBlockService {
 			java.util.Map<Long, java.util.Set<Sha256Hash>> acceptedBeacons = new java.util.HashMap<>();
 			java.util.concurrent.CompletableFuture<ValidatedPage> next =
 					fetchAndPrewarmAsync(first, step, server, store, acceptedBeacons);
+			boolean retryFromFinalized = false;
 			for (long i = first; i <= last;) {
 				Stopwatch watch = Stopwatch.createStarted();
 				ValidatedPage fetched;
@@ -2621,6 +2629,18 @@ public class SyncBlockService {
 						log.warn("sync page {}..{} from {} exceeds the server page cap; paging by height",
 								i, i, server);
 						fetched = fetchChainRangePagedValidated(i, i, server, store, acceptedBeacons);
+					} else if (cause instanceof InvalidSyncPageException
+							&& attempt == 0 && i == first && first == localMin
+							&& finalizedStart >= 0 && finalizedStart < localMin) {
+						// The remote is longer AND forked below the local head:
+						// the head-anchored first page cannot link to the local
+						// chain. Retry the walk once from the immutable local
+						// finalized anchor so the fork can switch.
+						log.info("range sync from {} at local head {} is not anchored locally; "
+								+ "retrying from local finalized chainlength {}",
+								server, localMin, finalizedStart);
+						retryFromFinalized = true;
+						break;
 					} else {
 						throw cause instanceof Exception ? (Exception) cause : e;
 					}
@@ -2676,7 +2696,15 @@ public class SyncBlockService {
 				// checkPointDatabase(i);
 				i += step;
 			}
-
+			if (retryFromFinalized) {
+				if (next != null) {
+					next.cancel(false);
+				}
+				first = finalizedStart;
+				continue;
+			}
+			break;
+			}
 		}
 		// log.debug(" finish sync " + aMaxConfirmedReward.server + " ");
 	}
@@ -2689,9 +2717,28 @@ public class SyncBlockService {
 	 * finalized checkpoint is immutable and shared with every peer that passed
 	 * the finalized-conflict guard, so starting the walk there always reaches a
 	 * locally confirmed ancestor and lets fork sync switch branches.
+	 *
+	 * <p>A strictly LONGER remote is handled as forward sync from the local head
+	 * (C1 seed-outage): the finalized anchor is only used for an equal-length
+	 * fork or a shorter preferred branch here, and as a one-shot retry in
+	 * {@link #syncMaxConfirmedReward} when the head-anchored first page fails
+	 * local-chain validation.
 	 */
 	static long rangeSyncStart(long myLength, long remoteLength, long finalizedLength) {
 		long first = Math.min(myLength, remoteLength);
+		// C1 (2026-12-23 review, seed-outage drill): a longer remote is the
+		// ordinary forward-sync case. Starting it at the local finalized
+		// checkpoint re-fetched and re-queued the whole chain on every tick
+		// (page 32..212 for 27s on the 5-node harness), so a rejoined validator
+		// missed its epoch's attestation slot and finality never resumed.
+		// Only a remote that cannot be an extension of the local chain (equal
+		// length fork or shorter preferred branch) starts at the finalized
+		// anchor; a longer divergent fork falls back to it when the first
+		// head-anchored page fails local-chain validation (see
+		// syncMaxConfirmedReward).
+		if (remoteLength > myLength) {
+			return first;
+		}
 		if (finalizedLength >= 0 && finalizedLength < first) {
 			return finalizedLength;
 		}
@@ -2815,6 +2862,7 @@ public class SyncBlockService {
 		ProtocolException lastProtocol = null;
 		RuntimeException lastRuntime = null;
 		RuntimeException lastDense = null;
+		boolean sawInvalidPage = false;
 		long now = System.currentTimeMillis();
 		for (String candidate : candidates) {
 			if (syncPeerFailures.shouldSkip(candidate, now)) {
@@ -2832,6 +2880,7 @@ public class SyncBlockService {
 					log.warn("sync peer {} returned an invalid page for range {}..{}; trying next peer",
 							candidate, start, end);
 					syncPeerFailures.recordFailure(candidate, now);
+					sawInvalidPage = true;
 					lastIo = new IOException("invalid sync page from " + candidate);
 					continue;
 				}
@@ -2872,6 +2921,10 @@ public class SyncBlockService {
 		}
 		if (lastDense != null) {
 			throw lastDense;
+		}
+		if (sawInvalidPage) {
+			throw new InvalidSyncPageException(
+					"no sync peer returned a locally anchored page for range " + start + ".." + end);
 		}
 		if (lastIo != null) {
 			throw lastIo;
@@ -3029,6 +3082,13 @@ public class SyncBlockService {
 			}
 		}
 		return PageValidation.INVALID;
+	}
+
+	/** Every peer returned a page that failed local-chain anchor validation. */
+	private static final class InvalidSyncPageException extends IOException {
+		InvalidSyncPageException(String message) {
+			super(message);
+		}
 	}
 
 	/** Validation result plus the exact anchored covering run that justified it. */
