@@ -104,6 +104,66 @@ the snapshot.
   `reset`: a re-run against already-emptied databases would snapshot 0 BIG and
   remove the carry-over inputs.
 
+## All-UTXO and token-creation carry-over (`prod-order-reset.sh`)
+
+`prod-order.sh reset` only carries BIG. `helper/prod/prod-order-reset.sh`
+extends the reset to every non-BIG token and every confirmed unspent token
+output while still delegating BIG to the genesis carry-over above.
+
+```bash
+# 1. Read-only snapshot + full preflight (keys, domains, fee funding) before
+#    anything is destroyed. Equivalent to the start of `reset`.
+helper/prod/prod-order-reset.sh snapshot
+
+# 2. Destructive reset + post-reset staking + token recreation + verification.
+ORDER_RESET_SIGNER_KEYS="/path/issuer.json:/path/root-domain.json" \
+ORDER_RESET_FEE_KEY="/path/fee-wallet.json" \
+IMAGE_TAG=<tag> \
+helper/prod/prod-order-reset.sh reset --yes
+
+# Resume/verify after a partial run (the snapshot directory is retained):
+helper/prod/prod-order-reset.sh carryover --snapshot-dir <dir>
+helper/prod/prod-order-reset.sh verify    --snapshot-dir <dir>
+```
+
+What it snapshots from node 0 **before** the drop (and compares across every
+node, refusing divergence unless `ALLOW_TOKEN_SNAPSHOT_DIVERGENCE=true`):
+
+- latest confirmed `tokens` row + raw block bytes per tokenid, so the new
+  creation block preserves token metadata, key-values, domain, sign number,
+  type/stop/decimals/classification;
+- all historical token blockhash → tokenid rows for domain-parent remapping;
+- `multisignaddress` rows for every confirmed token block;
+- every confirmed, unspent non-BIG `outputs` row (tokenid, scriptBytes, amount).
+
+After the reset the script:
+
+1. waits for a confirmed BEACON (the chain must have an active validator),
+   staking via `genesis5.sh order stake` when the topology matches
+   `genesis5.env` (`ORDER_RESET_STAKE_AFTER=auto`);
+2. recreates each token as an index-0 `BLOCKTYPE_TOKEN_CREATION` block, parent
+   domain tokens first, with exactly the old UTXO scripts/amounts as tx0
+   outputs. Each block is signed by the tokenid key plus a domain-authority key
+   (root `permissionDomainname` key, or a preserved parent-domain multisign
+   key) and pays one `ORDER_FEE_DEFAULT` BIG fee from `ORDER_RESET_FEE_KEY`;
+3. waits for each token to confirm before creating its children, then compares
+   the exact non-BIG UTXO multiset (tokenid, scriptBytes, amount) and tokenid
+   set with the snapshot.
+
+Key requirements:
+
+- `ORDER_RESET_SIGNER_KEYS` must contain the issuer private key for every
+  tokenid, one root-domain permission key for root-domain tokens (or a parent
+  domain signer for sub-domains), and enough BIG to pay one fee per token
+  (unless `ORDER_RESET_FEE_KEY` is set separately).
+- Token identity is preserved (same tokenid, same multisign/domain authority),
+  but token creation transaction hashes/blocks differ on the fresh chain; a
+  token with current supply 0 is recreated with amount 0 and a zero-value
+  placeholder output.
+- Orders, predictions, stake records, contract/EVM state, stablecoin policies
+  and security actions are **not** carried over by this script; back those up
+  separately before using it. Unconfirmed UTXOs are not carried over.
+
 ## Checklist
 
 - [ ] All nodes healthy and on the same BIG total; note the snapshot path
