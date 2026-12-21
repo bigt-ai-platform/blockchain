@@ -47,6 +47,15 @@ mining.
   that node's own duty history. After such a restore, choose a floor epoch above
   any epoch that key may already have signed, enable the migration, and expect
   one migration WARN per validator key.
+- **Fresh-chain bootstrap:** a genesis seed can reach its first assigned
+  wall-clock slot after the confirmed chain already has history. With no
+  per-key guard row and no chain-visible vote, the guard fails closed like any
+  other key that has had a signing window. For a **brand-new chain only**,
+  start the genesis seeds with `pos.duty.migrateLegacy=true` and
+  `pos.duty.migrateLegacyFloorEpoch=0` until each seed has logged its first
+  migration WARN and holds a guard row, then remove both properties. Never
+  leave floor 0 configured on an established chain: a restored node could then
+  authorize a vote for an epoch it already signed.
 - **One L0 node forked (spread > 8, different head hash) and cannot recover.**
   A node that missed blocks usually reorgs back on its own; when it loops on
   `BlockStoreService: Beacon isDirectlyMissing (… MissingPredecessor…)` without

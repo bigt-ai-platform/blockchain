@@ -103,7 +103,7 @@ services:
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
       POS_SINGLEPROPOSER: "true"
-      JAVA_OPTS: "-Dpos.warmupSlots=0"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-0
       DB_PORT: 5432
@@ -145,7 +145,7 @@ services:
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
       POS_SINGLEPROPOSER: "true"
-      JAVA_OPTS: "-Dpos.warmupSlots=0"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-1
       DB_PORT: 5432
@@ -189,7 +189,7 @@ services:
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
       POS_SINGLEPROPOSER: "true"
-      JAVA_OPTS: "-Dpos.warmupSlots=0"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-2
       DB_PORT: 5432
@@ -255,7 +255,7 @@ services:
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
       POS_SINGLEPROPOSER: "true"
-      JAVA_OPTS: "-Dpos.warmupSlots=0"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-3
       DB_PORT: 5432
@@ -320,7 +320,7 @@ services:
       SERVER_NET: Test
       POS_SLOT_INTERVAL_MS: "2000"
       POS_SINGLEPROPOSER: "true"
-      JAVA_OPTS: "-Dpos.warmupSlots=0"
+      JAVA_OPTS: "-Dpos.warmupSlots=0 -Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
       SERVER_MINERADDRESS: mjWvzPZz4YJtWqb7ux7cdgq5G7rzkg3bXG
       DB_HOSTNAME: postgres-l0-4
       DB_PORT: 5432
