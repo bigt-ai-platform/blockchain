@@ -35,6 +35,7 @@ import net.bigtai.core.ValidatorPubkeyIndex;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.store.PostgreSQLFullBlockStore;
+import net.bigtai.store.GenesisValidatorSeeds;
 import net.bigtai.utils.Json;
 
 /**
@@ -83,10 +84,14 @@ public class DutyRestoredDatabaseReplayDbTest {
      * chain-visible duty history is real and the store has history past genesis.
      */
     private Block confirmVoteInBeacon(AttestationData signed) throws Exception {
+        return confirmVoteInBeacon(signed, 1L);
+    }
+
+    private Block confirmVoteInBeacon(AttestationData signed, long chainlength) throws Exception {
         Block beacon = Block.createBlock(params, genesis, genesis);
         beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
         RewardInfo ri = new RewardInfo();
-        ri.setChainlength(1L);
+        ri.setChainlength(chainlength);
         ri.setPrevRewardHash(genesis.getHash());
         ri.setBlocks(new HashSet<>());
         Transaction rewardTx = new Transaction(params);
@@ -97,7 +102,7 @@ public class DutyRestoredDatabaseReplayDbTest {
         sd.setAttestationRoot(CasperService.computeAttestationRoot(sd.getAttestations()));
         beacon.addTransaction(SlotDataCodec.toTransaction(params, sd));
         store.put(beacon);
-        store.insertReward(beacon.getHash(), genesis.getHash(), 1L);
+        store.insertReward(beacon.getHash(), genesis.getHash(), chainlength);
         store.updateRewardConfirmed(beacon.getHash(), true);
         return beacon;
     }
@@ -221,6 +226,116 @@ public class DutyRestoredDatabaseReplayDbTest {
         assertNotNull(store.getPosState("duty", guardKey));
         assertFalse(duty.reserveAttestation(vote(fresh, 0, 1, "fresh-conflict"), store),
                 "after bootstrapping, the same-target-epoch guard applies normally");
+    }
+
+    @Test
+    public void anActivationEpochValidatorWithAConfirmedPriorVoteStillFailsClosed() throws Exception {
+        long slotsPerEpoch = params.getSlotsPerEpoch();
+        PQKey key = PQKey.createNew();
+        ValidatorPubkeyIndex.register(key.getPubKey());
+        StakeRecord stake = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
+                key.getPubKeyHash());
+        stake.setBlockHash(genesis.getHash());
+        stake.setActivatedEpoch(1L);
+        store.saveStakeDeposit(stake);
+
+        // At chain epoch 0 the activation epoch is still in the future, so this
+        // key has no signing window and may seed its guard.
+        AttestationData signed = vote(key, 0, 1, "head-a");
+        AttestationSigner.sign(signed, key, params);
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertTrue(duty.reserveAttestation(signed, store),
+                "precondition: a future-activation key signs before its activation epoch");
+
+        // Confirm the vote so the chain is now at the activation epoch itself.
+        confirmVoteInBeacon(signed, slotsPerEpoch);
+        assertEquals(1L, SlotService.currentChainEpoch(store, slotsPerEpoch),
+                "precondition: current chain epoch equals the activation epoch");
+
+        String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
+        store.deletePosState("duty", guardKey);
+        store.deletePosState("duty", "attested");
+
+        ValidatorDutyService restored = new ValidatorDutyService();
+        assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
+                "a key in its activation epoch must not auto-seed over confirmed prior history");
+        assertNull(store.getPosState("duty", guardKey),
+                "a refused vote must not seed the guard row");
+    }
+
+    @Test
+    public void anActivationEpochValidatorWithAnUnconfirmedPriorVoteStillFailsClosed() throws Exception {
+        long slotsPerEpoch = params.getSlotsPerEpoch();
+        PQKey key = PQKey.createNew();
+        ValidatorPubkeyIndex.register(key.getPubKey());
+        StakeRecord stake = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
+                key.getPubKeyHash());
+        stake.setBlockHash(genesis.getHash());
+        stake.setActivatedEpoch(1L);
+        store.saveStakeDeposit(stake);
+
+        AttestationData signed = vote(key, 0, 1, "head-a");
+        AttestationSigner.sign(signed, key, params);
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertTrue(duty.reserveAttestation(signed, store),
+                "precondition: a future-activation key signs before its activation epoch");
+
+        // Another validator confirms the chain into epoch 1 (the activation epoch).
+        PQKey anchor = PQKey.createNew();
+        ValidatorPubkeyIndex.register(anchor.getPubKey());
+        AttestationData anchorVote = vote(anchor, 0, 1, "anchor-head");
+        AttestationSigner.sign(anchorVote, anchor, params);
+        confirmVoteInBeacon(anchorVote, slotsPerEpoch);
+        assertEquals(1L, SlotService.currentChainEpoch(store, slotsPerEpoch),
+                "precondition: current chain epoch equals the activation epoch");
+
+        // The key's prior vote is only in an unconfirmed beacon (a losing branch).
+        store.put(unconfirmedBeaconEmbedding(signed));
+        String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
+        store.deletePosState("duty", guardKey);
+        store.deletePosState("duty", "attested");
+
+        ValidatorDutyService restored = new ValidatorDutyService();
+        assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
+                "a key in its activation epoch must not auto-seed when its prior vote is unconfirmed");
+        assertNull(store.getPosState("duty", guardKey),
+                "a refused vote must not seed the guard row");
+    }
+
+    @Test
+    public void aGenesisSeedInsideTheBootstrapEpochWindowWithAPriorVoteStillFailsClosed()
+            throws Exception {
+        long slotsPerEpoch = params.getSlotsPerEpoch();
+        PQKey key = PQKey.createNew();
+        ValidatorPubkeyIndex.register(key.getPubKey());
+        StakeRecord seed = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
+                key.getPubKeyHash());
+        seed.setBlockHash(null);
+        seed.setTxHash(GenesisValidatorSeeds.seedMarker(key.getPubKey()));
+        seed.setActivatedEpoch(0L);
+        assertTrue(StakeService.isGenesisSeed(seed), "precondition: block-less genesis seed");
+        store.saveStakeDeposit(seed);
+
+        AttestationData signed = vote(key, 0, 1, "head-a");
+        AttestationSigner.sign(signed, key, params);
+        ValidatorDutyService duty = new ValidatorDutyService();
+        assertTrue(duty.reserveAttestation(signed, store),
+                "precondition: a genesis seed signs while the chain has no confirmed history");
+
+        // Chain epoch 2 is inside the old genesis-seed bootstrap window.
+        confirmVoteInBeacon(signed, 2L * slotsPerEpoch);
+        assertEquals(2L, SlotService.currentChainEpoch(store, slotsPerEpoch),
+                "precondition: chain epoch 2");
+
+        String guardKey = "attestation_guard_" + Sha256Hash.of(key.getPubKey());
+        store.deletePosState("duty", guardKey);
+        store.deletePosState("duty", "attested");
+
+        ValidatorDutyService restored = new ValidatorDutyService();
+        assertFalse(restored.reserveAttestation(vote(key, 0, 1, "head-b"), store),
+                "a genesis seed with confirmed prior history must not auto-seed inside epochs 1-2");
+        assertNull(store.getPosState("duty", guardKey),
+                "a refused vote must not seed the guard row");
     }
 
     @Test

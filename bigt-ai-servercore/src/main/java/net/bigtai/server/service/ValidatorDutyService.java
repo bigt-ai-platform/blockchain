@@ -491,17 +491,19 @@ public class ValidatorDutyService {
     }
 
     /**
-     * True only for a key that cannot yet have accumulated signing history: an
-     * activated stake record in the confirmed chain epoch itself, in the next
-     * (future) epoch, or in the immediately preceding epoch because a vote
-     * only becomes signable once the target epoch is strictly beyond the
-     * activation epoch (source != target). A validator activated earlier than
-     * that has had a live-chain signing window and a missing duty row is NOT a
-     * fresh validator — its database may have been restored from a peer.
+     * True only for a key that cannot yet have signed anything: its stake is
+     * not active in the current confirmed chain epoch ({@code activated >
+     * chainEpoch}; {@link StakeService#getEffectiveStake} is zero). Such a key
+     * has had no signing window, so a missing per-key duty row is safe to
+     * seed.
      *
-     * <p>The epoch-0 guard keeps a one-block genesis fixture with a genesis
-     * seed (chainEpoch 0, activation 0) from claiming freshness: on a real
-     * chain the duty only signs from chain epoch 1 onward.
+     * <p>Any activation at or before the current chain epoch has had a live
+     * signing window: the duty attests to the current chain epoch as soon as
+     * {@code activated <= chainEpoch}, so a restored node that already signed
+     * a vote for the current activation epoch could re-sign a conflicting one.
+     * Those keys, including genesis seeds and the first signable epoch, must
+     * reconstruct the confirmed chain history and fail closed unless the
+     * operator supplies the explicit migration floor.
      */
     static boolean isGenuinelyFreshActivation(byte[] validatorPubkey, BlockStoreInterface store)
             throws Exception {
@@ -520,18 +522,7 @@ public class ValidatorDutyService {
         if (activated < 0) {
             return false;
         }
-        if (activated > chainEpoch) {
-            return true;
-        }
-        // A configured genesis seed (activation epoch 0, no STAKE block) may
-        // reach its first signable wall-clock slot only after the chain has
-        // already crossed into epoch 1 or 2 (wall slots and chain epochs are
-        // independent). Allow that narrow bootstrap window only; a restored
-        // database on an established chain (epoch > 2) still fails closed.
-        if (StakeService.isGenesisSeed(stake) && chainEpoch > 0 && chainEpoch <= 2) {
-            return true;
-        }
-        return chainEpoch > 0 && activated >= chainEpoch - 1;
+        return activated > chainEpoch;
     }
 
     /**
