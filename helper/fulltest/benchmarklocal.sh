@@ -151,6 +151,9 @@ restore_it() {
         mkdir -p "$(dirname "$BROKEN_IT")"
         mv "$IT_BACKUP" "$BROKEN_IT"
     fi
+    if [ "${KAFKA_LOCAL_STARTED:-0}" = "1" ] && declare -F kafka_local_stop >/dev/null 2>&1; then
+        kafka_local_stop
+    fi
 }
 trap restore_it EXIT
 

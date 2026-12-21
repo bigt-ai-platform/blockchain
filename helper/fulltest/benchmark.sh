@@ -55,6 +55,19 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Tear down everything this run started, including on mid-run failure. Kafka is
+# a detached container (not a compose service), so it is stopped first, while
+# the compose network still exists. --no-stop keeps the mesh for inspection.
+cleanup() {
+    if [ "${KAFKA_LOCAL_STARTED:-0}" = "1" ] && declare -F kafka_local_stop >/dev/null 2>&1; then
+        kafka_local_stop
+    fi
+    if [ "$STOP_NETWORK" = true ]; then
+        docker compose -f "$COMPOSE_FILE" down -v --remove-orphans >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
 if [ "$RUN_NETWORK" = true ] && [ -z "${L0_GENESIS_VALIDATORS:-}" ]; then
     fail "L0_GENESIS_VALIDATORS is empty: set the same <pubkey>:<amountRaw>[, ...] bootstrap list on every node (or run with --no-start against an existing seeded mesh)"
 fi
@@ -168,7 +181,8 @@ echo ""
 # ── Tear down ──────────────────────────────────────────────────────────────
 if [ "$STOP_NETWORK" = true ]; then
     info "Tearing down Docker network..."
-    docker compose -f "$COMPOSE_FILE" down -v
 fi
+cleanup
+trap - EXIT
 
 log "All benchmarks finished."

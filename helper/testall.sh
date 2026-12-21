@@ -35,6 +35,15 @@ export KAFKA_HOST_PORT="${KAFKA_HOST_PORT:-9492}"
 export KAFKA_CHAINS="${KAFKA_CHAINS:-L0}" KAFKA_FRESH_TOPICS=1
 kafka_local_ensure || { echo "local kafka broker failed" >&2; exit 1; }
 kafka_local_topics || { echo "local kafka topics failed" >&2; exit 1; }
+# The unit broker is a detached container; remove it when this run ends so it
+# does not leak across suites (the helper exposes ownership via
+# KAFKA_LOCAL_STARTED).
+cleanup() {
+    if [ "${KAFKA_LOCAL_STARTED:-0}" = "1" ] && declare -F kafka_local_stop >/dev/null 2>&1; then
+        kafka_local_stop
+    fi
+}
+trap cleanup EXIT
 export BOOT_STRAP_SERVERS="localhost:${KAFKA_HOST_PORT}"
 KAFKA_SUITE_ARGS=()
 if [ "${KAFKA_STREAMS:-0}" = "1" ]; then

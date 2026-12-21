@@ -25,9 +25,15 @@ fi
 [ -n "${L0_GENESIS_VALIDATORS:-}" ] \
     || fail "L0_GENESIS_VALIDATORS is empty and ${SCRIPT_DIR}/validators.env has no list"
 
-# Never leave nodes, postgres or Kafka network behind on failure: a stale mesh
-# owns the API/DB ports and the next run races it on the same database.
+# Never leave nodes, postgres, Kafka or the Kafka network behind on failure: a
+# stale mesh owns the API/DB ports and the next run races it on the same
+# database. Local Kafka is a detached container (not a compose service), so it
+# must be removed explicitly BEFORE compose down: while it is attached to the
+# compose network, compose cannot remove that network either.
 cleanup() {
+    if [ "${KAFKA_LOCAL_STARTED:-0}" = "1" ] && declare -F kafka_local_stop >/dev/null 2>&1; then
+        kafka_local_stop
+    fi
     docker compose -f "$SCRIPT_DIR/docker-compose.l0-test.yml" down -v --remove-orphans \
         >/dev/null 2>&1 || true
 }

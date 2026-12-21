@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kafka-local.sh — shared local-docker Kafka provisioner for ALL test harnesses.
 # Sourced (never executed): provides kafka_local_ensure / kafka_local_topics /
-# kafka_local_bootstrap_host / kafka_local_bootstrap_docker.
+# kafka_local_stop / kafka_local_bootstrap_host / kafka_local_bootstrap_docker.
 #
 # One hermetic KRaft broker (apache/kafka:3.9.0, combined broker+controller)
 # per harness, with two listeners so BOTH host processes (test drivers, mvn
@@ -36,8 +36,15 @@
 #   source "$(repo-root)/helper/kafka-local.sh"
 #   kafka_local_ensure                           # start broker if port closed
 #   kafka_local_topics                           # (re)create chain topics
+#   kafka_local_stop                             # remove broker (call in a trap)
 #   BOOTSTRAP_HOST="$(kafka_local_bootstrap_host)"     # localhost:PORT
 #   BOOTSTRAP_DOCKER="$(kafka_local_bootstrap_docker)" # <container>:9094
+#
+# kafka_local_ensure sets KAFKA_LOCAL_STARTED=1 when it created the broker in
+# this process (0 when it reused one already serving). Harnesses should call
+# kafka_local_stop on exit only when KAFKA_LOCAL_STARTED=1: the broker is
+# detached (not a compose service), so `docker compose down` never removes it
+# and the leaked container also pins the compose network against removal.
 #
 # NOTE on apache/kafka:3.9.0: passing ANY KAFKA_* env var switches its config
 # generation to env-only mode (the KRaft template defaults are dropped and the
@@ -98,6 +105,7 @@ kafka_local_ensure() {
     local conf_dir="${KAFKA_CONF_DIR:-/tmp/${KAFKA_CONTAINER}-kafka-conf}"
     if (echo > "/dev/tcp/127.0.0.1/${KAFKA_HOST_PORT}") 2>/dev/null; then
         _kafka_log "${KAFKA_CONTAINER} already serving on :${KAFKA_HOST_PORT}"
+        KAFKA_LOCAL_STARTED=0
     else
         _kafka_log "starting ${KAFKA_CONTAINER} (${KAFKA_IMAGE} on :${KAFKA_HOST_PORT}, docker :9094)"
         docker rm -fv "${KAFKA_CONTAINER}" >/dev/null 2>&1 || true
@@ -122,7 +130,9 @@ kafka_local_ensure() {
             "$KAFKA_IMAGE" >/dev/null \
             || { echo "[kafka-local] FAIL: broker start failed" >&2; return 1; }
         sleep 8
+        KAFKA_LOCAL_STARTED=1
     fi
+    export KAFKA_LOCAL_STARTED
     if [ -n "$KAFKA_NETWORK" ]; then
         docker network inspect "$KAFKA_NETWORK" >/dev/null 2>&1 \
             || docker network create "$KAFKA_NETWORK" >/dev/null
@@ -146,6 +156,20 @@ kafka_local_ensure() {
     done
     echo "[kafka-local] FAIL: broker ${KAFKA_CONTAINER} not ready" >&2
     return 1
+}
+
+kafka_local_stop() {
+    # Remove the detached broker this harness started, its generated config and
+    # (in hermetic mode) its data volume. Must run BEFORE the compose network
+    # teardown: while the broker is attached the network cannot be removed, so
+    # `docker compose down` fails silently and leaves both behind.
+    docker rm -fv "${KAFKA_CONTAINER}" >/dev/null 2>&1 || true
+    if [ "${KAFKA_FRESH_TOPICS:-1}" = "1" ]; then
+        docker volume rm -f "${KAFKA_DATA_VOLUME}" >/dev/null 2>&1 || true
+    fi
+    rm -rf "${KAFKA_CONF_DIR:-/tmp/${KAFKA_CONTAINER}-kafka-conf}" >/dev/null 2>&1 || true
+    KAFKA_LOCAL_STARTED=0
+    export KAFKA_LOCAL_STARTED
 }
 
 kafka_local_topics() {

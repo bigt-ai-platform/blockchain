@@ -230,6 +230,9 @@ cleanup() {
         pkill -9 -f "spring-boot:run.*-pl $mod" 2>/dev/null || true
         pkill -9 -f "-pl $mod .*spring-boot:run" 2>/dev/null || true
     done
+    if [ "${KAFKA_LOCAL_STARTED:-0}" = "1" ] && declare -F kafka_local_stop >/dev/null 2>&1; then
+        kafka_local_stop
+    fi
     wait 2>/dev/null || true
     echo "=== Cleanup done ==="
 }
