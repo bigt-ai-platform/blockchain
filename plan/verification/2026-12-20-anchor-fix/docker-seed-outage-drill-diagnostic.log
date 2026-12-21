@@ -1,0 +1,111 @@
+[1;33m[INFO][0m starting 5-node L0 mesh (image ghcr.io/bigt-ai-platform/layer0-server:review-2026-12-23-parity)
+ Network fulltest_l0-test-net Creating 
+ Network fulltest_l0-test-net Created 
+ Container l0-pg-0 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-pg-1 Creating 
+ Container l0-pg-4 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-pg-0 Created 
+ Container l0-svr-0 Creating 
+ Container l0-pg-4 Created 
+ Container l0-svr-4 Creating 
+ Container l0-pg-1 Created 
+ Container l0-svr-1 Creating 
+ Container l0-pg-2 Created 
+ Container l0-svr-2 Creating 
+ Container l0-pg-3 Created 
+ Container l0-svr-3 Creating 
+ Container l0-svr-4 Created 
+ Container l0-svr-0 Created 
+ Container l0-svr-2 Created 
+ Container l0-svr-1 Created 
+ Container l0-svr-3 Created 
+ Container l0-pg-1 Starting 
+ Container l0-pg-0 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-4 Starting 
+ Container l0-pg-1 Started 
+ Container l0-pg-1 Waiting 
+ Container l0-pg-0 Started 
+ Container l0-pg-0 Waiting 
+ Container l0-pg-2 Started 
+ Container l0-pg-2 Waiting 
+ Container l0-pg-3 Started 
+ Container l0-pg-3 Waiting 
+ Container l0-pg-4 Started 
+ Container l0-pg-4 Waiting 
+ Container l0-pg-3 Healthy 
+ Container l0-svr-3 Starting 
+ Container l0-svr-3 Started 
+ Container l0-pg-1 Healthy 
+ Container l0-svr-1 Starting 
+ Container l0-pg-4 Healthy 
+ Container l0-svr-4 Starting 
+ Container l0-svr-1 Started 
+ Container l0-pg-0 Healthy 
+ Container l0-svr-0 Starting 
+ Container l0-svr-4 Started 
+ Container l0-pg-2 Healthy 
+ Container l0-svr-2 Starting 
+ Container l0-svr-0 Started 
+ Container l0-svr-2 Started 
+[0;32m[OK][0m server :8081 ready
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[0;32m[OK][0m server :8084 ready
+[0;32m[OK][0m server :8085 ready
+[1;33m[INFO][0m waiting for the chain to reach chainlength 5 on all nodes
+[1;33m[INFO][0m waiting for a finalized epoch on every node
+[0;32m[OK][0m pre-outage: cl=129 finalizedEpoch=1 finalized=398bc543c4b6b21d...
+[1;33m[INFO][0m stopping 2 of 5 validators (l0-svr-1, l0-svr-2); 3/5 remain
+[0;32m[OK][0m the 3 live nodes keep advancing (cl 133 -> 134)
+[0;32m[OK][0m live finalized checkpoints did not move during the outage (no rival finality)
+[1;33m[INFO][0m seed-outage mode: keeping 2 of 5 offline for 120s (past the penalty threshold)
+[0;32m[OK][0m outage window elapsed; the 3 live nodes are still producing
+[1;33m[INFO][0m restarting l0-svr-1 and l0-svr-2
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[30m2026-12-21T01:12:11,107[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8943[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-21T01:12:11,110[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/getChainNumber
+[30m2026-12-21T01:12:11,115[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8943[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-21T01:12:11,248[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=796ms slotData=823ms dep=23ms
+[30m2026-12-21T01:12:12,080[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  synced page 32 of 212 from http://l0-svr-4:8085 (27 s)
+[30m2026-12-21T01:12:12,085[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/getPendingTransactions
+[30m2026-12-21T01:12:12,097[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: sync time 27997 ms.
+[30m2026-12-21T01:12:12,132[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/blocksFromNonChainHeight
+[30m2026-12-21T01:12:12,144[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: non-chain sync page 1 size 0 from http://l0-svr-4:8085
+[30m2026-12-21T01:12:12,145[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  my chain length 210 remote http://l0-svr-4:8085
+[30m2026-12-21T01:12:12,146[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/getChainNumber
+[30m2026-12-21T01:12:12,160[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: no quorum-supported sync target among 1 peer(s): [213]
+[30m2026-12-21T01:12:12,161[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:   remote chain length  213 server: http://l0-svr-4:8085 my chain length 210
+[30m2026-12-21T01:12:12,161[m [36mDEBUG [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m:  start sync remote ChainLength: 210 to: 213 ghostPreferred=false
+[30m2026-12-21T01:12:12,162[m [32mINFO  [m[[1;34msync-worker[m] [1;33mn.b.s.s.SyncBlockService[m: range sync from http://l0-svr-4:8085 starts at local finalized chainlength 32 instead of 210 (local head 210) to recover a divergent local branch
+[30m2026-12-21T01:12:12,163[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/blocksFromChainLength
+[30m2026-12-21T01:12:12,184[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-21T01:12:12,184[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=6880795cc60cc920c10cf66c0b7dc0bbae20b45a4761bc6f408d4a6451d68c6d cl=209 slotData=true
+[30m2026-12-21T01:12:12,192[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: beacon connect: refs=0 chainlength=209 requirements=0ms solidify=1677ms conflict=0ms solidifyBlock=4ms total=2594ms
+[30m2026-12-21T01:12:12,236[m [36mDEBUG [m[[1;34msync-prefetch[m] [1;33mn.b.s.s.SyncBlockService[m: block size: 193 remote chain start: 32 end: 1031 at server: http://l0-svr-4:8085
+[30m2026-12-21T01:12:12,945[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=416ms slotData=321ms dep=9ms
+[30m2026-12-21T01:12:14,116[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8976[m] [1;33mn.b.s.s.SyncBlockService[m:  sync already running, skipping tick 
+[30m2026-12-21T01:12:14,307[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-21T01:12:14,307[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=ef79f6d56988c3edd0dcb873a542f49ba3304a4836f46bf2dbc594e47b778b68 cl=210 slotData=true
+[30m2026-12-21T01:12:14,315[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: beacon connect: refs=0 chainlength=210 requirements=0ms solidify=763ms conflict=0ms solidifyBlock=2ms total=2123ms
+[30m2026-12-21T01:12:15,461[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: rewardSolidity split: sig=628ms slotData=511ms dep=5ms
+[30m2026-12-21T01:12:16,111[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8997[m] [1;33mn.b.s.s.CacheBlockService[m: evictOutputs
+[30m2026-12-21T01:12:16,114[m [36mDEBUG [m[[1;34mpos-epoch-1[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://l0-svr-4:8085/getChainNumber
+[30m2026-12-21T01:12:16,118[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8997[m] [1;33mn.b.s.s.CacheBlockService[m: evictAccountBalance
+[30m2026-12-21T01:12:16,119[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-8999[m] [1;33mn.b.s.s.SyncBlockService[m:  sync already running, skipping tick 
+[30m2026-12-21T01:12:16,616[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS called blocks=1 slotService=true
+[30m2026-12-21T01:12:16,616[m [36mDEBUG [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: PCC-POS beacon=8f2eecc30f264c711b1c281bd600698cb9068cc8d32b8f1fe61670cc5350eade cl=211 slotData=true
+[30m2026-12-21T01:12:16,626[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.b.ServiceVerifyReward[m: beacon connect: refs=0 chainlength=211 requirements=0ms solidify=1151ms conflict=0ms solidifyBlock=0ms total=2311ms
+[30m2026-12-21T01:12:16,720[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected phases: verify=0ms solidify=0ms check=390ms connect=13303ms (connectReward=13295ms commit=8ms) total=13693ms
+[30m2026-12-21T01:12:16,733[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: saveChainConnected time 34022 ms.
+[30m2026-12-21T01:12:17,123[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-21T01:12:17,232[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-21T01:12:17,371[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=0 current=0 total=5 candStake=0/160000000000 curStake=0/160000000000 forkOrder=false → adopt=false
+[30m2026-12-21T01:12:17,376[m [32mINFO  [m[[1;34mpos-chain-driver[m] [1;33mn.b.s.BlockStoreService[m: updateChain time 35386 ms.
+[30m2026-12-21T01:12:18,120[m [36mDEBUG [m[[1;34mSimpleAsyncTaskExecutor-9021[m] [1;33mn.b.s.s.SyncBlockService[m:  sync already running, skipping tick 
+[0;31m[FAIL][0m finality did not resume after rejoin
+[1;33m[INFO][0m KEEP_MESH=1: leaving the mesh up for inspection
