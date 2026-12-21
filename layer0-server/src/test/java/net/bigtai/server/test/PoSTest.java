@@ -1945,7 +1945,28 @@ public class PoSTest extends AbstractIntegrationTest {
         store.deleteStakeDeposit(net.bigtai.server.test.RewardService.TEST_PROPOSER.getPubKey());
         validatorDutyService.setValidatorKey(validatorKey);
 
-        validatorDutyService.performDuty();
+        // C1 fail-closed: an active validator with no per-key duty row on a
+        // live chain requires the operator migration floor before its first
+        // vote. This test is about the post-signing restart protection, so
+        // opt in explicitly for the initial vote.
+        String migrate = System.getProperty("pos.duty.migrateLegacy");
+        String floor = System.getProperty("pos.duty.migrateLegacyFloorEpoch");
+        try {
+            System.setProperty("pos.duty.migrateLegacy", "true");
+            System.setProperty("pos.duty.migrateLegacyFloorEpoch", "0");
+            validatorDutyService.performDuty();
+        } finally {
+            if (migrate == null) {
+                System.clearProperty("pos.duty.migrateLegacy");
+            } else {
+                System.setProperty("pos.duty.migrateLegacy", migrate);
+            }
+            if (floor == null) {
+                System.clearProperty("pos.duty.migrateLegacyFloorEpoch");
+            } else {
+                System.setProperty("pos.duty.migrateLegacyFloorEpoch", floor);
+            }
+        }
         long slot = slotService.getCurrentSlot();
         org.junit.jupiter.api.Assumptions.assumeTrue(slot == dutySlot,
                 "the wall-clock slot moved past the assigned slot during setup");
