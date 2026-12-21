@@ -16,6 +16,7 @@
 # Usage:
 #   helper/prod/prod-reset.sh [--chain l1-order|l0] <command> [options]
 #   helper/prod/prod-reset.sh snapshot [--snapshot-dir DIR]
+#   helper/prod/prod-reset.sh backup
 #   helper/prod/prod-reset.sh reset --yes [--stake] [--dry-run]
 #   helper/prod/prod-reset.sh carryover [--snapshot-dir DIR]
 #   helper/prod/prod-reset.sh verify    [--snapshot-dir DIR]
@@ -55,6 +56,11 @@
 #   ORDER_FEE_DEFAULT               ORDER fee in sat (default 1000)
 #   ALLOW_TOKEN_SNAPSHOT_DIVERGENCE / ALLOW_BIG_SNAPSHOT_DIVERGENCE
 #   ALLOW_CARRYOVER_UNSAFE          allow unaddressable BIG rows to be dropped
+#   ORDER_RESET_DB_BACKUP_DIR       local manifest/download root (default helper/prod/db-backups)
+#   ORDER_RESET_REMOTE_BACKUP_DIR   host backup root (default /data/db-backups)
+#   ORDER_RESET_DB_BACKUP_DOWNLOAD  also download dumps locally (default 0)
+#   ORDER_RESET_DB_BACKUP_KEEP_REMOTE  keep host dumps (default 1)
+#   ALLOW_SKIP_DB_BACKUP            skip the pre-reset database backup (unsafe)
 #   ORDER_RESET_LOCAL_PORT / _GOSSIP_PORT / _PEER_UDP / _PEER_TCP
 #   ORDER_RESET_LOCAL_PG_CONTAINER (order-reset-local-pg) / _PG_PORT (55433)
 #   ORDER_RESET_LOCAL_DB            local test database (per-chain default)
@@ -73,8 +79,10 @@
 #
 # Safety:
 #   - `reset` requires --yes; the snapshot and preflight run BEFORE anything
-#     destructive. L0 refuses non-BIG tokens (L0 cannot carry them) and refuses
-#     an empty BIG ledger.
+#     destructive. For production reset the FIRST step is a verified logical
+#     backup of every node's database (pg_dump -Fc on the host, pg_restore -l
+#     checked and sha256 recorded). L0 refuses non-BIG tokens and an empty
+#     BIG ledger.
 #   - Snapshot directories are retained on any failure; `carryover` is
 #     idempotent and can be re-run after staking.
 set -euo pipefail
@@ -105,7 +113,7 @@ CHAIN="${CHAIN:-${RESET_CHAIN:-l1-order}}"
 SOURCE="${SOURCE:-${RESET_SOURCE:-${ORDER_RESET_SOURCE:-test}}}"
 while [ $# -gt 0 ]; do
     case "$1" in
-        snapshot|reset|carryover|verify|local-test|local-test-down)
+        snapshot|backup|reset|carryover|verify|local-test|local-test-down)
             CMD="$1"; CMD_SET=true ;;
         l1-order|l0)
             CHAIN="$1" ;;
@@ -176,6 +184,11 @@ ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"
 ORDER_RESET_TOOL_CACHE="${ORDER_RESET_TOOL_CACHE:-/tmp/bigt-ai-order-reset-tool}"
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
 IMAGE_TAG="${IMAGE_TAG:-}"
+ORDER_RESET_DB_BACKUP_DIR="${ORDER_RESET_DB_BACKUP_DIR:-${PROD_DIR}/db-backups}"
+ORDER_RESET_REMOTE_BACKUP_DIR="${ORDER_RESET_REMOTE_BACKUP_DIR:-/data/db-backups}"
+ORDER_RESET_DB_BACKUP_DOWNLOAD="${ORDER_RESET_DB_BACKUP_DOWNLOAD:-0}"
+ORDER_RESET_DB_BACKUP_KEEP_REMOTE="${ORDER_RESET_DB_BACKUP_KEEP_REMOTE:-1}"
+ALLOW_SKIP_DB_BACKUP="${ALLOW_SKIP_DB_BACKUP:-false}"
 
 # ── chain topology ────────────────────────────────────────────────────────
 if [ "$CHAIN" = "l0" ]; then
@@ -419,6 +432,100 @@ write_query() {
         fi
     fi
     rm -f "$err"
+}
+
+# ── production database backup (first step of a destructive reset) ────────
+# Dump every node's database with pg_dump -Fc on its host, verify the archive
+# with pg_restore -l, download it locally, and compare sha256. A reset must
+# not drop a database until this completes for every node.
+backup_prod_databases() {
+    if [ "$ALLOW_SKIP_DB_BACKUP" = "true" ]; then
+        warn "backup: production database backup skipped because ALLOW_SKIP_DB_BACKUP=true"
+        return 0
+    fi
+    if [ "$ORDER_RESET_DB_BACKUP_KEEP_REMOTE" != "1" ] && [ "$ORDER_RESET_DB_BACKUP_DOWNLOAD" != "1" ]; then
+        die "backup: ORDER_RESET_DB_BACKUP_KEEP_REMOTE=0 requires ORDER_RESET_DB_BACKUP_DOWNLOAD=1 (refusing to delete the only copy)"
+    fi
+    local ts dir manifest remote_dir idx host db pgc exists rfile rsize rsha lfile lsha any=false
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    dir="${ORDER_RESET_DB_BACKUP_DIR}/${CHAIN}-${ts}"
+    mkdir -p "$dir" || die "backup: cannot create local backup dir: ${dir}"
+    chmod 700 "$dir" 2>/dev/null || true
+    manifest="${dir}/manifest.tsv"
+    remote_dir="${ORDER_RESET_REMOTE_BACKUP_DIR}/prod-reset-${CHAIN}-${ts}"
+    printf 'node\thost\tdb\tbytes\tsha256\tlocal_file\tremote_file\tstatus\n' > "$manifest"
+    DB_BACKUP_DIR="$dir"
+    DB_BACKUP_MANIFEST="$manifest"
+    log "backup: dumping production ${CHAIN_LABEL} database(s) BEFORE any destructive step -> remote ${remote_dir}"
+    for idx in "${!HOSTS[@]}"; do
+        host="${HOSTS[$idx]}"
+        db="${DBNS[$idx]}"
+        pgc="$(pg_container_of "$idx")"
+        [ -n "$pgc" ] || die "backup: ${host}: no running postgres container — refusing reset without a database backup"
+        exists="$(remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -A -t -c \"SELECT 1 FROM pg_database WHERE datname='${db}';\"" </dev/null 2>/dev/null | tr -d '[:space:]' || true)"
+        if [ "$exists" != "1" ]; then
+            warn "backup: ${host} ${db}: database not found — nothing to back up"
+            printf '%s\t%s\t%s\t-\t-\t-\t-\tabsent\n' "$idx" "$host" "$db" >> "$manifest"
+            continue
+        fi
+        any=true
+        rfile="${remote_dir}/node${idx}-${host}-${db}.dump"
+        lfile="${dir}/node${idx}-${host}-${db}.dump"
+        log "backup: ${host} ${db} -> pg_dump -Fc (${pgc})"
+        remote "$host" "mkdir -p '${remote_dir}' && chmod 700 '${remote_dir}'" </dev/null \
+            || die "backup: ${host}: cannot create remote backup dir ${remote_dir}"
+        remote "$host" "umask 077; docker exec ${pgc} pg_dump -U '${DB_USERNAME}' -Fc --no-owner --no-privileges -d '${db}' > '${rfile}'" </dev/null \
+            || die "backup: ${host} ${db}: pg_dump failed — refusing reset"
+        remote "$host" "chmod 600 '${rfile}'" </dev/null >/dev/null 2>&1 || true
+        rsize="$(remote "$host" "stat -c %s '${rfile}'" </dev/null 2>/dev/null | tr -d '[:space:]' || true)"
+        if [ -z "$rsize" ] || [ "$rsize" -le 0 ]; then
+            die "backup: ${host} ${db}: empty dump ${rfile} — refusing reset"
+        fi
+        rsha="$(remote "$host" "sha256sum '${rfile}' | awk '{print \$1}'" </dev/null 2>/dev/null | tr -d '[:space:]' || true)"
+        [ -n "$rsha" ] || die "backup: ${host} ${db}: cannot read dump sha256 — refusing reset"
+        remote "$host" "docker exec -i ${pgc} pg_restore -l < '${rfile}' >/dev/null" </dev/null \
+            || die "backup: ${host} ${db}: pg_restore -l failed on ${rfile} — refusing reset"
+        local status="verified"
+        if [ "$ORDER_RESET_DB_BACKUP_DOWNLOAD" = "1" ]; then
+            log "backup: downloading ${host}:${db} (${rsize} bytes) -> ${lfile}"
+            remote "$host" "cat '${rfile}'" </dev/null > "$lfile" \
+                || die "backup: ${host} ${db}: download of ${rfile} failed — refusing reset"
+            chmod 600 "$lfile" 2>/dev/null || true
+            lsha="$(sha256sum "$lfile" | awk '{print $1}')"
+            [ "$lsha" = "$rsha" ] \
+                || die "backup: ${host} ${db}: checksum mismatch local=${lsha} remote=${rsha} — refusing reset"
+            sha256sum "$lfile" > "${lfile}.sha256"
+            status="verified+downloaded"
+        else
+            lfile="-"
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$idx" "$host" "$db" "$rsize" "$rsha" "$lfile" "$rfile" "$status" >> "$manifest"
+        log "backup: OK ${host} ${db} sha256=${rsha} (${rsize} bytes) ${rfile}"
+        if [ "$ORDER_RESET_DB_BACKUP_KEEP_REMOTE" != "1" ]; then
+            remote "$host" "rm -f '${rfile}'" </dev/null >/dev/null 2>&1 \
+                || warn "backup: could not remove remote copy ${host}:${rfile}"
+        fi
+    done
+    if [ "$any" != true ]; then
+        die "backup: no production ${CHAIN_LABEL} database found to back up — refusing reset"
+    fi
+    if [ "$ORDER_RESET_DB_BACKUP_KEEP_REMOTE" = "1" ]; then
+        log "backup: host backups retained under ${remote_dir} on every host; manifest ${manifest}"
+    else
+        log "backup: host dumps removed after verified local download; manifest ${manifest}"
+    fi
+}
+
+record_backup_manifest() { # $1=snapshot dir
+    local dir="$1"
+    [ -n "${DB_BACKUP_MANIFEST:-}" ] && [ -f "${DB_BACKUP_MANIFEST:-}" ] || return 0
+    cp "$DB_BACKUP_MANIFEST" "$dir/db-backup-manifest.tsv" 2>/dev/null || true
+    {
+        echo "db_backup_dir=${DB_BACKUP_DIR}"
+        echo "db_backup_manifest=${dir}/db-backup-manifest.tsv"
+    } >> "$dir/snapshot.env"
+    log "backup: recorded backup manifest in ${dir}/db-backup-manifest.tsv"
 }
 
 # ── snapshot queries ──────────────────────────────────────────────────────
@@ -1215,6 +1322,11 @@ cmd_preflight_only() {
     fi
 }
 
+cmd_backup() {
+    backup_prod_databases
+    log "backup complete: ${DB_BACKUP_DIR} (manifest ${DB_BACKUP_MANIFEST})"
+}
+
 cmd_reset() {
     if [ "$CHAIN" = "l0" ]; then
         cmd_reset_l0
@@ -1225,10 +1337,13 @@ cmd_reset() {
 
 cmd_reset_l0() {
     [ "$YES" = true ] || die "reset is destructive (drops the L0 databases and purges L0 Kafka topics) — pass --yes to confirm"
+    local dir
     if [ "$DRY_RUN" != true ]; then
         [ -n "$IMAGE_TAG" ] || die "IMAGE_TAG is unset — refusing to reset an unpinned image"
+        # First step of a destructive reset: back up every node's database
+        # and prove the dumps are readable before anything else happens.
+        backup_prod_databases
     fi
-    local dir
     if [ -n "$SNAP_DIR_ARG" ]; then
         dir="$SNAP_DIR_ARG"
     else
@@ -1236,6 +1351,7 @@ cmd_reset_l0() {
     fi
     SNAP_DIR="$dir"
     snapshot_l0 "$dir"
+    record_backup_manifest "$dir"
     local genesis_csv="$dir/l0-genesis-carryover.csv" rows n total
     build_genesis_csv_from_ledger "$dir/big-ledger.tsv" "$genesis_csv"
     rows="$(awk -F, 'NR > 1 && NF >= 3 && $3 ~ /^[0-9]+$/ && $3+0 > 0 { n++; t += $3 } END { print n+0 "|" t+0 }' "$genesis_csv")"
@@ -1278,7 +1394,11 @@ cmd_reset_l1_order() {
     fi
 
     [ -n "$IMAGE_TAG" ] || die "IMAGE_TAG is unset — refusing to reset an unpinned image"
+    # First step of a destructive reset: back up every node's database and
+    # prove the dumps are readable before anything else happens.
+    backup_prod_databases
     cmd_snapshot
+    record_backup_manifest "$SNAP_DIR"
     preflight_tokens "$SNAP_DIR"
 
     log "reset: invoking ${PROD_DIR}/prod-order.sh reset --yes (BIG genesis carryover enforced)"
@@ -1532,6 +1652,7 @@ SQL
 
 case "$CMD" in
     snapshot) cmd_snapshot ;;
+    backup) cmd_backup ;;
     reset) cmd_reset ;;
     carryover) cmd_carryover ;;
     verify) cmd_verify ;;

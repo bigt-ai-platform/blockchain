@@ -272,6 +272,28 @@ confirmed unspent BIG ledger written as a `GENESIS_CSV`:
   carries the whole L0 ledger (currently ~17k addresses), so allow a few
   minutes for genesis/beacon startup.
 
+## Pre-reset database backup (`prod-reset.sh backup`)
+
+Every production `reset --yes` (both `--chain l1-order` and `--chain l0`)
+starts with a verified logical database backup, before the ledger snapshot or
+any destructive command:
+
+1. `pg_dump -Fc` of every node's database (run inside its postgres container)
+   to `/data/db-backups/prod-reset-<chain>-<ts>/` on that host (mode 600);
+2. `pg_restore -l` on each dump to prove the archive parses, plus sha256;
+3. write `helper/prod/db-backups/<chain>-<ts>/manifest.tsv` (node, host, db,
+   bytes, sha256, files, status), copied into the reset snapshot as
+   `db-backup-manifest.tsv`;
+4. optionally download the dumps locally with
+   `ORDER_RESET_DB_BACKUP_DOWNLOAD=1` and compare local/remote sha256.
+
+If any node's backup fails, the reset aborts before touching the live chain.
+`helper/prod/prod-reset.sh --chain l0 backup` (or `l1-order backup`) runs the
+same backup read-only without resetting. Host dumps are kept by default
+(`ORDER_RESET_DB_BACKUP_KEEP_REMOTE=0` removes them only when
+`ORDER_RESET_DB_BACKUP_DOWNLOAD=1`). `ALLOW_SKIP_DB_BACKUP=true` is the
+explicit unsafe escape hatch.
+
 ## Checklist
 
 - [ ] All nodes healthy and on the same BIG total; note the snapshot path
