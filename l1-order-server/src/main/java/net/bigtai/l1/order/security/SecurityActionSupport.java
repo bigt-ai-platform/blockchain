@@ -73,6 +73,12 @@ public final class SecurityActionSupport {
         }
     }
 
+    /**
+     * Latest confirmed token for {@code tokenid}, or null. Consensus
+     * pre-confirm validation must never fall back to an unconfirmed local row:
+     * a stored/gossiped issuance that has not been confirmed on the branch
+     * cannot authorize a security action or claim.
+     */
     public static Token latestToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
         if (store == null || tokenid == null || tokenid.isEmpty()) {
             return null;
@@ -81,17 +87,13 @@ public final class SecurityActionSupport {
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
-        Token latestAny = null;
         Token latestConfirmed = null;
         for (Token token : tokens) {
-            if (later(token, latestAny)) {
-                latestAny = token;
-            }
             if (token.isConfirmed() && later(token, latestConfirmed)) {
                 latestConfirmed = token;
             }
         }
-        return latestConfirmed != null ? latestConfirmed : latestAny;
+        return latestConfirmed;
     }
 
     /** Higher token index wins; equal indexes (conflicting issuances) break on the lower block hash. */
