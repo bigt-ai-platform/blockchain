@@ -86,6 +86,13 @@ packaged jar the local production-parameter mesh now passes all stages,
 including stage 5 fresh-database replay and stage 6 equal-length branches,
 with `slashed = 0` on all five nodes.
 
+The re-review closure (C1 incomplete/missing-duty fail-closed, the C4
+equal-length fork rule by proposal slot, the revert of the unrelated
+`5a241a649` harness commit, and refreshed exact-final-jar evidence) is in
+`fixes-20261221-c1c4/README.md`. Local gate: `mvn -B verify` exit 0 and the
+local production-parameter mesh PASS on the final jar `5057cb12…`; Docker
+helper scripts remain blocked by the unavailable Docker daemon on this host.
+
 ## Full Maven verify
 
 `mvn -B verify` on the final tree (`157dbd56f`): **BUILD SUCCESS**, exit 0,

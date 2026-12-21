@@ -1,5 +1,9 @@
 # Consensus review fixes - 2026-12-21
 
+Follow-up re-review closure (C1 partial fail-closed completion, C4
+equal-length fork rule, and the unrelated-commit cleanup) is recorded in
+`../fixes-20261221-c1c4/README.md`.
+
 Code commits on `main` (no activation epoch or height added, no consensus rule
 changed, unrelated working-tree files preserved):
 
