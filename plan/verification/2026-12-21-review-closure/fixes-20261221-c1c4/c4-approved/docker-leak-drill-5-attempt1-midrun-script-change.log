@@ -1,0 +1,114 @@
+[1;33m[INFO][0m starting 5-node L0 mesh (image layer0-server:review-2026-12-21-c4)
+ Network fulltest_l0-test-net Creating 
+ Network fulltest_l0-test-net Created 
+ Container l0-pg-0 Creating 
+ Container l0-pg-4 Creating 
+ Container l0-pg-3 Creating 
+ Container l0-pg-1 Creating 
+ Container l0-pg-2 Creating 
+ Container l0-pg-2 Created 
+ Container l0-svr-2 Creating 
+ Container l0-pg-0 Created 
+ Container l0-svr-0 Creating 
+ Container l0-pg-1 Created 
+ Container l0-svr-1 Creating 
+ Container l0-pg-4 Created 
+ Container l0-svr-4 Creating 
+ Container l0-pg-3 Created 
+ Container l0-svr-3 Creating 
+ Container l0-svr-2 Created 
+ Container l0-svr-0 Created 
+ Container l0-svr-4 Created 
+ Container l0-svr-1 Created 
+ Container l0-svr-3 Created 
+ Container l0-pg-0 Starting 
+ Container l0-pg-2 Starting 
+ Container l0-pg-3 Starting 
+ Container l0-pg-4 Starting 
+ Container l0-pg-1 Starting 
+ Container l0-pg-0 Started 
+ Container l0-pg-0 Waiting 
+ Container l0-pg-2 Started 
+ Container l0-pg-2 Waiting 
+ Container l0-pg-3 Started 
+ Container l0-pg-3 Waiting 
+ Container l0-pg-4 Started 
+ Container l0-pg-4 Waiting 
+ Container l0-pg-1 Started 
+ Container l0-pg-1 Waiting 
+ Container l0-pg-0 Healthy 
+ Container l0-svr-0 Starting 
+ Container l0-pg-2 Healthy 
+ Container l0-svr-2 Starting 
+ Container l0-svr-0 Started 
+ Container l0-svr-2 Started 
+ Container l0-pg-1 Healthy 
+ Container l0-svr-1 Starting 
+ Container l0-svr-1 Started 
+ Container l0-pg-3 Healthy 
+ Container l0-svr-3 Starting 
+ Container l0-pg-4 Healthy 
+ Container l0-svr-4 Starting 
+ Container l0-svr-3 Started 
+ Container l0-svr-4 Started 
+[0;32m[OK][0m server :8081 ready
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[0;32m[OK][0m server :8084 ready
+[0;32m[OK][0m server :8085 ready
+[1;33m[INFO][0m waiting for a finalized epoch on every node
+[0;32m[OK][0m pre-outage: cl=98 finalizedEpoch=1 finalized=2a2e87c9236d476f...
+[1;33m[INFO][0m stopping l0-svr-1 and l0-svr-2 (2/5 = 40% of the stake); keeping them offline
+[1;33m[INFO][0m waiting up to 7200s for the leak to restore finality (offline validators stay down)
+[0;32m[OK][0m finality resumed WHILE 2/5 stayed offline (epoch 1 -> 8)
+[0;32m[OK][0m the 3 live nodes agree on the leaked-chain finalized hash 528752ce95f238e8...
+[1;33m[INFO][0m restarting l0-svr-1 and l0-svr-2; all five must converge
+[0;32m[OK][0m server :8082 ready
+[0;32m[OK][0m server :8083 ready
+[1;33m[INFO][0m convergence wait 20/1200::8081=cl327/ep8/528752ce95 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 40/1200::8081=cl331/ep8/528752ce95 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 60/1200::8081=cl335/ep8/528752ce95 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 80/1200::8081=cl340/ep8/528752ce95 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 100/1200::8081=cl344/ep8/528752ce95 :8082=cl-1/ep-1/ 
+[1;33m[INFO][0m convergence wait 120/1200::8081=cl348/ep8/528752ce95 :8082=cl256/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 140/1200::8081=cl351/ep8/528752ce95 :8082=cl270/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 160/1200::8081=cl353/ep9/6349e4c83c :8082=cl280/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 180/1200::8081=cl357/ep9/6349e4c83c :8082=cl289/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 200/1200::8081=cl360/ep9/6349e4c83c :8082=cl297/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 220/1200::8081=cl362/ep9/6349e4c83c :8082=cl306/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 240/1200::8081=cl365/ep9/6349e4c83c :8082=cl315/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 260/1200::8081=cl367/ep9/6349e4c83c :8082=cl322/ep1/2a2e87c923 
+[1;33m[INFO][0m convergence wait 280/1200::8081=cl370/ep9/6349e4c83c :8082=cl325/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 300/1200::8081=cl372/ep9/6349e4c83c :8082=cl329/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 320/1200::8081=cl373/ep9/6349e4c83c :8082=cl332/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 340/1200::8081=cl376/ep9/6349e4c83c :8082=cl336/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 360/1200::8081=cl378/ep9/6349e4c83c :8082=cl339/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 380/1200::8081=cl380/ep9/6349e4c83c :8082=cl341/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 400/1200::8081=cl381/ep9/6349e4c83c :8082=cl344/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 420/1200::8081=cl382/ep9/6349e4c83c :8082=cl347/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 440/1200::8081=cl384/ep9/6349e4c83c :8082=cl349/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 460/1200::8081=cl384/ep10/cc71a91efe :8082=cl351/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 480/1200::8081=cl386/ep10/cc71a91efe :8082=cl353/ep8/528752ce95 
+[1;33m[INFO][0m convergence wait 500/1200::8081=cl388/ep10/cc71a91efe :8082=cl354/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 520/1200::8081=cl390/ep10/cc71a91efe :8082=cl356/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 540/1200::8081=cl392/ep10/cc71a91efe :8082=cl359/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 560/1200::8081=cl393/ep10/cc71a91efe :8082=cl361/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 580/1200::8081=cl395/ep10/cc71a91efe :8082=cl363/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 600/1200::8081=cl397/ep10/cc71a91efe :8082=cl367/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 620/1200::8081=cl398/ep10/cc71a91efe :8082=cl368/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 640/1200::8081=cl399/ep10/cc71a91efe :8082=cl370/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 660/1200::8081=cl400/ep10/cc71a91efe :8082=cl372/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 680/1200::8081=cl401/ep10/cc71a91efe :8082=cl373/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 700/1200::8081=cl403/ep10/cc71a91efe :8082=cl375/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 720/1200::8081=cl404/ep10/cc71a91efe :8082=cl377/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 740/1200::8081=cl405/ep10/cc71a91efe :8082=cl378/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 760/1200::8081=cl406/ep10/cc71a91efe :8082=cl380/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 780/1200::8081=cl406/ep10/cc71a91efe :8082=cl381/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 800/1200::8081=cl407/ep10/cc71a91efe :8082=cl382/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 820/1200::8081=cl408/ep10/cc71a91efe :8082=cl383/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 840/1200::8081=cl408/ep10/cc71a91efe :8082=cl383/ep9/6349e4c83c 
+[1;33m[INFO][0m convergence wait 860/1200::8081=cl409/ep10/cc71a91efe :8082=cl384/ep9/6349e4c83c 
+helper/fulltest/leak-drill-5.sh: line 177: -n: command not found
+helper/fulltest/leak-drill-5.sh: line 177: break: only meaningful in a `for', `while', or `until' loop
+helper/fulltest/leak-drill-5.sh: line 179: break: only meaningful in a `for', `while', or `until' loop
+helper/fulltest/leak-drill-5.sh: line 180: syntax error near unexpected token `done'

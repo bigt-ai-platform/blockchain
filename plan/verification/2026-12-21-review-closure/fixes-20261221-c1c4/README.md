@@ -3,11 +3,15 @@
 This closure is superseded by the re-review remediation in `re-review/README.md`.
 The original pass below implemented C4 on `main` without the explicit user
 approval required by `AGENTS.md`; that consensus change was reverted in
-`94cfba6bc` and is preserved only on branch
-`consensus/c4-slot-order-pending-approval`. C1 was kept and tightened further
-(only `activated > chainEpoch` may seed a missing duty guard). The Docker
-acceptance gate was subsequently run on the exact final jar and image and
-passes; see `re-review/README.md` for the exact evidence.
+`94cfba6bc` and preserved on branch `consensus/c4-slot-order-pending-approval`.
+The user then explicitly approved the rule on 2026-12-21T19:14:30Z, and it was
+re-applied to `main` in `6a391778f`, `5fa2392d3`, `4f4083ccf` (see
+`c4-approved/README.md`; deployment still requires a fresh L0/ORDER genesis
+and one coordinated image). C1 was kept and tightened further (only
+`activated > chainEpoch` may seed a missing duty guard). The Docker acceptance
+gate was subsequently run on the exact prior jar and image and passes; see
+`re-review/README.md` for that evidence and `c4-approved/README.md` for the
+current approved-C4 run.
 
 Final state on `main`:
 
@@ -16,9 +20,10 @@ Final state on `main`:
   for every activation with a signing window; only `activated > chainEpoch`
   may seed without an explicit operator floor. `DutyRestoredDatabaseReplayDbTest`
   is 7/7 against PostgreSQL.
-- C4 revert: `94cfba6bc` reverts `307f9c558`. The proposed slot-ordering rule
-  is not on `main`. Re-merging requires explicit user approval, a fresh
-  L0/ORDER genesis and one coordinated image.
+- C4: `94cfba6bc` reverted `307f9c558` while approval was missing. After
+  explicit user approval on 2026-12-21T19:14:30Z the time-free slot-ordering
+  rule was re-applied in `6a391778f`, `5fa2392d3`, `4f4083ccf`. Deployment
+  requires a fresh L0/ORDER genesis and one coordinated image.
 - Harness/doc: `ec9ce15d4` adds the explicit duty migration floor for the
   disposable L0 test chain and documents the fresh-chain bootstrap rule.
 - The unrelated prod-reset commits were moved off `main` to branch

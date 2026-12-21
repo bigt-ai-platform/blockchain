@@ -1,0 +1,2 @@
+net.bigtai.server.service.IntraEpochHeadVoteForkChoiceTest tests=2 failures=0 errors=0 skipped=0
+net.bigtai.server.service.RejectionHistoryForkChoiceTest tests=7 failures=0 errors=0 skipped=0

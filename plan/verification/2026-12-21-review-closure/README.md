@@ -94,11 +94,13 @@ The re-review closure (C1 incomplete/missing-duty fail-closed, the revert of
 the unrelated `5a241a649` harness commit, and refreshed exact-final-jar
 evidence) is in `fixes-20261221-c1c4/README.md`. The C4 equal-length fork rule
 that a first pass applied to `main` was reverted in `94cfba6bc` because the
-explicit user approval required by `AGENTS.md` was not obtained; the proposal
-is preserved on branch `consensus/c4-slot-order-pending-approval` and needs
-approval plus a fresh L0/ORDER genesis and one coordinated image. Local gate
-on the re-review tree: `mvn -B verify` exit 0; Docker acceptance gate passed
-on jar `4a73a8df…` and image `layer0-server:review-2026-12-21-c1c4`
+explicit user approval required by `AGENTS.md` was not obtained; it was
+preserved on branch `consensus/c4-slot-order-pending-approval`. The user then
+explicitly approved the rule on 2026-12-21T19:14:30Z and it was re-applied to
+`main` (see `fixes-20261221-c1c4/c4-approved/README.md`), still requiring a
+fresh L0/ORDER genesis and one coordinated image. Local gate on the prior
+re-review tree: `mvn -B verify` exit 0; Docker acceptance gate passed on jar
+`4a73a8df…` and image `layer0-server:review-2026-12-21-c1c4`
 (`fixes-20261221-c1c4/re-review/`).
 
 ## Full Maven verify

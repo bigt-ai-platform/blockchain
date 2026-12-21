@@ -1,0 +1,4 @@
+image=layer0-server:review-2026-12-21-c4
+image_id=sha256:7a8517e00efb6e8ccdafdc21e5c13e9ea1ea7ec44567430f20b1e4182fdcdd96
+host_jar=f7e0341ac65ccf61941cf7076ce40d641ba1ae7d591761b3e7cfad9db819ca08
+container_jar=f7e0341ac65ccf61941cf7076ce40d641ba1ae7d591761b3e7cfad9db819ca08

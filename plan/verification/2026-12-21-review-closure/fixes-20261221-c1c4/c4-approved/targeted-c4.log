@@ -1,0 +1,27 @@
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-21T20:15:18,156 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-21T20:15:18,163 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=false → adopt=false
+2026-12-21T20:15:18,166 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,177 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-21T20:15:18,178 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=false → adopt=false
+2026-12-21T20:15:18,179 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,182 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-21T20:15:18,184 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-21T20:15:18,185 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,190 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-21T20:15:18,191 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-21T20:15:18,192 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,230 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-21T20:15:18,231 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+2026-12-21T20:15:18,232 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-21T20:15:18,233 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+2026-12-21T20:15:18,235 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-21T20:15:18,237 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+2026-12-21T20:15:18,266 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,270 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null
+2026-12-21T20:15:18,271 DEBUG [main] n.b.s.s.GhostService: Proposer boost skipped: Cannot invoke "net.bigtai.server.service.SlotService.getCurrentSlot()" because "this.slotService" is null

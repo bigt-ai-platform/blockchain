@@ -3,6 +3,11 @@
 This directory supersedes the earlier `fixes-20261221-c1c4/` evidence for the
 three re-review findings (C1, C4, G1) on `main`.
 
+Subsequent status: the user explicitly approved the C4 rule on
+2026-12-21T19:14:30Z and it was re-applied to `main` (commits `6a391778f`,
+`5fa2392d3`, `4f4083ccf`). The C4 row below records the reverted state during
+this earlier pass. Current evidence is in `../c4-approved/README.md`.
+
 ## Code state
 
 Exact code HEAD used for the final jar and Docker image: `6bd9d5b80`

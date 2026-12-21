@@ -49,17 +49,21 @@ findings C1, C4 and G1 are addressed on `main`; the superseding evidence is
 `plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/re-review/`.
 C1 now fails closed for any activation with a signing window (only
 `activated > chainEpoch` may seed a missing duty guard without an operator
-floor). C4 was **reverted from `main`** (`94cfba6bc`) because the required
-explicit approval for a consensus rule change was not obtained; the proposed
-slot-ordering rule is preserved on branch
-`consensus/c4-slot-order-pending-approval` and still requires explicit user
-approval, a fresh L0/ORDER genesis and one coordinated image before it can
-ship. The G1 Docker acceptance gate now passes on the exact final jar and
-image: full `mvn -B verify` exit 0, jar/image SHA-256 parity, `run-tests.sh`,
-`fault-drill-5.sh`, `seed-outage-drill.sh` and `leak-drill-5.sh` all exit 0.
+floor). C4 was first **reverted from `main`** (`94cfba6bc`) because the
+required explicit approval for a consensus rule change was not obtained. The
+user then explicitly approved the time-free slot-ordering rule on
+2026-12-21T19:14:30Z, and it was re-applied to `main` in `6a391778f`,
+`5fa2392d3`, `4f4083ccf` (see
+`plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/c4-approved/`).
+It remains a genesis rule that requires a fresh L0/ORDER genesis and one
+coordinated image on every node. The G1 Docker acceptance gate passed on the
+prior re-review jar and image: full `mvn -B verify` exit 0, jar/image SHA-256
+parity, `run-tests.sh`, `fault-drill-5.sh`, `seed-outage-drill.sh` and
+`leak-drill-5.sh` all exit 0; current approved-C4 gate evidence is recorded in
+`c4-approved/`.
 The earlier "conflict-key parity follow-up" gate paragraph above records the
 state before that rerun and is superseded on the Docker gate and seed-outage
-result. No decision in the pending list below has been approved.
+result. No other decision in the pending list below has been approved.
 
 Method: code reading only, split by area (beacon identity/validation,
 stake/slashing/exit, Casper finality/leak/RANDAO, sync/HTTP/p2p,
@@ -4333,3 +4337,23 @@ G1. No consensus change is left on `main` without explicit approval.
 | C4 | Reverted on `main` (approval required) | `307f9c558` was an unapproved consensus rule change. `94cfba6bc` reverts it and `main` uses the prior length-first/hash tie-break. The proposed slot-ordering rule is preserved on branch `consensus/c4-slot-order-pending-approval` in worktree `/home/jcui/.jcode/scratch/c4-pending-consensus-20261221`: `2a1e94c57` (cherry-pick), `4446b6de0` (also remove proposer-controlled block time so same-slot siblings defer), `18e388f06` (compile fix), `b00df0ea0` (slot-less siblings defer test). Branch tests: `IntraEpochHeadVoteForkChoiceTest` 2/2 and `RejectionHistoryForkChoiceTest` 7/7. Re-merging requires explicit user approval, a fresh L0/ORDER genesis and one coordinated image. |
 | G1 | Fixed (Docker gate passes) | Exact code HEAD for the jar and image `6bd9d5b80`; no production source change after it. Host jar and container `/app/app.jar` SHA-256 both `4a73a8df4db95287dea68d381bad34a356c81399aaf444df9deb4c3d559f2703` (image `layer0-server:review-2026-12-21-c1c4`, id `sha256:2f362a2bd6d798d88732071b5b644c1a590e1423629e20962b95d5dbd6065bb2`; `docker-image-parity.txt`). `mvn -B verify` exit 0 with all 8 modules (`mvn-verify.log.gz`, `mvn-verify.exit`); `helper/check-layer-deps.sh` exit 0. Docker: `run-tests.sh` exit 0 (`All tests passed.`), `fault-drill-5.sh` exit 0, `seed-outage-drill.sh` exit 0 (second attempt with `RESUME_ATTEMPTS=800`; first attempt with load average about 15 exited 1 at `finality did not resume after rejoin`, retained), and `leak-drill-5.sh` exit 0 (pre-outage cl=96 finalizedEpoch=1; 2/5 offline; leak restored finality epoch 1 -> 8 while offline; all five agreed on `f94244bf1828997d...` after restart). |
 | Branch hygiene | Fixed | Unrelated prod-reset commits `61510ca5a` and `38d1593c8` were moved off `main` with `git rebase --onto 82f311003 38d1593c8 main` and preserved on branch `prod-reset-2026-12-21` (tip `38d1593c8`). Untracked `helper/prod/*-snapshots/` artifacts are not part of this consensus branch. `d40946f64` is harness only (stop local Kafka on exit). |
+
+## C4 approval and re-application - 2026-12-21 (explicit user approval)
+
+Evidence: `plan/verification/2026-12-21-review-closure/fixes-20261221-c1c4/c4-approved/`.
+
+The user explicitly approved re-merging the pending C4 slot-ordering rule on
+2026-12-21T19:14:30Z, in direct response to the request to re-merge
+`consensus/c4-slot-order-pending-approval` with a fresh L0/ORDER genesis and one
+coordinated node image. This satisfies the `AGENTS.md` requirement for
+explicit confirmation of a consensus rule change.
+
+| Item | Status | Detail |
+|---|---|---|
+| Approval | Recorded | Explicit user approval at 2026-12-21T19:14:30Z. The earlier application `307f9c558` had been reverted in `94cfba6bc` while approval was missing. |
+| Code | Re-applied on `main` | `6a391778f` (`2a1e94c57` cherry-pick), `5fa2392d3` (`4446b6de0` cherry-pick), `4f4083ccf` (`b00df0ea0` cherry-pick). `18e388f06` was already present as `6bd9d5b80`. |
+| Rule | Genesis rule, no gate | Equal-length siblings are ordered by consensus-bound `SlotData` proposal slot (earlier wins). Same-slot or slot-less siblings defer; block hash and block time are never consulted. `executeGhost` and `preferCandidate`/`shouldAdoptBranch` share `compareProposalOrder`, so GHOST and fork order cannot disagree. |
+| Tests | Green | Targeted `IntraEpochHeadVoteForkChoiceTest` 2/2 and `RejectionHistoryForkChoiceTest` 7/7 on `main`; full clean `mvn -B verify` on code HEAD `4f4083ccf` exit 0, all 8 modules (`mvn-verify.log.gz`, `.exit`); `helper/check-layer-deps.sh` exit 0. |
+| Artifact parity | Verified | Host jar and container `/app/app.jar` SHA-256 `f7e0341ac65ccf61941cf7076ce40d641ba1ae7d591761b3e7cfad9db819ca08`; image `layer0-server:review-2026-12-21-c4`, id `sha256:7a8517e00efb6e8ccdafdc21e5c13e9ea1ea7ec44567430f20b1e4182fdcdd96` (`docker-image-parity.txt`). |
+| Docker gate | Green on C4 tree `4f4083ccf` | `run-tests.sh` exit 0 (`All tests passed.`), `fault-drill-5.sh` exit 0, `seed-outage-drill.sh` exit 0 (finality resumed epoch 1 -> 5, `c0ea97abce70090d...`), `leak-drill-5.sh` exit 0 (leak restored finality epoch 1 -> 8 while 2/5 stayed offline; all five agreed on `7fde811a4000fc02...`). The first leak attempt failed only because concurrent commit `a6e145fb6` replaced the running script mid-run; the rerun with the updated harness passed. Concurrent commits `a6e145fb6` (harness) and `d93813943` (unrelated stablecoin policy) landed during the gates and are not part of the recorded jar/image SHA; re-cut and re-gate the eventual branch head before deployment. |
+| Deployment | Fresh genesis required | The rule applies unconditionally from genesis with no activation epoch or height and no legacy fallback. Existing L0/ORDER chains cannot adopt it without a fresh L0/ORDER genesis; every node must run the same image. |
