@@ -1,0 +1,175 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+Dec 21, 2026 12:18:04 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=eX64RaJYicgr7SqAmWNnzPyIlinGhdVcohnswkLAiVY-1797851884.3342657-1.0.1.1-EkX_4gOqB3ei4iR064LrdansNJjKwmZHBoFkETmT8DDpWXWqXv61y15pYcTFgHBNJdLYLa2T0V8k2dIwzNRhQ1bDzt5Fm43RLZwQsrwpPIjHO1.n7DhO6I0GiEW2uvRk; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:04 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:04 GMT
+Dec 21, 2026 12:18:04 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=nrtDnP1mDgzPZQ7XxGJoRMTHLfCl1vW2jjNj3QaIcxY-1797851884.8194387-1.0.1.1-zAcNeFhcMYlfHy8vo8OW3EHmQrwp8xwTXRi1Rs1V9Ao9RnOAXUGfOhlHEMyYlwQcgV6GeWjXz50PP1tftpKdizpEzYdRbYOtYUriMMoqliDuBe7Ez9766OJECH_kMvNg; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:04 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:04 GMT
+Dec 21, 2026 12:18:04 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=xGMq6MpNhiTsTJz_s7RR8Z8eQYlqYgan1SmUoTgzB7Q-1797851884.9476674-1.0.1.1-hiIXJ_HQL978Nbwcfzh5kbegkSg_6a.heqRtGnxKBCEZYVnIdG4pYFePSv_H6tYdXsMtHu25TdqiO84GSInnikRwwWBwbfBER28dbRUxMseHr4_Io8mVG3tyq.LFDB3v; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:04 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:04 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=cq171SEbCPo_zRNdtwjOXW.lMMnTX7GLSDcPgGNHinw-1797851884.9815292-1.0.1.1-Dlq1NbhPpjn2TwOo.a2cNmdy4CjiPIWrEJcnJW.BLZleA3PqNESHf4XK7Fhxmn1U1mYY.8ypEbVXQ.qku._DhVi7u0vhAVIn880GhhnCD__o38RPdikR_FIcTLg2hPKN; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:04 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:04 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=P_Wkck6MwpLm1x0vlUocRadmtNpXxSfFRpmTJg2shq8-1797851885.1699748-1.0.1.1-L5VUCfjzF5QCdYWEaCa8qalP6LgSB8l8B3AbxXA6J4cYiYn8VlaUpbhEeMHczBAfxPM5vQNhkWdl7kE..5YYYFysUD7yBc3jPZpvG6P5NA6Hz6gsjA_j4zhby4wyTCK5; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:05 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:05 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=Fp.sNj8pVj8ls24ydPgtw4PTJ7t_riumQQYMvycAVAA-1797851885.3839355-1.0.1.1-KOjvWhJj9hBgOnB6gW.uimNSbBkOeSEBrWCF6y4y6tWLXV8UDZcVJbTjug7f0JPeQL3yOYgeh_2W5Df5X1AhikAGqdNapFQ.ymDP_DpQoWmXskKNalU19ei1fHjXwRGp; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:05 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:05 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=ManzSfV6VABF3XGFC2cN7qXGPEx1kyZfHeqHsAKSOzU-1797851885.5891306-1.0.1.1-ig1Eg3byXDZmjt1oA40Y5ZzCXKyR7Obj0D66m9kuwxtbxLiWZ1n02WEQAyCXgkeLLa5M9c4fJ11U0ALESqEdzHOO4KqtCgWyCsSsnS_V8eSqwJ61jLLHxro2kF45gbDU; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:05 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:05 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=.2dmmCaOhYdhkwgyWzt5wGihtnCwCB2aQU.Ttl5i_r0-1797851885.7651892-1.0.1.1-P2afOIOijvszJKk2h7g7UrM.7jMrE5R7G0lBPTIPl7TYiujrhen9zDS5K5_09Cf.YpFo.Y1Inecvs7aqGODLstOOfvh8.1nkSAEKRqoa.KbvegsW0Oe9OD5y4QhNyUdo; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:05 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:05 GMT
+Dec 21, 2026 12:18:05 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=drJBggXyvaDyVeJLcYhoFeTW.ZODwqQwui98aN.ABxA-1797851885.9565394-1.0.1.1-eA1RBS1bCQ70yqQnC7jLOEkUejWpJAfK4C6oiwhJbgbS8YK312MzAkOMgvJ.yPA5y91nxp_YDOl3lsqnSRC4yqkZLpwJkzX91rf6bXt4v4KcS9os6Cei0RBogEUPBKtX; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:05 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:05 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=ExJlRfiOwSf.M_hWwbNx1xFSQ1esXsCPbN4LvYZ4iUg-1797851885.998092-1.0.1.1-isnMYZbopJ_5EKOOrp90nEx1hdNaYNpueu0_pUByNcj46rE29qCy7wBRZ0v2m79q_Q7EKxTreAxJACsobucpjanhI6IRVKdbCI0WdNV_kCHUz7Y9v0jJiJj7uFH70wjH; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=aVr6akVB_0R5wD1JYb3Maf0nhmF.xeo2r32jZOJ1aWE-1797851886.1788695-1.0.1.1-0NpJQ1Pu0WbogWaBWAgGJZR.U5OQgCFO6EsYRYcV4cqBc92WBvInjR0QaSA0GiovuEGja5dQSUmp_gcdODGchxi.PWDqKwygJZcKj4SdcIbE.UlsOkyc19ZDRXjD_pSs; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=JAAA667GQx1XFBSDZ.LJVKqokA5cEzgTG2rRFEK2Ldg-1797851886.367539-1.0.1.1-nIMoi5G09nTM.DSxGXOvLP7Xt8ugjwLReqE4VGNCAEwOvPTnWBtTNpmaNc84lGJ5YJuCyN9UpRKsqxgY3lnyvMJJn.0n_NVjd.5fmYZXvk5pLHFBMPvXWeKIcEo2F3Sx; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=f9W2TwhlIyTjf2QTIryuqXPCyeTHkbL1y5nAwnV1e5A-1797851886.4048984-1.0.1.1-dzvn6W_PZ.pRseHqMjluafKX6j3Rmo.ECCE5av0G8XpSJQ_4w4UR4in07_iIMeJvglcP8T9.vEFSFNHIRfxBD_UKo__oPd5GlgAo9h4Rp2lP6Qb9eJiCd.saJRub.7Vx; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=YAQUPyb59eJwAe3lEYPSOlhBqZetych5hjMZgMHt5QY-1797851886.5787826-1.0.1.1-6KlUXjsOTE.i7hj_f.DuY2ngdDxvEllTP5wLArEHguroEokyCsbCdRwNI7mrtz0MFb0vLMNNjSW3J7fbvMpBKrSSQP4y6vnenM0fe1R_XqQm7Hm5T0CRf6pFsKhD2DXo; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=ekMXH8Dl_nJFUMLOsz0RQglE0krWkdxsoITCwYAViuk-1797851886.6192071-1.0.1.1-i0vXOcrZZg1rtRVHjKJLrxDJJEYo_Iyj4rnWZLngBwHHa7JSq_V1oWoOW6ZJIudCNQEMscfQMsxsBtQpkd.qmJa7B9k6IrDTkP.dUXJXcAB.V_c5sYYDouL3X.tioeW.; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=EOsMU8B8VSgdCJ_7tAsZ9Hedqpd7mUjAHRroDjFB49g-1797851886.7889142-1.0.1.1-BcPDI8Wm8wnpKOh_iTjDESdw522_poQjXNkdJbJ4xSAPNlxv071spyDISCwE2xg4pEKh6f_0KN97Hq6mRNdSXOK8XFNdRy5GDS_P4zA_RT.4E7N6rMwx03W0Hq55HaIW; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=Fy1e6xIB8JBM7pIVTE9M8F8bdktx.Sg4kMfTggSroyM-1797851886.8185878-1.0.1.1-C8RcN5YY6QTvrWpsW6fPj9kSMvdq_kvoATJCCvIaqdiEyeILMiwjx1w9NgASjJdyMWxvJKi2GXoXMZOviuvMWtCg4Ghqh7msrmGp0bMXblAgjiwmGI9XemSwAQ8odrPg; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:06 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=4a10w9sYbYTbwXpdpkcpqsih4CvcUXr3m41Sa1AKkvM-1797851886.8230402-1.0.1.1-R.qsskAD0HU_QngL4hW7Qy_SXJRQcFmbyzbsm.8mJ1CQQmjIWnXXmUiT5mR9_KsBH_01KsBjn6A_Kw.0TKJ2_cuV8ujWwEiMcq3R1X1j_duNtjrWkodzo.tqhkSELdkZ; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:06 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:06 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=V0cPd2BenSkiQEJIma8UEb0DlJFaZn8SodcfwmmY_uE-1797851886.9950566-1.0.1.1-PiTs8LwuGeDEOQOCpPXo.3_xKROUZ6_2BBKiUpHeXCt1CJIzJteTOGnXwP5YWL7sIU7XXeHUbjKmQzXl3NhP7zDrcLvbWGCBIj2milu_Dd8_zLWgbFTbh1WAignBSsRu; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=61iCQUaLCg.eJfuHfIQ5wQcb2gHuZbuRC_Sw_gPcRqo-1797851886.9949458-1.0.1.1-cq4n0koyrobVb9Aq52JHDE.EF2qwEOzmFr8kZWtgdzRGLqG234kkqk9gtGxXl5FzP74CZJoN.ArHE1TyjzAiqg96Y0mHl2gHWBCrREaAuyf65eqXDa8km1dy0kz8gbKW; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=0DNGV8AnygNB0z1njmnwEwXTdF79RUqHhRHG0TUVfRA-1797851887.0075204-1.0.1.1-Jw6xH.aneZ.VAQBe9rnAW8I7jSi6lOrPu0wCN9IMVjUsTz6k.BfNR25MYsALGm85yXSigvWAx._I5UF_mOSOa0.Zze5VuPbbs_.UMTZRPZEMR4cA3O.SdVoaSpf4qPDo; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=pIqkNIafVagZGxCQlQlMYn83ORWoMfx0bkwF0ckWZxY-1797851886.9997094-1.0.1.1-8oscqRdlxK0FWSdhT1ALOKhZYeaMMKhnWEE_xKe6kbL4xqc6JNIoPcdrFD0YueJBH521rhZOVLGSIER9orsbkya7MJ.Rp4GacDw4zcniBQEhACAr18CpI3lTxnePhx_V; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=4_11jWida24YOwWlB.AX4B4rHi6e7_RK47HSgQi5rUQ-1797851887.0365326-1.0.1.1-eWSs.PmItAIuSwY7Y4kvx3rvaBANyWj0D1a36VguZjr2vwJcz541yhsNDO4A_ggs779EAiH27ZWBH0yWunooGv9ZdwOLxUBydoCrbXY1YU3UHs18Wkl2A2rb7w0ODeG3; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=.yEed9tG0YgEYHxNusSbHBLyKTNtWQMaWKsQcvyZUWY-1797851887.0368252-1.0.1.1-9NsT4W1zXr326j4IL7_JtE0zpg_1n_YtGgeJZkVNop__mpruOUWIvwH6LSKzVN1R0UJhqdV6IAvd04sm4dVpyhhGy11rTse5jDoi1zRkY.BuausK.kCLbC0hIVwpOLQn; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=ZoQadcJuRcQ4ZmoP16gvoEBOKGtNnQ1cTcJwjn11nSs-1797851887.4012692-1.0.1.1-XOJcSlDT8n1W2wpwFPvlzE3cWTSp73xV3aH_PqCh6t6w5OVBQuUxBJn_es.W_mczuMQ2sZoWCWY6bEtOqMvpJUBS50UZLfUEKTgNKb_b.mqrM8EW12A.T4wTNLZVfi3W; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=7kv_2xUdEQ1mq7vd8M22a6KAgq5QR738u2wniCgSweM-1797851887.402662-1.0.1.1-Ab0PjMlP.9VEd7R2r7We3SroTTLhhZZlcVf3AWTBmXDPkfkhKZBoesHDurkCadTBDT_5uxhJ0GGpPYzbk7O7tc46kkFCyFyyEqWdXUoGCg5q9sXXv5mOgaLdHKpwdrkR; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=T4V23LQ7l.dDHhKPCkZEZQYU7H3YosHLMSD_RnOwLSc-1797851887.5945733-1.0.1.1-9dsosKhKBV2C3rW2F1UwN9ATF.ABIhuK_o3.f.eCve7HoAmJBqSSin0oxxVe6M.9U2sBbaQ8WuwisC0iOl2cpR4bbTrZmwGgPjnD6rqYauq0cGU4_oFboFUjAk_g0Ocw; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=ODoYCE2z6q6EkvJdqJ5ezjxyW0FPPX0SeDyeSUo73kg-1797851887.6279268-1.0.1.1-cYgP_qXeyYam0s9qaPzCUMbjiKMGRmIYM81gEKm5_X.X2FaJupRUIXYM2qzj6U860pN_RQlBpop9LaU1jUT.gNvC23aCDR00CzWR4LzjZSAygQXIgKsXk9sLdyIdPjqI; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:07 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=pEYHKsIZALLmpkpVUnaQQpbgLUtE.YGu51ITQZyUH4A-1797851887.8171072-1.0.1.1-w4QB_4yMDHEEDZij4pEm_WBpuCJzAUIRkCzpscxvwimfe6d_7sqE0pg9wGufvkMlD2s50l4ptGs8gC74wKmYNr5tCoM8VVmiXGpsN6HPbL_nQdsg_4cvhtG5m0SDGa1U; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:07 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:07 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=JZfrcJSmQHZloH1PVaDnBAdZGvCwO9vvNlwEUbZnUl8-1797851888.0096672-1.0.1.1-XOy226dHrqAIcnzYjP4T89PLr_xSlGBpFdPjtS21lMJS8xTjDOY2tqsoWHDTeyPVL_cpcdBrn3DlG8aNBcY_nopw7tnaS9Jw1w6xYyNMHy.66_1BFDHqGyuK_7bPxsji; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=cEDJhPTbCcEzeoIORNUmPQ.fQS66SYjH5m1ztNa5bRo-1797851888.0456085-1.0.1.1-8SSQRl0HJmlDKMvKohhd9kdqYPJR5jXvlyiqy6h4U0efNPPVUrN.rF7lLjEV0QUwsqi7lsRpxG03n3NWTkMeJPlby2.uLbFFbzqj_aPmT55CmyAz.XVnxZsUkWlcuL6z; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=_uUtmTJwN9NOzavqysrrc2zWqt53GXxavfRUygrNQwg-1797851888.0461936-1.0.1.1-0Ey5SGTFgSEuqHGOlM1dQZ5TsFtoslOFCsQr8DzN4opquQrdUsQ4bE6Y0qt6Jn6WaPEEb1ovjcYerywlkzmxopJk_rxjakTtQINBRpalKnZ5JKaJx0xcEWOkItImFXVA; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=frxj8088tiiE0s8e33GfBs49CfGjbuaeJmfG9UBd1J8-1797851888.19269-1.0.1.1-.y6LhMlAM2x7Bb7htS2.9uRh.pRPHvVd2qAdxCkHxwtqyqruANtdV5LLdHcWD28wGC6hyQOWukz8b8._3Pb6fbeTIjS50Hfk2XRJgYvQqBlBnIQcO8OQkAH9nS482X49; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=b8WfmMrw.7Id3iztyTDqHy681Ebt8_tYpLkAcob7s_4-1797851888.1993215-1.0.1.1-Ap0arICnf_FRmg.fJ7xe8ZENoF5SRLwv3JDOExM1X5pbFgeKDQmJ9uTGl68cB6m3m7.P2FOKYoBM4QONBQMY_uzy27ncIwPWVJNqo.wVz41kbW1SpxzrjA9THC88A6xc; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=3Cf1J1Mr14gFvreX2gyk02tFA8_rcYFgp0D6vUOzCS0-1797851888.241583-1.0.1.1-69VbyXFm7MPnsnlI8INlCyzNqtJMCoVQtG8xyHiDi2.THJaV98TD0LV3Z74A.hGQG6TOR0xOBZF8iM9HWaOFM60vBEp1_IvaeTad2FmRJPKmgYYDaq04gqWq7vaZCoL2; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=7xjQFwT9kKusB_BobnngT59tAjHnYVy11EM2WC63qSI-1797851888.2749233-1.0.1.1-V8eO7HaRQHOLVhQ7fpUoFmNuFaGaxCIjHZeqQKYYqRzu6cpEVTBcTsH3nurlDeEPhbmqHptrVv3_c1WnDdZMLZkYpp7HxZRTOgMQEPmVaoLgeKMJYO_IczbDMHibJS33; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=TN.hmRVbOMW8b8RB7s.Kq7LZa0IFt4nslRk_a4SAi94-1797851888.3167555-1.0.1.1-682n9I0VBMtKydeMWHE1sq65px8FGtgYiHYz4TKsfC5Yrx..A_kwQEKsCRecYGLYPo1aafTTrgUcoi.DPEGkEZibeXa0OQoZset0ZkLz07OeQu315c0IlSLkJ9lsQCWV; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Dec 21, 2026 12:18:08 PM org.apache.http.client.protocol.ResponseProcessCookies processCookies
+WARNING: Invalid cookie header: "set-cookie: __cf_bm=fUrauBTmrdAp_ecijN1Cu0KvUkBbUl6DzZpcBa7b3tU-1797851888.3844416-1.0.1.1-L8xmm5_JUpLkaoTCbY._b5AmNKxvKKvHBN_uBWI1Kbc6feCfmzv4on5crHMwvO_u0QgbPnh8EOP.0hN0E1XkrEFg4e4UAdabeaVb0X4xvthX_CobcgTz45UATmQNgHAy; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=repo.maven.apache.org; Expires=Mon, 21 Dec 2026 11:48:08 GMT". Invalid 'expires' attribute: Mon, 21 Dec 2026 11:48:08 GMT
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+[30m2026-12-21T12:18:10,280[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer hostile returned an over-budget page for range 10..12; trying next peer
+[30m2026-12-21T12:18:10,287[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer honest returned an over-budget page for range 10..12; trying next peer
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m1[m, Failures: 0, [1;31mErrors: [0;1;31m1[m, Skipped: 0, Time elapsed: 1.401 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.[1mSyncOverBudgetPeerQuarantineTest[m
+[[1;31mERROR[m] net.bigtai.server.service.SyncOverBudgetPeerQuarantineTest.anOverBudgetPeerIsQuarantinedAndTheHonestPeerServesTheRange -- Time elapsed: 1.356 s <<< ERROR!
+java.io.IOException: no sync peer served paged range 10..12
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePageWithFallbackValidated(SyncBlockService.java:954)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePagedValidated(SyncBlockService.java:713)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePaged(SyncBlockService.java:685)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePaged(SyncBlockService.java:679)
+	at net.bigtai.server.service.SyncOverBudgetPeerQuarantineTest.anOverBudgetPeerIsQuarantinedAndTheHonestPeerServesTheRange(SyncOverBudgetPeerQuarantineTest.java:76)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m2[m, [1;31mFailures: [0;1;31m2[m, Errors: 0, Skipped: 0, Time elapsed: 2.305 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.[1mDutyRestoredDatabaseReplayDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.DutyRestoredDatabaseReplayDbTest.aRestoredDatabaseOnALiveChainRefusesToReplayTheSameTargetEpoch -- Time elapsed: 1.298 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a restored validator must not sign a conflicting vote for an already-signed target epoch ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.DutyRestoredDatabaseReplayDbTest.aRestoredDatabaseOnALiveChainRefusesToReplayTheSameTargetEpoch(DutyRestoredDatabaseReplayDbTest.java:113)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.DutyRestoredDatabaseReplayDbTest.anExplicitOperatorFloorControlsRestoredDatabaseMigration -- Time elapsed: 1.005 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a target epoch at or below the operator floor must be refused ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.DutyRestoredDatabaseReplayDbTest.anExplicitOperatorFloorControlsRestoredDatabaseMigration(DutyRestoredDatabaseReplayDbTest.java:147)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[30m2026-12-21T12:18:12,660[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:40911/blocksFromChainLength
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m2[m, [1;31mFailures: [0;1;31m1[m, [1;31mErrors: [0;1;31m1[m, Skipped: 0, Time elapsed: 0.198 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.[1mSyncResponseCapSpoofTest[m
+[[1;31mERROR[m] net.bigtai.server.service.SyncResponseCapSpoofTest.aPeerErrorEnvelopeClaimingTheResponseCapFallsBackAndQuarantines -- Time elapsed: 0.194 s <<< ERROR!
+net.bigtai.exception.ServerErrorException: Server:http://127.0.0.1:40911/blocksFromChainLength Server Error: response from http://127.0.0.1:1 is too large: 1 bytes
+	at net.bigtai.utils.OkHttp3Util.checkResponse(OkHttp3Util.java:228)
+	at net.bigtai.utils.OkHttp3Util.postString(OkHttp3Util.java:187)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePage(SyncBlockService.java:656)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePageWithFallbackValidated(SyncBlockService.java:875)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePagedValidated(SyncBlockService.java:713)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePaged(SyncBlockService.java:685)
+	at net.bigtai.server.service.SyncBlockService.fetchChainRangePaged(SyncBlockService.java:679)
+	at net.bigtai.server.service.SyncResponseCapSpoofTest.aPeerErrorEnvelopeClaimingTheResponseCapFallsBackAndQuarantines(SyncResponseCapSpoofTest.java:67)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.SyncResponseCapSpoofTest.onlyTheLocalTypedCapExceptionIsAPageSizeSignal -- Time elapsed: 0.001 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a peer-supplied error message must never be classified as our response cap ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.SyncResponseCapSpoofTest.onlyTheLocalTypedCapExceptionIsAPageSizeSignal(SyncResponseCapSpoofTest.java:87)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] [1;31mFailures: [m
+[[1;31mERROR[m] [1;31m  DutyRestoredDatabaseReplayDbTest.aRestoredDatabaseOnALiveChainRefusesToReplayTheSameTargetEpoch:113 a restored validator must not sign a conflicting vote for an already-signed target epoch ==> expected: <false> but was: <true>[m
+[[1;31mERROR[m] [1;31m  DutyRestoredDatabaseReplayDbTest.anExplicitOperatorFloorControlsRestoredDatabaseMigration:147 a target epoch at or below the operator floor must be refused ==> expected: <false> but was: <true>[m
+[[1;31mERROR[m] [1;31m  SyncResponseCapSpoofTest.onlyTheLocalTypedCapExceptionIsAPageSizeSignal:87 a peer-supplied error message must never be classified as our response cap ==> expected: <false> but was: <true>[m
+[[1;31mERROR[m] [1;31mErrors: [m
+[[1;31mERROR[m] [1;31m  SyncOverBudgetPeerQuarantineTest.anOverBudgetPeerIsQuarantinedAndTheHonestPeerServesTheRange:76 » IO no sync peer served paged range 10..12[m
+[[1;31mERROR[m] [1;31m  SyncResponseCapSpoofTest.aPeerErrorEnvelopeClaimingTheResponseCapFallsBackAndQuarantines:67 » ServerError Server:http://127.0.0.1:40911/blocksFromChainLength Server Error: response from http://127.0.0.1:1 is too large: 1 bytes[m
+[[1;31mERROR[m] [1;31mTests run: 5, Failures: 3, Errors: 2, Skipped: 0[m
+[[1;31mERROR[m] Failed to execute goal [32morg.apache.maven.plugins:maven-surefire-plugin:3.2.3:test[m [1m(default-test)[m on project [36mbigt-ai-servercore[m: [1;31mThere are test failures.[m
+[[1;31mERROR[m] [1;31m[m
+[[1;31mERROR[m] [1;31mPlease refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.[m
+[[1;31mERROR[m] [1;31mPlease refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.[m
+[[1;31mERROR[m] -> [1m[Help 1][m
+[[1;31mERROR[m] 
+[[1;31mERROR[m] To see the full stack trace of the errors, re-run Maven with the [1m-e[m switch.
+[[1;31mERROR[m] Re-run Maven using the [1m-X[m switch to enable full debug logging.
+[[1;31mERROR[m] 
+[[1;31mERROR[m] For more information about the errors and possible solutions, please read the following articles:
+[[1;31mERROR[m] [1m[Help 1][m http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[[1;31mERROR[m] 
+[[1;31mERROR[m] After correcting the problems, you can resume the build with the command
+[[1;31mERROR[m]   [1mmvn <args> -rf :bigt-ai-servercore[m

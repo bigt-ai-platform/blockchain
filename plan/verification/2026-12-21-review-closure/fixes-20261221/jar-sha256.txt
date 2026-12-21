@@ -1,0 +1,2 @@
+03ce5ec0f1b86b8a53554cf288fd0b1b809ebd081613e3c5164580ea4b363b09  layer0-server/target/layer0-server-0.6.120-exec.jar (final package + local mesh)
+3c1b4ad62fe2fa58faef8fc54c2964b279674bb4716bbe05148faf236f28bbfb  layer0-server/target/layer0-server-0.6.120-exec.jar (earlier mvn verify repackage; same code tree)

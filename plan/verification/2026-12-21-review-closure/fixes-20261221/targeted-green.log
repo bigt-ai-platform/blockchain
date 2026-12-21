@@ -1,0 +1,344 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[30m2026-12-21T12:23:24,719[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer hostile returned an over-budget page for range 10..11; trying next peer
+[30m2026-12-21T12:23:24,731[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer hostile returned an over-budget page for range 10..11; trying next peer
+[30m2026-12-21T12:23:24,734[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer hostile returned an over-budget page for range 10..11; trying next peer
+[30m2026-12-21T12:23:24,840[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: legacy duty history requires explicit migration (set pos.duty.migrateLegacy=true and pos.duty.migrateLegacyFloorEpoch) for validator 010203
+[30m2026-12-21T12:23:24,841[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: legacy duty history migration requires an operator-supplied floor epoch (pos.duty.migrateLegacyFloorEpoch) for validator 010203
+[30m2026-12-21T12:23:24,841[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: legacy duty history migration requires an operator-supplied floor epoch (pos.duty.migrateLegacyFloorEpoch) for validator 010203
+[30m2026-12-21T12:23:24,841[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: legacy duty history migration floor epoch 7 is not below candidate target epoch 7 for validator 010203
+[30m2026-12-21T12:23:25,089[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 10 created (persist deferred)
+[30m2026-12-21T12:23:25,095[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 5 created (persist deferred)
+[30m2026-12-21T12:23:25,095[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 6 created (persist deferred)
+[30m2026-12-21T12:23:25,095[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 6 created (persist deferred)
+[30m2026-12-21T12:23:25,235[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=101 sourceEpoch=2 targetEpoch=3
+[30m2026-12-21T12:23:25,235[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=102 sourceEpoch=2 targetEpoch=3
+[30m2026-12-21T12:23:25,236[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=103 sourceEpoch=2 targetEpoch=3
+[30m2026-12-21T12:23:25,248[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=100 sourceEpoch=1 targetEpoch=3
+[30m2026-12-21T12:23:25,248[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=101 sourceEpoch=1 targetEpoch=4
+[30m2026-12-21T12:23:25,249[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=99 sourceEpoch=2 targetEpoch=3
+[30m2026-12-21T12:23:25,251[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 4 created (persist deferred)
+[30m2026-12-21T12:23:25,251[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 7 created (persist deferred)
+[30m2026-12-21T12:23:25,253[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 0 created (persist deferred)
+[30m2026-12-21T12:23:25,266[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Migrating legacy duty history for validator 010203 above floor 1: legacy=100:old-head:old-target -> signing targetEpoch=3 slot=101
+[30m2026-12-21T12:23:25,267[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=100 sourceEpoch=2 targetEpoch=3
+[30m2026-12-21T12:23:25,267[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Migrating legacy duty history for validator 040506 above floor 1: legacy=100:old-head:old-target -> signing targetEpoch=5 slot=103
+[30m2026-12-21T12:23:25,269[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Checkpoint 2 created (persist deferred)
+[30m2026-12-21T12:23:25,275[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: cannot persist attestation safety record
+java.lang.IllegalStateException: storage unavailable
+	at net.bigtai.server.service.PosConsensusHardeningTest$DutyStore.invoke(PosConsensusHardeningTest.java:291)
+	at jdk.proxy2/jdk.proxy2.$Proxy82.getPosState(Unknown Source)
+	at net.bigtai.server.service.ValidatorDutyService.reserveAttestation(ValidatorDutyService.java:531)
+	at net.bigtai.server.service.PosConsensusHardeningTest.signingGuardFailsClosedOnStorageErrors(PosConsensusHardeningTest.java:59)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+[30m2026-12-21T12:23:25,277[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: cannot persist attestation safety record
+java.lang.IllegalStateException: storage unavailable
+	at net.bigtai.server.service.PosConsensusHardeningTest$DutyStore.invoke(PosConsensusHardeningTest.java:291)
+	at jdk.proxy2/jdk.proxy2.$Proxy82.savePosState(Unknown Source)
+	at net.bigtai.server.service.ValidatorDutyService.reserveAttestation(ValidatorDutyService.java:559)
+	at net.bigtai.server.service.PosConsensusHardeningTest.signingGuardFailsClosedOnStorageErrors(PosConsensusHardeningTest.java:59)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+[30m2026-12-21T12:23:25,279[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: cannot persist attestation safety record
+java.lang.IllegalStateException: storage unavailable
+	at net.bigtai.server.service.PosConsensusHardeningTest$DutyStore.invoke(PosConsensusHardeningTest.java:291)
+	at jdk.proxy2/jdk.proxy2.$Proxy82.commitDatabaseBatchWrite(Unknown Source)
+	at net.bigtai.server.service.ValidatorDutyService.reserveAttestation(ValidatorDutyService.java:560)
+	at net.bigtai.server.service.PosConsensusHardeningTest.signingGuardFailsClosedOnStorageErrors(PosConsensusHardeningTest.java:59)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+[30m2026-12-21T12:23:25,288[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: skipping quarantined sync peer bad for range 10..10
+[30m2026-12-21T12:23:25,461[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:41701/404/getBlockByHash
+[30m2026-12-21T12:23:25,616[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: bad peer response from http://127.0.0.1:41701/404 fetching 9a00ea4e0efa894684dff1b1a579afba77aaf0f1d9eabfa8632dfe21ae8c4afb: Server:http://127.0.0.1:41701/404/getBlockByHash Server Error: Internal Server Error
+[30m2026-12-21T12:23:25,627[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:41701/404/getBlockByHash
+[30m2026-12-21T12:23:25,629[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:41701/404 failed (unknown): Server:http://127.0.0.1:41701/404/getBlockByHash Server Error: Internal Server Error
+[30m2026-12-21T12:23:25,631[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:41701/404/getBlockByHash
+[30m2026-12-21T12:23:25,633[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:41701/404 failed (unknown): Server:http://127.0.0.1:41701/404/getBlockByHash Server Error: Internal Server Error
+[30m2026-12-21T12:23:25,645[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:33447/getBlockByHash
+[30m2026-12-21T12:23:25,653[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: bad peer response from http://127.0.0.1:33447 fetching 9a00ea4e0efa894684dff1b1a579afba77aaf0f1d9eabfa8632dfe21ae8c4afb: Server:http://127.0.0.1:33447/getBlockByHash Server Error: block not found 404
+[30m2026-12-21T12:23:25,654[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:33447/getBlockByHash
+[30m2026-12-21T12:23:25,656[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:33447 failed (unknown): Server:http://127.0.0.1:33447/getBlockByHash Server Error: block not found 404
+[30m2026-12-21T12:23:25,659[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:42397/getBlockByHash
+[30m2026-12-21T12:23:25,662[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: peer http://127.0.0.1:42397 does not hold block 9a00ea4e0efa894684dff1b1a579afba77aaf0f1d9eabfa8632dfe21ae8c4afb: Server:http://127.0.0.1:42397/getBlockByHash Server Error: block not found
+[30m2026-12-21T12:23:25,663[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:42397/getBlockByHash
+[30m2026-12-21T12:23:25,667[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: skip sync from http://127.0.0.1:42397: does not serve our genesis abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de — different chain
+[30m2026-12-21T12:23:25,680[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:37415/getBlockByHash
+[30m2026-12-21T12:23:25,690[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m:    requestBlock 05456ec247fd3917bc1bd31c7cbe6e842bc9effe7403812783d1967f8c6a5430 
+[30m2026-12-21T12:23:25,704[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:40817/getBlockByHash
+[30m2026-12-21T12:23:25,715[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:45875/getBlockByHash
+[30m2026-12-21T12:23:25,718[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: skip sync from http://127.0.0.1:45875: does not serve our genesis abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de — different chain
+[30m2026-12-21T12:23:25,723[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:35137/getBlockByHash
+[30m2026-12-21T12:23:25,725[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:35137 failed (unknown): Server:http://127.0.0.1:35137/getBlockByHash Server Error: Internal Server Error
+[30m2026-12-21T12:23:25,726[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:35137/getBlockByHash
+[30m2026-12-21T12:23:25,729[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:35137 failed (unknown): Server:http://127.0.0.1:35137/getBlockByHash Server Error: Internal Server Error
+[30m2026-12-21T12:23:25,732[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:41769/getBlockByHash
+[30m2026-12-21T12:23:25,737[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:41769 failed (unknown): Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 1]
+[30m2026-12-21T12:23:25,738[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:41769/getBlockByHash
+[30m2026-12-21T12:23:25,739[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:41769 failed (unknown): Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')
+ at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 1]
+[30m2026-12-21T12:23:25,741[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:42507/getBlockByHash
+[30m2026-12-21T12:23:25,744[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.c.Message[m:  payload.length 4 readBytes32
+[30m2026-12-21T12:23:25,745[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:42507 returned malformed genesis (unknown): unparseable block response from http://127.0.0.1:42507
+[30m2026-12-21T12:23:25,746[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:42507/getBlockByHash
+[30m2026-12-21T12:23:25,748[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.c.Message[m:  payload.length 4 readBytes32
+[30m2026-12-21T12:23:25,748[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: chain-identity probe of http://127.0.0.1:42507 returned malformed genesis (unknown): unparseable block response from http://127.0.0.1:42507
+[30m2026-12-21T12:23:25,754[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:39919/getBlockByHash
+[30m2026-12-21T12:23:25,759[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: bad peer response from http://127.0.0.1:39919: block e81139168d175c54a958de48c8a142807fe4f5207d7c9ee0ba3c5ebf7bb812d2 was not requested
+[30m2026-12-21T12:23:25,774[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36033/getBlocksByHashList
+[30m2026-12-21T12:23:25,778[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: bad peer response from http://127.0.0.1:36033: block 8225fb83957c5b5fb57978d98e88a061fba6f0105d9328d5e9bd94298b14de96 was not requested
+[30m2026-12-21T12:23:25,784[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:35273/getBlockByHash
+[30m2026-12-21T12:23:25,787[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: invalid block header from http://127.0.0.1:35273 for a5c3ae05f2b47fadde82a64e357d02bc995ade94b3dee811ad8a1ec1077071ea: Block too far in future
+[30m2026-12-21T12:23:25,793[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:34553/getBlockByHash
+[30m2026-12-21T12:23:25,796[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: bad peer response from http://127.0.0.1:34553 fetching 2af0301ec614ee926981fe3f3e21074466d8a1e9d0532f98d16d4b9ce9c41f4c: No content to map due to end-of-input
+ at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1]
+[30m2026-12-21T12:23:25,798[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:45743/getBlockByHash
+[30m2026-12-21T12:23:25,801[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: empty block response from http://127.0.0.1:45743 fetching 2af0301ec614ee926981fe3f3e21074466d8a1e9d0532f98d16d4b9ce9c41f4c
+[30m2026-12-21T12:23:25,803[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:37089/getBlockByHash
+[30m2026-12-21T12:23:25,805[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: empty block response from http://127.0.0.1:37089 fetching 2af0301ec614ee926981fe3f3e21074466d8a1e9d0532f98d16d4b9ce9c41f4c
+[30m2026-12-21T12:23:25,849[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: skipping quarantined sync peer bad for range 10..10
+[30m2026-12-21T12:23:25,860[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer peer returned an invalid paged response for range 10..12; trying next peer
+[30m2026-12-21T12:23:25,863[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer bad returned an invalid paged response for range 10..10; trying next peer
+[30m2026-12-21T12:23:25,864[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer bad returned an invalid paged response for range 10..10; trying next peer
+[30m2026-12-21T12:23:25,865[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.SyncBlockService[m: sync peer bad returned an invalid paged response for range 10..10; trying next peer
+[30m2026-12-21T12:23:27,046[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=50 sourceEpoch=0 targetEpoch=1
+[30m2026-12-21T12:23:28,026[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: chain-reconstructed duty history requires explicit migration (set pos.duty.migrateLegacy=true and pos.duty.migrateLegacyFloorEpoch) for validator 050101010a20064c…
+[30m2026-12-21T12:23:28,959[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing to sign: chain-reconstructed duty history migration floor epoch 2 is not below candidate target epoch 2 for validator 050101010a20f202…
+[30m2026-12-21T12:23:28,965[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Migrating chain-reconstructed duty history for validator 050101010a20f202… above floor 1: legacy=<none> -> signing targetEpoch=2 slot=87
+[30m2026-12-21T12:23:28,972[m [1;31mERROR [m[[1;34mmain[m] [1;33mn.b.s.s.ValidatorDutyService[m: Refusing conflicting attestation: slot=87 sourceEpoch=1 targetEpoch=2
+[30m2026-12-21T12:23:28,986[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:37803/blocksFromChainLength
+[30m2026-12-21T12:23:28,989[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:28,992[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:37803/blocksFromChainLength
+[30m2026-12-21T12:23:28,996[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:28,999[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:37803/blocksFromChainLength
+[30m2026-12-21T12:23:29,000[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:29,002[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:29,004[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:29,006[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:29,009[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength
+[30m2026-12-21T12:23:29,010[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.u.OkHttp3Util[m: start:  http://127.0.0.1:36255/blocksFromChainLength

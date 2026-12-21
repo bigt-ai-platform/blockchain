@@ -57,21 +57,34 @@ exact jar. Stages 1-4 and 6 passed:
 - stage6 equal-length competing branches: all five healed at cl90, justified
   10, finalized 9 (`205f968ca1ec...` finalized hash).
 
-The full script exited 1 at the final clean-snapshot assertion because
-`stake_deposits.slashed` was 1 after stage5. Stage5 drops node 5's database
-while node 5 is a validator; during fresh replay node 5 had no per-key duty
-guard row and signed a conflicting vote for an already-signed target epoch
-(double vote at wall slot `22078957`, logged `SLASHING: double vote`). This is
-the pre-existing `pos.duty` fresh-database guard hazard, not a C1-C4 code
-change; the failed final assertion is retained here rather than hidden. The
-C1 forward-sync path itself was exercised by stages 1-4/6 and is also covered
-by the red unit regression above.
+The first run of the full script on `157dbd56f` exited 1 at the final
+clean-snapshot assertion because `stake_deposits.slashed` was 1 after stage5.
+Stage5 drops node 5's database while node 5 is a validator; during fresh replay
+node 5 had no per-key duty guard row and signed a conflicting vote for an
+already-signed target epoch (double vote at wall slot `22078957`, logged
+`SLASHING: double vote`). That was the pre-existing `pos.duty` fresh-database
+guard hazard that the follow-up review C1 fix (`26d3df661`, recorded in
+`fixes-20261221/`) closed. On the final packaged jar
+`03ce5ec0f1b86b8a53554cf288fd0b1b809ebd081613e3c5164580ea4b363b09`, the full
+script rerun exits 0: stage5 fresh replay converges all five nodes at finalized
+epoch 3, chainlength 52, `slashed = 0`; stage6 heals equal-length branches at
+finalized epoch 6 (`036a5481...`), `slashed total: 0`. Evidence:
+`fixes-20261221/local-mesh-final/`. The C1 forward-sync path is also covered by
+the red unit regression above.
 
 ## Docker gate
 
 Docker is unavailable on this host (`docker info` fails; no `/var/run/docker.sock`),
 so `run-tests.sh`, `fault-drill-5.sh`, `leak-drill-5.sh`, `seed-outage-drill.sh`
 on the final image and jar/image `/app/app.jar` parity remain **unrun** here.
+
+Follow-up review fixes C1-C5 are recorded in `fixes-20261221/README.md`:
+`26d3df661` (C1 reconstructed duty replay guard), `715577b40` (C2 typed
+response-cap signal), `5ae1936d1` (C3 over-budget peer quarantine),
+`7f27fcdfd` (C5 retired selector). C4 stays approval-gated. On the final
+packaged jar the local production-parameter mesh now passes all stages,
+including stage 5 fresh-database replay and stage 6 equal-length branches,
+with `slashed = 0` on all five nodes.
 
 ## Full Maven verify
 
