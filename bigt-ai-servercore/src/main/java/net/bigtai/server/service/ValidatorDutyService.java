@@ -491,11 +491,17 @@ public class ValidatorDutyService {
     }
 
     /**
-     * True only for a key that cannot yet have signed in the confirmed chain's
-     * history: it has an activated stake record whose activation epoch is
-     * strictly beyond the current confirmed chain epoch. A missing duty row for
-     * any validator that was already active is NOT a fresh validator — its
-     * database may have been restored from a peer.
+     * True only for a key that cannot yet have accumulated signing history: an
+     * activated stake record in the confirmed chain epoch itself, in the next
+     * (future) epoch, or in the immediately preceding epoch because a vote
+     * only becomes signable once the target epoch is strictly beyond the
+     * activation epoch (source != target). A validator activated earlier than
+     * that has had a live-chain signing window and a missing duty row is NOT a
+     * fresh validator — its database may have been restored from a peer.
+     *
+     * <p>The epoch-0 guard keeps a one-block genesis fixture with a genesis
+     * seed (chainEpoch 0, activation 0) from claiming freshness: on a real
+     * chain the duty only signs from chain epoch 1 onward.
      */
     static boolean isGenuinelyFreshActivation(byte[] validatorPubkey, BlockStoreInterface store)
             throws Exception {
@@ -510,7 +516,14 @@ public class ValidatorDutyService {
                 ? store.getParams().getSlotsPerEpoch()
                 : net.bigtai.server.service.SlotService.SLOTS_PER_EPOCH_DEFAULT;
         long chainEpoch = SlotService.currentChainEpoch(store, slotsPerEpoch);
-        return stake.getActivatedEpoch() > chainEpoch;
+        long activated = stake.getActivatedEpoch();
+        if (activated < 0) {
+            return false;
+        }
+        if (activated > chainEpoch) {
+            return true;
+        }
+        return chainEpoch > 0 && activated >= chainEpoch - 1;
     }
 
     /**
