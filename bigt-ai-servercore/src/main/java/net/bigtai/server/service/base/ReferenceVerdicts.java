@@ -2053,6 +2053,10 @@ public final class ReferenceVerdicts {
         }
         final Set<Sha256Hash> acceptedOnBranch = branchAccepted == null
                 ? Collections.emptySet() : branchAccepted;
+        // Legacy callers that supply no ancestry anchor have no branch context
+        // to derive confirmation from; preserve the previous raw-store read for
+        // them. Anchored consensus calls are normalized to branch facts only.
+        final boolean hasBranchContext = branchAnchor != null;
         final Map<Sha256Hash, Long> derivedPositions = new HashMap<>();
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
@@ -2111,13 +2115,19 @@ public final class ReferenceVerdicts {
                                     }
                                     return BlockEvaluation.build(h, height, cl, 0L, 0L, 2L, true);
                                 }
-                                if (real instanceof BlockEvaluation e) {
+                                if (hasBranchContext && real instanceof BlockEvaluation e) {
                                     // A local confirmed/Invalid flag for a block that is
                                     // NOT accepted on this branch is not a branch fact.
                                     if (e.isConfirmed() || e.getSolid() < 0) {
                                         return BlockEvaluation.build(h, e.getHeight(), -1L,
                                                 0L, 0L, -1L, false);
                                     }
+                                }
+                                // Local solid<0 parking is NOT a branch fact:
+                                // normalize it away for the branch evaluation.
+                                if (real instanceof BlockEvaluation e && e.getSolid() < 0) {
+                                    return BlockEvaluation.build(h, e.getHeight(), e.getChainlength() < 0 ? 0L
+                                            : e.getChainlength(), 0L, 0L, 0L, false);
                                 }
                                 return real;
                             }
@@ -2129,6 +2139,9 @@ public final class ReferenceVerdicts {
                                 }
                                 if (branchVetoed != null && branchVetoed.contains(h)) {
                                     return false;
+                                }
+                                if (!hasBranchContext) {
+                                    break;
                                 }
                                 return acceptedOnBranch.contains(h);
                             }
@@ -2147,6 +2160,9 @@ public final class ReferenceVerdicts {
                                             : BlockEvaluation.build(h, b == null ? 0 : b.getHeight(),
                                                     -1L, 0L, 0L, -1L, false);
                                     return b == null ? null : new BlockWrap(b, eval, b.getParams());
+                                }
+                                if (!hasBranchContext) {
+                                    break;
                                 }
                                 Object real = invoke(delegate, method, args);
                                 BlockWrap wrap = real instanceof BlockWrap w ? w : null;
@@ -2285,7 +2301,7 @@ public final class ReferenceVerdicts {
                                                     || acceptedOnBranch.contains(tokenBlock));
                                         if (branchConfirmed) {
                                             token.setConfirmed(true);
-                                        } else if (tokenBlock != null
+                                        } else if (hasBranchContext && tokenBlock != null
                                                 && storedLocalBlock(delegate, tokenBlock)) {
                                             token.setConfirmed(false);
                                         }
