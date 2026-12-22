@@ -285,22 +285,25 @@ public class SlashingService {
                     return;
                 }
             }
-            long newestTargetEpoch = att.getTargetEpoch();
-            for (AttestationData v : history) {
-                newestTargetEpoch = Math.max(newestTargetEpoch, v.getTargetEpoch());
-            }
             // H2 (2026-12-03 review): prune on the CHAIN target epoch axis.
             // Using `att.getEpoch()` (the clock/slot epoch) pruned every
             // historical chain vote whenever a slot was far ahead of the
             // confirmed chainlength, so the conflicting pair was lost before it
             // could be detected. -1 marks "no target" and is never pruned.
-            long cut = pruneCutEpoch(chainEpoch >= 0 ? chainEpoch : newestTargetEpoch);
             List<AttestationData> pruned = new ArrayList<>();
-            for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
-                AttestationData v = it.next();
-                if (v.getTargetEpoch() >= 0 && v.getTargetEpoch() < cut) {
-                    pruned.add(v);
-                    it.remove();
+            // If the chain epoch could not be read, SKIP pruning rather than
+            // fall back to the validator's own newest target: a single
+            // far-future vote (or a transient store failure) must never move
+            // the cut and erase an earlier evidence pair on this node. The
+            // MAX_VOTE_HISTORY bound below still caps memory.
+            if (chainEpoch >= 0) {
+                long cut = pruneCutEpoch(chainEpoch);
+                for (java.util.Iterator<AttestationData> it = history.iterator(); it.hasNext();) {
+                    AttestationData v = it.next();
+                    if (v.getTargetEpoch() >= 0 && v.getTargetEpoch() < cut) {
+                        pruned.add(v);
+                        it.remove();
+                    }
                 }
             }
             history.add(att);

@@ -1886,6 +1886,21 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		return null;
 	}
 
+	private void observeConnectedBeacon(Block block) {
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return;
+		}
+		net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
+		if (ghost == null) {
+			return;
+		}
+		try {
+			ghost.observeBeacon(block);
+		} catch (Exception e) {
+			log.debug("observeBeacon after connect failed: {}", e.getMessage());
+		}
+	}
+
 	private void saveChainConnected(Block block, BlockStoreInterface store)
 			throws VerificationException, BlockStoreException {
 		// R4 (2026-12-05 review): take the chain-state monitor BEFORE the first
@@ -2058,6 +2073,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				// deferred until the adoption is durable.
 				adoption.settle();
 			}
+			// C-2: fork-choice observation happens only after a beacon is
+			// committed into the stored reward DAG. Fed at ingest instead, a
+			// beacon that was merely queued or later rejected changed GHOST
+			// weights on the nodes that happened to see it first.
+			observeConnectedBeacon(block);
 			long commitMs = System.currentTimeMillis() - connectStart - connectRewardMs;
 			long totalMs = System.currentTimeMillis() - phaseStart;
 			if (totalMs > 1000) {

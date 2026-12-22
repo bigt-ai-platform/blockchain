@@ -2,6 +2,7 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Field;
 import java.math.BigInteger;
@@ -67,6 +68,7 @@ public class GhostForkChoiceLocalStateDbTest {
     private PQKey voterOnA;
     private PQKey voterOnB;
     private final List<PQKey> passive = new ArrayList<>();
+    private final List<PostgreSQLFullBlockStore> observerStores = new ArrayList<>();
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -99,6 +101,13 @@ public class GhostForkChoiceLocalStateDbTest {
 
     @AfterEach
     public void tearDown() throws Exception {
+        for (PostgreSQLFullBlockStore observer : observerStores) {
+            try {
+                observer.close();
+            } catch (Exception ignored) {
+                // already closed by observeBeacon
+            }
+        }
         if (storeX != null) {
             storeX.close();
         }
@@ -134,6 +143,36 @@ public class GhostForkChoiceLocalStateDbTest {
                 "the expected proposer must not depend on node-local confirmation state");
     }
 
+    @Test
+    public void unstoredAndRejectedSourceBeaconsCannotChangeGhost() throws Exception {
+        GhostService ghost = ghost(slotServiceAt(333L));
+        set(ghost, "storeService", observerStore(DB_X));
+        Sha256Hash expected = ghost.executeGhost(genesis.getHash(), storeX);
+        assertEquals(childB.getHash(), expected, "precondition: branch B wins on stored votes");
+
+        AttestationData newer = vote(voterOnB, genesis, 2L);
+        newer.setBeaconBlockHash(branchA.getHash());
+        AttestationSigner.sign(newer, voterOnB, params);
+
+        // A queued/gossip beacon whose bytes were never connected into the
+        // stored reward DAG must not contribute its embedded vote.
+        Block queued = beaconWithVote(genesis, 1L, newer.getSlot(), 31, newer);
+        ghost.observeBeacon(queued);
+        assertEquals(expected, ghost.executeGhost(genesis.getHash(), storeX),
+                "a queued beacon outside the stored DAG must not change GHOST");
+
+        // A stored beacon that was rejected (solid < 0) must not contribute
+        // either, even though its bytes and a reward row exist.
+        Block rejected = beaconWithVote(genesis, 1L, newer.getSlot(), 32, newer);
+        storeX.put(rejected);
+        storeX.updateBlockEvaluationChainlength(rejected.getHash(), 1L);
+        storeX.updateBlockEvaluationSolid(rejected.getHash(), -1L);
+        storeX.insertReward(rejected.getHash(), genesis.getHash(), 1L);
+        ghost.observeBeacon(rejected);
+        assertEquals(expected, ghost.executeGhost(genesis.getHash(), storeX),
+                "a rejected source beacon must not change GHOST");
+    }
+
     private GhostService ghost(SlotService slotService) throws Exception {
         GhostService ghost = new GhostService();
         set(ghost, "networkParameters", params);
@@ -167,6 +206,18 @@ public class GhostForkChoiceLocalStateDbTest {
         CacheBlockService cache = new CacheBlockService();
         set(cache, "jsonmapper", Json.jsonmapper());
         set(service, "cacheBlockService", cache);
+        return service;
+    }
+
+    private StoreService observerStore(String db) throws Exception {
+        StoreService service = mock(StoreService.class);
+        when(service.getStore()).thenAnswer(inv -> {
+            PostgreSQLFullBlockStore observer = new PostgreSQLFullBlockStore(params,
+                    DriverManager.getConnection("jdbc:postgresql://" + HOST + ":" + PORT + "/" + db,
+                            USER, PASSWORD));
+            observerStores.add(observer);
+            return observer;
+        });
         return service;
     }
 

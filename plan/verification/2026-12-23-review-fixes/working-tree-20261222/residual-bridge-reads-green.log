@@ -1,0 +1,280 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] layer0-server                                                      [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ----------------------< net.bigtai:layer0-server >----------------------
+[INFO] Building layer0-server 0.6.120                                     [5/5]
+[INFO]   from layer0-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ layer0-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ layer0-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ layer0-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ layer0-server ---
+[INFO] Compiling 5 source files with javac [debug parameters release 25] to target/test-classes
+[INFO] /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java: /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java uses or overrides a deprecated API.
+[INFO] /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ layer0-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.test.L1CrosstangleHandlerTest
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+2026-12-22T09:56:46,132 INFO  [main] o.s.b.StartupInfoLogger: Starting L1CrosstangleHandlerTest using Java 25.0.5.1 with PID 217899 (started by jcui in /home/jcui/git/blockchain/layer0-server)
+2026-12-22T09:56:46,138 DEBUG [main] o.s.b.StartupInfoLogger: Running with Spring Boot v3.5.16, Spring v6.2.19
+2026-12-22T09:56:46,140 INFO  [main] o.s.b.SpringApplication: No active profile set, falling back to 1 default profile: "default"
+2026-12-22T09:56:47,796 DEBUG [main] n.b.s.c.DBStoreConfiguration: jdbc:postgresql://localhost:5432/layer0
+2026-12-22T09:56:47,799 WARN  [main] c.z.h.HikariConfig: HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-22T09:56:47,876 DEBUG [main] n.b.s.BeforeStartup: server config: ServerConfiguration [requester=, port=0, net=Test, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+2026-12-22T09:56:47,899 INFO  [main] n.b.s.DatabaseFullBlockStoreBase: setting table   Exists
+2026-12-22T09:56:48,037 DEBUG [main] n.b.s.c.DBStoreConfiguration: jdbc:postgresql://localhost:5432/layer0
+2026-12-22T09:56:48,037 WARN  [main] c.z.h.HikariConfig: HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-22T09:56:48,124 DEBUG [main] n.b.p.DnsDiscoveryResolver: Skipping placeholder enrtree seed (zero public key): testseeds.bigtangle.org
+2026-12-22T09:56:48,125 INFO  [main] n.b.k.KafkaMessageProducer: Kafka disabled (server.runKafkaStream=false) — producer not started
+2026-12-22T09:56:48,130 DEBUG [pool-6-thread-1] n.b.p.DnsDiscoveryResolver: Skipping placeholder enrtree seed (zero public key): testseeds.bigtangle.org
+2026-12-22T09:56:48,129 INFO  [main] n.b.s.s.GossipProtocol: GossipProtocol started on port 9093
+2026-12-22T09:56:48,182 INFO  [main] n.b.s.s.SlotService: SlotService: single-proposer election = false (chain=L0)
+2026-12-22T09:56:48,207 INFO  [main] n.b.p.DiscoveryService: DiscoveryService listening on UDP 30303
+2026-12-22T09:56:48,207 DEBUG [main] n.b.p.DnsDiscoveryResolver: Skipping placeholder enrtree seed (zero public key): testseeds.bigtangle.org
+2026-12-22T09:56:48,208 INFO  [main] n.b.p.PeerManager: DNS seed enrtree://0000000000000000000000000000000000000000000000000000000000000000@testseeds.bigtangle.org resolved to 0 peers
+2026-12-22T09:56:48,209 INFO  [main] n.b.p.PeerManager: PeerManager started, nodeId=9a0ec28273c279aa448fadea54e6ebe3bccd64c1ca57f75c9e242eecda20ba54
+2026-12-22T09:56:48,211 DEBUG [main] n.b.p.DnsDiscoveryResolver: Skipping placeholder enrtree seed (zero public key): testseeds.bigtangle.org
+2026-12-22T09:56:48,214 INFO  [main] n.b.s.s.RequesterSeedDiscovery: Requester discovery: 1 endpoint(s) known
+2026-12-22T09:56:48,279 INFO  [main] n.b.s.s.P2PRelayService: P2P relay disabled (p2p.enabled=false)
+2026-12-22T09:56:48,281 DEBUG [seed-registry-register] n.b.s.s.SeedRegistryRegistrar: no server.serverurl set; skipping registry registration
+2026-12-22T09:56:48,294 INFO  [main] n.b.s.s.s.UpdateChainService: UpdateChainService driver started (cadence 10000 ms)
+2026-12-22T09:56:48,356 WARN  [main] c.h.l.StandardLoggerFactory$StandardLogger: Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.hazelcast.shaded.org.jctools.util.UnsafeAccess (file:/home/jcui/.m2/repository/com/hazelcast/hazelcast/5.7.0/hazelcast-5.7.0.jar)
+WARNING: Please consider reporting this to the maintainers of class com.hazelcast.shaded.org.jctools.util.UnsafeAccess
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+2026-12-22T09:56:49,030 WARN  [main] c.h.l.StandardLoggerFactory$StandardLogger: [127.0.0.1]:5701 [dev] [5.7.0] No join method is enabled! Starting standalone.
+2026-12-22T09:56:49,541 INFO  [main] o.s.b.StartupInfoLogger: Started L1CrosstangleHandlerTest in 3.669 seconds (process running for 4.915)
+2026-12-22T09:56:50,378 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:50,395 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:50,401 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:50,527 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE issuance replay rejected for lock L0:aa:0 already issued by 0204cd3eff6c0fabe0c61cf56284a7d86c42dfe62eeed83afa15224fc3c6b6e9
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               898ms
+2026-12-22T09:56:51,306 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:51,310 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:51,314 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:51,413 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance mints token bc but the lock holds 050101010a203cf05bbcd6c7812a16eb2362525e4e76dd2265aa7996d73b2cbe0c84a36726b136b130310828dde53a659cad24de1df1fa58811e4cb5cd9775330f529cf87a2289d1dfd3db0ab9c5427160223c97cd4f2b1a94d58ad51340db7b1d96943638b0d565881e126f61955cd38a3c9c8b46a677fc52996b15842311a72c7aca4dd2ea56717a2f817b53c66159f78c7f9ae62c6a16f7210ca5358b7cd3d11f15be2e9b4c24127a404dd791edc74e644e6ca8c674f5b15189c77f408d83d76f8f7d84f007cf2a8bbfbcee7b78db03016abda27fc04b5ae742dd364bf7e0de560bb8d9dee0fe92e4bb35db7e515ca4500bc07036f0182049f889bbb097c076213bb693e008aa3f885bf4f0b8400e2493fc5ef84ab7d3ab9c69a2b0a17e1ba7093f7d2d3fc762d58e6d4ddb322a584d416420bd622ca6833a996092992fd26321267d00fc40a1bf96e96ba569cd9dd8237d13dfec2415af5754655350c51fca85997db6e68fa278d560e6a4efdfa5cef423dcae83afdc751b881645406803a6ee1943c36eba6a6a77664fcb65a232a3fb53d53ff725d101d1afc0c16b8199936ee2488737a73479e71a045d910c6fe6ecf352a6b0ac6765d7e4100d7b34b83b7d384a590fbf059f772b8a1f105c2dd245a54eb33ec128343afa97282bc528ec7738fef849a6f6334a5c37fca13d3169b5f235a2252fcaef9901535c0035c5b6b6af7bd8388b1f50f1fa2d455d08221f841dab243e4e4847e13385ae78632f6eaa547e2bad89b523784fc66fa6f1cfe04a3441440556e163970ea8eee5c506e018b130aea6a8dbd6df115b50d12ca18c9b0ae3d532dc1f255be44819e8cf16c33c70447a6726f7a9948df1ffafb5f3e409d3cfe49de3618ff21eddce629a93b7f8d0d5a33fafdcccc9b6eae6d0194eebe52ff8d2dba6a56d71cddbf1207c017132a5e767fad5f856d88dae4a4ac6c541fb9f7059288ae84a6938f7c74bff04f9a72dd393c3ca06aa90f98afbe41c8d94a1d0c43a49f96d469b61db42525e3864b1f036129388b853128d9e588c7b47a0a27768f4b56f72ecf1d7f2adb2f56ec45540716aa025a338cdd4340570767e7ddc5d9897e7812603029dc9b662c967997a984b2b751047eb7faecfb825b7bb092343177e40e7fa8753920696a3570ed8fa4586090910cb60d5fc931f60d09949f6033663acb163463c46e86ca30f5e8e63b2e3265a6014b64a60f98e42a52cefda84d5b739f1afd4028895bcd6370069814c5a176b0d78e3e4a6ac66f25e298bf32cf819bb8095ee7a8f8c9d7f952195ee0acc7df50ca297aa565d3c9f5f4222f8c27e8f9e4e87b0c122985b032cf9c198b44f8c0ccde37ef2b2be4ca871b65da04419994e08119b85f7d3aec50b3ba8d3d59a5bef5c9ed8940012c693962f8f349b466f8f3aef6bd21b38818481b99cbc8505a3bc7fe2c1f57d6ab755cbc127e7be200da4fa0ecd7c4d7c17898191d10fca95e5687259e387595b2607f910c32aef5491dbe7822113a79eb2a613acfa46f9f80bd067036f5743b562466b2a4bd239db3b9c0b7898eed4ab98fd912bee0517e2d126e917b318d6de1bfea98f0900e6db2a2d17a60056e5ead5840e3479df77588bfb40f518407ebccce8a190837ba80b5da9360a408ba15b24d46727bf48eb2733f677f880a9bc3e80d7acf612de8fc6f68403e084dbbbc68fcc509ed3cc6371e587bcb79552992516e6571479beccc7e670b6633c0a1736d6869e8cd6aa39c530d7a732342fcdc6dba27a29686216563dc964cc21b9789c209e4d3cda1a6a9e71334a549f1dc1d8f2726b81700660c532efcec6e8f6bb8dd4cef1eeedcbbd66b29a10b9ed6af0be9589137c664b2f80ba50d09e9850d0e1d0a955cf4ceea72c44cf5b4b53f912d96a1b1918e9ab89a7708a27dd6aa5dbe855afd48e95b63680edc5706e9d2f6fa3489d47aabd9fe330039574f2ac0009a32c4d02fe31aa9df2ec6ee0d9708afcff7906f195141ea56c5f5f316cd95c8fcbb133d4d2438b087b150db7e06d627cc2091cae1b78f74285eb6de518e4373f332939df9cdddfea87ea55379d8d34d0836a97d99d3f4bfaddad9afb2bfed3129af6ac3c98b028c13b416647f12029f39722dee0ea8127640f07ceddcb46d11efafb83e2a36d93d1532b990174d869b0dab3976d8ba490cc2728e717ae783de6f215ea6ceb1c4feb004797ce8f4d7a290a7cc3dba4a7874687ef2aab34af25c4b04a645d38ab43516248651e9666d4fbaa11949559e8748a294632aba94864d8df41a043aa597f20a96207f0f6c96d5fe9d159404f6c8a907629f5b7c9e7971fa6a446f7a2d7ca2b9a9779de4af87934abfe05755aa752e3d3fb1cc0be090b4c6e0716c6131a8f1d8c0df5c8cfc9f669418b7e3a79064a3d5cfb219ee1ea52eaf5b5930573ce5603cb33374f4e3622143405070286185a78ed5761c36a6c0e6b0afa991fcbdefc8fd288077b380f57df07f6eed4ef9c37cd0221219bcc3d4fe25c1fb5422e442fbf114375095f0ec32e5175625f4ebe2e1bbde08988d490865f4cba7ca5b2ad67cb3448b9e42b38d7e2a1875c42bd24ad3a78af53c4e0807e76077ce1a7be4a4e2775bda8c0b3350234ced8c449945219f49c92a44acc070db60ec917a37b227749a58f0ceca30319dcfa23082075be43d96a772809698de78c9aafb57279417ed1799b85456b4610ad4e4154e042fba141e002f49d74cda8dfb18bcb5895fd4b726fc379f23eea945d121c913fe658679cb29e590a393f3504f3da0df571d870b06911e5ea1f71a53c5e6b4968932c25c99bb934f4119144c19f6a4d259e1fa9ec44d5aa44413cff6e0bd0907a55ab10f6a171c6576c58020f4a6d37f9a0773d2fc2aca25c1b498a6049b1b67645b9b27daadb926ae19ae75ccb70581b933407d2a273da02c60fc6dfa5fc584cc9e83ad70462de1e75e71fcdbf2454a686e2db57fd13f20d5412f23549ade440690317a61a8c7d8f0493c36879f50da2ebd35f91b919790abbc001c688c4c3e9aeb460269fa308c17e5fb02f1cbc917c744f72bd60a17aecd8bb0159a9edaa5f704b91c6a05f9cc63b4dc10f67b4d09eb0bcfe316bcf1556437b03fc989f8d0219d9dd6e8021b4c01934b6f33b13c727c0bca398644d2e06c81efd25c6c7d70c789ae237aea6bf3c00196f0c2a50f0cd4296cba25aef1b7973387e00894602f5464737287227c43521bc5f77d215c6aaa266b371918e058b9dc2031afb5db32d9deb2587609f72774543d307a6adfcbf2646afd86b51accdf64e7d87a488bd016f2326a8b4f9b4f63ce6a9ecb99ed589072e51585a9807c8283a2bb29ea547e4e5e24f63cd0b7d51498d574e8f8f29151988fbb218d69dcf4bb6e33ad890dbaf19b1850dd2f719dc81e749acbd75ae25f64be29bedfce964bf164ab3546701bb3e6c7039635acec346be4bff3b272f53e2802272a88a2cdb49d67effbb9ff3fb0aac4bdb1db7a6c7f1556e5255aa10b7f4deb089a043187d58c6040b3da79cb80959a16ece26a96ed9572e1f45d78fefee128b9ce907100b8b904323e4f33e136a115af157718daa1fd8d15144de50141bee96dcea2a101c7d5936a8fef4fd4d02a02ef981540f1c98bd5320cc5f7047d376e885993b93
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               808ms
+2026-12-22T09:56:52,211 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:52,219 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:52,224 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:52,274 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance declares chain some-other-chain but this is chain L0
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               844ms
+2026-12-22T09:56:53,029 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:53,032 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:53,034 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:53,063 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance is not signed
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               781ms
+2026-12-22T09:56:53,792 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:53,795 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:53,797 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:53,826 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               752ms
+2026-12-22T09:56:54,554 DEBUG [SimpleAsyncTaskExecutor-57] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:54,559 DEBUG [SimpleAsyncTaskExecutor-57] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:54,652 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:54,654 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:54,655 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               850ms
+2026-12-22T09:56:55,445 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:55,449 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:55,458 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:55,522 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance mint recipient does not match the declared lock beneficiary muoehgFyAMyfs6fAxcDspBuZfL7CXiuWsF
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               799ms
+2026-12-22T09:56:56,329 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:56,330 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:56,331 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:56,355 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               814ms
+2026-12-22T09:56:57,185 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:57,188 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:57,193 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T09:56:58,091 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation deferred for null: db unavailable
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               872ms
+2026-12-22T09:56:58,877 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:58,880 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:58,883 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:58,930 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance mint amount 1000000000 does not match the declared lock amount 1000
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               823ms
+2026-12-22T09:56:59,554 DEBUG [SimpleAsyncTaskExecutor-109] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:59,555 DEBUG [SimpleAsyncTaskExecutor-109] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:59,714 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:56:59,716 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:56:59,718 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:56:59,743 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE zero-input tx creates value without authenticated bridge issuance
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               805ms
+2026-12-22T09:57:00,544 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:00,550 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:57:00,553 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               850ms
+2026-12-22T09:57:01,385 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:01,387 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:57:01,390 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:57:01,447 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:44339/getOutputs
+2026-12-22T09:57:01,689 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE tx does not conserve value for token 050101010a20481f38f0f565fb77715b2882b2ca522b101db2d7061893949bc2f4064d09d1cb262c811ac0aaa727c5144fa5c6680e432390ee4d1c26da8c05b51189fc5838dfca66361f75b4c892215267cd1fc8554ce15458faefc08c79b4e2598f7d178bfbf10a5854555d85fc5746d2c7bd65478bef13d587acae721c23fc7ccd0e45a5e86289a85b79ba6752d9bc13d39feebf00c27995ee277d138bd8db1ca5d8a523d93d936d73b8e1df98b7ac9b5ce2cc4523d0119f31ce73089b4edc76833a5cb385aa8299209cd47cad596343e17d7e6afe29096b2230cc2311ae3cdf3fc2146a9fe12a52c2580c4240518b92c3ac0537fc8e63012da32e9fefb5727d5ac56ae532203d4bd260cf0898a31badf9f3245f1022df0a684f556465a8fcd633a61e61447240920e96ae0364b0e76568a93097343ce982f4fe6edd30938543f25c8bfd7bb41f6c0f1ca766c57a70e843398efbb6db3c9d82b6e3e2a228f43b2f8095cd51c6bb880e6cbaf913cda0c3525716018eec58eb7993dc93ed31074ecf095039c0b6ba5fa496e092380e11d5cf2ecd47a36f3465f3f3449c63f9d7741bd2d795020de07b822afad47f233641f78f3b7b55b190a5816f54993951de18f2ae99da72833556fdf02717f3af20af4ab1b9d0c5a46fde841459f7f8532186ee7f6543f33cd296c1d1f8f07ec44b3c310ec6cfc984bbc7fc0a4f769640d94edc69e73e38a70651f99b1447b6bb89ea4bba746133e01f187ce628e46aef83c011a01233402323964a321b82a4e151f3ed807ec39d839d5423c7a82311c48db70a9ebac6d1da8568a45b94fc629e403313bbf61c98bae258e97e41146c76929c6496074b4b8c2bdf7bef74468cefb841afb94b8140e56020c834d70473db7000914d4052ed045d31bef78ad4dc3abdd10958d3de3352ecfdb3ff3f34a3a9746aadca5cfd514d56d3a00ec8ae43c352ae5ee3be4bd298e7b0f235afc2f40394266412963af4b83bfd6940170da030b53a6e7dda5b44c9d0bcc004c1aca6697a2900dd6ab004bd7b5d4484d609ed56a35a107e8ba745636ac9bda721fc1eac953538388dbb71b5790e66583332d5637fc929b3087ef4e2e1394d823405747c00fef77a223dd9c5e804b22f3db592b6ac5e2078a13c7f8920a378794763b09523cbf89216e75c049cd926792d37a0321c7d4891bf0760709e04402e90460c019857cbbecaf82121670b40adab639b8543ded02f5b63a9cf3929a6b05d384b1fd5990a7394ceca3b8712a8284c773a31a3841e29f543f347530e8c46eee2f49fde8cf1e763ab992fcc7c0c44e9a4647f36b152b4ec3bd52baf310517cd5c07de431bc6e50ff462f9292ad0a49f8619317378bb44deb24db1b600958c84d797e783f76aaacf48cb12b0764f6d99b44f274fc7716981ce78fffb10fe26e1fa6aa469fb883a436bedfdfe5a994cd6776036a5cfd3eeaa6cc942d14ce4221d3d30bfc7050fb8e5e889895189ac39fd8f94dfbae9174b428cb940225462fcbdb922e2a83f32670f6fc62379c0da2e3678c58e2dcd9edd6be39a643a950e72542780653192f7734daa4b0980d1cc4c5a1653d6037c489ea8aea5bb2faad6670e6ff2910f63bb5d9e09dfdcbf68cc4c4c01e9d0fa42e7dbd9a60ff002ba66bbdd6dfcf446fcf4644ae23bb9ff667d8438382096bbfdb4c4f8c8b3c4b0608a05420555b072fb5fac6bd0315284a257f03f8eeaf0c89959c2ee0cc3b94fd6531a70213941e4f4c846f69280585333cda21eb7138bf7addd72432e546e6f8a179da66ad053f79f4e7ec37c16bb05702e2188ce4031b9cb8d72dadef4ea96774903a7d6ef33a9371ec1f68e0fd38bfa9f2b1d67d54bed1de2225f26cbfaa0b9db7b37eb4da065f74425d7daf25617141e4dea36b5d01b7ba34cb68f5d1ac96f1dba758c59f6da16b4d62115b3c5726511c24bbfcad4465aef096e03510e62a2780027599393d0b40a04fd17eda3e3a34313bf816356aa24503589c567646a554827f551e462d638fa69d6952b436657284daa6c9db2c3312d9e4a1498b7548424e62324cb07188e08b7cbee3ba8666293bd97a540f58c686827478b9707448c71c85bc433aba1bca083dd84900e317f300402833f7bac2d7204bb1f32fcbaa58c2996ff942cba2b2bf8cc0b0cb347f2c66adfd42a7b06bff5bf19b02f81c21b9e81c61b7ab124bb60c0b6563983879560b021434aa57f78ac200740e43d6d62615676c1e2e7803d49a5594615f6dd76e106b8865b8b0b92e33699a32c3baa5bc4848ac9ca1c7b3f12b6db435de72bc95a32890fe44d163b616df533b13e18e1ed6c1a889b5eff8d8e875649b0ec808749e6083b395a55bf90430c06ab71d6a7a23ef6c91d9795684d9ddba242f53c45de1369060d26eb1907171428d19774f2e63e03a5a94d1ace68fe6363de45f85686eeae5708b2590626b59a243b7a450a57581205942ecf6f39c92475134646f302eb453aaf281088e9b23bc8c1b63617a807d934b59095b6e7cef6ceed0685d4cfb3e7867084507d04f9aba07569d9e8d3da49ddd3b3dff356bb64aa2ed263c414367c18a4d66b76a4d75761f0f0cd02efdb21ced387c3587b64d43e7114106072eda333968f1c4d7e539f195c413a4c881281a859800dfc194d385b818113d82bf86faa6ba2c42d13886647f145b936cdfe6ea257a122ca5684e5a3681eb52bf65d254da670f8f3178a9585e24e8b3a5451d7399b339bb35d381ee8c0c97f91559a914218855c4c78977293ae234bb89c70d31c1309fa5a2b5166337e0a7d4a6b4ac020d71466d0dddf578012d43318342a38eeb25bf55626a8ec37ee0591f8225c296e9efc72a0a8d46774d4a7ec66e5f81d9fdab472e5faa916c9ccd85dc5cda795048ffea0130f151705873c6f40a38518fa71279e8337f52dc65195f8d01b4529f8555b4cec95f75b3e300fac95801e91e33563d0ee0157984ec0b31967897c7b62c7372cc09fc0eeefc2d14e76a30b0e142c7d00e569817a42b26c1350691015c9661a314ee9a71385ce42a3ac07ca01a2aa298ef3c7681f107be26f497935fe625f82aab455a68bfcbfa011f3b7f26aae2505892255dfd01c3e64a84346ff2b41fc8e6ffb0fd8d96d1f4c2c58040e2bb93561fd5308c4400701068542baf1ceff3fd054f7efac3f4b0c9c92e8621df5a2e491a69acfca535978f7dcacf28fef38f5823862fb37f33eb27f712589261a982cf8c412e627f6ef8c882939cb94c9e3bc040e6c28c994562433bcd8f01dc1174411e18f79465a8a701b98722a8a110b791803932a395c784bda094a01a4b66f944e18b58596bcfb5b15d2fb32e5e9efeadc57ac91363b9ee08d8dfc51c706107ecc33b33e6c5bc5a0dafea32f9d37f4a3cc51149e064107ddc3b748ae8813e8a27a3971ed3af8d66b5bd6393f74e514330be44a00c6e75a5460ca17d47e68a303c922baa300f5a03baf13d59e5e8738011ab221d14232af5c151f1218a91d1ab7f94e0f99f7e2ce3fb1b81fcedec54ec6a822f010412ba545f655100c15018e9b33add4e2cc891ad8caf5c767dbb8895723661b3c11fae8059697fb56b763f1b7cb30c92fb6478495a3480dc090145c17bad62bf6d5eb871a70d5edcbde83dfc4a03d29b8eeefd83b: in=0 out=1
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               815ms
+2026-12-22T09:57:02,451 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:02,454 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:57:02,457 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:57:02,504 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance must have exactly one output (the lock-backed mint)
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               793ms
+2026-12-22T09:57:03,271 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:03,274 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:57:03,278 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:57:03,334 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE issuance must declare lockAmount, lockTokenId and lockBeneficiary (the L0 vault lock it claims to back)
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               809ms
+2026-12-22T09:57:04,155 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:04,158 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T09:57:04,161 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+=== L1CrosstangleHandlerTest op timing ===
+  setUp                               856ms
+[INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 18.97 s -- in net.bigtai.server.test.L1CrosstangleHandlerTest
+[INFO] Running net.bigtai.bridge.L1CrosstangleBranchReadDbTest
+2026-12-22T09:57:04,555 DEBUG [SimpleAsyncTaskExecutor-163] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T09:57:04,556 DEBUG [SimpleAsyncTaskExecutor-163] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T09:57:05,624 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: Track B stablecoin cannot cross the bridge: 4f64d5e3fb0b022db6d7904d05e212b67b95c6d7f408f3b04513aa89aa05a9bc
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.447 s -- in net.bigtai.bridge.L1CrosstangleBranchReadDbTest
+[INFO] Running net.bigtai.bridge.L1CrosstangleBranchReadTest
+2026-12-22T09:57:06,692 ERROR [main] n.b.s.Script: ScriptPubKey execution failed for tx: f28e506b37b9262936900f1ae5c5f17412384b805d491a320bf85ef8114783e2, input index: 0, error: Locktime requirement not satisfied
+2026-12-22T09:57:06,693 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation failed for null: Locktime requirement not satisfied
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.020 s -- in net.bigtai.bridge.L1CrosstangleBranchReadTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 20, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.036 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.588 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  0.188 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  1.013 s]
+[INFO] layer0-server ...................................... SUCCESS [ 25.088 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  27.177 s
+[INFO] Finished at: 2026-12-22T09:57:09+01:00
+[INFO] ------------------------------------------------------------------------

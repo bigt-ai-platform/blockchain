@@ -24,7 +24,8 @@ class Layer0ParamsCutInputsTest {
         Layer0Params params = new Layer0Params();
         assertEquals(2, params.getAnchorChainSignersRequired());
         java.util.Set<java.util.List<String>> subsets = new java.util.HashSet<>();
-        for (String chain : List.of("ordermatch", "social", "prediction", "payment", "contract", "evm", "nft")) {
+        for (String chain : List.of("ordermatch", "SOCIAL", "prediction", "PAYMENT",
+                "L1-contract", "evm", "nft")) {
             List<String> keys = params.getAnchorChainPubKeys(chain);
             assertEquals(3, keys.size(), "chain " + chain + " must list a three-signer subset");
             assertTrue(subsets.add(keys), "chain " + chain + " must not reuse another chain's signer subset");

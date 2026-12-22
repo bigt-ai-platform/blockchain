@@ -2,6 +2,7 @@ package net.bigtai.layer1.params;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.EnumSet;
@@ -130,5 +131,16 @@ public class OrderMatchL1ParamsTest {
 
             assertEquals(expected, actual);
         }
+    }
+
+    @Test
+    public void chainIdParticipatesInParameterIdentity() {
+        OrderMatchL1Params a = new OrderMatchL1Params("order-a");
+        OrderMatchL1Params b = new OrderMatchL1Params("order-b");
+        assertEquals("Mainnet-order-a", a.getId());
+        assertEquals("Mainnet-order-b", b.getId());
+        assertNotEquals(a, b);
+        assertNotEquals(a.hashCode(), b.hashCode());
+        assertNotEquals(a.genesisTag(), b.genesisTag());
     }
 }

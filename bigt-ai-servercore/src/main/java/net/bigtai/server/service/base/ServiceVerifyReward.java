@@ -308,13 +308,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker.equals(mine)) {
 			return null; // already recorded — idempotent
 		}
-		// "Confirmed" is the txreward.confirmed flag, NOT chainlength >= 0:
-		// unconfirm sets confirmed=false and blocks.chainlength=-1 but leaves
-		// txreward.chainlength (raise-only) intact. Reading chainlength here
-		// made every previously-connected marker look confirmed after a reorg
-		// rewind — the throw then fired mid-reconnect on the stale path and
-		// the stale-marker reopen never worked.
-		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		// A marker is live only when the canonical confirmed reward row at its
+		// OWN reward chainlength names it. The per-block txreward.confirmed flag
+		// is node-local mutable state; the unique confirmed-at-height index is
+		// the chain's canonical position. A reorg rewind leaves the stale marker
+		// row behind, but the canonical lookup at that height moves to the new
+		// beacon, so the slot still reopens.
+		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, -1L);
 		net.bigtai.server.service.GhostService.AdoptDecision slotDecision =
 				siblingDecision(beacon, marker, markerConfirmed, false, store);
 		if (slotDecision == net.bigtai.server.service.GhostService.AdoptDecision.KEEP) {
@@ -348,12 +348,60 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			unconfirmBlocks(store, List.of(marker));
 			return;
 		}
-		List<Sha256Hash> interval = new ArrayList<>(
-				getBlocksInChainlengthInterval(chainlength, chainlength, store));
-		if (!interval.contains(marker)) {
-			interval.add(marker);
+		// Only blocks whose confirmation provenance is THIS marker belong to
+		// this beacon. The height interval itself can contain rows confirmed by
+		// another beacon (a competing branch, or a same-height supersession in
+		// progress); unconfirming by height alone could revert state on a branch
+		// this node is keeping. Legacy rows with no provenance still unconfirm
+		// through the marker itself, never by position guesswork.
+		List<Sha256Hash> interval = new ArrayList<>();
+		interval.add(marker);
+		for (Sha256Hash candidate : getBlocksInChainlengthInterval(chainlength, chainlength, store)) {
+			if (candidate == null || candidate.equals(marker)) {
+				continue;
+			}
+			if (marker.equals(store.getConfirmingBeacon(candidate))) {
+				interval.add(candidate);
+			}
 		}
 		unconfirmBlocks(store, interval);
+	}
+
+	/**
+	 * Canonical reward-chain confirmation test derived from the block's OWN
+	 * RewardInfo chainlength and the unique confirmed-at-height row. This is
+	 * independent of a node's mutable per-hash {@code txreward.confirmed} flag.
+	 */
+	private boolean rewardConfirmedOnCanonicalChain(BlockStoreInterface store, Sha256Hash hash,
+			long chainlengthHint) throws BlockStoreException {
+		if (store == null || hash == null) {
+			return false;
+		}
+		long chainlength = chainlengthHint;
+		if (chainlength < 0) {
+			Block block = store.get(hash);
+			if (block == null) {
+				return false;
+			}
+			if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				chainlength = 0L;
+			} else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+				try {
+					RewardInfo ri = getRewardInfo(block);
+					chainlength = ri == null ? -1L : ri.getChainlength();
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					throw e;
+				} catch (Exception e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"canonical marker position is unreadable for " + hash, e);
+				}
+			}
+		}
+		if (chainlength < 0) {
+			return false;
+		}
+		TXReward confirmed = store.getRewardConfirmedAtHeight(chainlength);
+		return confirmed != null && hash.equals(confirmed.getBlockHash());
 	}
 
 	/** pos_state service holding the one-confirmed-beacon-per-chainlength markers. */
@@ -416,7 +464,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker.equals(mine)) {
 			return null; // HEIGHT_GATE_IDEMPOTENT
 		}
-		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, chainlength);
 		if (!markerConfirmed) {
 			return mine;
 		}
@@ -461,7 +509,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (marker.equals(beacon.getHash())) {
 			return false;
 		}
-		boolean markerConfirmed = store.getRewardConfirmed(marker);
+		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, chainlength);
 		if (!markerConfirmed) {
 			return false;
 		}
@@ -515,10 +563,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			return net.bigtai.server.service.GhostService.AdoptDecision.UNKNOWN;
 		}
 		try {
-			net.bigtai.server.service.CasperService casper = casperServiceProvider != null
-					? casperServiceProvider.getIfAvailable() : null;
 			return net.bigtai.server.service.GhostService.decideSiblingPreference(store,
-					markerHash, candidate.getHash(), total, networkParameters, casper);
+					markerHash, candidate.getHash(), total, networkParameters);
 		} catch (net.bigtai.server.data.TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {
@@ -1332,15 +1378,6 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			if (block.getBlock().getHeight() < cutoffHeight)
 				throw new VerificationException("Referenced blocks are below cutoff height.");
 
-			if (cacheBlockService.isTxValidated(block.getBlock())) {
-				// Every input of this block was resolved against a local UTXO
-				// when the tx was verified on this node, so its source blocks
-				// existed here and are never pruned while unconfirmed. Skip
-				// the per-required-hash walk — it used to deserialize every
-				// ancestor block and dominated beacon connect under load.
-				continue;
-			}
-
 			Set<Sha256Hash> requiredBlocks = getAllRequiredBlockHashes(block.getBlock());
 			for (Sha256Hash reqHash : requiredBlocks) {
 				// Existence check only: loading the full block here
@@ -1568,11 +1605,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			Sha256Hash missing = null;
 			for (int i = 0; i < 256 && cursor != null; i++) {
 				missing = branchAwaiting.get(cursor);
-				if (missing != null || store.getRewardConfirmed(cursor)) {
+				if (missing != null) {
 					break;
 				}
 				Block b = cursor.equals(block.getHash()) ? block : store.get(cursor);
 				if (b == null) {
+					break;
+				}
+				long cursorChainlength = getRewardInfo(b).getChainlength();
+				if (rewardConfirmedOnCanonicalChain(store, cursor, cursorChainlength)) {
 					break;
 				}
 				walked.add(cursor);
@@ -1778,12 +1819,11 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// finLen 2264 — every reorg refused, chain stalled with a 150-block
 		// unconfirmed branch).
 		try {
-			net.bigtai.server.service.CasperService casper =
-					casperServiceProvider != null ? casperServiceProvider.getIfAvailable() : null;
-			net.bigtai.server.service.CasperService.Checkpoint fin =
-					casper != null ? casper.getLastFinalizedCheckpoint(store) : null;
-			if (fin != null) {
-				long finLen = store.getRewardChainLength(fin.getBlockHash());
+			net.bigtai.server.service.CasperService.ChainFinalityAnchor fin =
+					net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+							head, store, networkParameters.getSlotsPerEpoch());
+			if (fin != null && fin.blockHash() != null) {
+				long finLen = fin.chainlength();
 				long splitCl;
 				try {
 					splitCl = getExecuteChainlength(splitPoint);
@@ -1800,12 +1840,13 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					// finalized block. Refuse only when that block is on the branch
 					// being unwound (an ancestor of the old head but not of the new
 					// head).
-					boolean finalizedOnUnwindBranch = casper.descendsFrom(head.getHash(),
-							fin.getBlockHash(), store)
-							&& !casper.descendsFrom(newChainHead.getHash(), fin.getBlockHash(), store);
+					boolean finalizedOnUnwindBranch = net.bigtai.server.service.CasperService
+							.descendsFrom(head.getHash(), fin.blockHash(), store)
+							&& !net.bigtai.server.service.CasperService.descendsFrom(
+									newChainHead.getHash(), fin.blockHash(), store);
 					if (finalizedOnUnwindBranch) {
 						logger.warn("Reorg REFUSED: reward-split at cl {} would unwind finalized checkpoint epoch={} "
-								+ "(block {}, cl={})", splitCl, fin.getEpoch(), fin.getBlockHash(), finLen);
+								+ "(block {}, cl={})", splitCl, fin.epoch(), fin.blockHash(), finLen);
 						return ReorgOutcome.DEFERRED;
 					}
 				}
@@ -1975,7 +2016,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (marker.equals(winning.getHash())) {
 					continue; // this very block is the marker — idempotent
 				}
-				if (!store.getRewardConfirmed(marker)) {
+				if (!rewardConfirmedOnCanonicalChain(store, marker, -1L)) {
 					continue; // stale/unconfirmed marker — slot reopens at the gate
 					// (confirmed flag, not chainlength: unconfirm leaves
 					// txreward.chainlength intact, so getRewardChainLength >= 0
@@ -2018,7 +2059,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (clMarker.equals(winning.getHash())) {
 					continue; // this very block is the marker — idempotent
 				}
-				if (!store.getRewardConfirmed(clMarker)) {
+				if (!rewardConfirmedOnCanonicalChain(store, clMarker, wcl)) {
 					continue; // stale/unconfirmed marker — height reopens at the gate
 				}
 				if (oldHashes.contains(clMarker)) {

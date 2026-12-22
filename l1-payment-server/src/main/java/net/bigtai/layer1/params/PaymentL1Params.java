@@ -14,6 +14,7 @@ public class PaymentL1Params extends MainNetParams {
     public PaymentL1Params(String chainId) {
         super();
         this.chainId = chainId;
+        this.id = ID_MAINNET + "-" + chainId;
         // 2026-12-20 review item 12: consensus clock/election values are CHAIN
         // facts; the node-local properties may only confirm them.
         setSlotIntervalMs(12_000L);

@@ -45,14 +45,19 @@ public class AttestationStreamHandler extends AbstractStreamHandler {
     private static final java.util.Set<String> PROCESSED_VOTES =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    /** Message hash + signature bytes: two copies of one vote are one key; a forged copy is not. */
-    private static String voteKey(AttestationData att) {
-        if (att == null || att.getMessageHash() == null) {
+    /**
+     * Message hash + signature digest: two copies of one vote are one key; a
+     * forged copy is not. The signature is hashed (not hex-encoded in full) and
+     * rejected before key construction when oversized, so one padded Kafka
+     * record cannot pin an unbounded key in this process-wide set.
+     */
+    static String voteKey(AttestationData att) {
+        if (att == null || att.getMessageHash() == null || !att.withinByteBounds()) {
             return null;
         }
         byte[] sig = att.getSignature();
-        return att.getMessageHash().toString() + ":"
-                + (sig == null ? "" : java.util.HexFormat.of().formatHex(sig));
+        String sigDigest = net.bigtai.core.Sha256Hash.of(sig == null ? new byte[0] : sig).toString();
+        return att.getMessageHash().toString() + ":" + sigDigest;
     }
 
     @Override
@@ -78,7 +83,12 @@ public class AttestationStreamHandler extends AbstractStreamHandler {
                     }
                 }
                 store = storeService.getStore();
-                casperService.processVote(att, store);
+                if (!casperService.processVote(att, store) && voteKey != null) {
+                    // A locally lagging stake/justified view can reject a vote
+                    // that becomes admissible later. Do not let that transient
+                    // false verdict suppress a later re-delivery forever.
+                    PROCESSED_VOTES.remove(voteKey);
+                }
             } catch (Exception e) {
                 if (voteKey != null) {
                     PROCESSED_VOTES.remove(voteKey); // retry transient failures

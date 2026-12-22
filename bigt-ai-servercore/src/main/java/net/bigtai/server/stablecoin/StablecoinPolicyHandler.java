@@ -187,22 +187,23 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
         if (policy == null) {
             return false;
         }
-        long limit = ctx.chainlength()
-                - StablecoinPolicySupport.policyDelay(
-                        ctx.base() == null ? null : ctx.base().getNetworkParameters());
-        StablecoinPolicySupport.ActivePolicy inForce = StablecoinPolicySupport
-                .activePolicy(ctx.store(), policy.getTokenid(), limit, ctx.blockHash());
+        // Version continuity is an ancestry fact: compare the predecessor with
+        // the latest policy CONFIRMED on the confirming branch, independent of
+        // whether that predecessor has finished its binding delay yet. Transfer
+        // enforcement keeps the delayed binding view in StablecoinTransferHandler.
+        StablecoinPolicySupport.ActivePolicy latestConfirmed = StablecoinPolicySupport
+                .activePolicy(ctx.store(), policy.getTokenid(), Long.MAX_VALUE, ctx.blockHash());
         if (policy.getPolicyversion() == 1) {
-            // First policy for the token: nothing may be in force yet.
-            // Competing v1 blocks are rejected by the POLICYISSUANCE conflict
-            // point, not here.
-            return inForce == null;
+            // First policy for the token: no policy may already be confirmed on
+            // the ancestry. Competing v1 blocks are rejected by the
+            // POLICYISSUANCE conflict point, not here.
+            return latestConfirmed == null;
         }
-        if (inForce == null || policy.getPreviousPolicyHash() == null) {
+        if (latestConfirmed == null || policy.getPreviousPolicyHash() == null) {
             return false;
         }
-        return policy.getPolicyversion() == inForce.policy.getPolicyversion() + 1
-                && policy.getPreviousPolicyHash().equals(inForce.blockHash);
+        return policy.getPolicyversion() == latestConfirmed.policy.getPolicyversion() + 1
+                && policy.getPreviousPolicyHash().equals(latestConfirmed.blockHash);
     }
 
 }

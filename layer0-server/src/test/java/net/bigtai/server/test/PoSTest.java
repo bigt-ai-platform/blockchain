@@ -419,7 +419,10 @@ public class PoSTest extends AbstractIntegrationTest {
         // slot epoch the consistency check requires.
         att.setTargetEpoch(SlotService.currentChainEpoch(store,
                 networkParameters.getSlotsPerEpoch()));
-        att.setBeaconBlockHash(Sha256Hash.of("beacon1".getBytes()));
+        // C-2: fork-choice weight is derived from the target block's branch, so
+        // the attested head must be a stored block (the genesis block here).
+        Sha256Hash voteTarget = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+        att.setBeaconBlockHash(voteTarget);
         att.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att);
 
@@ -434,9 +437,9 @@ public class PoSTest extends AbstractIntegrationTest {
         assertFalse(saved.isEmpty(), "attestation should be persisted");
 
         Map<Sha256Hash, Long> votes = store.getSummedAttestationVotes();
-        assertTrue(votes.containsKey(att.getBeaconBlockHash()),
+        assertTrue(votes.containsKey(voteTarget),
                 "ghost votes should contain the attested block");
-        assertTrue(votes.get(att.getBeaconBlockHash()) > 0,
+        assertTrue(votes.get(voteTarget) > 0,
                 "vote weight must be positive");
     }
 
@@ -512,7 +515,8 @@ public class PoSTest extends AbstractIntegrationTest {
             att.setEpoch(epoch);
             att.setSourceEpoch(0);
             att.setTargetEpoch(chainTarget);
-            att.setBeaconBlockHash(Sha256Hash.of("beacon-short-slot".getBytes()));
+            Sha256Hash voteTarget = UtilGeneseBlock.createGenesis(networkParameters).getHash();
+            att.setBeaconBlockHash(voteTarget);
             att.setValidatorPubkey(validatorKey.getPubKey());
             signAttestation(validatorKey, att);
 
@@ -524,9 +528,9 @@ public class PoSTest extends AbstractIntegrationTest {
             casperService.processVote(att, store);
 
             Map<Sha256Hash, Long> votes = store.getSummedAttestationVotes();
-            assertTrue(votes.containsKey(att.getBeaconBlockHash()),
+            assertTrue(votes.containsKey(voteTarget),
                     "current-slot attestation must be accepted, not rejected as far-future");
-            assertTrue(votes.get(att.getBeaconBlockHash()) > 0,
+            assertTrue(votes.get(voteTarget) > 0,
                     "vote weight must be positive");
 
             // A genuinely far-future attestation must STILL be rejected.
@@ -1276,12 +1280,18 @@ public class PoSTest extends AbstractIntegrationTest {
                 voter.getPubKeyHash()));
         stakeService.activateValidator(voter.getPubKey(), 0, store);
 
-        // Unique per execution: the fork-choice vote map is JVM-wide, so a
-        // deterministic "headA" can already carry a vote left by another test
-        // (observed as an order-dependent failure in the full suite).
-        String run = Long.toHexString(System.nanoTime());
-        Sha256Hash headA = Sha256Hash.of(("headA-" + run).getBytes());
-        Sha256Hash headB = Sha256Hash.of(("headB-" + run).getBytes());
+        // C-2: GHOST weights are derived from the branch a vote's target block
+        // names, so both heads must be real stored reward blocks. Unique slot
+        // values keep their block hashes distinct from earlier tests' residues.
+        Block genesis = UtilGeneseBlock.createGenesis(networkParameters);
+        Block blockA = makeBeacon(genesis, genesis.getHash(), 1, 1L);
+        Block blockB = makeBeacon(genesis, genesis.getHash(), 2, 2L);
+        store.put(blockA);
+        store.insertReward(blockA.getHash(), genesis.getHash(), 1);
+        store.put(blockB);
+        store.insertReward(blockB.getHash(), genesis.getHash(), 2);
+        Sha256Hash headA = blockA.getHash();
+        Sha256Hash headB = blockB.getHash();
         long stake = StakeService.MIN_STAKE.longValue();
 
         // The confirmed head is commonly unchanged between slots: re-votes for

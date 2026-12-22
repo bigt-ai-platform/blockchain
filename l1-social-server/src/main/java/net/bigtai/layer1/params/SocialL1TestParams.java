@@ -14,6 +14,7 @@ public class SocialL1TestParams extends TestParams {
     public SocialL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        this.id = ID_UNITTESTNET + "-" + chainId;
         // L1-SOCIAL is fee-free. 2026-12-20 review item 13: this is a CHAIN
         // parameter, not the node-local bigtangle.fee.default property.
         setDefaultFee(0L);

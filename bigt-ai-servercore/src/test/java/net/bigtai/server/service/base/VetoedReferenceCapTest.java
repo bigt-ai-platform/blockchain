@@ -69,11 +69,15 @@ class VetoedReferenceCapTest {
         blocks.put(valid.getHash(), valid);
         heights.put(valid.getHash(), 1L);
         candidates.add(valid.getHash());
+        Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        blocks.put(genesis.getHash(), genesis);
+        heights.put(genesis.getHash(), 0L);
 
         BlockStoreInterface store = store(params, blocks, heights);
+        Sha256Hash branchAnchor = genesis.getHash();
 
         SettlementReferences.BeaconSettlement proposal = SettlementReferences.resolveForProposal(
-                candidates, false, BEACON, null, store, base, null);
+                candidates, false, BEACON, branchAnchor, store, base, null);
 
         assertEquals(List.of(valid.getHash()), proposal.selectedReferences(),
                 "the valid candidate behind 45 vetoed ones is still selected");
@@ -82,7 +86,7 @@ class VetoedReferenceCapTest {
                 "the proposal pays the valid candidate's fee surplus");
 
         SettlementReferences.BeaconSettlement verifier = SettlementReferences.resolveForBeacon(
-                Set.of(valid.getHash()), false, BEACON, null, store, base, null);
+                Set.of(valid.getHash()), false, BEACON, branchAnchor, store, base, null);
         assertEquals(proposal.verdict().accepted(), verifier.verdict().accepted(),
                 "proposer and verifier derive the same accepted set");
         assertEquals(proposal.verdict().feeSurplus(valid.getHash()),

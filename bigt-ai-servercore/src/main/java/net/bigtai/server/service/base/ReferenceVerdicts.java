@@ -1480,6 +1480,9 @@ public final class ReferenceVerdicts {
             BlockStoreInterface store, ServiceBase base, Sha256Hash ancestryAnchor,
             Sha256Hash beaconRewardParent, boolean allowUnconfirmedParent)
             throws BlockStoreException {
+        if (references != null && !references.isEmpty()) {
+            requireBranchAnchor(store, ancestryAnchor, "reference verdict");
+        }
         if (!allowUnconfirmedParent && isValidationView(store)) {
             allowUnconfirmedParent = true;
             if (base == null) {
@@ -1972,19 +1975,15 @@ public final class ReferenceVerdicts {
         return !rejected;
     }
 
-    /** The one pre-confirm predicate, at the beacon's chainlength. */
-    public static boolean preConfirmAllows(Block referenced, long beaconChainlength,
-            Set<Sha256Hash> rejectedReferences, BlockStoreInterface store, ServiceBase base)
-            throws BlockStoreException {
-        return preConfirmAllows(referenced, beaconChainlength, null, rejectedReferences, store, base);
-    }
-
     /** Branch-anchored pre-confirm predicate. */
     public static boolean preConfirmAllows(Block referenced, long beaconChainlength,
             Sha256Hash ancestryAnchor, Set<Sha256Hash> rejectedReferences,
             BlockStoreInterface store, ServiceBase base) throws BlockStoreException {
         if (referenced == null) {
             return false;
+        }
+        if (store != null && !(store instanceof EffectsOverlay)) {
+            requireBranchAnchor(store, ancestryAnchor, "pre-confirm verdict");
         }
         if (referenced.getBlockType() == BlockType.BLOCKTYPE_SLASHING && ancestryAnchor != null) {
             // Verification applicability and confirmation apply must use the
@@ -2031,6 +2030,44 @@ public final class ReferenceVerdicts {
     }
 
     /**
+     * Branch-scoped store view for consensus validation of one block on the
+     * branch ending at {@code ancestryAnchor}. Local confirmation flags,
+     * rejected-block parking and accepted-reference effects are normalized to
+     * the branch summary instead of this node's local columns. A caller that
+     * has no branch anchor keeps its plain store.
+     */
+    public static BlockStoreInterface branchView(BlockStoreInterface store, long beaconChainlength,
+            Sha256Hash ancestryAnchor, ServiceBase base) throws BlockStoreException {
+        if (store == null || store instanceof EffectsOverlay || ancestryAnchor == null) {
+            return store;
+        }
+        ReferenceConflicts conflicts = new ReferenceConflicts(store, base, ancestryAnchor,
+                isValidationView(store));
+        conflicts.preload();
+        return effectiveStore(store, new Effects(beaconChainlength),
+                conflicts.branchVetoed, conflicts.acceptedOnAncestry, ancestryAnchor);
+    }
+
+    /**
+     * Consensus confirmation reads must be a function of the confirming
+     * branch, never a node's local {@code confirmed}/Invalid column. Every
+     * consensus entry point either supplies an ancestry anchor (so the
+     * effects overlay derives confirmation from branch summaries) or already
+     * passes the effects overlay itself. A raw store without an anchor is a
+     * programming error: fail closed rather than leak node-local state.
+     */
+    private static void requireBranchAnchor(BlockStoreInterface store, Sha256Hash ancestryAnchor,
+            String operation) {
+        if (store == null || store instanceof EffectsOverlay) {
+            return;
+        }
+        if (ancestryAnchor == null) {
+            throw new IllegalStateException(
+                    operation + " requires a branch ancestry anchor for consensus reads");
+        }
+    }
+
+    /**
      * Overlay view of the store carrying the earlier accepted references'
      * effects. Branch-derived prior vetoes (real {@code solid < 0} rows) are
      * preserved untouched; only the explicit branch verdicts from this beacon
@@ -2053,10 +2090,6 @@ public final class ReferenceVerdicts {
         }
         final Set<Sha256Hash> acceptedOnBranch = branchAccepted == null
                 ? Collections.emptySet() : branchAccepted;
-        // Legacy callers that supply no ancestry anchor have no branch context
-        // to derive confirmation from; preserve the previous raw-store read for
-        // them. Anchored consensus calls are normalized to branch facts only.
-        final boolean hasBranchContext = branchAnchor != null;
         final Map<Sha256Hash, Long> derivedPositions = new HashMap<>();
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
@@ -2115,7 +2148,7 @@ public final class ReferenceVerdicts {
                                     }
                                     return BlockEvaluation.build(h, height, cl, 0L, 0L, 2L, true);
                                 }
-                                if (hasBranchContext && real instanceof BlockEvaluation e) {
+                                if (real instanceof BlockEvaluation e) {
                                     // A local confirmed/Invalid flag for a block that is
                                     // NOT accepted on this branch is not a branch fact.
                                     if (e.isConfirmed() || e.getSolid() < 0) {
@@ -2140,9 +2173,6 @@ public final class ReferenceVerdicts {
                                 if (branchVetoed != null && branchVetoed.contains(h)) {
                                     return false;
                                 }
-                                if (!hasBranchContext) {
-                                    break;
-                                }
                                 return acceptedOnBranch.contains(h);
                             }
                             case "getBlockWrap": {
@@ -2160,9 +2190,6 @@ public final class ReferenceVerdicts {
                                             : BlockEvaluation.build(h, b == null ? 0 : b.getHeight(),
                                                     -1L, 0L, 0L, -1L, false);
                                     return b == null ? null : new BlockWrap(b, eval, b.getParams());
-                                }
-                                if (!hasBranchContext) {
-                                    break;
                                 }
                                 Object real = invoke(delegate, method, args);
                                 BlockWrap wrap = real instanceof BlockWrap w ? w : null;
@@ -2299,12 +2326,11 @@ public final class ReferenceVerdicts {
                                         boolean branchConfirmed = tokenBlock != null
                                                 && (effects.confirmedTokensByBlock.containsKey(tokenBlock)
                                                     || acceptedOnBranch.contains(tokenBlock));
-                                        if (branchConfirmed) {
-                                            token.setConfirmed(true);
-                                        } else if (hasBranchContext && tokenBlock != null
-                                                && storedLocalBlock(delegate, tokenBlock)) {
-                                            token.setConfirmed(false);
-                                        }
+                                        // A node-local confirmed flag on a token row is not a
+                                        // branch fact. Clear it for EVERY row whose issuance
+                                        // block is not confirmed on this branch, even when the
+                                        // issuance block bytes are absent (pruned/queue-only).
+                                        token.setConfirmed(branchConfirmed);
                                         merged.add(token);
                                     }
                                 }
@@ -2335,6 +2361,8 @@ public final class ReferenceVerdicts {
                                         return added;
                                     }
                                     token.setConfirmed(true);
+                                } else if (token != null) {
+                                    token.setConfirmed(acceptedOnBranch.contains(hash));
                                 }
                                 return token;
                             }
@@ -2349,7 +2377,23 @@ public final class ReferenceVerdicts {
                                         }
                                     }
                                 }
-                                break;
+                                Object real = invoke(delegate, net.bigtai.store.BlockStoreInterface.class
+                                        .getMethod("getTokenID", String.class), new Object[] { tokenid });
+                                if (real instanceof List<?> tokens) {
+                                    for (Object row : tokens) {
+                                        Token token = (Token) row;
+                                        if (token == null || token.getTokenindex() != tokenIndex) {
+                                            continue;
+                                        }
+                                        Sha256Hash tokenBlock = token.getBlockHash();
+                                        if (tokenBlock != null
+                                                && (effects.confirmedTokensByBlock.containsKey(tokenBlock)
+                                                    || acceptedOnBranch.contains(tokenBlock))) {
+                                            return true;
+                                        }
+                                    }
+                                }
+                                return false;
                             }
                             case "getTokenIssuingConfirmedBlock": {
                                 String tokenid = (String) args[0];
@@ -2403,15 +2447,6 @@ public final class ReferenceVerdicts {
             return block == null ? 0L : block.getHeight();
         } catch (Exception e) {
             return 0L;
-        }
-    }
-
-    /** True when the block bytes exist locally (so a local token flag can be reconciled). */
-    private static boolean storedLocalBlock(BlockStoreInterface store, Sha256Hash hash) {
-        try {
-            return store != null && store.get(hash) != null;
-        } catch (Exception e) {
-            return false;
         }
     }
 

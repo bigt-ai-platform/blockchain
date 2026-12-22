@@ -1,6 +1,8 @@
 package net.bigtai.server.stablecoin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -37,8 +39,10 @@ import net.bigtai.params.TestParams;
 import net.bigtai.script.Script;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.service.BranchFactTestSupport;
+import net.bigtai.server.service.ConsensusConfirmTestSupport;
 import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.ServiceBaseCheck;
+import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.utils.Json;
 
@@ -138,6 +142,54 @@ public class RawStoreConsensusReadGuardDbTest {
                 "a raw-store consensus call must not bypass the branch-derived overlay");
         assertTrue(sharedRawX,
                 "the shared verdict anchored on the parent beacon must ignore the local flag");
+
+        // The unanchored raw-store consensus entry point must fail closed:
+        // omitting the branch anchor can no longer leak local confirmation.
+        assertThrows(IllegalStateException.class,
+                () -> ReferenceVerdicts.evaluate(10L, List.of(transfer.getHash()), storeX, checkX),
+                "an unanchored raw-store verdict must be rejected");
+        assertThrows(IllegalStateException.class,
+                () -> ReferenceVerdicts.evaluate(10L, List.of(transfer.getHash()), storeY, checkY),
+                "an unanchored raw-store verdict must be rejected on both nodes");
+
+        // Real confirmation path: a no-input transfer probe (the policy rules
+        // only need its output) must be accepted identically on both nodes,
+        // even though node X has the policy locally confirmed.
+        Block probe = Block.setBlock7(params, parentBeacon.getHash(), parentBeacon.getHash(),
+                BlockType.BLOCKTYPE_TRANSFER.name(), 1_700_000_300L, 2);
+        String probeOwner = Address.fromHash160(params, Utils.sha256hash160(owner.getPubKey())).toBase58();
+        Transaction probeTx = new Transaction(params);
+        probeTx.addOutput(new Coin(BigInteger.valueOf(10), Utils.HEX.decode(tokenid)),
+                Address.fromBase58(params, probeOwner));
+        probe.addTransaction(probeTx);
+        probe.invalidateTransactionHashes();
+        Block probeBeacon = Block.createBlock(params, parentBeacon, parentBeacon);
+        probeBeacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        probeBeacon.setHeight(10L);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setData(new RewardInfo(parentBeacon.getHash(),
+                new HashSet<>(List.of(probe.getHash())), 10L).toByteArray());
+        probeBeacon.addTransaction(rewardTx);
+        probeBeacon.invalidateTransactionHashes();
+        String summaryKey = "sum|" + Utils.HEX.encode(probeBeacon.getHash().getBytes());
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            store.put(probe);
+            store.put(probeBeacon);
+            ServiceVerifyReward verifier = ConsensusConfirmTestSupport.confirmVerifier(params, store);
+            verifier.handlerRegistry().register(BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+                    new StablecoinPolicyHandler());
+            verifier.handlerRegistry().register(BlockType.BLOCKTYPE_TRANSFER,
+                    new StablecoinTransferHandler());
+            verifier.verifyRewardChainConfirmReferenced(probeBeacon, store);
+            assertTrue(store.getBlockEvaluationsByhashs(probe.getHash()).isConfirmed(),
+                    "a locally confirmed policy outside the branch must not veto the probe");
+            assertNotNull(store.getPosState(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey));
+        }
+        assertEquals(new String(storeY.getPosState(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey),
+                        java.nio.charset.StandardCharsets.UTF_8),
+                new String(storeX.getPosState(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey),
+                        java.nio.charset.StandardCharsets.UTF_8),
+                "both nodes must record the same branch outcome for the probe");
     }
 
     private ServiceBaseCheck newChecker() {

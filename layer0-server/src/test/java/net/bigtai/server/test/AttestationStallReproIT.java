@@ -170,12 +170,15 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
         // true laggard targeting epoch 0, far below the chain epoch.
         long voteEpoch = 0;
         long slot = AttestationData.assignedSlot(validatorKey.getPubKey(), voteEpoch, sp);
+        // C-2: GHOST weight is derived from the target block's branch, so use a
+        // confirmed block that exists in this store (the first built beacon).
+        Sha256Hash voteTarget = out.get(0).getHash();
         AttestationData att = new AttestationData();
         att.setSlot(slot);
         att.setEpoch(voteEpoch);
         att.setSourceEpoch(0);
         att.setTargetEpoch(0);
-        att.setBeaconBlockHash(Sha256Hash.of("laggard-head".getBytes()));
+        att.setBeaconBlockHash(voteTarget);
         att.setValidatorPubkey(validatorKey.getPubKey());
         signAttestation(validatorKey, att);
 
@@ -184,7 +187,7 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
         List<AttestationData> saved = store.getAttestationsForSlot(att.getSlot());
         assertFalse(saved.isEmpty(), "laggard vote must be persisted, not silently dropped");
         Map<Sha256Hash, Long> votes = store.getSummedAttestationVotes();
-        assertTrue(votes.containsKey(att.getBeaconBlockHash()) && votes.get(att.getBeaconBlockHash()) > 0,
+        assertTrue(votes.containsKey(voteTarget) && votes.get(voteTarget) > 0,
                 "laggard vote must carry fork-choice weight so the mesh can re-converge");
     }
 

@@ -1,0 +1,206 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] layer0-server                                                      [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ----------------------< net.bigtai:layer0-server >----------------------
+[INFO] Building layer0-server 0.6.120                                     [5/5]
+[INFO]   from layer0-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ layer0-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ layer0-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ layer0-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ layer0-server ---
+[INFO] Compiling 5 source files with javac [debug parameters release 25] to target/test-classes
+[INFO] /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java: /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java uses or overrides a deprecated API.
+[INFO] /home/jcui/git/blockchain/layer0-server/src/test/java/net/bigtai/server/tools/TransferLoadTool.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ layer0-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.bridge.L1CrosstangleBranchReadDbTest
+2026-12-22T09:56:32,727 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: Track B stablecoin cannot cross the bridge: 4f64d5e3fb0b022db6d7904d05e212b67b95c6d7f408f3b04513aa89aa05a9bc
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 3.169 s <<< FAILURE! -- in net.bigtai.bridge.L1CrosstangleBranchReadDbTest
+[ERROR] net.bigtai.bridge.L1CrosstangleBranchReadDbTest.branchAcceptedTokenRejectsBridgeTransactionEvenWhenLocalFlagIsClear -- Time elapsed: 1.995 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a token accepted on the branch must reject the bridge transaction on every node ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.bridge.L1CrosstangleBranchReadDbTest.branchAcceptedTokenRejectsBridgeTransactionEvenWhenLocalFlagIsClear(L1CrosstangleBranchReadDbTest.java:114)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.bridge.L1CrosstangleBranchReadDbTest.locallyConfirmedTokenNotOnBranchDoesNotRejectBridgeTransaction -- Time elapsed: 1.150 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a token row confirmed only locally must not veto the bridge transaction ==> expected: <Success> but was: <Invalid>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.bridge.L1CrosstangleBranchReadDbTest.locallyConfirmedTokenNotOnBranchDoesNotRejectBridgeTransaction(L1CrosstangleBranchReadDbTest.java:105)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.bridge.L1CrosstangleBranchReadTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T09:56:33,717 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation rejected for null: L1 CROSSTANGLE cannot spend a bonded stake output: eb54e2ca67d8603da16651876b8a299f4eddba9d9b3bc9985b61757c9ea1ae9b : 8e8f8117e0cc6c93ea7b33d32d5d99d47f1355a9f7d73d7b57498f2a25bd0760 : 0
+2026-12-22T09:56:33,724 ERROR [main] n.b.s.Script: ScriptPubKey execution failed for tx: 7e83388f15ee5e101d22b02455020c88051859ca894d3e9188dc300b2b39c73c, input index: 0, error: Locktime requirement not satisfied
+2026-12-22T09:56:33,724 WARN  [main] n.b.b.L1CrosstangleHandler: L1 CROSSTANGLE validation failed for null: Locktime requirement not satisfied
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 0.985 s <<< FAILURE! -- in net.bigtai.bridge.L1CrosstangleBranchReadTest
+[ERROR] net.bigtai.bridge.L1CrosstangleBranchReadTest.staleLocalStakeRowDoesNotGuardBridgeOutput -- Time elapsed: 0.978 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a node-local stake row without chain bond evidence must not reject the spend ==> expected: <Success> but was: <Invalid>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.bridge.L1CrosstangleBranchReadTest.staleLocalStakeRowDoesNotGuardBridgeOutput(L1CrosstangleBranchReadTest.java:117)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.bridge.L1CrosstangleBranchReadTest.conservationUsesConfiguredVerificationFlagsNotAllFlags -- Time elapsed: 0.005 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a chain that disables CHECKLOCKTIMEVERIFY must not be forced to ALL_VERIFY_FLAGS ==> expected: <Success> but was: <Invalid>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.bridge.L1CrosstangleBranchReadTest.conservationUsesConfiguredVerificationFlagsNotAllFlags(L1CrosstangleBranchReadTest.java:83)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   L1CrosstangleBranchReadDbTest.branchAcceptedTokenRejectsBridgeTransactionEvenWhenLocalFlagIsClear:114 a token accepted on the branch must reject the bridge transaction on every node ==> expected: <true> but was: <false>
+[ERROR]   L1CrosstangleBranchReadDbTest.locallyConfirmedTokenNotOnBranchDoesNotRejectBridgeTransaction:105 a token row confirmed only locally must not veto the bridge transaction ==> expected: <Success> but was: <Invalid>
+[ERROR]   L1CrosstangleBranchReadTest.conservationUsesConfiguredVerificationFlagsNotAllFlags:83 a chain that disables CHECKLOCKTIMEVERIFY must not be forced to ALL_VERIFY_FLAGS ==> expected: <Success> but was: <Invalid>
+[ERROR]   L1CrosstangleBranchReadTest.staleLocalStakeRowDoesNotGuardBridgeOutput:117 a node-local stake row without chain bond evidence must not reject the spend ==> expected: <Success> but was: <Invalid>
+[INFO] 
+[ERROR] Tests run: 4, Failures: 4, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.031 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.619 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  0.175 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  1.011 s]
+[INFO] layer0-server ...................................... FAILURE [  5.308 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  7.391 s
+[INFO] Finished at: 2026-12-22T09:56:33+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project layer0-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/layer0-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :layer0-server

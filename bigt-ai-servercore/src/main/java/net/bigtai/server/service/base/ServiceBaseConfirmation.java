@@ -1158,9 +1158,6 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				|| store.getBlockEvaluationsByhashs(block.getPrevBranchBlockHash()) == null) {
 			return true;
 		}
-		if (cacheBlockService.isTxValidated(block)) {
-			return false;
-		}
 		for (Sha256Hash req : getAllRequiredBlockHashes(block)) {
 			if (store.getBlockEvaluationsByhashs(req) == null) {
 				return true;

@@ -34,12 +34,14 @@ public class SweepMissingDependencyIT {
     private ServiceBaseConnect serviceBase;
     private BlockStoreInterface store;
     private Block base;
+    private CacheBlockService cacheBlockService;
 
     @BeforeEach
     public void setUp() throws Exception {
         networkParameters = MainNetParams.get();
         store = mock(BlockStoreInterface.class);
-        serviceBase = new ServiceBaseConnect(null, networkParameters, mock(CacheBlockService.class),
+        cacheBlockService = mock(CacheBlockService.class);
+        serviceBase = new ServiceBaseConnect(null, networkParameters, cacheBlockService,
                 new ObjectMapper());
         base = UtilGeneseBlock.createGenesis(networkParameters);
         when(store.getBlockEvaluationsByhashs(base.getHash())).thenReturn(BlockEvaluation.buildInitial(base));
@@ -82,5 +84,21 @@ public class SweepMissingDependencyIT {
             assertTrue(serviceBase.hasMissingDependency(new BlockWrap(child, evaluation, networkParameters), store),
                     "a block whose parent is absent must not be referable even when solid=" + solid);
         }
+    }
+
+    @Test
+    public void testLocalTxValidatedCacheCannotHideAbsentInputSource() throws Exception {
+        Sha256Hash absent = Sha256Hash.of(new byte[] { 0x42, 0x10, 0x29 });
+        Block block = Block.createBlock(networkParameters, base, base);
+        Transaction tx = new Transaction(networkParameters);
+        tx.addInput(TransactionInput.fromOutpoint4(networkParameters, tx, new byte[0],
+                TransactionOutPoint.fromTransactionOutPoint4(networkParameters, 0, absent, absent)));
+        block.addTransaction(tx);
+        BlockEvaluation evaluation = BlockEvaluation.buildInitial(block);
+        evaluation.setSolid(2);
+        when(cacheBlockService.isTxValidated(block)).thenReturn(true);
+
+        assertTrue(serviceBase.hasMissingDependency(new BlockWrap(block, evaluation, networkParameters), store),
+                "a node-local tx-validated cache must not hide a missing required source block");
     }
 }

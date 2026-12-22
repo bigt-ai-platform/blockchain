@@ -1660,18 +1660,6 @@ public class CasperService {
             return true;
         }
 
-        latestVotes.put(vkey, att.getSlot());
-        latestVoteBeacons.put(vkey, att.getBeaconBlockHash());
-        latestVoteSources.put(vkey, att.getSourceCheckpoint() != null ? att.getSourceCheckpoint() : Sha256Hash.ZERO_HASH);
-        latestVoteTargets.put(vkey, att.getTargetCheckpoint() != null ? att.getTargetCheckpoint() : Sha256Hash.ZERO_HASH);
-
-        // Per-epoch record: the vote keeps counting toward its target epoch's
-        // checkpoint even after this validator votes in later epochs.
-        epochVoteTargets.computeIfAbsent(vkey, k -> new ConcurrentHashMap<>()).put(att.getTargetEpoch(),
-                att.getTargetCheckpoint() != null ? att.getTargetCheckpoint() : Sha256Hash.ZERO_HASH);
-        epochVoteSources.computeIfAbsent(vkey, k -> new ConcurrentHashMap<>()).put(att.getTargetEpoch(),
-                att.getSourceCheckpoint() != null ? att.getSourceCheckpoint() : Sha256Hash.ZERO_HASH);
-
         // ghostService.processAttestation also persists the vote (LMD: one row
         // per validator) — no separate save here.
         ghostService.processAttestation(att, store);
@@ -1687,8 +1675,23 @@ public class CasperService {
         if (att.getBeaconBlockHash() != null) {
             store.savePosState("casper", "beacon_" + vkey, att.getBeaconBlockHash().getBytes());
         }
+
+        // Per-epoch record: the vote keeps counting toward its target epoch's
+        // checkpoint even after this validator votes in later epochs. Populate
+        // the maps only after the direct store writes above succeed: a write
+        // failure must leave the latest-slot dedupe unchanged so Kafka/gossip
+        // re-delivery can retry and persist the vote instead of being dropped.
+        epochVoteTargets.computeIfAbsent(vkey, k -> new ConcurrentHashMap<>()).put(att.getTargetEpoch(),
+                att.getTargetCheckpoint() != null ? att.getTargetCheckpoint() : Sha256Hash.ZERO_HASH);
+        epochVoteSources.computeIfAbsent(vkey, k -> new ConcurrentHashMap<>()).put(att.getTargetEpoch(),
+                att.getSourceCheckpoint() != null ? att.getSourceCheckpoint() : Sha256Hash.ZERO_HASH);
         persistEpochVotes(vkey, chainEpoch, store);
         persistFullAttestation(att, store);
+
+        latestVotes.put(vkey, att.getSlot());
+        latestVoteBeacons.put(vkey, att.getBeaconBlockHash());
+        latestVoteSources.put(vkey, att.getSourceCheckpoint() != null ? att.getSourceCheckpoint() : Sha256Hash.ZERO_HASH);
+        latestVoteTargets.put(vkey, att.getTargetCheckpoint() != null ? att.getTargetCheckpoint() : Sha256Hash.ZERO_HASH);
 
         // Kafka is the reliable vote transport (the gossip HTTP path proved
         // lossy under load — see AttestationStreamHandler). Relaying every
@@ -1724,7 +1727,8 @@ public class CasperService {
         // node), never by directly mutating local UTXO state.
         // 2026-12-20 review item 10: prune the history against the CHAIN epoch,
         // not the validator's newest target, so a filler vote cannot move the
-        // cut. A chain read failure falls back to the newest-target rule.
+        // cut. A chain read failure defers pruning entirely (never falls back
+        // to newest target, which could erase a valid evidence pair).
         long chainEpoch = -1L;
         if (store != null) {
             try {
@@ -2784,6 +2788,16 @@ public class CasperService {
         }
     }
 
+    /**
+     * The highest epoch finalized on a tip's own reward ancestry, together
+     * with the boundary block that carries it. No in-memory checkpoint table
+     * or node-local vote cache is consulted: every node reading the same
+     * ancestry derives the same anchor, or an incomplete read throws so the
+     * caller defers instead of guessing.
+     */
+    public record ChainFinalityAnchor(long epoch, Sha256Hash blockHash, long chainlength) {
+    }
+
     /** One bounded ancestry pass: embedded votes, epoch boundaries, finalized epoch. */
     private static final class AncestryFinalityScan {
         long highestFinalizedEpoch = -1L;
@@ -2806,6 +2820,59 @@ public class CasperService {
         }
         long cl = chainlengthOfBlock(beacon, store);
         return finalityOnAncestry(beacon.getHash(), cl, store, slotsPerEpoch, chainEpoch);
+    }
+
+    /**
+     * Chain-derived finalized anchor for fork-choice / confirmation gates.
+     * Returns {@code null} when the tip is too young to have finalized an
+     * epoch (epoch 0 is the shared genesis floor, not a competing branch
+     * condition). An incomplete or unreadable ancestry scan throws
+     * {@link net.bigtai.server.data.TransientCheckException}; absence of a
+     * finality proof must never be read as "no finality exists".
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Block tip, BlockStoreInterface store,
+            long slotsPerEpoch) {
+        if (tip == null || store == null || slotsPerEpoch <= 0) {
+            return null;
+        }
+        long tipChainlength = chainlengthOfBlock(tip, store);
+        if (tipChainlength < 0 && tip.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            tipChainlength = 0L; // the shared genesis floor has reward position 0
+        }
+        if (tipChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finality tip chainlength is unavailable for " + tip.getHash());
+        }
+        long epoch = tipChainlength / slotsPerEpoch;
+        if (epoch < 1) {
+            return null;
+        }
+        AncestryFinality fin = finalityOnAncestry(tip, store, slotsPerEpoch, epoch);
+        if (!fin.complete) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finality ancestry is incomplete for " + tip.getHash());
+        }
+        long finalizedEpoch = fin.highestFinalizedEpoch;
+        if (finalizedEpoch < 1) {
+            return null;
+        }
+        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tip.getHash(), tipChainlength,
+                slotsPerEpoch, store);
+        if (anchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized boundary is unavailable at epoch " + finalizedEpoch
+                            + " for " + tip.getHash());
+        }
+        long anchorChainlength = rewardChainlengthOf(anchor, store);
+        if (anchorChainlength < 0) {
+            try {
+                anchorChainlength = Math.multiplyExact(finalizedEpoch, slotsPerEpoch);
+            } catch (ArithmeticException overflow) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "finalized anchor position overflows at epoch " + finalizedEpoch, overflow);
+            }
+        }
+        return new ChainFinalityAnchor(finalizedEpoch, anchor, anchorChainlength);
     }
 
     /**

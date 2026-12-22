@@ -1,0 +1,422 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] l1-payment-server                                                  [jar]
+[INFO] l1-social-server                                                   [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/7]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/7]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.params.ParameterIdentityGenesisDnsTest
+[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 0.117 s <<< FAILURE! -- in net.bigtai.params.ParameterIdentityGenesisDnsTest
+[ERROR] net.bigtai.params.ParameterIdentityGenesisDnsTest.chainIdParticipatesInIdentityGenesisTagAndGenesisHash -- Time elapsed: 0.062 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: different chain ids must not compare equal parameters ==> expected: not equal but was: <net.bigtai.params.ParameterIdentityGenesisDnsTest$ChainParams@27b8d1>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertNotEquals.failEqual(AssertNotEquals.java:277)
+	at org.junit.jupiter.api.AssertNotEquals.assertNotEquals(AssertNotEquals.java:263)
+	at org.junit.jupiter.api.Assertions.assertNotEquals(Assertions.java:2832)
+	at net.bigtai.params.ParameterIdentityGenesisDnsTest.chainIdParticipatesInIdentityGenesisTagAndGenesisHash(ParameterIdentityGenesisDnsTest.java:31)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.params.ParameterIdentityGenesisDnsTest.productionAndTestDnsSeedsHaveNoAllZeroPlaceholder -- Time elapsed: 0.008 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an all-zero enrtree placeholder must not be shipped as a DNS seed ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.params.ParameterIdentityGenesisDnsTest.productionAndTestDnsSeedsHaveNoAllZeroPlaceholder(ParameterIdentityGenesisDnsTest.java:57)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   ParameterIdentityGenesisDnsTest.chainIdParticipatesInIdentityGenesisTagAndGenesisHash:31 different chain ids must not compare equal parameters ==> expected: not equal but was: <net.bigtai.params.ParameterIdentityGenesisDnsTest$ChainParams@27b8d1>
+[ERROR]   ParameterIdentityGenesisDnsTest.productionAndTestDnsSeedsHaveNoAllZeroPlaceholder:57 an all-zero enrtree placeholder must not be shipped as a DNS seed ==> expected: <false> but was: <true>
+[INFO] 
+[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/7]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 4 source files with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer0.params.Layer0ParamsTest
+[ERROR] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.649 s <<< FAILURE! -- in net.bigtai.layer0.params.Layer0ParamsTest
+[ERROR] net.bigtai.layer0.params.Layer0ParamsTest.chainIdParticipatesInLayer0ParameterIdentity -- Time elapsed: 0.008 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <Mainnet-L0> but was: <Mainnet>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
+	at net.bigtai.layer0.params.Layer0ParamsTest.chainIdParticipatesInLayer0ParameterIdentity(Layer0ParamsTest.java:49)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[ERROR] Tests run: 4, Failures: 0, Errors: 2, Skipped: 0, Time elapsed: 1.023 s <<< FAILURE! -- in net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest
+[ERROR] net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheSlotGate -- Time elapsed: 0.975 s <<< ERROR!
+net.bigtai.exception.VerificationException$MissingDependencyException:  .sameSlot is undecided for slot 10
+	at net.bigtai.server.service.base.ServiceVerifyReward.sameSlotGateEntry(ServiceVerifyReward.java:329)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheSlotGate(SiblingDecisionUnknownOnUnreadableCountTest.java:130)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheChainlengthGate -- Time elapsed: 0.005 s <<< ERROR!
+net.bigtai.exception.VerificationException$MissingDependencyException:  .sameChainlength is undecided for chainlength 2
+	at net.bigtai.server.service.base.ServiceVerifyReward.sameChainlengthGateEntry(ServiceVerifyReward.java:467)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheChainlengthGate(SiblingDecisionUnknownOnUnreadableCountTest.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.018 s <<< FAILURE! -- in net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest
+[ERROR] net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest.sameHeightSupersessionUnconfirmsOnlyMarkerProvenance -- Time elapsed: 0.015 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: only the marker and the block it confirmed belong to this supersession: [7b5b1c3baa3a71035088f5b9f286b1bd397d49ba3fef1dbb9bdc2c54a92e892e, 1e3bf3a6045141d8215060b68e070bfe0d672212fc3d112e7fc05cf194e4519c, 4794b3579125b30c55c2dcda20e214badeb611cf9c198b211b65a7a448ab1f86] ==> expected: <2> but was: <3>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:150)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:563)
+	at net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest.sameHeightSupersessionUnconfirmsOnlyMarkerProvenance(UnconfirmBeaconIntervalProvenanceTest.java:86)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.server.service.ForkChoiceFinalityStillSafeTest
+2026-12-22T10:57:56,999 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=4940b7b3921f9ce85f295574d3521e0031de83521408ae3509d5ba8909b8f860 does not descend from the finalized checkpoint → adopt=false
+2026-12-22T10:57:57,035 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=ed040073444088cd4bdbfe57570f41d78769f9ca8403bf02b88651e50832961b does not descend from the finalized checkpoint → adopt=false
+2026-12-22T10:57:57,047 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=3 candStake=0/0 curStake=0/0 forkOrder=true → adopt=true
+[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 0.582 s <<< FAILURE! -- in net.bigtai.server.service.ForkChoiceFinalityStillSafeTest
+[ERROR] net.bigtai.server.service.ForkChoiceFinalityStillSafeTest.staticSiblingPreferenceIgnoresAnInMemoryFinalizedCheckpoint -- Time elapsed: 0.028 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: the in-memory Casper checkpoint must not decide the sibling gate ==> expected: <ADOPT> but was: <KEEP>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.server.service.ForkChoiceFinalityStillSafeTest.staticSiblingPreferenceIgnoresAnInMemoryFinalizedCheckpoint(ForkChoiceFinalityStillSafeTest.java:106)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.ForkChoiceFinalityStillSafeTest.chainDerivedFinalizedAnchorVetoesNonDescendantSibling -- Time elapsed: 0.011 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a candidate that does not descend from the ancestry-derived finalized boundary must lose ==> expected: <KEEP> but was: <ADOPT>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.server.service.ForkChoiceFinalityStillSafeTest.chainDerivedFinalizedAnchorVetoesNonDescendantSibling(ForkChoiceFinalityStillSafeTest.java:187)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   Layer0ParamsTest.chainIdParticipatesInLayer0ParameterIdentity:49 expected: <Mainnet-L0> but was: <Mainnet>
+[ERROR]   ForkChoiceFinalityStillSafeTest.chainDerivedFinalizedAnchorVetoesNonDescendantSibling:187 a candidate that does not descend from the ancestry-derived finalized boundary must lose ==> expected: <KEEP> but was: <ADOPT>
+[ERROR]   ForkChoiceFinalityStillSafeTest.staticSiblingPreferenceIgnoresAnInMemoryFinalizedCheckpoint:106 the in-memory Casper checkpoint must not decide the sibling gate ==> expected: <ADOPT> but was: <KEEP>
+[ERROR]   UnconfirmBeaconIntervalProvenanceTest.sameHeightSupersessionUnconfirmsOnlyMarkerProvenance:86 only the marker and the block it confirmed belong to this supersession: [7b5b1c3baa3a71035088f5b9f286b1bd397d49ba3fef1dbb9bdc2c54a92e892e, 1e3bf3a6045141d8215060b68e070bfe0d672212fc3d112e7fc05cf194e4519c, 4794b3579125b30c55c2dcda20e214badeb611cf9c198b211b65a7a448ab1f86] ==> expected: <2> but was: <3>
+[ERROR] Errors: 
+[ERROR]   SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheChainlengthGate:104 » MissingDependency  .sameChainlength is undecided for chainlength 2
+[ERROR]   SiblingDecisionUnknownOnUnreadableCountTest.canonicalMarkerRowNotLocalConfirmedFlagDecidesTheSlotGate:130 » MissingDependency  .sameSlot is undecided for slot 10
+[INFO] 
+[ERROR] Tests run: 12, Failures: 4, Errors: 2, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/7]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/7]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.OrderMatchL1ParamsTest
+[ERROR] Tests run: 9, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.535 s <<< FAILURE! -- in net.bigtai.layer1.params.OrderMatchL1ParamsTest
+[ERROR] net.bigtai.layer1.params.OrderMatchL1ParamsTest.chainIdParticipatesInParameterIdentity -- Time elapsed: 0.007 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <Mainnet-order-a> but was: <Mainnet>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
+	at net.bigtai.layer1.params.OrderMatchL1ParamsTest.chainIdParticipatesInParameterIdentity(OrderMatchL1ParamsTest.java:140)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   OrderMatchL1ParamsTest.chainIdParticipatesInParameterIdentity:140 expected: <Mainnet-order-a> but was: <Mainnet>
+[INFO] 
+[ERROR] Tests run: 9, Failures: 1, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --------------------< net.bigtai:l1-payment-server >--------------------
+[INFO] Building l1-payment-server 0.6.120                                 [6/7]
+[INFO]   from l1-payment-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-payment-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-payment-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-payment-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-payment-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-payment-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.PaymentL1ParamsTest
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.086 s <<< FAILURE! -- in net.bigtai.layer1.params.PaymentL1ParamsTest
+[ERROR] net.bigtai.layer1.params.PaymentL1ParamsTest.chainIdParticipatesInParameterIdentity -- Time elapsed: 0.048 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <Mainnet-PAYMENT> but was: <Mainnet>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
+	at net.bigtai.layer1.params.PaymentL1ParamsTest.chainIdParticipatesInParameterIdentity(PaymentL1ParamsTest.java:15)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   PaymentL1ParamsTest.chainIdParticipatesInParameterIdentity:15 expected: <Mainnet-PAYMENT> but was: <Mainnet>
+[INFO] 
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --------------------< net.bigtai:l1-social-server >---------------------
+[INFO] Building l1-social-server 0.6.120                                  [7/7]
+[INFO]   from l1-social-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-social-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-social-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-social-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.SocialL1ParamsTest
+[ERROR] Tests run: 9, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.417 s <<< FAILURE! -- in net.bigtai.layer1.params.SocialL1ParamsTest
+[ERROR] net.bigtai.layer1.params.SocialL1ParamsTest.chainIdParticipatesInParameterIdentity -- Time elapsed: 0.006 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <Mainnet-SOCIAL> but was: <Mainnet>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:177)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1145)
+	at net.bigtai.layer1.params.SocialL1ParamsTest.chainIdParticipatesInParameterIdentity(SocialL1ParamsTest.java:98)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   SocialL1ParamsTest.chainIdParticipatesInParameterIdentity:98 expected: <Mainnet-SOCIAL> but was: <Mainnet>
+[INFO] 
+[ERROR] Tests run: 9, Failures: 1, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.039 s]
+[INFO] bigt-ai-core ....................................... FAILURE [  1.405 s]
+[INFO] bigt-ai-servercore ................................. FAILURE [  5.044 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.085 s]
+[INFO] l1-order-server .................................... FAILURE [  1.525 s]
+[INFO] l1-payment-server .................................. FAILURE [  0.834 s]
+[INFO] l1-social-server ................................... FAILURE [  1.230 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  10.460 s
+[INFO] Finished at: 2026-12-22T10:58:00+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-core: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-core/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project l1-order-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/l1-order-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project l1-payment-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/l1-payment-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project l1-social-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/l1-social-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :bigt-ai-core
+[INFO] Build failures were ignored.

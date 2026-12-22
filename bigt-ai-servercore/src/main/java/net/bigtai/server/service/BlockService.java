@@ -75,11 +75,6 @@ public class BlockService {
 	@Autowired
 	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.CasperService> casperServiceProvider;
 
-	// Feeds the gossip-observed fork-choice view (GhostService.observeBeacon)
-	// with every ingested beacon; lazily resolved to avoid service cycles.
-	@Autowired
-	protected org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.GhostService> ghostServiceProvider;
-
 	private static final Logger logger = LoggerFactory.getLogger(BlockService.class);
 
 	public Block getBlock(Sha256Hash blockhash, BlockStoreInterface store) throws BlockStoreException {
@@ -463,7 +458,6 @@ public class BlockService {
 							}
 						}
 						blockgraph.addBlock(block, allowUnsolid, store);
-						observeBeaconSafely(block, store);
 						// removeBlockPrototype(block,store);
 						return Optional.of(block);
 					} catch (UnsolidException e) {
@@ -485,7 +479,6 @@ public class BlockService {
 						if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
 							try {
 								blockgraph.addFromSync(block, allowUnsolid, store);
-								observeBeaconSafely(block, store);
 								return Optional.of(block);
 							} catch (Exception e2) {
 								logger.debug(" cannot queue beacon for contextual validation: Blockhash={} {}",
@@ -541,30 +534,6 @@ public class BlockService {
 			}
 		}
 		return Optional.empty();
-	}
-
-	/**
-	 * Gossip fork-choice observation; failures must never affect ingest. H-d:
-	 * an unverified beacon must not feed GHOST. The proposer signature is the
-	 * admission gate, so a far-future junk beacon cannot pin observedMaxSlot or
-	 * win a tie-break before validation.
-	 */
-	private void observeBeaconSafely(Block block, BlockStoreInterface store) {
-		net.bigtai.server.service.GhostService ghost = ghostServiceProvider.getIfAvailable();
-		if (ghost == null) {
-			return;
-		}
-		try {
-			net.bigtai.server.service.base.ServiceBaseCheck check =
-					new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration, networkParameters,
-							cacheBlockService, jsonmapper);
-			if (!check.verifyProposerSignature(block, store)) {
-				return;
-			}
-			ghost.observeBeacon(block);
-		} catch (Exception e1) {
-			logger.debug("observeBeacon failed: {}", e1.getMessage());
-		}
 	}
 
 	/*

@@ -73,7 +73,29 @@ public final class SecurityActionSupport {
         }
     }
 
+    /**
+     * Latest confirmed token for {@code tokenid}, or null. Consensus
+     * pre-confirm validation must never fall back to an unconfirmed local row:
+     * a stored/gossiped issuance that has not been confirmed on the branch
+     * cannot authorize a security action or claim.
+     */
     public static Token latestToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        return latestToken(store, tokenid, false);
+    }
+
+    /**
+     * Non-consensus snapshot helper: prefer the latest confirmed token row,
+     * but fall back to a stored issuance when the token is not yet confirmed
+     * (snapshot building can run before the issuance confirms). Never use this
+     * from a consensus verdict.
+     */
+    public static Token latestTokenForSnapshot(BlockStoreInterface store, String tokenid)
+            throws BlockStoreException {
+        return latestToken(store, tokenid, true);
+    }
+
+    private static Token latestToken(BlockStoreInterface store, String tokenid, boolean includeUnconfirmed)
+            throws BlockStoreException {
         if (store == null || tokenid == null || tokenid.isEmpty()) {
             return null;
         }
@@ -84,7 +106,10 @@ public final class SecurityActionSupport {
         Token latestAny = null;
         Token latestConfirmed = null;
         for (Token token : tokens) {
-            if (later(token, latestAny)) {
+            if (token == null) {
+                continue;
+            }
+            if (includeUnconfirmed && later(token, latestAny)) {
                 latestAny = token;
             }
             if (token.isConfirmed() && later(token, latestConfirmed)) {

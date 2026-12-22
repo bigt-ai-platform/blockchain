@@ -14,6 +14,7 @@ public class OrderMatchL1TestParams extends TestParams {
     public OrderMatchL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        this.id = ID_UNITTESTNET + "-" + chainId;
         // Test-chain ORDER is disposable: the fixed-width v3 order money format
         // AND the defect-hardening rules (D3) are enabled from genesis,
         // matching OrderMatchL1Params on the reset prod-test chain. A staging

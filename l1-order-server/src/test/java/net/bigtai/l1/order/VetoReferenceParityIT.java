@@ -35,6 +35,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.layer1.handler.OrderCancelHandler;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
@@ -59,6 +60,7 @@ public class VetoReferenceParityIT {
 
     private NetworkParameters params;
     private OrderPostgreSQLFullBlockStore store;
+    private Block genesis;
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -76,6 +78,8 @@ public class VetoReferenceParityIT {
         store = new OrderPostgreSQLFullBlockStore(params,
                 DriverManager.getConnection(base + DB, USER, PASSWORD));
         store.create();
+        genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
+        store.put(genesis);
     }
 
     @AfterEach
@@ -109,7 +113,7 @@ public class VetoReferenceParityIT {
         // The spending block is the ONLY reference in this beacon: the prior
         // veto on its outside funding source must not be normalized away.
         ReferenceVerdicts.Result result = ReferenceVerdicts.evaluate(10L,
-                List.of(transfer.getHash()), store, verifier);
+                List.of(transfer.getHash()), store, verifier, genesis.getHash(), genesis.getHash());
         assertTrue(result.isAccepted(transfer.getHash()),
                 "a node-local solid<0 parking flag is not a branch veto; only a recorded rejecting effect is");
         assertFalse(result.isVetoed(transfer.getHash()));
@@ -131,7 +135,7 @@ public class VetoReferenceParityIT {
         ServiceVerifyReward verifier = new ServiceVerifyReward(null, params, null, null);
         verifier.handlerRegistry().register(BlockType.BLOCKTYPE_ORDER_CANCEL, new OrderCancelHandler());
         ReferenceVerdicts.Result result = ReferenceVerdicts.evaluate(10L,
-                List.of(cancel.getHash()), store, verifier);
+                List.of(cancel.getHash()), store, verifier, genesis.getHash(), genesis.getHash());
         assertTrue(result.isVetoed(cancel.getHash()),
                 "a two-transaction ORDER_CANCEL is vetoed by the same handler at the beacon chainlength");
         assertFalse(result.isAccepted(cancel.getHash()));
@@ -171,6 +175,20 @@ public class VetoReferenceParityIT {
         row.setBlocktype(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal());
         store.insertUserData(row);
 
+        // The policy was confirmed by a beacon on the branch. Materialize its
+        // branch summary so the anchored verdict derives confirmation from the
+        // branch rather than from a node-local confirmed flag.
+        Block policyBeacon = Block.createBlock(params, genesis, genesis);
+        policyBeacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        policyBeacon.setHeight(5L);
+        Transaction policyRewardTx = new Transaction(params);
+        policyRewardTx.setData(new net.bigtai.core.RewardInfo(genesis.getHash(),
+                new HashSet<>(List.of(policyBlock.getHash())), 5L).toByteArray());
+        policyBeacon.addTransaction(policyRewardTx);
+        policyBeacon.invalidateTransactionHashes();
+        store.put(policyBeacon);
+        BranchFactTestSupport.recordConfirmed(policyBeacon, List.of(policyBlock), store);
+
         Sha256Hash fundingBlock = Sha256Hash.of("funding-block".getBytes());
         Sha256Hash fundingTx = Sha256Hash.of("funding-tx".getBytes());
         UTXO utxo = new UTXO();
@@ -200,9 +218,11 @@ public class VetoReferenceParityIT {
         // Policy confirmed at chainlength 5 is delayed one block: at beacon
         // chainlength 5 (limit 4) it is not yet in force; at 6 (limit 5) it is.
         ReferenceVerdicts.Result beforeBinding = ReferenceVerdicts.evaluate(5L,
-                List.of(transfer.getHash()), store, verifier);
+                List.of(transfer.getHash()), store, verifier,
+                policyBeacon.getHash(), policyBeacon.getHash());
         ReferenceVerdicts.Result afterBinding = ReferenceVerdicts.evaluate(6L,
-                List.of(transfer.getHash()), store, verifier);
+                List.of(transfer.getHash()), store, verifier,
+                policyBeacon.getHash(), policyBeacon.getHash());
         assertTrue(beforeBinding.isAccepted(transfer.getHash()),
                 "the policy is delayed at its own confirmation chainlength");
         assertTrue(afterBinding.isVetoed(transfer.getHash()),

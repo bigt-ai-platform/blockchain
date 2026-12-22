@@ -29,7 +29,7 @@ import java.util.List;
 
 import jakarta.annotation.Nullable;
 
-import com.google.common.base.Objects;
+import java.util.Objects;
 import com.google.common.math.LongMath;
 
 import net.bigtai.core.BitcoinSerializer;
@@ -245,7 +245,7 @@ public abstract class NetworkParameters {
 
 	/** Genesis coinbase tag; changing it gives a reset chain a genesis hash distinct from its predecessor. */
 	public String genesisTag() {
-		return "pq-2026-10";
+		return "pq-2026-10-" + (getChainId() == null ? "L0" : getChainId());
 	}
 
 	/**
@@ -630,12 +630,15 @@ public abstract class NetworkParameters {
 			return true;
 		if (o == null || getClass() != o.getClass())
 			return false;
-		return getId().equals(((NetworkParameters) o).getId());
+		NetworkParameters other = (NetworkParameters) o;
+		return Objects.equals(getId(), other.getId())
+				&& Objects.equals(getChainId(), other.getChainId())
+				&& Objects.equals(genesisTag(), other.genesisTag());
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hashCode(getId());
+		return Objects.hash(getClass(), getId(), getChainId(), genesisTag());
 	}
 
 	/**

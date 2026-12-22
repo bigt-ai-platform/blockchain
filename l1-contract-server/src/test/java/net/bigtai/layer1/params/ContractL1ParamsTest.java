@@ -1,6 +1,8 @@
 package net.bigtai.layer1.params;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,5 +27,16 @@ class ContractL1ParamsTest {
         assertFalse(params.isHardeningActive(0L), "genesis must not be hardened on the contract chain");
         assertFalse(params.isHardeningActive(1_000_000L),
                 "the contract chain keeps the historical MAX activation height");
+    }
+
+    @Test
+    void chainIdParticipatesInContractParameterIdentity() {
+        ContractL1Params a = new ContractL1Params();
+        ContractL1Params b = new ContractL1Params("L1-contract-b");
+        assertEquals("Mainnet-L1-contract", a.getId());
+        assertEquals("Mainnet-L1-contract-b", b.getId());
+        assertNotEquals(a, b);
+        assertNotEquals(a.hashCode(), b.hashCode());
+        assertNotEquals(a.genesisTag(), b.genesisTag());
     }
 }

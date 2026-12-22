@@ -3,6 +3,9 @@ package net.bigtai.server.test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.List;
 
@@ -23,6 +26,8 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.handler.SolidityContext;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 import net.bigtai.wallet.FreeStandingTransactionOutput;
 
@@ -112,6 +117,25 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         tx.addOutput(Coin.valueOf(1_000_000, NetworkParameters.BIGT_AI_TOKENID), addressOf(PQKey.createNew()));
         assertTrue(check(crosstangleBlock(tx)).isFailState(),
                 "an unauthenticated zero-input CROSSTANGLE mint must be rejected");
+    }
+
+    @Test
+    public void testStoreReadFailureDefersInsteadOfInvalid() throws Exception {
+        // A transient store read failure inside validation must defer the block
+        // (MissingCalculation), never mark it permanently Invalid on this node
+        // while peers accept the beacons that reference it.
+        BlockStoreInterface failing = mock(BlockStoreInterface.class);
+        when(failing.getTokenID(anyString())).thenThrow(new BlockStoreException("db unavailable"));
+
+        byte[] foreignToken = new byte[32];
+        foreignToken[0] = 7;
+        Transaction tx = new Transaction(networkParameters);
+        tx.addOutput(Coin.valueOf(1000, foreignToken), addressOf(PQKey.createNew()));
+        SolidityState state = handler.checkFull(SolidityContext.builder()
+                .block(crosstangleBlock(tx)).store(failing).throwExceptions(true).build());
+        assertEquals(SolidityState.State.MissingCalculation, state.getState(),
+                "a store read failure must defer L1 CROSSTANGLE validation");
+        assertFalse(state.isFailState());
     }
 
     @Test

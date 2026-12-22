@@ -65,4 +65,20 @@ class SlashingHistoryPruningTest {
         assertNull(slashing.checkDoubleVote(a));
         assertNotNull(slashing.checkDoubleVote(b));
     }
+
+    @Test
+    void unreadableChainEpochDefersPruningInsteadOfUsingTheNewestTarget() {
+        SlashingService slashing = new SlashingService();
+        AttestationData old = vote(5, "old", 2_000_005);
+        assertNull(slashing.checkDoubleVote(old, -1L));
+        // A later vote far ahead of the old one must not move the prune cut
+        // while the chain epoch is unreadable.
+        assertNull(slashing.checkDoubleVote(vote(500, "newer", 2_000_500), -1L));
+
+        AttestationData conflict = vote(5, "old-conflict", 2_000_005);
+        conflict.setTargetCheckpoint(Sha256Hash.of("other-target".getBytes()));
+        AttestationData evidence = slashing.checkDoubleVote(conflict, -1L);
+        assertNotNull(evidence, "the earlier vote must survive a chain-epoch read failure");
+        assertEquals(old.getBeaconBlockHash(), evidence.getBeaconBlockHash());
+    }
 }

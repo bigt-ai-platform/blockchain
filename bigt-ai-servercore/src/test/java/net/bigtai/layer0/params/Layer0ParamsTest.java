@@ -2,6 +2,7 @@ package net.bigtai.layer0.params;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -40,6 +41,16 @@ class Layer0ParamsTest {
         // need L1-only block types run against the L1 chain instead.
         assertEquals(new Layer0Params().getAllowedBlockTypes(),
                 new Layer0TestParams().getAllowedBlockTypes());
+    }
+
+    @Test
+    void chainIdParticipatesInLayer0ParameterIdentity() {
+        Layer0Params params = new Layer0Params();
+        assertEquals("Mainnet-L0", params.getId());
+        assertEquals("pq-2026-10-L0", params.genesisTag());
+        assertNotEquals(new Layer0TestParams().getId(), params.getId());
+        assertNotEquals("Mainnet", params.getId(),
+                "L0 must not share the base Mainnet parameter id");
     }
 
     @Test

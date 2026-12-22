@@ -14,6 +14,7 @@ public class PaymentL1TestParams extends TestParams {
     public PaymentL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        this.id = ID_UNITTESTNET + "-" + chainId;
     }
 
     @Override

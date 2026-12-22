@@ -51,7 +51,7 @@ public class SecuritySnapshotService {
 
         List<HolderLeaf> holders = new ArrayList<>();
         String actionId = action.computeActionId();
-        Token token = SecurityActionSupport.latestToken(store, action.getTokenId());
+        Token token = SecurityActionSupport.latestTokenForSnapshot(store, action.getTokenId());
         for (Map.Entry<String, BigInteger> e : balances.entrySet()) {
             String addressHash = SecurityActionSupport.addressHash(e.getKey());
             if (addressHash == null) {

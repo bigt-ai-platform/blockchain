@@ -4409,3 +4409,232 @@ Verification on `main` (`91cb32fb7`):
   `ServiceVerifyReward` unconfirm bodies, P2P/HTTP, EVM/contract paths,
   `Layer0Params` values, 12-22 Mediums 25/26/27/30) was not newly audited in
   this pass.
+
+## Carried review audit and working-tree remediation — 2026-12-22
+
+Working tree on `main` (baseline `c677aaa84`) now applies the five 2026-12-23
+findings and the first remediation pass from the carried "Not covered" audit.
+**C-1, H-1 and H-2 are consensus acceptance-rule repairs: they are implemented
+and regression-tested here but still require explicit user approval, a fresh
+L0/ORDER genesis (or an explicitly designed migration) and one coordinated
+image before merge/deployment, per `AGENTS.md`.** C-2 and M-1 are local
+hardening. No activation epoch/height or legacy fallback was introduced.
+
+### Finding fixes in the working tree
+
+- **C-1:** `SecurityActionSupport.latestToken` is confirmed-only; the snapshot
+  caller uses `latestTokenForSnapshot`. `SecurityUnconfirmedTokenPreConfirmDbTest`
+  now drives the real `ServiceVerifyReward` confirm path on two stores and
+  checks the branch summaries match.
+- **C-2:** `GhostService.voteWeight` returns 0 for a vote targeting an unstored
+  block (no local stake fallback); `branchVoteWeight` is branch-derived.
+  `GhostForkChoiceRealPathIntegrationTest` (real `SlotService.proposeBeaconBlock`
+  + `blockGraph.updateChain` on PostgreSQL) covers branch-head extension despite
+  an unconfirmed local STAKE row / moved clock and zero weight for an unstored
+  gossip target. `PoSTest` and `AttestationStallReproIT` vote targets were
+  anchored on stored blocks.
+- **H-1:** `SecurityClaimHandler` gates `ctx.chainlength() >= 0`; the real
+  confirm test covers chainlength 1 (vetoed) and 2 (accepted).
+- **H-2:** `StablecoinPolicyHandler.checkPreConfirm` compares continuity with
+  the latest confirmed ancestry policy regardless of the binding delay; the
+  real verifier/confirm test checks v2 continuity and mint eligibility.
+- **M-1:** removed the unanchored `preConfirmAllows` overload, added the
+  raw-store/anchor guard, and made the overlay derive confirmation from branch
+  facts only. `RawStoreConsensusReadGuardDbTest` covers the unanchored throw and
+  real confirm parity.
+- **Carried audit local hardening now applied:**
+  - `CasperService.processVote` commits latest-slot/source/target/beacon dedup
+    maps only after persistence, so a transient write failure does not make a
+    Kafka/P2P retry look like a duplicate. `AttestationPersistenceRetryDbTest`
+    covers it.
+  - `SlashingService` skips pruning when the chain epoch is unreadable instead
+    of falling back to the validator's newest target; `SlashingHistoryPruningTest`
+    covers it.
+  - `AttestationStreamHandler` checks `withinByteBounds` before constructing a
+    dedupe key, hashes the signature into a fixed-size key, and removes the key
+    when `processVote` returns false. `AttestationVoteKeyTest` covers it.
+  - `P2PRelayService` hashes `signedVoteKey`, rejects out-of-bounds votes before
+    dedupe, and no longer drops relays on a node-local pubkey cache or local
+    chain-tip target window. `P2PRelayVoteKeyTest` covers the key bounds.
+  - `L1CrosstangleHandler`: deterministic failures throw `BlockInvalidException`;
+    a missing input UTXO defers via `MissingDependencyException`; store read
+    failures map to `MissingCalculation` instead of permanent Invalid; duplicate
+    outpoints and duplicate locks inside one block are rejected; the issuance
+    replay guard runs in the shared pre-confirm context (`ctx.confirmation() ==
+    false`), a branch conflict key covers same-lock issuances, and confirm can
+    never overwrite an already-recorded issuer. `CrosstangleIssuanceReplayDbTest`
+    and `L1CrosstangleHandlerTest` cover the replay/error paths.
+
+### Remaining audit findings (not fixed here)
+
+These are recorded rather than silently changed because they are
+consensus-visible/genesis-gated rules or larger follow-up hardening:
+
+- **Confirmation gates (`ServiceVerifyReward`):** sibling gates still use the
+  node-local in-memory finalized checkpoint through
+  `GhostService.decideSiblingPreference`, `getRewardConfirmed(marker)` reads the
+  node-local confirmed flag (and can turn an asymmetric verdict into permanent
+  quarantine), and `unconfirmBeaconAndInterval` unconfirms by height without
+  per-beacon provenance. The `cacheBlockService.isTxValidated` shortcut in the
+  confirm required-ancestor walk is also node-local.
+- **Bootstrap/beacon windows:** `genesisSeedDeposits` reads node-local stake
+  rows; the bootstrap proposer signature check has a deterministic 1,024-deposit
+  cap; the bootstrap window intentionally accepts any eligible key per slot;
+  `beaconTimeWindowValid` fails open when the parent has no SlotData and uses
+  hardcoded 12 s interval/skew constants instead of the chain's configured slot
+  interval.
+- **`revertInactivityLeak`:** deterministic malformed/superseded failures are
+  wrapped as retryable `TransientCheckException`; owner lookup does not
+  canonicalize before reading `owner_`; `anotherConfirmedOwner` trusts the local
+  confirmed flag; a missing local stake row is treated as withdrawn; and a
+  boundary with no `owner_` row silently skips the unwind.
+- **P2P/discovery/Kafka perimeter:** unstamped Kafka records bypass the chain
+  stamp; the block retry queue is count- but not byte-bounded; `P2PHandshake`
+  has fail-open default overloads (zero genesis/digest) and
+  `VersionMessage.parse` accepts truncated trailing fields; `AddrMan` accepts
+  non-routable gossip and its outbound order is deterministic; the
+  `l1-payment-server` dispatcher still exposes node-local validator activation.
+- **Bridge/parameter values:** `L1CrosstangleHandler.validateConservation` uses
+  `Script.ALL_VERIFY_FLAGS` instead of the chain's declared
+  `getTransactionVerificationFlags()`, reads the live `stake_deposits` row for
+  the bond guard, and `rejectStablecoinToken` still uses the local
+  `latestToken` confirmation flag. `Layer0Params` genesis-fixed signer/vault maps
+  use lowercase chain keys (`ordermatch`, `social`, `payment`, `contract`, ...)
+  while default L1 chain ids are `SOCIAL`, `PAYMENT`, `L1-contract`; all
+  `MainNetParams` subclasses share `id = "Mainnet"`, `equals`/`hashCode` ignore
+  `chainId`, and `genesisTag` is shared; `dnsSeeds` contains an all-zero
+  placeholder. These are genesis/parameter cuts and need explicit approval.
+- **Cross-cutting:** `ServiceVerifyReward` deferred mempool/checkpoint lists are
+  instance state; the confirm-path validation cache shortcut above; the
+  remaining `12-22` Mediums (25/26/27/30) are still carried.
+
+Operational gates remain unchanged: Docker-only drills
+(`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `seed-outage-drill.sh`,
+`leak-drill-5.sh`, exact jar/image parity) are unexecuted on this host;
+`seed-outage-drill.sh` remains a hard open gate. Every node must run the same
+final jar/image (no mixed mesh).
+
+### Verification on this working tree
+
+- Full `mvn -B verify`: **BUILD SUCCESS**, exit 0, 28:13 min, all 8 reactor
+  modules: core 529 (8 skipped), servercore 1180 surefire + 16 failsafe,
+  bridge 26, layer0 238 (10 skipped) + 97 failsafe (1 skipped), l1-order 223
+  (8 skipped) + 3 failsafe, l1-payment 3, l1-social 61; failures 0, errors 0
+  (`plan/verification/2026-12-23-review-fixes/working-tree-20261222/mvn-verify-final.log.gz`,
+  `mvn-verify-final.exit`). Final layer0 jar SHA-256
+  `ddcc4fc4123799559cb9799a03d8c9fbb04165214db5efc9d4fa51619192e3f3`
+  (`layer0-jar-sha256.txt`).
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- Targeted red/green evidence and the carried-audit regression log remain in
+  `plan/verification/2026-12-23-review-fixes/working-tree-20261222/`.
+- Two intermediate full runs were red and are not claimed as green: the first
+  failed `VetoedReferenceCapTest` because M-1 now requires a branch anchor;
+  the second failed `PoSTest.testLmdSameHeadRevoteDoesNotDoubleCount` because
+  C-2 gives unstored vote targets zero weight. Both tests were updated to use
+  real stored branch blocks and the rerun passed.
+
+### Residual M-1, C-2 and local-cache follow-up - 2026-12-22
+
+The working tree above still had node-local state crossing consensus-visible
+paths. This follow-up closes those residuals without adding an activation
+epoch, height, or legacy path. C-1, H-1 and H-2 remain approval-gated and are
+not merged on `main`.
+
+| Residual | Fix | Evidence |
+|---|---|---|
+| M-1 token-confirmation overlay | `ReferenceVerdicts.getTokenID` now sets or clears `Token.confirmed` strictly from branch confirmation (`confirmedTokensByBlock` or `acceptedOnBranch`) for every row, even when issuance block bytes are absent locally. `getTokenByBlockHash` clears local confirmation when the block is not branch-confirmed. `getTokenAnyConfirmed` returns only branch-confirmed rows matching the requested token index. The unused `storedLocalBlock` helper was removed. | `ReferenceVerdictsTokenConfirmationOverlayTest` failed on baseline and passes in `residual-m1-c2-red.log` / `residual-m1-c2-green.log` (1 test); `RawStoreConsensusReadGuardDbTest` remains green. |
+| C-2 observed-vote provenance | `GhostService.observedLatestVotes` records each observed vote with its source beacon hash. Observed votes merge into GHOST weights only when the source beacon is stored in the reward DAG (`beaconStoredInDag`: block bytes present, reward-chain row present, and evaluation not proven invalid or solid below zero). Pre-connect `observeBeacon` calls were removed from `BlockService`; `BlockStoreService.saveChainConnected` observes only after the beacon is committed. `GhostService.rejectBlock` purges votes sourced from the rejected beacon and bumps the observed version. | `GhostForkChoiceLocalStateDbTest.unstoredAndRejectedSourceBeaconsCannotChangeGhost` failed on baseline and passes in `residual-m1-c2-red.log` / `residual-m1-c2-green.log` (2 tests); related `GhostForkChoiceRealPathIntegrationTest` remains covered by the full verify. |
+| Node-local validation-cache shortcut | `ServiceVerifyReward` no longer skips the required-block dependency walk for locally validated transactions. `ServiceBaseConfirmation` no longer returns early from missing-dependency checks based on the node-local validation cache. | `SweepMissingDependencyIT` failed on baseline (`residual-cache-shortcut-red.log`) and passes as 3 tests in `residual-cache-shortcut-green.log`. |
+
+The stricter dependency check exposed synthetic token blocks in the real-store
+regression fixtures. `StablecoinPolicyDelayContinuityDbTest`,
+`UnconfirmedParentConflictTwoNodeDbTest` and
+`SecurityClaimPayChainlengthZeroDbTest` were updated to create real stored
+token blocks; the two-node conflict fixture also widened its sibling
+precondition search from 32 to 256 attempts. These are test fixture changes,
+not consensus rule changes.
+
+Verification on this final working tree:
+
+- Targeted red/green logs: `plan/verification/2026-12-23-review-fixes/working-tree-20261222/residual-m1-c2-red.log`, `residual-m1-c2-green.log`, `residual-cache-shortcut-red.log`, `residual-cache-shortcut-green.log`.
+- Full `mvn -B -ntp verify`: **BUILD SUCCESS**, exit 0, 27:26 min, all 8 reactor modules (`mvn-verify-residual2.log.gz`, `mvn-verify-residual2.exit`). Totals: core 529 (8 skipped), servercore 1182 + 16 failsafe, bridge 26, layer0 238 (10 skipped) + 98 failsafe (1 skipped), l1-order 223 (8 skipped) + 3 failsafe, l1-payment 3, l1-social 61; failures 0, errors 0. An earlier run of this residual tree was red on `UnconfirmedParentConflictTwoNodeDbTest` and errored in `StablecoinPolicyDelayContinuityDbTest`; it is retained as `mvn-verify-residual-failed.log.gz` and `mvn-verify-residual-failed.exit`.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK` (`check-layer-deps.log`).
+- Final reactor jars: servercore SHA-256 `66431d1e687f9ab96de372b8f7d8d6e142828c741887ec415c52df7eccc3f873`, layer0 SHA-256 `ddcc4fc4123799559cb9799a03d8c9fbb04165214db5efc9d4fa51619192e3f3` (`review-fix-jars-sha256.txt`; the layer0 jar hash is unchanged because these residual production edits are in `bigt-ai-servercore`).
+- Docker acceptance gates (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`, `seed-outage-drill.sh`, `leak-drill-5.sh`) and exact image/jar parity remain **unrun** because Docker is unavailable on this host. They must run on one coordinated image containing these final jars before deployment.
+
+At the end of that residual pass, remaining carried items were: C-1, H-1 and H-2 require explicit user approval, a fresh L0/ORDER genesis (or an explicitly designed migration) and one coordinated image. `Layer0Params`/`MainNetParams` shared identity/genesis/DNS values, `L1CrosstangleHandler.rejectStablecoinToken` raw local token confirmation, `validateConservation` using `Script.ALL_VERIFY_FLAGS` and the live `stake_deposits` row, remaining `ServiceVerifyReward` gates using in-memory finalized checkpoints, `getRewardConfirmed`, and height-based `unconfirmBeaconAndInterval`, bootstrap/beacon-window values, `revertInactivityLeak` classification, P2P/Kafka perimeter bounds, and 12-22 Mediums 25/26/27/30 remained recorded findings at that point; the bridge items are closed in the next subsection.
+
+### Carried bridge node-local read fixes - 2026-12-22
+
+The carried bridge consensus reads below were fixed in the working tree. They
+remain consensus-visible changes, so no deployment or mixed-image rollout is
+claimed without the approvals and single coordinated image described above.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| Bridge stablecoin token guard used local `Token.confirmed` | `ReferenceVerdicts.branchView` builds a branch-scoped store view from the branch summary at the anchor; `L1CrosstangleHandler.checkFull` uses it with `ctx.branchAnchor()` or the nearest stored beacon/genesis on the candidate DAG ancestry. `rejectStablecoinToken` therefore sees branch-confirmed token rows only. | New `L1CrosstangleBranchReadDbTest`: a locally confirmed token absent from the branch summary no longer vetoes; a branch-accepted token rejects even when the local confirmed flag is clear. Both failed on baseline (`residual-bridge-reads-red.log`) and pass (`residual-bridge-reads-green.log`). |
+| Bridge conservation ignored configured script flags | `validateConservation` now passes `networkParameters.getTransactionVerificationFlags()` instead of `Script.ALL_VERIFY_FLAGS`. | New `L1CrosstangleBranchReadTest.conservationUsesConfiguredVerificationFlagsNotAllFlags` (CLTV-enabled parameter rejects, CLTV-disabled parameter accepts) is red on baseline and green. |
+| Bridge bond guard read live `stake_deposits` row | The index-0 guard now uses `StakeService.evaluationEpoch` and `StakeService.isGuardedBondOutputAtPosition` with the containing block, matching the chain-derived bond guard used on L0. | New `L1CrosstangleBranchReadTest.staleLocalStakeRowDoesNotGuardBridgeOutput` is red on baseline and green. |
+
+Verification after these fixes:
+
+- Targeted red/green: `residual-bridge-reads-red.log` (4 failures on baseline), `residual-bridge-reads-green.log` (20 tests: 2 new unit, 2 new PostgreSQL, 16 existing `L1CrosstangleHandlerTest`, 0 failures).
+- Full `mvn -B -ntp verify`: **BUILD SUCCESS**, exit 0, 27:37 min, all 8 reactor modules (`mvn-verify-residual3.log.gz`, `mvn-verify-residual3.exit`). Totals: core 529 (8 skipped), servercore 1182 + 16 failsafe, bridge 26, layer0 242 (10 skipped) + 98 failsafe (1 skipped), l1-order 223 (8 skipped) + 3 failsafe, l1-payment 3, l1-social 61; failures 0, errors 0.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK` (`check-layer-deps.log`).
+- Final jars: servercore `164d471db46c90861a6cbf8bf2f2b3206d5e629b54a4b4fa54ec6a6b45abcac5`, bridge `ced2915ab53e2cfee164e8a4d0e494e353569682e36b9b4dd512ac51be333289`, layer0 `ddcc4fc4123799559cb9799a03d8c9fbb04165214db5efc9d4fa51619192e3f3` (`review-fix-jars-sha256.txt`; layer0 jar unchanged because these edits are in servercore and bridge).
+- Docker acceptance gates and exact image/jar parity remain **unrun** on this host. They must run on one coordinated image containing these final jars.
+
+Still open after this pass: remaining `ServiceVerifyReward` sibling/fork-choice gates using in-memory finalized checkpoints, `getRewardConfirmed`, and height-based `unconfirmBeaconAndInterval`; `Layer0Params`/`MainNetParams` shared identity/genesis/DNS values; bootstrap/beacon-window values; `revertInactivityLeak` classification; P2P/Kafka perimeter bounds; 12-22 Mediums 25/26/27/30; and approval-gated C-1, H-1 and H-2.
+
+## Chain-derived finality gates and parameter identity/genesis/DNS - 2026-12-22
+
+The user explicitly approved the remaining described consensus/parameter work in
+conversation on 2026-12-22 (`aproved`). This pass implements the remaining
+chain-derived `ServiceVerifyReward` marker paths and the shared parameter
+identity/genesis/DNS values. No activation epoch/height or legacy path was
+introduced. All nodes must run one coordinated image with the new genesis
+identity; mixed-image deployment is not permitted. This pass addresses the
+parameter/finality scope below; C-1/H-1/H-2 deployment closure and the other
+carried findings remain separately tracked.
+
+### Fixes
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| Shared parameter identity and genesis tag | `NetworkParameters.genesisTag()` includes the chain id (`pq-2026-10-<chainId>`, `L0` fallback); `equals`/`hashCode` include class, id, chain id and genesis tag. `Layer0Params`, `Layer0TestParams`, order/payment/social/contract L1 params derive chain-specific ids. `Layer0Params.ANCHOR_CHAIN_PUBKEYS` keys use canonical `SOCIAL`, `PAYMENT`, `L1-contract`. | `ParameterIdentityGenesisDnsTest`, `Layer0ParamsTest`, `OrderMatchL1ParamsTest`, `PaymentL1ParamsTest`, `SocialL1ParamsTest`, `ContractL1ParamsTest` failed on baseline and pass in `working-tree-20261222/residual-param-finality-green2.log` / `residual-contract-param-green.log`. |
+| DNS placeholders | `MainNetParams` and `TestParams` ship no all-zero enrtree placeholder; chain/operator-configured DNS seeds still flow through `PeerManager`. | Baseline placeholder check red; `PeerManagerTest` red in the first full verify (`mvn-verify-param-finality-failed.log.gz`) and green after the test/parameter alignment. |
+| Chain-derived finality anchor | Added `CasperService.ChainFinalityAnchor` and `finalizedAnchorOnAncestry`. Finalized epoch/boundary are read from the tip's own reward ancestry; incomplete reads throw `TransientCheckException`; genesis is reward position 0. | `ForkChoiceFinalityStillSafeTest` and `ReorgFinalityChainDerivedTest` red on baseline (`residual-reorg-finality-red.log`), green after. First full verify exposed the genesis-tip `ReorgOutcomeClassificationTest` regression (`reorg-outcome-red.log`), fixed and green. |
+| Node-local finalized checkpoint and marker gates in `ServiceVerifyReward` / `GhostService` | `GhostService.decideSiblingPreference(..., params)` uses chain-derived finality only; `descendsFromFinalizedAnchor(store, currentTip, candidateTip)` derives the anchor from the current tip ancestry. `ServiceVerifyReward.rewardConfirmedOnCanonicalChain` replaces local `getRewardConfirmed` marker checks in same-slot, same-chainlength, sibling, branch-awaiting and reorg pre-unwind paths. The reorg monotone guard uses `finalizedAnchorOnAncestry` plus static `CasperService.descendsFrom`. | Canonical-row-vs-local-flag tests in `SiblingDecisionUnknownOnUnreadableCountTest` red on baseline and green; static sibling finality tests red/green in `ForkChoiceFinalityStillSafeTest`; reorg guard red/green in `ReorgFinalityChainDerivedTest`. |
+| `unconfirmBeaconAndInterval` provenance | Unconfirms only the superseded marker and blocks whose `getConfirmingBeacon` names that marker, not every block at the same height. | `UnconfirmBeaconIntervalProvenanceTest` red on baseline (3 blocks instead of 2), green. |
+
+### Verification
+
+- Red/source-reverted evidence: `working-tree-20261222/residual-param-finality-red.log`,
+  `residual-reorg-finality-red.log`, `reorg-outcome-red.log`,
+  `residual-contract-param-red.log`, and `mvn-verify-param-finality-failed.log.gz`
+  (first full run: 3 servercore failures: PeerManager placeholder expectation
+  plus 2 genesis finality regressions).
+- Targeted green: `residual-param-finality-green2.log` (core 6, servercore 32,
+  l1-order 9, l1-payment 1, l1-social 9, 0 failures/errors) and
+  `residual-contract-param-green.log` (contract profile 2, 0 failures).
+- Final full `mvn -B -ntp verify`: **BUILD SUCCESS**, exit 0, 33:20 min, all 8
+  reactor modules (`mvn-verify-param-finality3.log.gz`,
+  `mvn-verify-param-finality3.exit`). Totals: core 532 (8 skipped), servercore
+  1189 + 16 failsafe, bridge 26, layer0 242 (10 skipped) + 98 failsafe
+  (1 skipped), l1-order 224 (8 skipped) + 3 failsafe, l1-payment 4,
+  l1-social 62; failures 0, errors 0. An intermediate full run was interrupted
+  by a server reload and is retained only as
+  `mvn-verify-param-finality2-interrupted.log.gz`.
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`, exit 0.
+- Contract profile package: `contract-package-final.log`, exit 0. Final jar
+  hashes (thin and exec artifacts) are in `review-fix-jars-sha256.txt`.
+- Docker-only acceptance gates (`helper/fulltest/run-tests.sh`,
+  `fault-drill-5.sh`, `seed-outage-drill.sh`, `leak-drill-5.sh`) and exact
+  image/jar parity remain **unrun** on this host; they remain a hard deployment
+  gate on one coordinated image containing these final jars.
+
+Still open after this pass: bootstrap/beacon-window values,
+`revertInactivityLeak` classification, P2P/Kafka perimeter bounds,
+12-22 Mediums 25/26/27/30, C-1/H-1/H-2 deployment closure, and the Docker-only
+acceptance gates. Operators relying on DNS discovery must configure
+`peer.dnsSeeds` or chain DNS seeds because no placeholder seed is shipped.

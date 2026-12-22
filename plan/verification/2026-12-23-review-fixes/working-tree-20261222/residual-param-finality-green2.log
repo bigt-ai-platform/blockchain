@@ -1,0 +1,955 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] l1-payment-server                                                  [jar]
+[INFO] l1-social-server                                                   [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/7]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/7]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.params.ConsensusParameterDigestTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.123 s -- in net.bigtai.params.ConsensusParameterDigestTest
+[INFO] Running net.bigtai.params.ParameterIdentityGenesisDnsTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.187 s -- in net.bigtai.params.ParameterIdentityGenesisDnsTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/7]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java uses or overrides a deprecated API.
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer0.params.Layer0ParamsTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.613 s -- in net.bigtai.layer0.params.Layer0ParamsTest
+[INFO] Running net.bigtai.layer0.params.Layer0ParamsCutInputsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in net.bigtai.layer0.params.Layer0ParamsCutInputsTest
+[INFO] Running net.bigtai.p2p.PeerManagerTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.038 s -- in net.bigtai.p2p.PeerManagerTest
+[INFO] Running net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.861 s -- in net.bigtai.server.service.base.SiblingDecisionUnknownOnUnreadableCountTest
+[INFO] Running net.bigtai.server.service.base.ReorgFinalityChainDerivedTest
+2026-12-22T11:13:13,625 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 7
+2026-12-22T11:13:13,637 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg REFUSED: reward-split at cl 7 would unwind finalized checkpoint epoch=1 (block 0c4798ee7762da9688626890cf56b3c5699fc25b3b4494f38cc5dcb93350f71d, cl=8)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.261 s -- in net.bigtai.server.service.base.ReorgFinalityChainDerivedTest
+[INFO] Running net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in net.bigtai.server.service.base.UnconfirmBeaconIntervalProvenanceTest
+[INFO] Running net.bigtai.server.service.base.SameChainlengthGateTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.009 s -- in net.bigtai.server.service.base.SameChainlengthGateTest
+[INFO] Running net.bigtai.server.service.base.ReorgOutcomeClassificationTest
+2026-12-22T11:13:13,707 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,707 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,719 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,721 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,723 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,727 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: bad beacon signature
+net.bigtai.exception.VerificationException: bad beacon signature
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.deterministicConsensusInvalidFailureProducesARejectedOutcome(ReorgOutcomeClassificationTest.java:113)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+2026-12-22T11:13:13,734 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,734 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,735 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,735 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,737 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,738 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: missing ref
+net.bigtai.exception.VerificationException$MissingDependencyException: missing ref
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:95)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+2026-12-22T11:13:13,741 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,741 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,742 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,743 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,746 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,747 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: store read failed
+net.bigtai.server.data.TransientCheckException: store read failed
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:95)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+2026-12-22T11:13:13,751 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,751 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,752 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,753 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,754 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,755 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: beacon loses slot to a currently confirmed marker
+net.bigtai.exception.VerificationException$ForkChoiceLossException: beacon loses slot to a currently confirmed marker
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:95)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+2026-12-22T11:13:13,757 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,757 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,760 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,760 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,763 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,764 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: java.lang.IllegalStateException: generic wrapper
+net.bigtai.exception.VerificationException: java.lang.IllegalStateException: generic wrapper
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:95)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+Caused by: java.lang.IllegalStateException: generic wrapper
+	... 75 more
+2026-12-22T11:13:13,765 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:13:13,765 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,766 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488
+   version: 1   time: 1532896110 (2018-07-29T20:28:30Z)
+   height: 1
+   chain length: 1
+   previous: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   branch: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   merkle: 0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0c457048e324a3566978a135ea55a3b671af77309888b5ae75850b6cb86ffb2f
+     
+2026-12-22T11:13:13,767 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 53e6c280d48b4c5a204bf992b3198591eff62c6d0ddb68b0f51a67232b579116
+   version: 1   time: 1532896109 (2018-07-29T20:28:29Z)
+   height: 0
+   chain length: 0
+   previous: 0000000000000000000000000000000000000000000000000000000000000000
+   branch: 0000000000000000000000000000000000000000000000000000000000000000
+   merkle: 5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+   blocktype: BLOCKTYPE_INITIAL
+   1 transaction(s):
+  5c77b0ad73322c219eebbbe78c4b5b276c5b82d2d4d15c4c0a5c110c8cb8a08e
+     == COINBASE (scriptSig PUSHDATA(2)[4c30] PUSHDATA(13)[70712d323032362d31302d4c30])  (scriptPubKey TxOut of [100000000000000000:bc] to mnvGDASDFGpHXycAadQC4STYFNwfhfTGsf script:DUP HASH160 PUSHDATA(20)[513167221fc3436ab42a5003ea4bfd7253453489] EQUALVERIFY CHECKSIG)
+
+2026-12-22T11:13:13,768 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T11:13:13,769 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg reconnect failed at 66b26b3af73af31a114b031e55a03c57b5edea1754f0d1bf9dd46f4bb4fdf488 after unwinding old chain; the periodic sync loop will re-materialize the winning chain and retry the reorg. Do not restart with a collapsed chain: java.io.InterruptedIOException: interrupted
+java.lang.RuntimeException: java.io.InterruptedIOException: interrupted
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:95)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+Caused by: java.io.InterruptedIOException: interrupted
+	... 75 more
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.110 s -- in net.bigtai.server.service.base.ReorgOutcomeClassificationTest
+[INFO] Running net.bigtai.server.service.ForkChoiceFinalityStillSafeTest
+2026-12-22T11:13:13,924 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=33338389afde5dddc87e075c39e2c4b709335fd47f3a7022b104a58379bc0c37 does not descend from the finalized checkpoint → adopt=false
+2026-12-22T11:13:13,969 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=2 current=1 total=3 candStake=200/201 curStake=1/201 forkOrder=false → adopt=true
+2026-12-22T11:13:13,975 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1354ee4bdd02bca7254342e647a1b4079bbe1b45fa6a908695ef5c93c1253ee5 does not descend from the finalized checkpoint → adopt=false
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.203 s -- in net.bigtai.server.service.ForkChoiceFinalityStillSafeTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 32, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/7]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/7]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.OrderMatchL1ParamsTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.414 s -- in net.bigtai.layer1.params.OrderMatchL1ParamsTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --------------------< net.bigtai:l1-payment-server >--------------------
+[INFO] Building l1-payment-server 0.6.120                                 [6/7]
+[INFO]   from l1-payment-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-payment-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-payment-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-payment-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-payment-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-payment-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.PaymentL1ParamsTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.055 s -- in net.bigtai.layer1.params.PaymentL1ParamsTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] --------------------< net.bigtai:l1-social-server >---------------------
+[INFO] Building l1-social-server 0.6.120                                  [7/7]
+[INFO]   from l1-social-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-social-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-social-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-social-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.layer1.params.SocialL1ParamsTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.431 s -- in net.bigtai.layer1.params.SocialL1ParamsTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.034 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  1.467 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  5.147 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.038 s]
+[INFO] l1-order-server .................................... SUCCESS [  1.206 s]
+[INFO] l1-payment-server .................................. SUCCESS [  0.549 s]
+[INFO] l1-social-server ................................... SUCCESS [  1.062 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  9.759 s
+[INFO] Finished at: 2026-12-22T11:13:16+01:00
+[INFO] ------------------------------------------------------------------------

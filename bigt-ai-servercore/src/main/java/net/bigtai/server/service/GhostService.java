@@ -84,6 +84,14 @@ public class GhostService {
     public void rejectBlock(Sha256Hash hash) {
         if (hash != null) {
             rejectedRetryHints.put(hash, System.currentTimeMillis());
+            // A rejected beacon no longer belongs to the stored DAG: its
+            // observed votes must not keep feeding fork choice (and the
+            // memoized weight map must be invalidated if they ever did).
+            boolean removed = observedLatestVotes.values().removeIf(
+                    v -> v != null && hash.equals(v.sourceBeacon));
+            if (removed) {
+                observedVersion.incrementAndGet();
+            }
         }
     }
 
@@ -123,7 +131,7 @@ public class GhostService {
     // frozen for dozens of slots for exactly this reason). Merging the observed
     // view lets GHOST see majority weight as soon as the votes ARRIVE rather
     // than after they confirm, collapsing forks within ~one epoch.
-    private final ConcurrentHashMap<String, AttestationData> observedLatestVotes = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ObservedVote> observedLatestVotes = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong observedMaxSlot =
             new java.util.concurrent.atomic.AtomicLong(-1);
     private final java.util.concurrent.atomic.AtomicLong observedVersion =
@@ -134,6 +142,22 @@ public class GhostService {
     private final Object effLock = new Object();
     private String effCacheKey;
     private Map<Sha256Hash, Long> effCache = java.util.Collections.emptyMap();
+
+    /**
+     * A fork-choice vote remembered from a connected beacon. The source
+     * beacon hash is kept so every derivation can verify that the vote still
+     * comes from a beacon in this node's stored reward DAG; queued, rejected,
+     * or pruned beacons must never contribute to GHOST weights.
+     */
+    private static final class ObservedVote {
+        final Sha256Hash sourceBeacon;
+        final AttestationData attestation;
+
+        ObservedVote(Sha256Hash sourceBeacon, AttestationData attestation) {
+            this.sourceBeacon = sourceBeacon;
+            this.attestation = attestation;
+        }
+    }
 
     // @Lazy breaks the GhostService <-> StakeService <-> BlockSaveService
     // cycle (stakeService is only touched at runtime, never at startup).
@@ -152,6 +176,14 @@ public class GhostService {
     @Lazy
     @Autowired
     private net.bigtai.server.service.CasperService casperService;
+
+    /**
+     * Static confirmation-gate path (no Spring-managed node state): derive the
+     * finalized anchor from the current tip's own ancestry instead of the
+     * node-local in-memory checkpoint table. Set only on the throwaway
+     * GhostService built by {@link #decideSiblingPreference}.
+     */
+    private boolean chainDerivedFinalityOnly;
 
     // @Lazy breaks the GhostService <-> SlotService cycle (SlotService uses
     // GhostService for fork choice; the proposer boost reads the slot/proposer).
@@ -636,10 +668,9 @@ public class GhostService {
     /**
      * Effective stake of the attesting validator as a fact of the vote's target
      * branch (the block the attestation names), derived from that branch's own
-     * ancestry, never this node's local stake row. When the target block is not
-     * stored (legacy/gossip-only fixtures with no branch bytes) the local
-     * fallback matches the previous behaviour; a stored target always uses the
-     * branch-derived active set.
+     * ancestry, never this node's local stake row. A vote whose target block is
+     * not stored locally has no branch-derived active set and therefore zero
+     * weight: a node-local stake table must never authorize fork-choice weight.
      */
     private long voteWeight(AttestationData att, BlockStoreInterface store,
             Map<Sha256Hash, BranchStake> branchCache) {
@@ -655,8 +686,7 @@ public class GhostService {
                         h -> branchStake(store, h));
                 return stake.weightOf(pk).longValue();
             }
-            return stakeService == null ? 0L
-                    : stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
+            return 0L;
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -721,7 +751,12 @@ public class GhostService {
             }
         }
         Map<String, AttestationData> latest = collectDagLatestVotes(effectiveRoot, store);
-        observedLatestVotes.forEach((pk, att) -> {
+        observedLatestVotes.forEach((pk, observed) -> {
+            if (observed == null || observed.attestation == null
+                    || !beaconStoredInDag(store, observed.sourceBeacon)) {
+                return;
+            }
+            AttestationData att = observed.attestation;
             AttestationData cur = latest.get(pk);
             if (cur == null || att.getSlot() > cur.getSlot()) {
                 latest.put(pk, att);
@@ -792,12 +827,43 @@ public class GhostService {
     }
 
     /**
-     * Record the embedded attestations of an ingested beacon into the
-     * gossip-observed LMD view. Called from BlockService on EVERY accepted
-     * ingest path (kafka stream + gossip), so the view reflects what this node
-     * has actually heard — the same trust model as Ethereum's attestation
-     * gossip subnet. Only signature-valid attestations are recorded
-     * (embeddedAttestationsOf filters), one vote per validator by slot.
+     * True only when {@code hash} is a beacon this node holds in its STORED
+     * reward DAG: block bytes present, a non-negative reward-chain row, and no
+     * proven-invalid evaluation. Queued (bytes not connected) and rejected
+     * (solid &lt; 0) beacons fail this check and cannot contribute votes.
+     */
+    private boolean beaconStoredInDag(BlockStoreInterface store, Sha256Hash hash) {
+        if (store == null || hash == null) {
+            return false;
+        }
+        try {
+            Block block = store.get(hash);
+            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+                return false;
+            }
+            if (store.getRewardChainLength(hash) < 0) {
+                return false;
+            }
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
+            return evaluation == null || evaluation.getSolid() >= 0;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            if (isTransientReadFailure(e)) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice source beacon read failed at " + hash, e);
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Record the embedded attestations of a CONNECTED beacon into the
+     * gossip-observed LMD view. Called from BlockStoreService after a beacon
+     * is committed into the stored reward DAG (all ingest paths converge
+     * there), and gated again on that stored-DAG membership here: queued or
+     * rejected beacons must not change fork choice. Only signature-valid
+     * attestations are recorded, one vote per validator by slot.
      */
     public void observeBeacon(Block b) {
         if (b == null || b.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
@@ -823,6 +889,12 @@ public class GhostService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            // Only a beacon already in this node's STORED reward DAG may feed
+            // fork choice. Ingest queues bytes before connect; observing them
+            // here made GHOST depend on node-local arrival/queue history.
+            if (!beaconStoredInDag(store, b.getHash())) {
+                return;
+            }
             for (AttestationData att : raw) {
                 // Cheap checks first: identity, slot, freshness, stake and
                 // de-duplication before the expensive PQ verification.
@@ -846,8 +918,9 @@ public class GhostService {
                 if (voteWeight(att, store, new HashMap<>()) <= 0) {
                     continue;
                 }
-                AttestationData cur = observedLatestVotes.get(pk);
-                if (cur != null && att.getSlot() <= cur.getSlot()) {
+                ObservedVote cur = observedLatestVotes.get(pk);
+                if (cur != null && cur.attestation != null
+                        && att.getSlot() <= cur.attestation.getSlot()) {
                     continue; // older/duplicate: no signature work needed
                 }
                 // Finally the signature. Only a checked vote may move the
@@ -856,7 +929,7 @@ public class GhostService {
                     continue;
                 }
                 observedMaxSlot.accumulateAndGet(att.getSlot(), Math::max);
-                observedLatestVotes.put(pk, att);
+                observedLatestVotes.put(pk, new ObservedVote(b.getHash(), att));
                 changed = true;
             }
         } catch (Exception e) {
@@ -875,7 +948,8 @@ public class GhostService {
         // bounded and ancient votes cannot resurrect an abandoned branch.
         long cutoff = observedMaxSlot.get() - attestationLookbackSlots();
         if (cutoff > 0) {
-            observedLatestVotes.values().removeIf(a -> a.getSlot() < cutoff);
+            observedLatestVotes.values().removeIf(v -> v == null || v.attestation == null
+                    || v.attestation.getSlot() < cutoff);
         }
         if (changed) {
             observedVersion.incrementAndGet();
@@ -950,9 +1024,20 @@ public class GhostService {
     public static AdoptDecision decideSiblingPreference(BlockStoreInterface store,
             Sha256Hash currentTip, Sha256Hash candidateTip, long totalValidators,
             NetworkParameters params, CasperService casper) {
+        return decideSiblingPreference(store, currentTip, candidateTip, totalValidators, params);
+    }
+
+    /**
+     * Chain-derived sibling comparison: finality comes only from the current
+     * tip's own ancestry. No in-memory checkpoint table is consulted (the
+     * legacy overload's CasperService argument is ignored for that reason).
+     */
+    public static AdoptDecision decideSiblingPreference(BlockStoreInterface store,
+            Sha256Hash currentTip, Sha256Hash candidateTip, long totalValidators,
+            NetworkParameters params) {
         GhostService ghost = new GhostService();
         ghost.networkParameters = params;
-        ghost.casperService = casper;
+        ghost.chainDerivedFinalityOnly = true;
         return ghost.decideAdoptBranch(store, currentTip, candidateTip, totalValidators);
     }
 
@@ -972,7 +1057,7 @@ public class GhostService {
         // be adopted, however many validators/stake its embedded votes name.
         // Finality is one-way and the connect path enforces the same descent
         // guard; doing it here means a hybrid vote win cannot bypass it.
-        if (!descendsFromFinalizedAnchor(store, candidateTip)) {
+        if (!descendsFromFinalizedAnchor(store, currentTip, candidateTip)) {
             log.info("branch reconciliation check: candidate={} does not descend from the "
                     + "finalized checkpoint → adopt=false", candidateTip);
             return AdoptDecision.KEEP;
@@ -1287,7 +1372,35 @@ public class GhostService {
      * adopt a branch finality would contradict. Unknown markers (null service,
      * absent block) stay permissive: finality enforcement is unchanged there.
      */
-    private boolean descendsFromFinalizedAnchor(BlockStoreInterface store, Sha256Hash candidateTip) {
+    private boolean descendsFromFinalizedAnchor(BlockStoreInterface store, Sha256Hash currentTip,
+            Sha256Hash candidateTip) {
+        if (chainDerivedFinalityOnly) {
+            if (candidateTip == null || currentTip == null || store == null
+                    || networkParameters == null) {
+                return true;
+            }
+            try {
+                Block current = store.get(currentTip);
+                if (current == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "fork-choice finality tip is unavailable at " + currentTip);
+                }
+                net.bigtai.server.service.CasperService.ChainFinalityAnchor anchor =
+                        net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+                                current, store, networkParameters.getSlotsPerEpoch());
+                if (anchor == null || anchor.blockHash() == null) {
+                    return true;
+                }
+                return net.bigtai.server.service.CasperService.descendsFrom(candidateTip,
+                        anchor.blockHash(), store);
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "chain-derived finalized-anchor descent check failed for "
+                                + candidateTip, e);
+            }
+        }
         net.bigtai.server.service.CasperService casper = casperService;
         if (casper == null || candidateTip == null || store == null) {
             return true;
@@ -1791,6 +1904,7 @@ public class GhostService {
      * distinct validator, weighted by effective stake when resolvable.
      */
     public long branchVoteWeight(Sha256Hash branchTip, BlockStoreInterface store) {
+        BranchStake stake = branchStake(store, branchTip);
         long total = 0;
         for (AttestationData att : latestEmbeddedVotes(branchTip, store).values()) {
             if (att.getBeaconBlockHash() == null) {
@@ -1799,16 +1913,8 @@ public class GhostService {
             if (chainEquivocatingValidators.contains(net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey()))) {
                 continue;
             }
-            long w = 1;
-            try {
-                long s = stakeService.getEffectiveStake(att.getValidatorPubkey(), store);
-                if (s > 0) {
-                    w = s;
-                }
-            } catch (Exception e) {
-                // keep unit weight
-            }
-            total += w;
+            String pk = net.bigtai.core.Utils.HEX.encode(att.getValidatorPubkey());
+            total += stake.weightOf(pk).longValue();
         }
         return total;
     }

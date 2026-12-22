@@ -8,10 +8,10 @@ import org.slf4j.LoggerFactory;
 
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
-import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
@@ -20,11 +20,15 @@ import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.BlockInvalidException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
+import net.bigtai.server.service.StakeService;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.BlockStoreInterface;
@@ -79,12 +83,88 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     @Override
     public SolidityState checkFull(SolidityContext ctx) {
         try {
-            validateCrosstangle(ctx.block(), ctx.store());
+            BlockStoreInterface branchStore = branchStore(ctx);
+            validateCrosstangle(ctx.block(), branchStore);
             return SolidityState.getSuccessState();
+        } catch (BlockInvalidException e) {
+            // Deterministic validation verdict: malformed payload, bad
+            // ownership proof, value creation, replay inside one block.
+            logger.warn("L1 CROSSTANGLE validation rejected for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.getFailState();
+        } catch (VerificationException e) {
+            if (e instanceof VerificationException.MissingDependencyException) {
+                logger.warn("L1 CROSSTANGLE validation deferred for {}: {}", ctx.blockHash(), e.getMessage());
+                return SolidityState.fromMissingCalculation(ctx.block() != null
+                        ? ctx.block().getPrevBlockHash() : null);
+            }
+            logger.warn("L1 CROSSTANGLE validation failed for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.getFailState();
+        } catch (net.bigtai.server.data.TransientCheckException | BlockStoreException e) {
+            // A store read failure is missing chain state, not a verdict on the
+            // block. Mapping it to Invalid dropped a valid CROSSTANGLE on one
+            // node while peers accepted the beacons that reference it.
+            logger.warn("L1 CROSSTANGLE validation deferred for {}: {}", ctx.blockHash(), e.getMessage());
+            return SolidityState.fromMissingCalculation(ctx.block() != null
+                    ? ctx.block().getPrevBlockHash() : null);
         } catch (Exception e) {
             logger.warn("L1 CROSSTANGLE validation failed for {}: {}", ctx.blockHash(), e.getMessage());
             return SolidityState.getFailState();
         }
+    }
+
+    /**
+     * Consensus-visible token/bond reads must be branch facts, not local
+     * confirmation columns. Referenced-block validation already carries the
+     * confirming reward parent; direct connect validation falls back to the
+     * nearest stored beacon/genesis on the candidate's DAG ancestry.
+     */
+    private BlockStoreInterface branchStore(SolidityContext ctx) throws BlockStoreException {
+        BlockStoreInterface store = ctx.store();
+        if (store == null) {
+            return null;
+        }
+        Sha256Hash anchor = ctx.branchAnchor();
+        if (anchor == null) {
+            anchor = nearestStoredRewardAnchor(ctx.block(), store);
+        }
+        return ReferenceVerdicts.branchView(store, ctx.chainlength(), anchor, ctx.base());
+    }
+
+    private Sha256Hash nearestStoredRewardAnchor(Block block, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (block == null) {
+            return null;
+        }
+        java.util.ArrayDeque<Sha256Hash> queue = new java.util.ArrayDeque<>();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        if (block.getPrevBlockHash() != null) {
+            queue.addLast(block.getPrevBlockHash());
+        }
+        if (block.getPrevBranchBlockHash() != null) {
+            queue.addLast(block.getPrevBranchBlockHash());
+        }
+        int budget = 2 * NetworkParameters.CHAINLENGTH_CUTOFF;
+        while (!queue.isEmpty() && budget-- > 0) {
+            Sha256Hash hash = queue.removeFirst();
+            if (hash == null || !seen.add(hash)) {
+                continue;
+            }
+            Block parent = store.get(hash);
+            if (parent == null) {
+                continue;
+            }
+            if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    || parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return parent.getHash();
+            }
+            if (parent.getPrevBlockHash() != null) {
+                queue.addLast(parent.getPrevBlockHash());
+            }
+            if (parent.getPrevBranchBlockHash() != null) {
+                queue.addLast(parent.getPrevBranchBlockHash());
+            }
+        }
+        return null;
     }
 
     @Override
@@ -110,9 +190,6 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      */
     @Override
     public boolean checkPreConfirm(SolidityContext ctx) throws BlockStoreException {
-        if (!ctx.confirmation()) {
-            return true;
-        }
         for (Transaction tx : ctx.block().getTransactions()) {
             String lock = issuanceLock(tx);
             if (lock == null) {
@@ -126,6 +203,35 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
         }
         return true;
+    }
+
+    /**
+     * The deterministic uniqueness identity of a lock-backed issuance: one L0
+     * lock may be minted once on the whole chain branch. Without this key two
+     * byte-valid issuance blocks for the same lock in the SAME beacon were both
+     * accepted (the pre-confirm issued-lock table is only written at confirm),
+     * inflating the wrapped supply. The first accepted reference wins and later
+     * copies are vetoed deterministically, exactly like a token creation.
+     */
+    @Override
+    public String referenceConflictKey(Block block) {
+        java.util.List<String> keys = referenceConflictKeys(block);
+        return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    @Override
+    public java.util.List<String> referenceConflictKeys(Block block) {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (block == null || block.getTransactions() == null) {
+            return keys;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            String lock = issuanceLock(tx);
+            if (lock != null) {
+                keys.add("crosstangle-lock:" + lock);
+            }
+        }
+        return keys;
     }
 
     /**
@@ -145,7 +251,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             String key = ISSUED_LOCK_PREFIX + lock;
             if (ctx.confirmation()) {
                 byte[] existing = ctx.store().getPosState(ISSUED_LOCK_SERVICE, key);
-                if (existing == null || !java.util.Arrays.equals(existing, ctx.blockHash().getBytes())) {
+                if (existing != null && !java.util.Arrays.equals(existing, ctx.blockHash().getBytes())) {
+                    // A lock is minted at most once on a branch. The shared
+                    // pre-confirm verdict already vetoes a replay; this is the
+                    // last-line guard so a legacy/direct confirm can never
+                    // overwrite the recorded issuer with a second block.
+                    throw new BlockStoreException("L1 CROSSTANGLE issuance lock " + lock
+                            + " is already issued by " + Sha256Hash.wrap(existing));
+                }
+                if (existing == null) {
                     ctx.store().savePosState(ISSUED_LOCK_SERVICE, key, ctx.blockHash().getBytes());
                 }
             } else {
@@ -158,6 +272,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     }
 
     private void validateCrosstangle(Block block, BlockStoreInterface store) throws Exception {
+        java.util.Set<String> blockLocks = new java.util.HashSet<>();
         for (Transaction tx : block.getTransactions()) {
             // v1 bridge policy: Track B stablecoins are chain-local. Reject
             // both peg-in mints and peg-out spends here, on the L1 chain where
@@ -165,8 +280,13 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             rejectStablecoinValue(tx, store);
             if (tx.getInputs() == null || tx.getInputs().isEmpty()) {
                 validateIssuance(tx);
+                String lock = issuanceLock(tx);
+                if (lock != null && !blockLocks.add(lock)) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE block mints the same lock twice: " + lock);
+                }
             } else {
-                validateConservation(tx, store);
+                validateConservation(tx, block, store);
             }
         }
     }
@@ -194,7 +314,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         }
         Token token = StablecoinPolicySupport.latestToken(store, hex);
         if (token != null && StablecoinPolicySupport.isStablecoinToken(token)) {
-            throw new BlockStoreException("Track B stablecoin cannot cross the bridge: " + hex);
+            throw new BlockInvalidException("Track B stablecoin cannot cross the bridge: " + hex);
         }
     }
 
@@ -221,19 +341,19 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             return;
         }
         if (!ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "L1 CROSSTANGLE zero-input tx creates value without authenticated bridge issuance");
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
         Object declaredChain = data.get("chainId");
         if (declaredChain == null || !networkParameters.getChainId().equals(declaredChain.toString())) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance declares chain " + declaredChain
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance declares chain " + declaredChain
                     + " but this is chain " + networkParameters.getChainId());
         }
         byte[] signature = tx.getDataSignature();
         if (signature == null || signature.length == 0) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance is not signed");
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance is not signed");
         }
 
         // R4: a DEDICATED issuance key, never the L0 vault key — the vault key
@@ -246,12 +366,12 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         } else {
             String issuancePubKeyHex = bridgeConfiguration.getIssuancePubKeyHex();
             if (issuancePubKeyHex == null || issuancePubKeyHex.isEmpty()) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured");
             }
             PQKey issuanceKey = PQKey.fromPublicOnly(Utils.HEX.decode(issuancePubKeyHex));
             if (!PQScriptUtils.verifyPQ(issuanceKey.getPublicKeyBytes(), signature, tx.getHash())) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key");
             }
         }
@@ -265,28 +385,28 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         Object lockTokenId = data.get(LOCK_TOKEN_ID_KEY);
         Object lockBeneficiary = data.get(LOCK_BENEFICIARY_KEY);
         if (lockAmount == null || lockTokenId == null || lockBeneficiary == null) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance must declare lockAmount, lockTokenId and lockBeneficiary "
                             + "(the L0 vault lock it claims to back)");
         }
         if (tx.getOutputs().size() != 1) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance must have exactly one output (the lock-backed mint)");
         }
         TransactionOutput out = tx.getOutput(0);
         long declaredAmount = ((Number) lockAmount).longValue();
         if (out.getValue().getValue().compareTo(java.math.BigInteger.valueOf(declaredAmount)) != 0) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance mint amount " + out.getValue().getValue()
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance mint amount " + out.getValue().getValue()
                     + " does not match the declared lock amount " + declaredAmount);
         }
         if (!Utils.HEX.encode(out.getValue().getTokenid()).equals(lockTokenId.toString())) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance mints token "
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance mints token "
                     + Utils.HEX.encode(out.getValue().getTokenid()) + " but the lock holds " + lockTokenId);
         }
         Script beneficiaryScript = ScriptBuilder.createOutputScript(
                 Address.fromBase58(networkParameters, lockBeneficiary.toString()));
         if (!java.util.Arrays.equals(beneficiaryScript.getProgram(), out.getScriptPubKey().getProgram())) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance mint recipient does not match the declared lock beneficiary "
                             + lockBeneficiary);
         }
@@ -326,7 +446,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         try {
             sigs = decodeSignatureList(signature);
         } catch (Exception e) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance signature list is malformed");
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance signature list is malformed");
         }
         java.util.Set<String> matched = new java.util.HashSet<>();
         for (String keyHex : pubKeyHexList) {
@@ -339,7 +459,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
         }
         if (matched.size() < required) {
-            throw new BlockStoreException("L1 CROSSTANGLE issuance signature quorum not met: "
+            throw new BlockInvalidException("L1 CROSSTANGLE issuance signature quorum not met: "
                     + matched.size() + " of " + required + " distinct authorized keys");
         }
     }
@@ -377,27 +497,43 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * ownership of every input (no cross-token mint, no spending of another
      * owner's funds, no moving of bonded stake).
      */
-    private void validateConservation(Transaction tx, BlockStoreInterface store) throws Exception {
+    private void validateConservation(Transaction tx, Block txBlock, BlockStoreInterface store) throws Exception {
         Map<String, Coin> valueIn = new HashMap<>();
         Map<String, Coin> valueOut = new HashMap<>();
+        java.util.Set<String> spentOutpoints = new java.util.HashSet<>();
         for (int j = 0; j < tx.getInputs().size(); j++) {
             TransactionInput in = tx.getInputs().get(j);
+            String outpoint = in.getOutpoint().getBlockHash() + ":"
+                    + in.getOutpoint().getTxHash() + ":" + in.getOutpoint().getIndex();
+            if (!spentOutpoints.add(outpoint)) {
+                // Defense in depth: the generic transaction pass also rejects
+                // duplicate inputs, but this handler must not double-count a
+                // repeated outpoint and mint value if it is ever reached alone.
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE transaction repeats an input: " + in.getOutpoint());
+            }
             UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
                     in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
             if (prevOut == null) {
-                throw new BlockStoreException("L1 CROSSTANGLE input UTXO not found: " + in.getOutpoint());
+                // The input may simply not be synced yet. Defer instead of
+                // marking the block permanently invalid on this node.
+                throw new VerificationException.MissingDependencyException(
+                        "L1 CROSSTANGLE input UTXO not found: " + in.getOutpoint());
             }
             if (prevOut.getScript() == null || in.getScriptSig() == null) {
-                throw new BlockStoreException("L1 CROSSTANGLE input has no script or scriptSig");
+                throw new BlockInvalidException("L1 CROSSTANGLE input has no script or scriptSig");
             }
             // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
-            in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+            in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(),
+                    networkParameters.getTransactionVerificationFlags());
             // Bonded stake outputs are locked until a withdrawal mechanism exists.
             if (in.getOutpoint().getIndex() == 0) {
-                StakeRecord bonded = store.getStakeDepositByOutput(
-                        in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash());
-                if (bonded != null) {
-                    throw new BlockStoreException(
+                long slotsPerEpoch = networkParameters.getSlotsPerEpoch();
+                long spendEpoch = StakeService.evaluationEpoch(txBlock, store, slotsPerEpoch);
+                if (StakeService.isGuardedBondOutputAtPosition(
+                        in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
+                        in.getOutpoint().getIndex(), store, slotsPerEpoch, spendEpoch, txBlock)) {
+                    throw new BlockInvalidException(
                             "L1 CROSSTANGLE cannot spend a bonded stake output: " + in.getOutpoint());
                 }
             }
@@ -407,7 +543,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         for (TransactionOutput out : tx.getOutputs()) {
             Coin coin = out.getValue();
             if (coin.signum() < 0) {
-                throw new BlockStoreException("L1 CROSSTANGLE output value is negative");
+                throw new BlockInvalidException("L1 CROSSTANGLE output value is negative");
             }
             valueOut.merge(Utils.HEX.encode(coin.getTokenid()), coin, Coin::add);
         }
@@ -416,7 +552,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         for (Map.Entry<String, Coin> entry : valueOut.entrySet()) {
             Coin inCoin = valueIn.get(entry.getKey());
             if (inCoin == null || inCoin.compareTo(entry.getValue()) != 0) {
-                throw new BlockStoreException("L1 CROSSTANGLE tx does not conserve value for token "
+                throw new BlockInvalidException("L1 CROSSTANGLE tx does not conserve value for token "
                         + entry.getKey() + ": in=" + (inCoin == null ? 0 : inCoin.getValue())
                         + " out=" + entry.getValue().getValue());
             }
@@ -424,7 +560,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         for (Map.Entry<String, Coin> entry : valueIn.entrySet()) {
             Coin outCoin = valueOut.get(entry.getKey());
             if (outCoin == null || outCoin.compareTo(entry.getValue()) != 0) {
-                throw new BlockStoreException("L1 CROSSTANGLE tx does not conserve value for token "
+                throw new BlockInvalidException("L1 CROSSTANGLE tx does not conserve value for token "
                         + entry.getKey());
             }
         }

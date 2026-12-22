@@ -566,12 +566,15 @@ public class P2PRelayService {
      * one, and every byte/JSON variant of one vote maps to the same key.
      */
     static String signedVoteKey(AttestationData att) {
-        if (att == null || att.getMessageHash() == null) {
+        if (att == null || att.getMessageHash() == null || !att.withinByteBounds()) {
             return null;
         }
         byte[] signature = att.getSignature();
+        // Hash the signature instead of embedding it in hex: an oversized
+        // signature must not create an oversized dedupe key, while a forged
+        // copy still hashes to a different key.
         return att.getMessageHash().toString() + ":"
-                + (signature == null ? "" : java.util.HexFormat.of().formatHex(signature));
+                + net.bigtai.core.Sha256Hash.of(signature == null ? new byte[0] : signature);
     }
 
     private final class Listener implements P2PListener {
@@ -664,11 +667,6 @@ public class P2PRelayService {
                     return false;
                 }
                 evictSeenVotes(System.currentTimeMillis());
-                if (ValidatorPubkeyIndex.resolve(
-                        Utils.sha256hash160(attestation.getValidatorPubkey())) == null) {
-                    seenVotes.remove(voteKey);
-                    return false;
-                }
                 long slotsPerEpoch = Math.max(1, networkParameters.getSlotsPerEpoch());
                 // Assigned slot is relative to the SLOT epoch (att.epoch), not
                 // the target epoch: they can differ during finality catch-up.
@@ -679,16 +677,11 @@ public class P2PRelayService {
                     return false;
                 }
                 store = storeService.getStore();
-                TXReward tip = store.getMaxConfirmedReward();
-                long currentEpoch = tip == null ? 0
-                        : tip.getChainLength() / Math.max(1, networkParameters.getSlotsPerEpoch());
-                if (attestation.getTargetEpoch() > currentEpoch + 2
-                        || attestation.getTargetEpoch() < currentEpoch - 1024) {
-                    seenVotes.remove(voteKey);
-                    return false;
-                }
                 // processVote now reports acceptance: a garbage/unauthenticated
                 // vote used to be cached and relayed as if it were valid.
+                // No node-local membership or chain-tip window gate here: a
+                // relay whose stake/tip view lags must not drop a valid vote
+                // that a peer will accept; processVote owns the validation.
                 if (!casperServiceProvider.getObject().processVote(attestation, store)) {
                     seenVotes.remove(voteKey);
                     return false;

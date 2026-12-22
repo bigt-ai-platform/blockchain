@@ -1,0 +1,90 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.base.ReorgOutcomeClassificationTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T11:12:37,082 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:12:37,090 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg DEFERRED: monotone-finality guard could not read the finalized checkpoint: net.bigtai.server.data.TransientCheckException: finality tip chainlength is unavailable for abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de
+2026-12-22T11:12:37,116 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 0
+2026-12-22T11:12:37,117 WARN  [main] n.b.s.s.b.ServiceVerifyReward: Reorg DEFERRED: monotone-finality guard could not read the finalized checkpoint: net.bigtai.server.data.TransientCheckException: finality tip chainlength is unavailable for abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 1.596 s <<< FAILURE! -- in net.bigtai.server.service.base.ReorgOutcomeClassificationTest
+[ERROR] net.bigtai.server.service.base.ReorgOutcomeClassificationTest.deterministicConsensusInvalidFailureProducesARejectedOutcome -- Time elapsed: 0.972 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:31)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:183)
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.deterministicConsensusInvalidFailureProducesARejectedOutcome(ReorgOutcomeClassificationTest.java:115)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate -- Time elapsed: 0.007 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: net.bigtai.exception.VerificationException$MissingDependencyException: missing ref ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.server.service.base.ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate(ReorgOutcomeClassificationTest.java:103)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   ReorgOutcomeClassificationTest.deterministicConsensusInvalidFailureProducesARejectedOutcome:115 expected: <true> but was: <false>
+[ERROR]   ReorgOutcomeClassificationTest.transientReconnectFailuresDoNotProduceAQuarantineCandidate:103 net.bigtai.exception.VerificationException$MissingDependencyException: missing ref ==> expected: <true> but was: <false>
+[INFO] 
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  3.316 s
+[INFO] Finished at: 2026-12-22T11:12:37+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

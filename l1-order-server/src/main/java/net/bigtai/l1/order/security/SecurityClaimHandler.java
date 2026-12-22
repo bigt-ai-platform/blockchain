@@ -119,7 +119,7 @@ public class SecurityClaimHandler implements BlockTypeHandler {
             return SolidityState.getFailState();
         }
         SecurityActionInfo action = stored.info;
-        if (ctx.chainlength() > 0 && ctx.chainlength() < action.getPayChainlength()) {
+        if (ctx.chainlength() >= 0 && ctx.chainlength() < action.getPayChainlength()) {
             return SolidityState.getFailState();
         }
         if (SecurityActionSupport.latestToken(ctx.store(), action.getTokenId()) == null) {

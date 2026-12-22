@@ -1,0 +1,6 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[30m2026-12-22T01:59:11,558[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.b.L1CrosstangleHandler[m: L1 CROSSTANGLE validation failed for null: L1 CROSSTANGLE block mints the same lock twice: ordermatch:aa:0
+[30m2026-12-22T01:59:12,861[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.b.L1CrosstangleHandler[m: L1 CROSSTANGLE issuance replay rejected for lock ordermatch:aa:0 already issued by 273a38ba8c7b4ba55d060d5dbcb5df7f9429fda211003dda99e6c30cd6fca9cc

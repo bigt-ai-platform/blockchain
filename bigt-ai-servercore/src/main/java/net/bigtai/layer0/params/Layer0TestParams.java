@@ -31,6 +31,7 @@ public class Layer0TestParams extends TestParams {
     public Layer0TestParams() {
         super();
         this.chainId = "L0";
+        this.id = ID_UNITTESTNET + "-" + this.chainId;
         setBridgeVaultScripts(Map.of(chainId, harnessVaultScript()));
     }
 

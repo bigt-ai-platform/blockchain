@@ -284,7 +284,8 @@ class IntraBeaconLifecycleConflictTest {
             refs.add(block.getHash());
         }
         return ReferenceVerdicts.evaluate(4L, refs, store.proxy(),
-                new ServiceBaseCheck(null, params, null, null));
+                new ServiceBaseCheck(null, params, null, null),
+                genesis.getHash(), genesis.getHash());
     }
 
     private static Block slashingBlock(NetworkParameters params, Block parent, PQKey offender,

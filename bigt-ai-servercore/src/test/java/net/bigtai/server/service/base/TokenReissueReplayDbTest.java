@@ -189,7 +189,8 @@ public class TokenReissueReplayDbTest {
                 new TokenCreationHandler());
 
         ReferenceVerdicts.Result result = ReferenceVerdicts.evaluate(4L,
-                List.of(first.getHash(), second.getHash()), store, check);
+                List.of(first.getHash(), second.getHash()), store, check,
+                genesis.getHash(), genesis.getHash());
 
         assertEquals(1, result.accepted().size(),
                 "only one issuance for the same (tokenid, index) may be accepted in a beacon");

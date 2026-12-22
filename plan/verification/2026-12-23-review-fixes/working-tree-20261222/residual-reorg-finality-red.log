@@ -1,0 +1,151 @@
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/3]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/3]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.base.ReorgFinalityChainDerivedTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T11:00:14,987 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 7
+2026-12-22T11:00:15,004 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 089aee538524959e97f62ba19f28b88b70f73fe11c8cf8dd416cd8324fe29159
+   version: 1   time: 1532913262 (2018-07-30T01:14:22Z)
+   height: 17
+   chain length: 0
+   previous: 30f6dda08cf6a7246c0dfc91a135a49054b5b0a2603cd54aa18c1c4acf9b2aa3
+   branch: 30f6dda08cf6a7246c0dfc91a135a49054b5b0a2603cd54aa18c1c4acf9b2aa3
+   merkle: 0b933cc3f8fb3c65af4447708437daa8cf834d4285e216d6af83390a1e47c707
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  0b933cc3f8fb3c65af4447708437daa8cf834d4285e216d6af83390a1e47c707
+     
+2026-12-22T11:00:15,010 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 1354ee4bdd02bca7254342e647a1b4079bbe1b45fa6a908695ef5c93c1253ee5
+   version: 1   time: 1532919780 (2018-07-30T03:03:00Z)
+   height: 18
+   chain length: 0
+   previous: f99cb9fedc538af913c7ff770ff253e496a071d67e9e5f122443ae900dc70835
+   branch: f99cb9fedc538af913c7ff770ff253e496a071d67e9e5f122443ae900dc70835
+   merkle: 938438c5234c17f72ee6a87516d38c10eba94d4ff71e3fd825471434d2288c68
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  938438c5234c17f72ee6a87516d38c10eba94d4ff71e3fd825471434d2288c68
+     
+2026-12-22T11:00:15,011 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: 5bf6e3e9f6c6cb56d22cc5e1bcd2286fe1fd74f5ca4d0ec8b66e6c2d4e0fae8f
+   version: 1   time: 1532903137 (2018-07-29T22:25:37Z)
+   height: 7
+   chain length: 0
+   previous: 4ab9d3bf2b4d5ac28a5e4d6a5c47be98e8f275e7126fa043199358176409f2b8
+   branch: 4ab9d3bf2b4d5ac28a5e4d6a5c47be98e8f275e7126fa043199358176409f2b8
+   merkle: 8037117354346189b0801c27707413da1733d09bb863f1622bd113778ea488c3
+   blocktype: BLOCKTYPE_BEACON
+   1 transaction(s):
+  8037117354346189b0801c27707413da1733d09bb863f1622bd113778ea488c3
+     
+2026-12-22T11:00:15,012 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (0) inputs fully local
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 1.856 s <<< FAILURE! -- in net.bigtai.server.service.base.ReorgFinalityChainDerivedTest
+[ERROR] net.bigtai.server.service.base.ReorgFinalityChainDerivedTest.belowFinalitySplitDefersEvenWhenLocalCheckpointIsGenesis -- Time elapsed: 1.832 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a below-finality split must defer off the ancestry-derived anchor, not the local Casper checkpoint ==> expected: <DEFERRED> but was: <ADOPTED>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.server.service.base.ReorgFinalityChainDerivedTest.belowFinalitySplitDefersEvenWhenLocalCheckpointIsGenesis(ReorgFinalityChainDerivedTest.java:111)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   ReorgFinalityChainDerivedTest.belowFinalitySplitDefersEvenWhenLocalCheckpointIsGenesis:111 a below-finality split must defer off the ancestry-derived anchor, not the local Casper checkpoint ==> expected: <DEFERRED> but was: <ADOPTED>
+[INFO] 
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.032 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.647 s]
+[INFO] bigt-ai-servercore ................................. FAILURE [  3.948 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  4.877 s
+[INFO] Finished at: 2026-12-22T11:00:15+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :bigt-ai-servercore

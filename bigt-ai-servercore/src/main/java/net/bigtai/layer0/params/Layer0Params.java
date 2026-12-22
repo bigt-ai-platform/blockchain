@@ -49,10 +49,10 @@ public class Layer0Params extends MainNetParams {
     private static java.util.Map<String, java.util.List<String>> productionAnchorSigners() {
         java.util.Map<String, java.util.List<String>> map = new java.util.LinkedHashMap<>();
         map.put("ordermatch", productionSignerSubset(0, 1, 2));
-        map.put("social", productionSignerSubset(1, 2, 3));
+        map.put("SOCIAL", productionSignerSubset(1, 2, 3));
         map.put("prediction", productionSignerSubset(2, 3, 4));
-        map.put("payment", productionSignerSubset(0, 3, 4));
-        map.put("contract", productionSignerSubset(0, 1, 4));
+        map.put("PAYMENT", productionSignerSubset(0, 3, 4));
+        map.put("L1-contract", productionSignerSubset(0, 1, 4));
         map.put("evm", productionSignerSubset(0, 2, 4));
         map.put("nft", productionSignerSubset(1, 3, 4));
         return java.util.Collections.unmodifiableMap(map);
@@ -103,6 +103,7 @@ public class Layer0Params extends MainNetParams {
     public Layer0Params() {
         super();
         this.chainId = "L0";
+        this.id = ID_MAINNET + "-" + this.chainId;
         // 2026-12-20 review item 12: consensus clock values are CHAIN facts.
         setSlotIntervalMs(12_000L);
         setSingleProposer(false);

@@ -84,6 +84,64 @@ class SiblingDecisionUnknownOnUnreadableCountTest {
                 "the confirmed marker stays recorded after the undecided comparison");
     }
 
+    @Test
+    void canonicalMarkerRowNotLocalConfirmedFlagDecidesTheChainlengthGate() throws Exception {
+        NetworkParameters params = TestParams.get();
+        Fixture fixture = new Fixture(params);
+        ServiceVerifyReward service = new ServiceVerifyReward(
+                mock(ServerConfiguration.class), params, null, Json.jsonmapper());
+
+        Map<String, byte[]> pos = new HashMap<>();
+        pos.put("chainlen/cl_2", fixture.marker.getHash().getBytes());
+        Method gate = ServiceVerifyReward.class.getDeclaredMethod(
+                "sameChainlengthGateEntry", Block.class, long.class, BlockStoreInterface.class);
+        gate.setAccessible(true);
+
+        // Local per-hash flag says confirmed, canonical confirmed-at-height row
+        // says a different block occupies this height: the stale marker must
+        // reopen, not quarantine the candidate.
+        BlockStoreInterface staleMarker = fixture.store(pos, true, false, 2L);
+        Object reopened = gate.invoke(service, fixture.candidate, 2L, staleMarker);
+        assertEquals(fixture.candidate.getHash(), reopened,
+                "the canonical height row, not the local confirmed flag, decides marker liveness");
+
+        // Local flag says unconfirmed, canonical row still names the marker:
+        // the marker is live and the gate must attempt the sibling comparison.
+        BlockStoreInterface liveMarker = fixture.store(pos, false, true, 2L);
+        Throwable thrown = assertThrows(InvocationTargetException.class,
+                () -> gate.invoke(service, fixture.candidate, 2L, liveMarker)).getCause();
+        assertEquals(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                thrown.getClass(),
+                "an unreadable count on a canonically confirmed marker must defer");
+    }
+
+    @Test
+    void canonicalMarkerRowNotLocalConfirmedFlagDecidesTheSlotGate() throws Exception {
+        NetworkParameters params = TestParams.get();
+        Fixture fixture = new Fixture(params);
+        ServiceVerifyReward service = new ServiceVerifyReward(
+                mock(ServerConfiguration.class), params, null, Json.jsonmapper());
+
+        Method gate = ServiceVerifyReward.class.getDeclaredMethod(
+                "sameSlotGateEntry", Block.class, BlockStoreInterface.class);
+        gate.setAccessible(true);
+        Map<String, byte[]> stalePos = new HashMap<>();
+        stalePos.put("slotmap/beacon_10", fixture.marker.getHash().getBytes());
+        Object reopened = gate.invoke(service, fixture.candidate,
+                fixture.store(stalePos, true, false, 6L));
+        assertEquals(fixture.candidate.getHash(), reopened,
+                "a stale slot marker whose canonical height moved must reopen");
+
+        Map<String, byte[]> livePos = new HashMap<>();
+        livePos.put("slotmap/beacon_10", fixture.marker.getHash().getBytes());
+        Throwable thrown = assertThrows(InvocationTargetException.class,
+                () -> gate.invoke(service, fixture.candidate,
+                        fixture.store(livePos, false, true, 6L))).getCause();
+        assertEquals(net.bigtai.exception.VerificationException.MissingDependencyException.class,
+                thrown.getClass(),
+                "a canonically live marker must still reach the sibling comparison");
+    }
+
     private static final class Fixture {
         final Block genesis;
         final Block marker;
@@ -100,6 +158,11 @@ class SiblingDecisionUnknownOnUnreadableCountTest {
         }
 
         BlockStoreInterface store(Map<String, byte[]> pos, boolean markerConfirmed) {
+            return store(pos, markerConfirmed, markerConfirmed, 2L);
+        }
+
+        BlockStoreInterface store(Map<String, byte[]> pos, boolean localConfirmed,
+                boolean canonicalConfirmed, long canonicalChainlength) {
             return (BlockStoreInterface) java.lang.reflect.Proxy.newProxyInstance(
                     getClass().getClassLoader(), new Class<?>[] { BlockStoreInterface.class },
                     (proxy, method, arguments) -> {
@@ -128,7 +191,14 @@ class SiblingDecisionUnknownOnUnreadableCountTest {
                                 return 0L;
                             }
                             case "getRewardConfirmed":
-                                return markerConfirmed;
+                                return localConfirmed;
+                            case "getRewardConfirmedAtHeight": {
+                                long cl = ((Number) arguments[0]).longValue();
+                                return canonicalConfirmed && cl == canonicalChainlength
+                                        ? new net.bigtai.core.TXReward(marker.getHash(),
+                                                true, false, null, null, cl)
+                                        : null;
+                            }
                             case "getActiveStakeDepositsOnAncestry": {
                                 throw new net.bigtai.server.data.TransientCheckException(
                                         "injected active-count read failure");
@@ -188,6 +258,15 @@ class SiblingDecisionUnknownOnUnreadableCountTest {
             Transaction tx = new Transaction(params);
             tx.setData(new RewardInfo(parent.getHash(), new HashSet<>(), tag.length()).toByteArray());
             block.addTransaction(tx);
+            try {
+                net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(10L, 1L, 0L, parent.getHash());
+                sd.setAttestations(new java.util.ArrayList<>());
+                sd.setAttestationRoot(net.bigtai.server.service.CasperService
+                        .computeAttestationRoot(sd.getAttestations()));
+                block.addTransaction(net.bigtai.core.SlotDataCodec.toTransaction(params, sd));
+            } catch (java.io.IOException e) {
+                throw new AssertionError(e);
+            }
             block.invalidateTransactionHashes();
             return block;
         }

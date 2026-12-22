@@ -92,10 +92,17 @@ public class PeerManagerTest {
         // No peer.dnsSeeds and no network params -> nothing to bootstrap from.
         assertTrue(manager.dnsSeedsForBootstrap().isEmpty());
 
-        // Otherwise the network parameters' DNS seeds are used (this was the
-        // missing wiring that left /getPeers empty).
+        // Shipped parameters carry no placeholder DNS seed; an operator that
+        // configures a seed on the chain parameters gets it wired through.
         manager.networkParameters = new MainNetParams();
-        assertFalse(manager.dnsSeedsForBootstrap().isEmpty());
+        assertTrue(manager.dnsSeedsForBootstrap().isEmpty());
+        MainNetParams configured = new MainNetParams() {
+            {
+                dnsSeeds = new String[] { "enrtree://test-seed@example.org" };
+            }
+        };
+        manager.networkParameters = configured;
+        assertEquals(List.of("enrtree://test-seed@example.org"), manager.dnsSeedsForBootstrap());
 
         // An explicit peer.dnsSeeds override wins.
         config.setDnsSeeds(List.of("srv://_bigtangle._tcp.example.org"));

@@ -2,6 +2,8 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +45,16 @@ class P2PRelayVoteKeyTest {
                 "the message hash does not commit the signature");
         assertNotEquals(P2PRelayService.signedVoteKey(real), P2PRelayService.signedVoteKey(forged),
                 "a forged signature must not replace the real vote in the dedupe set");
+        assertTrue(P2PRelayService.signedVoteKey(real).length() < 200,
+                "the relay dedupe key is a fixed-size digest, not signature-sized");
+    }
+
+    @Test
+    void anOversizedVoteHasNoRelayDedupeKey() {
+        AttestationData oversized = vote();
+        oversized.setSignature(new byte[9_000]);
+        assertNull(P2PRelayService.signedVoteKey(oversized),
+                "a vote outside the consensus byte bounds must be rejected before dedupe");
     }
 
     private AttestationData vote() {

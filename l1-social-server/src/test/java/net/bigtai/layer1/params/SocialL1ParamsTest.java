@@ -2,6 +2,7 @@ package net.bigtai.layer1.params;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
@@ -88,6 +89,17 @@ public class SocialL1ParamsTest {
         assertTrue(params instanceof SocialL1Params, "non-test SERVER_NET must select the main params");
         assertFalse(params instanceof SocialL1TestParams);
         assertEquals("SOCIAL", params.getChainId());
+    }
+
+    @Test
+    public void chainIdParticipatesInParameterIdentity() {
+        SocialL1Params a = new SocialL1Params("SOCIAL");
+        SocialL1Params b = new SocialL1Params("SOCIAL-B");
+        assertEquals("Mainnet-SOCIAL", a.getId());
+        assertEquals("Mainnet-SOCIAL-B", b.getId());
+        assertNotEquals(a, b);
+        assertNotEquals(a.hashCode(), b.hashCode());
+        assertNotEquals(a.genesisTag(), b.genesisTag());
     }
 
     private static SocialL1NetworkConfiguration configuration(String net, String chainId) throws Exception {

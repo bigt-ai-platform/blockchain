@@ -222,7 +222,7 @@ public class UnconfirmedParentConflictTwoNodeDbTest {
         // then connect P as an unconfirmed side-branch beacon.
         BlockStoreService nodeX = newNode(urlX);
         Block sibling = null;
-        for (int attempt = 0; attempt < 32 && sibling == null; attempt++) {
+        for (int attempt = 0; attempt < 256 && sibling == null; attempt++) {
             Block candidate = signedBeacon(base, seedKey, 65L + attempt, 64L, 64L, Set.of(),
                     List.of(), nowSeconds - 2 + attempt, List.of());
             if (candidate.getHash().toString().compareTo(parent.getHash().toString()) > 0) {

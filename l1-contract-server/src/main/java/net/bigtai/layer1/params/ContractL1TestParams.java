@@ -14,6 +14,7 @@ public class ContractL1TestParams extends TestParams {
     public ContractL1TestParams(String chainId) {
         super();
         this.chainId = chainId;
+        this.id = ID_UNITTESTNET + "-" + chainId;
     }
 
     @Override
