@@ -1,0 +1,172 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/5]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 2.448 s <<< FAILURE! -- in net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[ERROR] net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest.claimPayGateIsEnforcedAtCharacteristicZeroAndOneAndOpensAtPayPosition -- Time elapsed: 2.425 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a claim must be rejected at chainlength 0 when payChainlength is 2 ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest.claimPayGateIsEnforcedAtCharacteristicZeroAndOneAndOpensAtPayPosition(SecurityClaimPayChainlengthZeroDbTest.java:130)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 4.284 s <<< FAILURE! -- in net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[ERROR] net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest.unconfirmedTokenRowCannotAuthorizeASecurityActionOnOneNodeOnly -- Time elapsed: 4.262 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: two nodes must reach the same verdict for the same action beacon ==> expected: <[]> but was: <[85df126d348209154f012a5a321df3a2495ba748f4973a9a348e037c26e4a8c9]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest.unconfirmedTokenRowCannotAuthorizeASecurityActionOnOneNodeOnly(SecurityUnconfirmedTokenPreConfirmDbTest.java:129)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   SecurityClaimPayChainlengthZeroDbTest.claimPayGateIsEnforcedAtCharacteristicZeroAndOneAndOpensAtPayPosition:130 a claim must be rejected at chainlength 0 when payChainlength is 2 ==> expected: <false> but was: <true>
+[ERROR]   SecurityUnconfirmedTokenPreConfirmDbTest.unconfirmedTokenRowCannotAuthorizeASecurityActionOnOneNodeOnly:129 two nodes must reach the same verdict for the same action beacon ==> expected: <[]> but was: <[85df126d348209154f012a5a321df3a2495ba748f4973a9a348e037c26e4a8c9]>
+[INFO] 
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.035 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.582 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  0.198 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.036 s]
+[INFO] l1-order-server .................................... FAILURE [  9.357 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  10.468 s
+[INFO] Finished at: 2026-12-22T00:07:09+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project l1-order-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/l1-order-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :l1-order-server

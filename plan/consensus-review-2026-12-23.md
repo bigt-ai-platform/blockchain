@@ -4357,3 +4357,55 @@ explicit confirmation of a consensus rule change.
 | Artifact parity | Verified | Host jar and container `/app/app.jar` SHA-256 `f7e0341ac65ccf61941cf7076ce40d641ba1ae7d591761b3e7cfad9db819ca08`; image `layer0-server:review-2026-12-21-c4`, id `sha256:7a8517e00efb6e8ccdafdc21e5c13e9ea1ea7ec44567430f20b1e4182fdcdd96` (`docker-image-parity.txt`). |
 | Docker gate | Green on C4 tree `4f4083ccf` | `run-tests.sh` exit 0 (`All tests passed.`), `fault-drill-5.sh` exit 0, `seed-outage-drill.sh` exit 0 (finality resumed epoch 1 -> 5, `c0ea97abce70090d...`), `leak-drill-5.sh` exit 0 (leak restored finality epoch 1 -> 8 while 2/5 stayed offline; all five agreed on `7fde811a4000fc02...`). The first leak attempt failed only because concurrent commit `a6e145fb6` replaced the running script mid-run; the rerun with the updated harness passed. Concurrent commits `a6e145fb6` (harness) and `d93813943` (unrelated stablecoin policy) landed during the gates and are not part of the recorded jar/image SHA; re-cut and re-gate the eventual branch head before deployment. |
 | Deployment | Fresh genesis required | The rule applies unconditionally from genesis with no activation epoch or height and no legacy fallback. Existing L0/ORDER chains cannot adopt it without a fresh L0/ORDER genesis; every node must run the same image. |
+
+## Re-review fixes — 2026-12-23 (C-1, C-2, H-1, H-2, M-1)
+
+Baseline `799348cc4`. Evidence:
+`plan/verification/2026-12-23-review-fixes/` (`README.md`, red/green logs,
+verify logs). PostgreSQL-backed red tests were written and run before any
+production change for all five findings.
+
+**Status: C-2 and M-1 are local hardening merged on `main`; C-1, H-1 and H-2
+are approval-gated consensus acceptance-rule changes and are NOT merged on
+`main`.** They are implemented with their red/green regressions on branch
+`consensus/2026-12-23-review-pending-approval` (rebased onto this verified
+`main`: `799afb3e9`, `e2e591cdf`, `3436b5f01`). Merging them needs explicit user
+approval, a fresh L0/ORDER
+genesis (or an explicitly designed migration mechanism) and one coordinated
+image, per `AGENTS.md`. No activation epoch or height was added.
+
+| ID | Status | Change and evidence |
+|---|---|---|
+| C-2 | Fixed locally (local hardening) | `GhostService.executeGhost` now derives LMD votes from the stored reward DAG below the chain-derived fork-choice root, not the node's confirmed tip; `weighLatest`/`voteWeight` weight each vote by the active stake of the branch its target names (`branchStake` ancestry reader), not the local stake row; `processAttestation`/`observeBeacon` use the same branch-derived authority; the wall-clock `slotsight` proposer boost was removed from GHOST. The confirmed-tip read is still performed only as a readability probe (FC-N7). No activation gate. **Red:** `GhostForkChoiceLocalStateDbTest` failed on baseline (`expected childB head ... but was branchA head`) with a local unconfirmed STAKE row, different confirmed tip and wall-clock slotsight. **Green:** test 1/1, related fork-choice suites 79 tests 0 failures (`green-c2-m1.log`, `green-related.log`). |
+| M-1 | Fixed locally (local hardening) | `ReferenceVerdicts.effectiveStore` now exposes only branch-confirmed facts: local confirmed/Invalid flags for a block not accepted on the branch are normalized away; branch-accepted references derive their confirming chainlength from the cumulative branch summary; direct `preConfirmAllows` wraps raw stores in the same overlay using the branch summary at the ancestry anchor. No activation gate. **Red:** `RawStoreConsensusReadGuardDbTest` failed on baseline (node X with a locally confirmed policy row not on the beacon ancestry vetoed the transfer while node Y accepted it). **Green:** test 1/1, same related suite 79/79 (`green-c2-m1.log`, `green-related.log`). Follow-up `91cb32fb7` keeps legacy callers that supply no ancestry anchor on the previous raw-store read, preserving `VetoReferenceParityIT` (`green-m1-followup.log`). |
+| C-1 | Open — explicit approval required (implemented on pending branch) | `SecurityActionSupport.latestToken` returned the latest unconfirmed token row when no confirmed row existed, so a gossiped/stored token issuance authorized a security action on one node only. Fix: return only confirmed tokens. **Red:** `SecurityUnconfirmedTokenPreConfirmDbTest` (`accepted expected <[]> but was <[action hash]>`); **green on pending branch** targeted 3/3 and related 31/31 (`red-c1-h1.log`, `pending-branch-targeted-green.log`, `pending-branch-related-green.log`). Not on `main`. |
+| H-1 | Open — explicit approval required (implemented on pending branch) | `SecurityClaimHandler.validate` used `ctx.chainlength() > 0 && ctx.chainlength() < payChainlength`, skipping the pay gate at chainlength 0. Fix: apply the gate for every non-negative chainlength. **Red:** `SecurityClaimPayChainlengthZeroDbTest` (`expected <false> but was <true>` at chainlength 0); **green on pending branch** targeted 3/3 and related 31/31. Not on `main`. |
+| H-2 | Open — explicit approval required (implemented on pending branch) | `StablecoinPolicyHandler.checkPreConfirm` used the delayed binding policy view for `previousPolicyHash` continuity, rejecting v2 while confirmed v1 was still inside its binding delay. Fix: compare version/previousPolicyHash with the highest confirmed policy on the ancestry (`activePolicy(..., Long.MAX_VALUE, ...)`); transfer enforcement keeps the delayed binding view. **Red:** `StablecoinPolicyDelayContinuityDbTest` (`expected <true> but was <false>` for v2 naming confirmed v1 at chainlength 5, delay 4); **green on pending branch** targeted 3/3 and related 31/31. Not on `main`. |
+
+Verification on `main` (`91cb32fb7`):
+
+- `mvn -q -DskipTests package`: exit 0 (`package.exit`, `package.log`).
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
+- Full `mvn -B -ntp clean verify`: **BUILD SUCCESS**, exit 0, all 8 modules
+  (`mvn-verify.exit`, `mvn-verify.log.gz`). Final executable jar SHA-256:
+  `81acea483616a1cd11705bf9b34c4ddb9205345b7a9f6fd9abebfa105ff3b04c`
+  (`jar-sha256.txt`). An intermediate full verify run failed in
+  `VetoReferenceParityIT.delayedStablecoinPolicyBindsAtTheBeaconChainlengthNotAtReferenceChainlength`
+  because unanchored legacy calls were being normalized as branch reads; the
+  follow-up above fixed it and the clean verify rerun passed
+  (`failed-full-verify-before-m1-followup.log.gz` retains the red run).
+- Docker acceptance gates (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+  `seed-outage-drill.sh`, `leak-drill-5.sh`) and exact jar/image parity remain
+  **open** because Docker is unavailable on this host. C-2/M-1 change shared
+  servercore fork-choice/reference mechanics, so every node must run one
+  coordinated image; no consensus rule gate or genesis change was introduced
+  by those two local fixes.
+- Carried "Not covered" list from the opening review remains open except for
+  the specific paths exercised here (`executeGhost` weights/DAG votes,
+  `weighLatest`, `observeBeacon`/`processAttestation` vote authority,
+  `ReferenceVerdicts` overlay confirmation reads, `StablecoinPolicyHandler`
+  continuity, `SecurityActionSupport.latestToken`, `SecurityClaimHandler`
+  pay-chainlength gate). The broader not-covered list (gossip slashing,
+  `ServiceVerifyReward` unconfirm bodies, P2P/HTTP, EVM/contract paths,
+  `Layer0Params` values, 12-22 Mediums 25/26/27/30) was not newly audited in
+  this pass.

@@ -1,0 +1,246 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/3]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/3]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.store.StablecoinPolicyStoreDbTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.060 s -- in net.bigtai.store.StablecoinPolicyStoreDbTest
+[INFO] Running net.bigtai.server.service.GhostVoteDepthTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.028 s -- in net.bigtai.server.service.GhostVoteDepthTest
+[INFO] Running net.bigtai.server.service.base.TokenReissueReplayDbTest
+2026-12-22T00:18:54,364 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.364 s -- in net.bigtai.server.service.base.TokenReissueReplayDbTest
+[INFO] Running net.bigtai.server.service.base.SettlementReferencesTest
+[INFO] Tests run: 23, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.141 s -- in net.bigtai.server.service.base.SettlementReferencesTest
+[INFO] Running net.bigtai.server.service.base.BranchDerivedReferenceMembershipTest
+2026-12-22T00:18:54,598 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.075 s -- in net.bigtai.server.service.base.BranchDerivedReferenceMembershipTest
+[INFO] Running net.bigtai.server.service.ForkChoiceStakeSnapshotDeterminismTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.386 s -- in net.bigtai.server.service.ForkChoiceStakeSnapshotDeterminismTest
+[INFO] Running net.bigtai.server.service.ConfirmationPositionOnAncestryTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.017 s -- in net.bigtai.server.service.ConfirmationPositionOnAncestryTest
+[INFO] Running net.bigtai.server.service.ForkChoiceHybridGateTest
+2026-12-22T00:18:58,263 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=2 current=1 total=5 candStake=200/203 curStake=1/203 forkOrder=false → adopt=false
+2026-12-22T00:18:58,299 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=3 current=2 total=5 candStake=3/203 curStake=200/203 forkOrder=false → adopt=false
+2026-12-22T00:18:58,300 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=2 current=3 total=5 candStake=200/203 curStake=3/203 forkOrder=false → adopt=true
+2026-12-22T00:18:58,328 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=2 current=1 total=3 candStake=200/201 curStake=1/201 forkOrder=false → adopt=true
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.321 s -- in net.bigtai.server.service.ForkChoiceHybridGateTest
+[INFO] Running net.bigtai.server.service.IntraEpochHeadVoteForkChoiceTest
+2026-12-22T00:18:58,339 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-22T00:18:58,340 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=false → adopt=false
+2026-12-22T00:18:58,346 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-22T00:18:58,347 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 candStake=0/100 curStake=0/100 forkOrder=false → adopt=false
+2026-12-22T00:18:58,349 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-22T00:18:58,349 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-22T00:18:58,351 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-22T00:18:58,352 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-22T00:18:58,358 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-22T00:18:58,359 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+2026-12-22T00:18:58,360 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-22T00:18:58,360 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+2026-12-22T00:18:58,361 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=100/100 curStake=0/100 forkOrder=true → adopt=true
+2026-12-22T00:18:58,362 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=1 total=1 candStake=0/100 curStake=100/100 forkOrder=false → adopt=false
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.031 s -- in net.bigtai.server.service.IntraEpochHeadVoteForkChoiceTest
+[INFO] Running net.bigtai.server.service.RejectionHistoryForkChoiceTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.028 s -- in net.bigtai.server.service.RejectionHistoryForkChoiceTest
+[INFO] Running net.bigtai.server.service.ForkOrderLengthLeadTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in net.bigtai.server.service.ForkOrderLengthLeadTest
+[INFO] Running net.bigtai.server.service.GhostSolidChildTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in net.bigtai.server.service.GhostSolidChildTest
+[INFO] Running net.bigtai.server.service.ForkChoiceReadFailureTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.021 s -- in net.bigtai.server.service.ForkChoiceReadFailureTest
+[INFO] Running net.bigtai.server.service.UnconfirmedParentConflictTwoNodeDbTest
+2026-12-22T00:19:02,174 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T00:19:02,403 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=2ms slotData=0ms dep=7ms
+2026-12-22T00:19:02,463 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=15ms slotData=13ms dep=1ms
+2026-12-22T00:19:02,498 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+2026-12-22T00:19:02,505 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 331 ms.
+2026-12-22T00:19:02,533 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T00:19:02,591 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=0ms dep=2ms
+2026-12-22T00:19:02,628 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=11ms slotData=9ms dep=1ms
+2026-12-22T00:19:02,639 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=1 slotService=false
+2026-12-22T00:19:02,646 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 112 ms.
+2026-12-22T00:19:02,658 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T00:19:02,715 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=0ms dep=1ms
+2026-12-22T00:19:02,752 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=0 current=0 total=1 → adopt=unknown (no deterministic branch order)
+2026-12-22T00:19:02,762 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 103 ms.
+2026-12-22T00:19:02,783 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T00:19:02,852 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=0ms slotData=0ms dep=2ms
+2026-12-22T00:19:02,856 DEBUG [main] n.b.s.DatabaseFullBlockStoreBase: Rollback database batch write with connection: org.postgresql.jdbc.PgConnection@521c67f0
+2026-12-22T00:19:02,865 WARN  [main] n.b.s.BlockStoreService: Block isFailState. remove it from ChainBlockQueue.   hash: 848b7dce427a2a3c0af7eea8059a5df5ddd830684a0aaaf0f5365dabe6020db6
+   version: 1   time: 1797895140 (2026-12-21T23:19:00Z)
+   height: 65
+   chain length: 65
+   previous: 38f868219013366923a9e211e93fbea93ccb79f9f8043c63dba2160ad24f27bd
+   branch: 38f868219013366923a9e211e93fbea93ccb79f9f8043c63dba2160ad24f27bd
+   merkle: c22037820d808fc0330fe88c1e96081e9d86e82e0e98d374194b515b72b95449
+   blocktype: BLOCKTYPE_BEACON
+   3 transaction(s):
+  b183a7081d7cca4e5713fd80b336d9b507d925f95d34d5b7bee3ef364dd15676
+       197c4e63836cbd8c5ed3253a66accd7e1adf4fb6a7dd05fd1ef87fe65f522a22
+          out  DUP HASH160 PUSHDATA(20)[09198bb54f130ea04f58e5f92027496611919265] EQUALVERIFY CHECKSIG
+ [1000:bc]
+  06dbdcdd15e7bf105631833ddba2f849984cfc42bf3f3e75d0948a803742cbd9
+     
+2026-12-22T00:19:02,879 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 96 ms.
+2026-12-22T00:19:02,887 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T00:19:02,969 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=0ms dep=5ms
+2026-12-22T00:19:02,976 DEBUG [main] n.b.s.DatabaseFullBlockStoreBase: Rollback database batch write with connection: org.postgresql.jdbc.PgConnection@19e2db7c
+2026-12-22T00:19:02,985 WARN  [main] n.b.s.BlockStoreService: Block isFailState. remove it from ChainBlockQueue.   hash: 848b7dce427a2a3c0af7eea8059a5df5ddd830684a0aaaf0f5365dabe6020db6
+   version: 1   time: 1797895140 (2026-12-21T23:19:00Z)
+   height: 65
+   chain length: 65
+   previous: 38f868219013366923a9e211e93fbea93ccb79f9f8043c63dba2160ad24f27bd
+   branch: 38f868219013366923a9e211e93fbea93ccb79f9f8043c63dba2160ad24f27bd
+   merkle: c22037820d808fc0330fe88c1e96081e9d86e82e0e98d374194b515b72b95449
+   blocktype: BLOCKTYPE_BEACON
+   3 transaction(s):
+  b183a7081d7cca4e5713fd80b336d9b507d925f95d34d5b7bee3ef364dd15676
+       197c4e63836cbd8c5ed3253a66accd7e1adf4fb6a7dd05fd1ef87fe65f522a22
+          out  DUP HASH160 PUSHDATA(20)[09198bb54f130ea04f58e5f92027496611919265] EQUALVERIFY CHECKSIG
+ [1000:bc]
+  06dbdcdd15e7bf105631833ddba2f849984cfc42bf3f3e75d0948a803742cbd9
+     
+2026-12-22T00:19:02,989 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 101 ms.
+2026-12-22T00:19:03,159 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Re-organize after split at height 63
+2026-12-22T00:19:03,160 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Old chain head: 
+    hash: 38f868219013366923a9e211e93fbea93ccb79f9f8043c63dba2160ad24f27bd
+   version: 1   time: 1797895139 (2026-12-21T23:18:59Z)
+   height: 64
+   chain length: 64
+   previous: cab4f58076be701771ce6013663a9474a90d2b0fbcf4cfe998be3fa21e2c014d
+   branch: cab4f58076be701771ce6013663a9474a90d2b0fbcf4cfe998be3fa21e2c014d
+   merkle: 2d91ba33bbe13a4999dcd7ebafcf66bae43331d4e3797213032faf443d7cb59b
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  1352091b12b346998cae976945d0bcabe8991b4d3d471787a093c2fafc2d56a4
+       886c8738317166754b63f04fc092f538061a361408c1d0f337d62075a505ffb9
+     
+2026-12-22T00:19:03,160 INFO  [main] n.b.s.s.b.ServiceVerifyReward: New chain head: 
+    hash: 5852853781507e61ede8a7c34a207564bc653b5349cecc84fd3338ef476f793b
+   version: 1   time: 1797895139 (2026-12-21T23:18:59Z)
+   height: 64
+   chain length: 64
+   previous: cab4f58076be701771ce6013663a9474a90d2b0fbcf4cfe998be3fa21e2c014d
+   branch: cab4f58076be701771ce6013663a9474a90d2b0fbcf4cfe998be3fa21e2c014d
+   merkle: 8dce818cc2c093bc4dbd86a0e498b1ce9c5be07fc5e78e1235e9a782fd5e1beb
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  5b663e958f7de1c16d1cf22c5a133a367d958f86d673b2d15c115938f8d666cf
+       b348d5e5cb2b5607a8c44e32f2a19987ee81620e1bb40ba8bc35f734df4320e5
+     
+2026-12-22T00:19:03,161 INFO  [main] n.b.s.s.b.ServiceVerifyReward: Split at block: 
+    hash: cab4f58076be701771ce6013663a9474a90d2b0fbcf4cfe998be3fa21e2c014d
+   version: 1   time: 1797895138 (2026-12-21T23:18:58Z)
+   height: 63
+   chain length: 63
+   previous: abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de
+   branch: abb48aceab4e9e8006e0f2c6c9be67402a045627dccc192bd541def9b95a47de
+   merkle: 63fe75b69ac0f52a297cf7e37a10efd0fe75e22d3bdd73a5701750516e32576c
+   blocktype: BLOCKTYPE_BEACON
+   2 transaction(s):
+  75901c1988af28c270efa746443c7f5b54dec36db4d0faade01e21b366fbb3ed
+       567ce58ddd4b90cba5040a12b92245b92df7a86aaebe8772612f604660e616de
+     
+2026-12-22T00:19:03,163 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: Reorg proceeding: winning chain (1) inputs fully local
+2026-12-22T00:19:03,185 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=11ms slotData=6ms dep=1ms
+2026-12-22T00:19:03,221 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=10ms slotData=7ms dep=1ms
+2026-12-22T00:19:03,231 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=1 slotService=false
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.810 s -- in net.bigtai.server.service.UnconfirmedParentConflictTwoNodeDbTest
+[INFO] Running net.bigtai.server.service.SlashingApplicabilityReadFailureTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.019 s -- in net.bigtai.server.service.SlashingApplicabilityReadFailureTest
+[INFO] Running net.bigtai.server.service.UnconfirmedParentValidationDbTest
+2026-12-22T00:19:06,199 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=22ms slotData=12ms dep=3ms
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.941 s -- in net.bigtai.server.service.UnconfirmedParentValidationDbTest
+[INFO] Running net.bigtai.server.stablecoin.StablecoinPolicySupportTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.018 s -- in net.bigtai.server.stablecoin.StablecoinPolicySupportTest
+[INFO] Running net.bigtai.server.stablecoin.StablecoinPolicyHandlerTest
+2026-12-22T00:19:06,307 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a2008eb0b72e747d9680aba28238d3b41d8d8b6c4d9b619d1344285ca1f98baacdba3510267355e6ea26de44351514f2013f658761d44380338087abdec587ba09be5fb58b8908e710a9329720824a237c41006c899279c9ca0833e528491b4f2343259429d5a3e36faae96f274d174c30ab696b6b3d520033f0c7c01e0c8ab9b7770a7ab2896eb3a2b0f2fefb0503d2715dc74f41c85b9791348cf746ebdf0dc28ffac5b892f80f2e9e0941b5376dd77f837c20d6acf913ab07055d6497a1d9f33630be066060c82ee015b84af1cfc0f57fd5028ba2422147378ec1de0d8252bde265bdbda5416146cef1604842f264f45009b9cbd291e82d2f4a5f6025550b74beb8a88c1fe0b7f02c8888b32eabe220b43ba25edce2339cd373f57b7b65980e70d1b01b389a3d17b828d410bf1cca1a45aaaa1fc57872a9b249892c3b67e705d51007b4c5d56f4a60cde58b474fc16d0954f2d0dba46429b6e9a6f626117d2089d872f99e61910bad6effdf517ed1c2f9bc62a6e3064cb06de3deea9b195c687145633deef2309fb099d7ce7b7df4080b4ce9187c49c9a54a9484a8e1ee7f4a08aae9ca8368ab157423cf1bee0ed9c66ec232b7881a01a8253c22afa52d2724c00fc435d849d219bb6d64dda1631b60fb8ade0e8593efc349d41efb0e5405fc7a84d12e9940fbd593ccb784dc5846d13ac6325a8c563f879b548183e72591cea1d0ef9f06700cd9a8d0a9d2995633dca40c00abf88e7f4f08f7ceb6b71abd439762196f808840187fb7f2b8d459067aea292daaa4a6027d7b91504b57981ce116c0075fced2dc210e580576258455392e95eb962aab2728d1e2a5f3decc2a32bf9f4eb50c799f38a880fe8474c677932909512ea15b2537dccf17ba7f1d85a307f780647623b4b18f884fa6056d9050bcdf0a483bb686b8b0c634a571a0fa9e457a7871325c1d46b0b0fc2130eb50768fdc3b10be6eeea34c2307b4c19be0450c060b67b4b5adade50424ad8d21df90ac55f965928b90d3a4991cd64f98a495ea2461b583a25d045de6515439c27ae26893ecd8b4679dbc5e09c5853af4f4789e353afa4bc8789886c85c3beeef1d20f7f4739730200e41d5949a04682d977ca82349dcfda275d4f929135cf03e20ff201570b13601f8399f8ecf20c5f9b80aceac6f126d2197c22a62c63990c0fa79a95e6de4dda2d08cab654479e638ab6f3b7ced191f122733d16d3a6004ac772180a99a21420e14ad7b5f07bbab562091b497ca264c8e4284ce8c0f20da534872237c30aaa3ad85e02ba7d1928a66c321c9d0838af466e5b1adcd0022e7ae7094555547258ac3120fee9906556323f16e31ee87755601c37d9737745eb00239f5e70ec2b121d774e71c3e188335d2805397d692b8c7d8469d0aca1f21ede4209b7d9b0c985a2d3c6c86a302acd1855913b63ad586df9f9746ed3a6d83823f2f5c9aa969900617b3a6da79c5032c4f971998ccce0079052c534fb3953b587e760d947c3465b6cb94fb69ec667fc4c79426f0268fc630cf2a6b055054a3cdcb8c742c83288231dbaab60171a015bd071ff02dd22ce0556d5b55373d2163fa86b4dce132b9da936a07acec574837daa6d855ae3f51e12bd511d3e93a7cec3594f519b40d3d37355076478840b427b44bba1220e839f8aeb50b0c0c887d1a3e232ad8f830a2961926280cbcb0ba8c8df3f4ffbfd15f96af285266efff518ac11c930cb0fbd1cc93a77220c5ed4b7b6279968c037bb4ce1e89eee2bf2a573f8b6454c469bd95128c2b240f154413f804abb80d714ee9b3dbbeb6600db6ff3386f1449677811b648fc7e712199d4cb271daf7fab7d0fc8a8742ae3b015ddb27e5e2702b6a505da87d767ce0e018fe45c7aab0c9a37853caa0bb6bb8a198bc31ac30bcd1b6c0b8d52cfecc943136b15f607ee384e1aba717a2e6f7e3bf1dc7485ab3e7ad89e7e825bda0fc07aafaf2e47da3c5ec61bccb54f29cd1f26eb480e23f6be932a8b5cde6dca96f450ef85f00bd510a85e20f27c47f66ab54273f60cb2ba21c5877f85ccca12719d11c865848a4a18bd6c2ebf45d2ca184136f8549e41ab4d9d4dc54e6c62b50946fcfb679a9a1619c237f087ebaf838d67f10079a64944a7dd3b784b9257b47b4a9b8cdfbabf4f43bb080a61d99c70f84b42cafbfb42dd182b649ef1db98699ada4f69af4262bf889992cfb7e44e7661d40cba0b77232148438995f0784a207cfb59adb13a2831306f760b4b3d78365486d3c3e62e9c68dae6d9af7b803ff7fdd52a6f9a41565077ce3d6d0e0490c9da24f99d0f5b7f23fd5d2b684d3add650223ed3d0c0e53235dc24abf9de60f33222b8d633f5936cae52d1e261dab74a7aca5e94710df3440ac2860ab527869682cf0f31a360326b0d259b2a491abcc5c7ab271a044ab5f88fa166327fa4c88ef0acb4dbb871f8836e3aa596697e9c98fa7702a61bdb61a8dae542795c06e52d82b43459f3e81e64f552e1952f7ce5bb2a57df5f5d021f36b04a2d0ea466362a78c16789624962a0ef258565e8c5fcbebf9f5ed94dbf1a35ca8999a83a22f1edc53dcd8a46263b6d48b398ca4b70b2232c7c27f0891e25bcf013e73f7c0d6666b897c0f5d62e3a62c53b36eafc65e6f3af917049d53845c640002f0796f89de759e4a365105fc0c517673fcf62457049982ddf316ba6a2d577f78de4c0b78f211f88e59c656de40b9250b44e76eb3abec5c722de966a5a50d024c4b676ea9357e46f55d434d50a129e91371014542809cc0790a718bf4affe140ac6cbd931be20cd4bf77229701c646cd62f056c4af0e25795ae7060d34eebc79d6f16ea59f5e13b901f1232ebce80d25a4873fa48c033a5ce2db4a7001fb7ec543aa1210f2dba1619240d2c9783287fc4dcf36f51322242c19a91411d9474c3a1eab0314991f53a47220c8cceb8b914f00b52bb190d99929e528c0bdf2cbce838f785a321c4c2025bae647db28c612fe68b545a52b5c7cce9bc362022c6361790a8533c91f15486e8f88f71617c9bda9420e758e7077fe6eb0d0a8ba0bd309080e25d673a547d5940c349df7c0be445eee69e4a9efc16b66b125cf8bad4485365b665e23fbcd24bc14700ec69b72020b08df05e82e3104d19f9b5f1128398bc9291beba7cdd4f7494c7dfe24da46bef59914f1ec933dd2261abce77a0aac79153c7cc41fb318e89e40e49935a85cd4097fd92efe41c6a7feff8b4de21d510d7917fd965c0abaab7cf679255f3d5319a38b1633308c6a9cf0200a886b1d66b78cd5d3b22049373a72e99e148f45a11a80d03d4ff94226f1acdcb46c8b4583ebbb39498c50dc7c2a3d6c68f48cbb80256ddbce5ff7f457eb48d7b8a63993ecf84294ff323dcae552c36214d3012c6710c1a29c911bf8eafcbd6cb116a40e60f8d4549f673804dfbd55cbb2ef988b4c51aae635258f8edb6e2bd49a3cf1bafc44c1ce61621387bf8e042a86aa76d4ab150a862b3c290fd44ee5eb90f6a6b31dbce8ce0d674ad4c2dfa50c157747bebec7919a58b3cb5b0f9c04e5210e580d0257397a7164a8f59a284ecaecad85925f6a88c823a5a18c7128a60e73bc6ca1bb30fda27162e919a674c75e3d463283a549e4e051c27d6cc58dafb08289923c89b7315a1 input address mos5nYYGXBmSzfcCr5X3PWJvGA2YzPndSR mode DENYLIST entries 1
+2026-12-22T00:19:06,307 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin pre-confirm veto token policy: block null chainlength 2
+2026-12-22T00:19:06,330 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin policy lookup token 050101010a20af3184bfc4309d49d1c01a6656d65452e4baa714d1a4060a43add5970773fb1d064fff5fb69f243ebfefdee3fec815f226b65f9196f1cbf6db65854ae4376bac090c88d085f86d70c212c91444db8736e5523f5b185284ab2c4d1d869902baab1b382b51b78f16499bb725604950b65f45a49a29d0bb36d9a5d9390b434f9724c6e5be701ff0aa2e31e066048a41bb40900e31b1df40634904071a145a72008d9c1f09a9fc0a63d70ae60e7965e1d727a258ef35340686af8481ef29d2f8479568b3209e49e53e1b304de7276387565d9a7e83c95e6ba6be6f07f077ef844777f47827d633ea7c693a134ff63b0ab082ac90550c271c3b1931159f1bb4937bf6611293cffc6bf2c5acf40204ea3a23070b35efd8f3d29fefb9751b14ce865ce5699c54013c648ebf0c54a269fad817072abc25d22573d3c2fcbd6829c1e75247f205429bfcf8bc05a8fb1112238d2205131eef647bdf07cc3a0f75bf056c7ac0a204bc89edf46feecd2d034bcc25f5f2d03e890a901c20a384d96a0f99e7fccdf403a00a31b586e5cb5e384211ccd5ed1fb2a9e5f30d3b86bef4cb8d59c7ff39d166becba6739a3a02155f8643b2e7f6861c128379baf62dd6d15923746d60ddee8358d198f34a21981b73be3b4c71920b8619aee6cd44084f334924af8630f47b670a313fe733a98d775b1dbbca071157970452d67999c21295e8a55e44ec902a4ae1a95b3b0a19926b93cceb82ff6e26894ae74b15d0ecf75e8c86466ca5a77d18e67f2074d5ee7e6d05d9837c07d5539644c33db2fbb196affa2a076cb0f6417a27d8db05be764c7829f68da39dfacea6afb4cd89dd0d130fd6bcb7b006ea337af5081a0286fd2ad371d773c24ec16aeb7831f1c4cbd8b9099663dd927d865e6a4a06f43ddbf53eff2762a5d6cdcb4078f1100070fda02dcf0836a8f961e560cd44576d251eab5acd0a2999dd4431916a35b5a6b403197bcdbf82baafd256a75794718c50697c9b1de58e8dda00b90a38656b62dc50a0c56b8a18e454fda447aa7cf56e7ff68d5e4cf0148fdec97d252010bb842b9884a79d5361e861798450602a3c3fd2687c8ce62d36014fce02c915acdfa9a0314649517965e8e415046c5081e2ef9b658845aeee6c8bfc298375770a77bc0cce7a3067d60e81a1e92ee31af98bc23be49fa10fd33e0d0afbbdf0d678ad479970f423b00efd732038060f49e2f9d131795db9c7fb6deab3603e19d1403e569e0882dd8e4f82543638294ed67e823f9e8e92912f3d892946f11100d8e6ab46aac33f0927d959c9f64158f3eddc0e772d09839aeb31689491174baf4c9a50eae756e959488593aee1dca207a83f3520fda0a08e3abde205e98a20a770149d93e5dddd2d4c68f531eb23ffa1b13eba24c9acd751c071c0828af3e99baecd18f491b235e8fbfc2d92bbbe4e2bde83cc8e9642be7458913b3766d9595cd64bfc822ed03821530f2fb4b8f20404bcfae568b735dfb32fc9767314d6f28b62dd4460e4268cf7f082d90f2a1fc49ef665d197c70e8dc946f4de6f25595358c847542fb922794416afafc2e3443eda6a9af1a8fa8ad1e9f06903575b1576409368ce9439785f722954d89ad05bfeae401baecf8f9026370762e75f68168416637b726d60b502b1892ee8bb5a6da8088f2ab9e83f5051679bd7f2b9d495c3b7b2ed519845dacda54ad0ede4323ccf3454fd9c4d375dfd80826d0f66d8518997769170877dc7f69bee92b4589304636854e4b73d35fb13d764a174f42d6626580ddaa202db68694c40e7af066366186bc8b111ab89eaf7a7f9e38d989da1433987f0d69631d464c45c5685c6636c148f00fa619a1970b0ff344c2186d98d26beac29a56c6adf82bb87d9f1e30152f9232b4ae3a07866e9650e394f22186b6f766653a9b43565ddb4a78c005747c7c76cd7c94ee7178ab561c9b5d91878ab2944ace8bddf910dd6e82e9d24e2b9b98649b0368977cf5692c35b9340060cb36d1c85081f8616da7d1ab90cd0d5179b07f209187111acade13d9b5c152d6534901c4b617c73233614d32d55e49c44c74f83aeaa365d55b2f78fd8501ab7fd1e3501e84276faac862de305ae20369a1b1b5ecb18888301cf819ffdc59dc369ce05bad9a4f064ea7b61616803497d0a21a452354aa125e78b6ec438e1a00cf3635a12044c6732563ba1251d50922cf9d997a27ec543e1c20d2a1c0556938afff290e789e20b8ada7541c4abd3b0777959390106bd120feb2a25400dea4bf3d5f60ea9fa34e79121c7e89c3d011ea507ccc0c8d56b67c40a111791885f0166128d1443ca1ca5937da6e573cbd8ad6837d867a534e5676c6f50f311e7ca52cc4e072d6498e897744e82b53d30eee44c9a2dc9a35488a1b5daacf1b6df4a72b9be7cd7e51757499a6c5d804cf86cc8f992db59715ae658c1ec21c27d5ba96158d463f471bf833e6560f714d444465d2e4bd290c9f860b3f991553ac84450f357f7a359fb7abd90d6ce1e3da809c05fbfe863daa66dfeb1d1df70487ff1ddfc617e19ad00b9e0b7598964513f5a795ad19b4f2222f09d288f2f46b99b7f3f816815dc62e075d270fc1521e9a83c5014a935d5394db30ba58b6cb21932f67f0f1491088a850c22beb669a42f1e369122c22f385fe6517d080474092d96b5c95880dd3d18e85be01193a07a0af3750f29bd040eefaaabf311615293e58edab9abdb7ca07eb9f27e71b23889f7b82feef16b5ecbbb0a5010063bd79bf50c4e1ed864bd04967c5fd7da41e1b0c8ba8c3bb4f7e6c4844fc546da29e22153bcb61ab97b232f13f60fcf81f85f8fd194b75ebee25d89e6e48a553608f8d84f1bc2370511657ac4427ce73a467379c3e4aa1671e2a76a1eaba91be2c3efdea3e18a45f6ac2764960d594dd1663dd817ec2828cf19773080abd97644b9da228d78c6f4c524caea62e3abf96b498dc613af39a5fb7e6e8c004364ec91ea85c6da080d8933904e78f7bd74ee1f5f6033c5301d39cf7451b28e39f6ea0d264122932d17fbf276a973cef9f72ecf327fa65a2ebfc8460c22c25069b6199cfcb9db51a7e396dff37ed34a2ddc8b5888f5d7c43649136650c17919e9b91c872be5e4ac87c814041d0cab051378c20b7ec04bcaccac4112210adcef1366b4e7dcf63e0bf0045377cec2e13ba2773777e5a0f6c0bdcb54dfb819d6738ea44fd0653d41d47ca282803c2f20765c5a7dd6dcb4d9b8b67b7c6878f95d5ce1f3bdbf3fd663996bf59ba2887064bb36c29672670162fc706c4057c38769141286767971f2d62f77752f24dc95a9fa45307d786afe2f2cc896a16a8bda803bf8c6222b0908546568b1766cc308d18cfd8933d06f5e8ed29fd122edd3edcb31e1e460c364cb1e2f4f7925029b9b0eff78f4b516d958a4726de081733beff7facd117375c060eb2667c58cfa345d5f1e0ed5f3d11fa5c7ae779de5012c2930af8c3ce4ee8b227c9357114c4cc4e112726c7715730f74bb85fec1c44850289a9f527cfa3a7a07feb55424b5453e4298529d66a1bba79f7a1f9909ca0bd4a31c79ae204758ba86b9d7b02f707b72fa65b41c24175a3072436867f3100b6d9ca18d2be9074b21c81c1d4f5c34f42b8a40d726a5a8d52cacce20a4ebcb1ad7a92930 -> 1
+2026-12-22T00:19:06,331 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a20af3184bfc4309d49d1c01a6656d65452e4baa714d1a4060a43add5970773fb1d064fff5fb69f243ebfefdee3fec815f226b65f9196f1cbf6db65854ae4376bac090c88d085f86d70c212c91444db8736e5523f5b185284ab2c4d1d869902baab1b382b51b78f16499bb725604950b65f45a49a29d0bb36d9a5d9390b434f9724c6e5be701ff0aa2e31e066048a41bb40900e31b1df40634904071a145a72008d9c1f09a9fc0a63d70ae60e7965e1d727a258ef35340686af8481ef29d2f8479568b3209e49e53e1b304de7276387565d9a7e83c95e6ba6be6f07f077ef844777f47827d633ea7c693a134ff63b0ab082ac90550c271c3b1931159f1bb4937bf6611293cffc6bf2c5acf40204ea3a23070b35efd8f3d29fefb9751b14ce865ce5699c54013c648ebf0c54a269fad817072abc25d22573d3c2fcbd6829c1e75247f205429bfcf8bc05a8fb1112238d2205131eef647bdf07cc3a0f75bf056c7ac0a204bc89edf46feecd2d034bcc25f5f2d03e890a901c20a384d96a0f99e7fccdf403a00a31b586e5cb5e384211ccd5ed1fb2a9e5f30d3b86bef4cb8d59c7ff39d166becba6739a3a02155f8643b2e7f6861c128379baf62dd6d15923746d60ddee8358d198f34a21981b73be3b4c71920b8619aee6cd44084f334924af8630f47b670a313fe733a98d775b1dbbca071157970452d67999c21295e8a55e44ec902a4ae1a95b3b0a19926b93cceb82ff6e26894ae74b15d0ecf75e8c86466ca5a77d18e67f2074d5ee7e6d05d9837c07d5539644c33db2fbb196affa2a076cb0f6417a27d8db05be764c7829f68da39dfacea6afb4cd89dd0d130fd6bcb7b006ea337af5081a0286fd2ad371d773c24ec16aeb7831f1c4cbd8b9099663dd927d865e6a4a06f43ddbf53eff2762a5d6cdcb4078f1100070fda02dcf0836a8f961e560cd44576d251eab5acd0a2999dd4431916a35b5a6b403197bcdbf82baafd256a75794718c50697c9b1de58e8dda00b90a38656b62dc50a0c56b8a18e454fda447aa7cf56e7ff68d5e4cf0148fdec97d252010bb842b9884a79d5361e861798450602a3c3fd2687c8ce62d36014fce02c915acdfa9a0314649517965e8e415046c5081e2ef9b658845aeee6c8bfc298375770a77bc0cce7a3067d60e81a1e92ee31af98bc23be49fa10fd33e0d0afbbdf0d678ad479970f423b00efd732038060f49e2f9d131795db9c7fb6deab3603e19d1403e569e0882dd8e4f82543638294ed67e823f9e8e92912f3d892946f11100d8e6ab46aac33f0927d959c9f64158f3eddc0e772d09839aeb31689491174baf4c9a50eae756e959488593aee1dca207a83f3520fda0a08e3abde205e98a20a770149d93e5dddd2d4c68f531eb23ffa1b13eba24c9acd751c071c0828af3e99baecd18f491b235e8fbfc2d92bbbe4e2bde83cc8e9642be7458913b3766d9595cd64bfc822ed03821530f2fb4b8f20404bcfae568b735dfb32fc9767314d6f28b62dd4460e4268cf7f082d90f2a1fc49ef665d197c70e8dc946f4de6f25595358c847542fb922794416afafc2e3443eda6a9af1a8fa8ad1e9f06903575b1576409368ce9439785f722954d89ad05bfeae401baecf8f9026370762e75f68168416637b726d60b502b1892ee8bb5a6da8088f2ab9e83f5051679bd7f2b9d495c3b7b2ed519845dacda54ad0ede4323ccf3454fd9c4d375dfd80826d0f66d8518997769170877dc7f69bee92b4589304636854e4b73d35fb13d764a174f42d6626580ddaa202db68694c40e7af066366186bc8b111ab89eaf7a7f9e38d989da1433987f0d69631d464c45c5685c6636c148f00fa619a1970b0ff344c2186d98d26beac29a56c6adf82bb87d9f1e30152f9232b4ae3a07866e9650e394f22186b6f766653a9b43565ddb4a78c005747c7c76cd7c94ee7178ab561c9b5d91878ab2944ace8bddf910dd6e82e9d24e2b9b98649b0368977cf5692c35b9340060cb36d1c85081f8616da7d1ab90cd0d5179b07f209187111acade13d9b5c152d6534901c4b617c73233614d32d55e49c44c74f83aeaa365d55b2f78fd8501ab7fd1e3501e84276faac862de305ae20369a1b1b5ecb18888301cf819ffdc59dc369ce05bad9a4f064ea7b61616803497d0a21a452354aa125e78b6ec438e1a00cf3635a12044c6732563ba1251d50922cf9d997a27ec543e1c20d2a1c0556938afff290e789e20b8ada7541c4abd3b0777959390106bd120feb2a25400dea4bf3d5f60ea9fa34e79121c7e89c3d011ea507ccc0c8d56b67c40a111791885f0166128d1443ca1ca5937da6e573cbd8ad6837d867a534e5676c6f50f311e7ca52cc4e072d6498e897744e82b53d30eee44c9a2dc9a35488a1b5daacf1b6df4a72b9be7cd7e51757499a6c5d804cf86cc8f992db59715ae658c1ec21c27d5ba96158d463f471bf833e6560f714d444465d2e4bd290c9f860b3f991553ac84450f357f7a359fb7abd90d6ce1e3da809c05fbfe863daa66dfeb1d1df70487ff1ddfc617e19ad00b9e0b7598964513f5a795ad19b4f2222f09d288f2f46b99b7f3f816815dc62e075d270fc1521e9a83c5014a935d5394db30ba58b6cb21932f67f0f1491088a850c22beb669a42f1e369122c22f385fe6517d080474092d96b5c95880dd3d18e85be01193a07a0af3750f29bd040eefaaabf311615293e58edab9abdb7ca07eb9f27e71b23889f7b82feef16b5ecbbb0a5010063bd79bf50c4e1ed864bd04967c5fd7da41e1b0c8ba8c3bb4f7e6c4844fc546da29e22153bcb61ab97b232f13f60fcf81f85f8fd194b75ebee25d89e6e48a553608f8d84f1bc2370511657ac4427ce73a467379c3e4aa1671e2a76a1eaba91be2c3efdea3e18a45f6ac2764960d594dd1663dd817ec2828cf19773080abd97644b9da228d78c6f4c524caea62e3abf96b498dc613af39a5fb7e6e8c004364ec91ea85c6da080d8933904e78f7bd74ee1f5f6033c5301d39cf7451b28e39f6ea0d264122932d17fbf276a973cef9f72ecf327fa65a2ebfc8460c22c25069b6199cfcb9db51a7e396dff37ed34a2ddc8b5888f5d7c43649136650c17919e9b91c872be5e4ac87c814041d0cab051378c20b7ec04bcaccac4112210adcef1366b4e7dcf63e0bf0045377cec2e13ba2773777e5a0f6c0bdcb54dfb819d6738ea44fd0653d41d47ca282803c2f20765c5a7dd6dcb4d9b8b67b7c6878f95d5ce1f3bdbf3fd663996bf59ba2887064bb36c29672670162fc706c4057c38769141286767971f2d62f77752f24dc95a9fa45307d786afe2f2cc896a16a8bda803bf8c6222b0908546568b1766cc308d18cfd8933d06f5e8ed29fd122edd3edcb31e1e460c364cb1e2f4f7925029b9b0eff78f4b516d958a4726de081733beff7facd117375c060eb2667c58cfa345d5f1e0ed5f3d11fa5c7ae779de5012c2930af8c3ce4ee8b227c9357114c4cc4e112726c7715730f74bb85fec1c44850289a9f527cfa3a7a07feb55424b5453e4298529d66a1bba79f7a1f9909ca0bd4a31c79ae204758ba86b9d7b02f707b72fa65b41c24175a3072436867f3100b6d9ca18d2be9074b21c81c1d4f5c34f42b8a40d726a5a8d52cacce20a4ebcb1ad7a92930 input address mgZiQx73guJu2AHqYach84vZ6FzLvFWjsn mode DENYLIST entries 1
+2026-12-22T00:19:06,343 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin policy lookup token 050101010a20d6f92708db3a3bf3705d24be734c3810b4f5285549f7335ebfb00bd9e28018af9a87ee060cb2f4adfd96f05840bd350185d1f09e5cce5bd920733f14604d8f8c8ba2800a390028f4c592ae0d9926d3edd4e43d305545ad219f53c18c2b34f79c56e5931e3695193726aff0d0c895d26b79102a5ad26d9a3115177e01129da8a617ce893b53c9bb4fdd637166c5e533818b4ad5a51b7a6964c6413ee89695c15f504a1af25a51057f11c3863d886b3e72d65f2521bfb6a62db4a57913340aef34f2498b0e3c46622d055137a7cc6db032b8e54497ca68aa188399d73c21c46c42a0c3295eecff253850a08a57d186bb7382402f29ecc0fbc3816b4758e398eb413d2a06b2f20cf4f04c2ed0d2c39e66f9e2c4eee840e83a3ae6a33a6b180ab4d6b7cf6343f7c6ecdf7a01695b693e684036e8353b176574c6b598e7f9dc76e3dd0a3cf581572c58ff3607b55294a6ca72ad98a35c893697efb5447cade5a4607987024bb4cff75cf801bb290414a14d7682d65d7228e721fe0d7548d5d3fc7a2648494270d3cb073102525307a67bcde8fae608f246948c7d784a1a900f9719923e6bdac813162cd179c4d53b8f2d476a328e3b2b5977e35eb1786eae98d2d981402bc5196d2b8d6a408b12fe4d83e3d1f74b4fd8522bbdc7b07a265eeebe5c25b9be8693018d9c5420ed0361fa9b7dea07af1e66c3bfb175388bb2a8928fd0672be109580fb91711ea5325410e27d045e8c770bc73f4eb094dd914b927e516662a51482116f377669e6dcc094189a85f94bac6357054b1fb5b4deade31aaff606d53878a3de73abb945554016983b3bc8a9e94d0d26bc50d2cb310868d5e73314520001c3680e48461bc8675b4cbc520a493a4429e3433227c66857e1218f27cbfe55657556499de982c75db94f553189e7835bfd47dd91d80cd9c6ea1ec622d88bbb812f93ffe949dfa549aac860ad99ecf4e40392f01bf094a1ade55e8dd35bce104a0b93ee6e6fb9318aed86deb19330c75f2aaa7bd64cda9cc2a520ceb95396feb73135cf326508f83bec6a2a3446c950995aa02b1c7e4270fd466b886e72e9fef7e9ff20227c7ad0d7085ea7d5a80e3c480c696fd67f0a1246262535e28a19b8c0f2d74c6381c6a9cd2ac390b0f4fd24ea1d13ec115d3f1caecef8691316a5c5d141ebc659baf835687d1f70ced0a2c120622d3d7b153b0289947292d2834f07b150be5d41c3c1d4221648083625b9cac70c2235210d1c0efc79b1eb179d60098432af65d7b2d06b51c46c7f04972d0e771f9ecaab1fdc430200fe9ef9ae73aa35f236f75f6f5bd565d5d4fc810d97fe8a61b0f79c2194facf74f221ba58cba6533bc5b3e5cd82c57ae3fb1ca3db2fdd5153329c9bc2e2579094ea5ab89f74f3ae53df89465bea56b415c024bd42ad313e75a8644b863fcf329255bc8ece242742f005de3c12a158e5a5b23cc776f6cfce824805d199cb7f446ae48f818da0a18d748c2ea0f4bb65028a9f20399e70d66ef93c0e1feb35ac72606767c5f3ff89a52c504bf400f8fe76717cbdfc3ee292d1a530f9d9fa0855788ae63363a0fe48e5a0a5b117dba5e012bfd7862f75577130fbc67968c0b54345d0832698da38ca3535aae27457fd323ab55dc9ec59631805de93f1d09a674536d2eb00a76ed7635f388170a4dfc2242e3c809d8e4f30c255301014666c2629a8565df0a4039ed2328ead7b5962004969fd1d3972a8d3476c86c6575b95f1360cb2a0cf9eb11d20e80719e44a2f49015229e96fbba88b4d83e1af9c73499aeccb83cb903eda578ea56471176ccaf5bc009cb07aa72f93f4f54e090043904f8f7a5f638dab29dfc743ad23869c8e03349f34f18bf31732036b86a47c4cc15620f7f6aba6eb623ae07c2fd278401c92fc7bf52d484150698e7e3e6e18ffe2d599ffb88138ab9ec765d1395760a9f16631c4519ce76da3b7b4891d9aa2d3c03ad6f6cf1e833f8e4a86b6eb9a6b2e9726317d31eee8a93f3a03c3c87d4df0ac879df2b3b6738a147a09c00aa265336cdfe7b7f686db5852754389d364f59bf593a24be3a56670ddf71d8766e517f3bb4d3af594d2b49f6eb5546a7af52dd74336ed7ad23c6760faea5011824d9a6e0e90ffe3f8d4dda4ca53269f52d440e6ca3c69e091e44a075ce11c7bc583565ab0ab581f51139dce7798e74ebaefb1d8b508453584fea392e54ed02f63574aa87af9f95bb70fd30b56b379410a54c8f261068fb98045b207cbfccb55affb0cd848c56772042a9b2e8d24337a4227656ee2d8df592e2ba22b22d84f84a0b13dc44ecae6168aadc1dd40e62f407d14bbd53bd5d613354ca894334cee0a4cd8591a900bb8991231af5b49ca3e46a68989a83a69d4ce1e564271c47481efe0132c97533a872bee0b822c038568f70bc3925b75752b7ce4f26aee3af9d67bd1020f5a21af605dd7b11b841fc7b6409a4cb1fa4de0158cf107d689bfa930d59cf790246d597cd0ae645659bd3ad8ef8395376ddddb83d62d19aaa69376ac5aa1948c0e7913a8e8377413ab0d81ec4f4e27bc7a32dbfd4ed9c9068c0eaf7781073795a6b4d06dd15132092b55b23fc712d445c57f502c9852cd7c4b7248359e6f4e9f66fa0400d688d6fb3937ebb510c042f28c219561cbcaf0c818c38e9271093ccd7803dacc5e99a168ddf12c0004764530d367a160ba33994105db87a734650e37da4c37403f3e04deb09d33e345fab5a42f78ebe887867046d013d7e6a37f00d7efab44ecd8330a9c848db826eacff1974ebd77dadad29dd7a854083411cc6cdab16b81bf125c80b84ae71699ed8fd976a1ee43da494ae84aa18c833f5f99e99426a14cb3e6537610eae169396228a703df4367570073b57a44a2d30714ba2229a5fbdef9334afb60496f1d57fb123c8664f3602c5c5267e2b7b54a2f9da466af14bba0cf5e7d70e6c86f13863657c7afb2c14eba1866f3aa5c24df2667e9f7313f6f19b3b403693da6f670cc95c4268d47bdf3c8e350045ddfabd70855420414c233d84b10d4b9eb876b1003867f86fddb82f72211597300712f0c947b98d396e22f2530408f4ac00fe6ad67fdfd8d498b00dce2aee9cfdc671f7fd401050a72b0560dda3fcc8de7492060dceda20c2c0bad76f7a79d1d33c6b04ff78c1af843fa25f292f40e8c3d3c7c74fe81b07ac1f9b90ab30170e82eadbc351e0e93b769608901f801707d32049c4c37a5025c8e36cb5c719fa448db69ff6f023b109ac8e424b09296311caa2d3e5dd982efb11d050fff1a1d3cd49c5fb651a3edbe7b8d8581f0df955afbc3227e55dc09c30773e6a2d1f90ab66193b5afe966134a3e4e852737397d1ac8f4e493e5ce3dd1ab9c4c5ef6501c1110a3ca14dec2e1bfe7e18f60bbe228e761bb33d61c3175acdbab1d2b9f25ea3a40727a0ca217551e0cf6ee51b4491ce9faac844aad205d3301eaf5dce7d6cdbfac731b3253bdb624dbdb08970e6d56cb46427644c7741dd2b6fa4774989a446eb29da6998180a9814988bd203daa728166cea8136fdddf5315d772f0d85373a1ca67af47c134b1e15831869275cbb33a4ccdeed24dd70e4914dd042074dfe95be8ea16c038e29f19123d31fad4eba3d2e969b7b31ea01ee4883a07ba1db6a62548eb6b8 -> 1
+2026-12-22T00:19:06,350 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a20b1521013767c98720425a2d4f6c1d934278ee1887cf8888b69016af42b961da0d419b5ad756632c56fbcb42cd0d6008436d968fc6866bc94838e7e6d7ea9841b14a7f1c67f42aa9747a9087583b40481e9bf21133c8b5674d14406106c8f940c62a61b885e191eeb31bb0a7695f8b06c2eede07a639c71422f44d0c261bc0a9d048e6406047ba91c02851084328fc40dead55728104a4d1b4b3b539bd722300bd5e3b6a9d6ffea6f2b29be35d27a20dc980c2f9104d40ac8c702fcfa61694a37373411d6a866e4d1ec829abb0df336bd27e3a819ffef1599b2eb1f1caece95acd7a5a331b1a7d09988c313b4a4ba6152ac4ba876082804781cb4c3eea8c0af46d31aed74b77bcea685382e3b2c743fd6e92a269433ae18ad77beba6e0df5bf001394f2cf059ab87282fad92f095e9d708be3a04e1a9203592bc6815cae590a085eab969c1db3fdc8b11a440612888c0d7a414ee3e9f928f3a48db35c5ac64b5e60f31a1e3bcc91cceda9d12d510bf278295b81f525ce0fcd8c78520b42c31e6537fcdd0c166e564f13974beb9aee90bd343d4c9d1a5c28b5ffc40f95c99d2f834020991072fe7d685dc5e865b6e499b91e11c183894d94bd02c91720c391b058732cb64bc77d832cc1fce58a6f7e5b08b428e8205ad7d7fb8fe6c0b801e10c6be3d813553be69ce6a34ea726d8a5a78844c77a8d470248be0f1cdaa21eee4f873fa3e1e729098a93fcb72389d32f0ebe8e396388684922c6821d55558224811b2f8d481bfc1911758105a201f91dd193ee0fe21cef7cacaa54444cc701cf618d9937472fb81fd4e9967fa98963b2f2cc00637aaa1c1e2464d534d5aa49a185a9e93af0f9d93d8ab988c6793dd2ebc8f0a1ba8c3b38f5d2ee1703bcc33acc54866311654aae5df92a0354844c3d45ff019fc478eebae3be88608cb80983f562bdd17f0c527482953ac7fd7a05b16de7ad464b2cbad8b7efbd1a1518da24c7ebfcfc6ea73410f5c1ff58376ff037bc6d377450e2ede7c03744b8a9f95c82fc8d69629bc7a13a16886bf4c794f0aa67cd3b8b4f6a34e427653548bd1d32d6b6ed065f25b5fe632809efd77077da96f32a44c6c678a39ac932b8f5bb8397e28a60bcad5e1c019d792d787b2e4a07bfccddbe3b4759ec5ce2759a855a78ddbfdc7b0709739df656fc27fd5aa929a727821b96dfb2555ade4e832fbaf2c5594cb1692f1e3d1fcae0a905b5b3c13797feac455bcebd1feafad7f9e15675b319b23116f939c8779230024deabbe675938c7f0d3cf27404dbd854bbf7cf64f00f749c32e72a26388e3a915a74178b6885d975846055464291fa0daacaef5122fd261f4ef1fc1699cf465176ce0492323640b44c7855b7b7958decbb47ed4d79e6befa8f6ff816bb5a97f189c8813924d66512dfd7ed1bbf952691ea886c703b456c6d6396e8ba9d8bb0b1054e2dd293824188b378539ddb1a1ae876f540df7ae64d202d7eebc39ddcaf7b39b2473882185b276dc45c7b8f3ffee6e2e7c370bb31b5e1cd80f5ecb88c476ec7291321add4e3b649085db839c79d2c143620c61fb896fd9a9e840210315bd0b4db8ac64d3fe9de662f53cb1d5f72c9a6d51e7de1dda8d07f6a1aec2187e044569f2cdee5a79d4558cdde20839793b123250852f9b7f8c74df46cb8174645c9cf48d9e497d276da922da45de1846e17dd39a66a8220871defcaca5358c17c66e4aa129ab913c8783635a0b5afe4b93b22f5d04ea5d4d2c678b6ba708918724c9ef61bd9fcd1a52617ed17c49422d6f3695b6a7e64a81c24b2c2985e0b32fd0a7113b84ce8b3562c053079981cdc3ad6868d86ec53d438f2460cc9bdf3af48402414b9eba8b3f8a2ab8fa63bfdccf6b94ac9bb9f86d0b441ad30af6cef565ba23cc5b91bc70623f669930b63c74d361a3a5b662b9837e6988de241b50e39db723e7421fe28d7e09f32deab4b28d8c5bfde3e4a15e39c0cf0a03e7b86fda9f179ebdf26f105b078b6b679f6a1d18156637705ecf16eff7c67e63a976a5557c188c85b7f64e9ae93609142f3c5ad675578e77ce29a6ca4f82122c4bf35ee0c746554e175eff9c5d6aa7472b6a02024f3fb8d53bb0a4c32399930038d5098677725d3fc2830dff46cbb2b43f968106ec1ca92715b3139bd9d2b73299db3dde0774de38012ca515848d241fc0b8fbc1db8c4b28174910d6f19445368186c28a2f70e7c30bbb8e19da647dfbcd3c2a784e43e8129d02f57c1f7da3d644aa4cb939c22e1c14a9f3e90b4c7043ac39f4f939711346f69059015fde73dc250614ff23a66764b9b7fcfe7c1333a749a21f99ddfee0955ba84713a3dc12dbfbbabc804256f53270c558212d103d0e61b6bf6efc4125ec9810bdb8c41fa5013925b43103aceedca7a8650a7c438007cc8710e2ddb4c59257444e4252cbcdfe1eaf3320adc955669ab71066f5f8fcbe5c420abe296a40dd024b9ef9f952892a510e2b01834d7bddb952e1675855bc4947a81cbf7218873b9f7547288cca53fcdfb305e196b7afef866c3ec9be046ba82c39f7e45402d74444d1ddd0ac8a7c159886552ffdeaf4d33ea8179773050a2f073d783351f86d17a790fb95210c00068254a6ca03454b96d70a420b7b0640cbf9a8c5fce78501eee84859bf22040e4af2568de3dc870eca45b8d9bcccdfea4339ce88671e1d7be3d6f572a93cac10e06900e75a735865fa07c9383a6da93069147119ab35e006e2463a76f5d5d024fe4b96c756fd4d5a0d27033a8bce8aca2969b77b9ced15985d3ad06693757deeb11371d741fb6f8c526ae3bb5a345e9d9ce2a086a8be7166df098b353799e746a336efb7a6ecd597300b9e30fca10bb06f4d964270e6788597856f1ae8109f01aa443ca5bfb5c8aa0425c72e2af048bc5f7c738558bedfcfb0cb5aa32a6c90c90052709016bec5fec943a6137850a96cf9e2107533fc1bf6530fba33006bbb2785c1d78c345c7c7133870851979534b525532ae6bf846dc0227700f555bb2090912fdbeffff3a409755d3b312e419c2034c864228b6eee32e66be4c0fdffec31768db6ed64ae6ca4bfb6f220ea4905bfff6d36ece8b9f3e2d909a1f9655c1d5d88b39519afdf5cb7bbaee34811d23b9448b68bc0cc47d890c8065f397a51b549fc635f739389ee0a146b733c157807791421a6c111957fb1b826a16a834f04c72e83202f396da559759d5f1841521706a007b27697fcc12fdc702da7cb778cb94d54f82a44587f9861ac87be2cc057fdbbc462be1cce9147fd733768788f29dda23077d7b3d9dd300db9db0c437e5b26b79c6d8bc57cd0b36e7ff031235a3558c07a966026a5f4939e4a7ffa4716baf5db7b370cc4f39c9e7d042848b704442f62cc4abd738b85aa49dd5c927542428a0f1a3c3b0b6ce1c7d6a73bdea90edc35758d0a3cf7599b56aaac9eefcd7ddd2691e1d15b1b8c3563a45b6985fc6943e05d4002b0be693e353e0d7e3a071e9187cbfce1dfd4a2d3bebf385e3cdade344e97fa0099a2baed394f34223e6976d873cc98f86fb95b06bca842e8f86a7c6bd50515c55be6022394c2887a12a8736bef168582dbc4f7a2a1a99c1eb81cab96f5125fb5ff188fd97d84d6d5f330153b1cf842a2c2511df7956ff721320b385b1ae83 paused
+2026-12-22T00:19:06,350 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin pre-confirm veto token policy: block null chainlength 2
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.127 s -- in net.bigtai.server.stablecoin.StablecoinPolicyHandlerTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 79, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.032 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.578 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [ 21.308 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  22.180 s
+[INFO] Finished at: 2026-12-22T00:19:06+01:00
+[INFO] ------------------------------------------------------------------------

@@ -1,0 +1,2 @@
+clean `mvn -B -ntp clean verify` artifact: 81acea483616a1cd11705bf9b34c4ddb9205345b7a9f6fd9abebfa105ff3b04c
+post-verify `mvn -q -DskipTests package` rerun: cd495b56008ef4330d909651a7759b5613bdd99e42a6256056da4211b8404efd (jar archive timestamps are not reproducible across runs)

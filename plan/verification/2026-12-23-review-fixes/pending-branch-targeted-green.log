@@ -1,0 +1,144 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.stablecoin.StablecoinPolicyDelayContinuityDbTest
+2026-12-22T00:20:01,866 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a20cd52219048c1954a92e1c6975fac632fb9fd8cc651f2643d542ed20c14d500515fcc6e66f7ce52d2a99a6809c5b3efabd5913a1993b9594b0731fceaf151278e189c26aa10fcbc26405e02e2d0d6710c6cba2bd8002e4b1583924481916b75f958eb06cdd431d24b5ef95938a9f0e429d77f28805e6c657c05d951aadf0ee57592fad1d011eedf9aa4e8ffe29bd6ab6a4b1a5852b224dde265acef6a090247749ff301b7baeadc8136fe654608bd6e4f28239776839926385dc3be8c07deb86bd2d528ffd57908754115c9edc0f9b373fd02d5fbb9af41763d90fdeae8e1e96d3ae0ab16778eee5003b4644b642625026e7bb4f1ae10b18c4510122510c38d2ec4c17388ff2d622e5a5f2457bccd219b1b504f69b6eaf6240771085131e4a29206e11077247bedc46aa276958067702b6684c904591ccfe9de1ef17b39927bbecf4e7a7d75005a6c0895adfd653084a244415a82865b36981e28a5ac10adf57285f8c7a770d15aa00b735fdbbe60c6c95ced0f1595be0ae01814f8dcc3fa85878dc0df4d676680b25787027d0e9eb841a2c60cc5a411f212723a3ae9271caa7e8e2485abac6e27267d56d6546dc7863cadfb10bb0ffcd7052b563d85757d7e80e47a3f624d2d45f0602d8041bda027fd18683f6b9391a74a8c532702f2a6ca12cb989bec6ca70f3bc8fd7dc42cb0992dc6a0b8cce62e43a3f41b6022694e150dae9ee92eb314ee91ecfd98efe09da45a07fe4f81c252e80dd782f223368bbe39457b6227f02faaa0f8c85e36788a75fa339a310bce281b7a0339fa97cbd07586cc8d5081947e30dfea6a5e1222d470723370f4d5aa8e0b011e724714ca583b99652fa197c930e772d95c85598ac2630a1e348cf19bcd5503c78c03c7dfc9f9cf968f568db4bea49d0e1ba539b2eb2bb34884ac9f8d2c45417c6f7e9a2ee2c4a83d910799aeb62a16dcbe873bfc0edd2f953f66ef5bbc40588b4af03e571a4dc952bbc89d6da7dc994ad549856963efcd75c3568154aa2c330ef16812fe1447f1fbae69ecc38168c59343a8f8cf83105996960817d4a26b6223536e013f8e02cb0096bcaab18bde92d03768be88a14c606c03921a44a44307c81404e35ef0851734f828717c5ae055603f77bcf69ad69de5eb37c6b9aa5eb694eaad5a1ed3bc4b980a2759d568b5a8da15f12cc4c9e2f0a82b0d1eb267f8602f17eef34f8a05e63663656b00d68047c8efd08214bcf46fe2571e3db4a96548402afda7cb34f1559771e4dfb7381e5c19154651a2d0dfde63ccb73c9d373bc8ac5e8ccb5bf6b8ebd38fc21b072ccd1053ec8fd92589560bd01299dcd6680eee7b172c6611a96d235fb53c9dfa240f26755a1b7c12ca56da6059f3485790c2f7719bb633edb6d228b8678e7f12c6463c1a9473e6f744905c34de2a946f43ee4bfa3668c863bb683e78896f8a5853c86cd2aed515e8494e100613ff92f5bb6e1c3b04c44e2f117006e88343c2162453ead320cf5f0ac69dc6d494fb22357c74cfe42f9545e7ea54558e6ecaa224713cb5acc60fb8dfec22d78d100524e4efd4af68f96c590808d5595eec7616d4b90e68c80321efd9b0d01003a9da53a9f9bb05cce2669c4354bacaa1ca5d9bb9c9f268308c4e72b8da3aba45d1ba68333fbfd26ff1856b873ad2c0653c6f987e31ec091774cacc32b0bcc7ff160e5086b70ab079ee2121b234c273188cd94044d62aeed63f64cc2469f8e9a9c7e513f790429c4ac8d7bc8503bf7efc84c2ad75494c296f0a923281fea8f074eb842898f189f4bc4047e86f72867936c9565e8f2735cc38f8c36c1691af063d534e9a14d823551be1eadf253d4c059670213e92cea65e78aa21b038940d5b86c83b45ed4e124ec7510790df397f1880aa35ace4ac902575e5281baf1ca4d89dd0add7eeba2f8cc924390d6f616d940c729d66b162ec1b8963470e30128f3e4458ae3c025c41b044a61a002fc6c0e6d9f4b0f57914a8a18d7078c6eda3b96be9327539d60baab2beac725ab6e3ab0cc891141c69b7643b36927ef532f196a69a22af1d37098d70f750d7cd5439e4ecd2d87462047de2a94b6fee1f1bbfc753011b5d8993211c684edb8b31b429b4d158230ac60a3e9be9a18de58bc6db235d897002ef3ef63a0fb4206e8e9848645295997bb987843295e1cbe248c8d88aa519c1814976a3e3baf0211943fb86efd926cbeec63156e82d31f9771cc4f0cb21ea4f4c2a26129e44382a61a2766422c1cf99d650a1cc7c186cc575123bdab665e1d96fc0bf1ed301d72f830dffa8a6e868a61c04137cfd77865c4c0d92810a0005050a6a418b4b9bce667cbf8f8ca4814b71c2b77939601c63d66262932afeab187504130db5b56d10e0c5a431674cee04ee10764e30dad90514a80bb51f43071e863bababbda59bbaac93464528105788c0282897953d4ba3377dc9c9a1983e6795333d897b2f74291ae9ca49f834fc67ab5b2e0b1b70b0906575603896eafcd25df2a23f397032544e579a6ed0ccc566ff46787fa3afb7590abf80a3a6a785af631469da6f4f41d0db6772ebf648372a0b5c63d1ebffdf4f5eb63a618d6e694cae273295c4b99dce5b2ea6081ee192d4bba3a01885faabbd6068d2eed98539d2e4266c58a994c3e5cbcccc19f5943a5a93e7c30d6f152cb23fc43bec09a5faf2eef98ce6e2d1556ee05bd5fb8a4e4dc2f2d3af6ae156273b56391570a5e64aaadb6f1e6efb4420987e1620ec1526df66583228023a577b79cde4d8e0cfb3c26f1adc8360d4a6c640d8ed3b346450307cc328a53e891f93ab9e895494a61fe5c84ac4931a8c8b9e01df9082151446cb2c8e16b34c546ea1c8905b89b396e448beafcb4bf4ee40a66602519ae1ccf6a23f13f33b3c8cff5fbc42b185b056a42d685422f5b30e5b8151b9da9d51b64f3c778ed822cbbabab07cc9135578ac98915cf508db222c97166b10d13938def6079eeccba18fbcd47dcdca0016833ec71c65892e29edad0faab9c5e7187c8d87068884bfe505d61b3e1b1688a20daa1becbab2a62d029e905d74aab49bbd5b5304b7353a9ac23db24365f8ad0f7b67dec1689b6217a61e406a2301abac32a5be5262f51dd91e71f73504f710870ab5cb84374797a7ebccbf410c74bec7ef5aa935e3723c06fa5d1dab9ffa1061bbd01960b017cc84fedbb5710df5f6e1fb0045a3af2b40a5cdf18ddbf71a0315a192764404e6b3dfbec516f993d2b9b87c607cd35ac54ecc20eb19a4222f0e51ac28166559743d3aab7f39e5e02a1fa19940b2c1bae8d6e3e8581a5f30a3708fd29976012e3ca194311206f862a92b49f13d39edfbf46f51b6b16321b80ad23efce9170e6a8da642ff0c41c033f9a76df7254d0d84d1edf9fe4654b517accc4dd7ae37ab88bd0521d4e9ac3cba5761bfda0b4de26c2702c6995162d56b16fca3bdd71c993ad0bfb8b77347c6154dae40384ce451d8872065e2931142e854b599f87930911d5d0c80133788c30cd2ad7bfb915467be677fb6814bba6ebd866a12880f0fca57f464d528451e4e0eabb4d27316156482b6a1d74fa53078f47521f774b2230fce6ad183a852f01ee1536ed7f4a7f058f036afc52d486b264e80f0bc599b6c9787a619bece76b7c96afe7b5536975b18 input address mxkqikV8dkW1Fz9bJCXM2RfjgemCrR8a4S mode DENYLIST entries 1
+2026-12-22T00:20:01,871 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin pre-confirm veto token policy: block bb98a507824c346f9e964adde8aa371b19a71a1664142f2bf01122cb59eab523 chainlength 8
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.373 s -- in net.bigtai.server.stablecoin.StablecoinPolicyDelayContinuityDbTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/5]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.388 s -- in net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[INFO] Running net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.657 s -- in net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.036 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.592 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  4.491 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.035 s]
+[INFO] l1-order-server .................................... SUCCESS [  7.901 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  13.332 s
+[INFO] Finished at: 2026-12-22T00:20:09+01:00
+[INFO] ------------------------------------------------------------------------
