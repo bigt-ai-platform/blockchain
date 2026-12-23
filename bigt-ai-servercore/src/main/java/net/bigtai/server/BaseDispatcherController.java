@@ -1,7 +1,5 @@
 package net.bigtai.server;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -90,8 +88,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 
 	/** 2026-12-23 review item 15: bound the request queue and the body. */
 	private static final int REQUEST_QUEUE_CAPACITY = Integer.getInteger("server.requestQueueCapacity", 1024);
-	private static final int MAX_REQUEST_BODY_BYTES = Integer.getInteger("server.maxRequestBodyBytes",
-			4 * 1024 * 1024);
+	private static final int MAX_REQUEST_BODY_BYTES = RequestBodyLimit.MAX_REQUEST_BODY_BYTES;
 	private final ExecutorService requestExecutor = new java.util.concurrent.ThreadPoolExecutor(
 			Math.max(32, Runtime.getRuntime().availableProcessors() * 8),
 			Math.max(32, Runtime.getRuntime().availableProcessors() * 8), 60L, TimeUnit.SECONDS,
@@ -181,8 +178,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			logger.debug(" process  Timeout  ");
 			handler.cancel(true);
 			AbstractResponse resp = ErrorResponse.create(100);
-			StringWriter sw = new StringWriter();
-			resp.setMessage(sw.toString());
+			resp.setMessage("request timed out");
 			writeJsonResponse(httpServletResponse, resp, reqCmd);
 		} catch (java.util.concurrent.ExecutionException e) {
 			logger.error("ERROR ExecutionException reqCmd={} cause={}", reqCmd,
@@ -816,9 +812,10 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			logger.error("reqCmd : {}, reqHex : {}, {},error.", reqCmd, bodyByte.length, remoteAddr(httprequest),
 					exception);
 			AbstractResponse resp = ErrorResponse.create(100);
-			StringWriter sw = new StringWriter();
-			exception.printStackTrace(new PrintWriter(sw));
-			resp.setMessage(sw.toString());
+			// Never return a Java stack trace (package/class names and source
+			// lines) to an unauthenticated JSON-RPC caller; the full error is
+			// logged above for the operator.
+			resp.setMessage("internal server error");
 			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		} finally {
 			store.close();
