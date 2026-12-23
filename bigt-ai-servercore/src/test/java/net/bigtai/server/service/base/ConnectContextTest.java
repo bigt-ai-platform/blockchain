@@ -72,7 +72,30 @@ class ConnectContextTest {
         assertEquals(block.getHash(), ctx.blockHash());
         assertEquals(9L, ctx.chainlength());
         assertFalse(ctx.confirmation(), "connect runs before confirmation");
+        assertEquals(SolidityContext.Mode.CONNECT, ctx.mode());
+        assertTrue(ctx.isConnectContext());
         assertFalse(ctx.throwExceptions());
+        assertThrows(IllegalStateException.class, ctx::branchAnchor,
+                "connect has no branch anchor; null must not look like a real branch position");
+        assertThrows(IllegalStateException.class, ctx::rejectedReferences);
+        assertThrows(IllegalStateException.class, ctx::confirmingBeacon);
+        assertThrows(IllegalStateException.class, ctx::referenceVerdict);
+    }
+
+    @Test
+    void connectHandlerCannotSilentlyTreatMissingBranchDataAsReal() {
+        ServiceBaseCheck checker = new ServiceBaseCheck(null, PARAMS, null, null);
+        BlockTypeHandler branchReader = new BlockTypeHandler() {
+            @Override
+            public void connect(SolidityContext ctx) {
+                ctx.branchAnchor();
+            }
+        };
+        checker.handlerRegistry().register(BlockType.BLOCKTYPE_USERDATA, branchReader);
+
+        Block block = block(BlockType.BLOCKTYPE_USERDATA);
+        assertThrows(IllegalStateException.class, () -> checker.newServiceBaseConnect()
+                .connectTypeSpecificUTXOs(block, mock(BlockStoreInterface.class)));
     }
 
     @Test

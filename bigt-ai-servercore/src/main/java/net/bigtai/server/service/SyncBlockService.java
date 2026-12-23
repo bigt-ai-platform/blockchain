@@ -76,6 +76,9 @@ import net.bigtai.utils.OkHttp3Util;
 @Service
 public class SyncBlockService {
 
+	@Autowired(required = false)
+	protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
 	@Autowired
 	protected NetworkParameters networkParameters;
 	@Autowired
@@ -1295,7 +1298,7 @@ public class SyncBlockService {
 			}
 		}
 		ServiceBaseCheck serviceBase = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-				jsonmapper);
+				jsonmapper, handlerRegistry);
 		while (!expand.isEmpty() && expansions++ < 50000) {
 			Sha256Hash h = expand.pop();
 			try {

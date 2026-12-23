@@ -10,6 +10,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,7 @@ import net.bigtai.core.OrderRecord;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Token;
+import net.bigtai.core.TokenInfo;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
@@ -34,16 +37,23 @@ import net.bigtai.store.BlockStoreInterface;
  * Review finding: connect and the ReferenceVerdicts overlay reconstructed an
  * OrderRecord differently (v1 normalization, token row selection, price), so
  * the same order could price or settle differently in the two paths. Both now
- * call {@link OrderRecordDerivation}; this test pins parity for v1 and v3 and
- * proves the node-local token confirmation flag cannot change the result.
+ * call {@link OrderRecordDerivation} and select only token rows whose issuance
+ * is accepted/confirmed on the branch, so an unconfirmed/losing row - even one
+ * with a lower block hash - cannot decide token decimals or the derived price.
  */
 class OrderRecordDerivationParityTest {
 
     private static final TestParams PARAMS = new TestParams();
     private static final String BIG = NetworkParameters.BIGT_AI_TOKENID_STRING;
     private static final String TRADED = Utils.HEX.encode(new byte[] { 7, 7, 7, 7 });
-    private static final Sha256Hash LOW_ISSUANCE = Sha256Hash.of("low-issuance".getBytes(StandardCharsets.UTF_8));
-    private static final Sha256Hash HIGH_ISSUANCE = Sha256Hash.of("high-issuance".getBytes(StandardCharsets.UTF_8));
+
+    /** Losing/unconfirmed row: the all-zero hash is lower than any accepted row. */
+    private static final Sha256Hash EXTRA_ISSUANCE = Sha256Hash.ZERO_HASH;
+    private static final Block ACCEPTED_BLOCK_4 = tokenCreationBlock(4);
+    private static final Block ACCEPTED_BLOCK_2 = tokenCreationBlock(2);
+    private static final int EXPECTED_ACCEPTED_DECIMALS =
+            ACCEPTED_BLOCK_4.getHash().toString().compareTo(ACCEPTED_BLOCK_2.getHash().toString()) < 0
+                    ? 4 : 2;
 
     private static Token token(Sha256Hash blockHash, long index, boolean confirmed, int decimals) {
         Token token = new Token();
@@ -55,12 +65,29 @@ class OrderRecordDerivationParityTest {
         return token;
     }
 
-    private static List<Token> tokenRows(boolean lowConfirmed) {
-        // Sorting is by index then block hash; which named hash sorts lower is
-        // irrelevant, the expected decimals below follow the same comparison.
-        Token low = token(LOW_ISSUANCE, 0, lowConfirmed, 6);
-        Token high = token(HIGH_ISSUANCE, 0, !lowConfirmed, 2);
-        return List.of(low, high);
+    /**
+     * Raw token table: the extra row is unconfirmed, the two accepted rows are
+     * marked confirmed. The extra row is deliberately lower-hash so an
+     * unfiltered selector would pick it.
+     */
+    private static List<Token> tokenRows() {
+        return List.of(
+                token(EXTRA_ISSUANCE, 0, false, 8),
+                token(ACCEPTED_BLOCK_4.getHash(), 0, true, 4),
+                token(ACCEPTED_BLOCK_2.getHash(), 0, true, 2));
+    }
+
+    private static Block tokenCreationBlock(int decimals) {
+        Token token = token(Sha256Hash.ZERO_HASH, 0, false, decimals);
+        TokenInfo info = new TokenInfo();
+        info.setToken(token);
+        Transaction tx = new Transaction(PARAMS);
+        tx.setDataClassName("TokenInfo");
+        tx.setData(info.toByteArray());
+        Block block = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_TOKEN_CREATION.name(), 0, 0);
+        block.addTransaction(tx);
+        return block;
     }
 
     private static Block orderBlock(int version) {
@@ -91,9 +118,9 @@ class OrderRecordDerivationParityTest {
         return block;
     }
 
-    private static BlockStoreInterface store(Block block, boolean lowConfirmed) throws Exception {
+    private static BlockStoreInterface store(Block block) throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getTokenID(TRADED)).thenAnswer(inv -> tokenRows(lowConfirmed));
+        when(store.getTokenID(TRADED)).thenAnswer(inv -> new ArrayList<>(tokenRows()));
         if (block.getTransactions().get(0).getInputs() != null
                 && !block.getTransactions().get(0).getInputs().isEmpty()) {
             UTXO funding = new UTXO();
@@ -113,6 +140,10 @@ class OrderRecordDerivationParityTest {
         Object effects = ctor.newInstance(10L);
         Method accept = effectsType.getDeclaredMethod("accept", Block.class);
         accept.setAccessible(true);
+        // Accept the two branch issuances; the extra (lowest-hash) row is left
+        // out of the accepted branch effects.
+        accept.invoke(effects, ACCEPTED_BLOCK_4);
+        accept.invoke(effects, ACCEPTED_BLOCK_2);
         accept.invoke(effects, block);
         Method effective = ReferenceVerdicts.class.getDeclaredMethod(
                 "effectiveStore", BlockStoreInterface.class, effectsType);
@@ -122,23 +153,29 @@ class OrderRecordDerivationParityTest {
 
     private void assertParity(int version) throws Exception {
         Block block = orderBlock(version);
-        BlockStoreInterface raw = store(block, true);
-        OrderRecord connect = OrderRecordDerivation.derive(block, PARAMS, raw, false);
-        OrderRecord connectFlagsFlipped = OrderRecordDerivation.derive(block, PARAMS, store(block, false), false);
-        OrderRecord overlay = referenceOverlay(raw, block).getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
+        BlockStoreInterface raw = store(block);
+        BlockStoreInterface overlay = referenceOverlay(raw, block);
 
-        assertNotNull(overlay, "the overlay must derive the confirmed order");
-        assertTrue(OrderRecordDerivation.sameDerivedFields(connect, overlay),
+        // Connect-side derivation from the raw branch snapshot (the accepted
+        // rows are the locally confirmed ones; the lower-hash extra row is not).
+        OrderRecord connect = OrderRecordDerivation.derive(block, PARAMS, raw, false);
+        // Connect using the branch overlay (the same branch snapshot shape the
+        // confirmation path uses).
+        OrderRecord connectOnBranch = OrderRecordDerivation.derive(block, PARAMS, overlay, false);
+        // Confirmation-side derivation through the overlay.
+        OrderRecord confirm = overlay.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
+
+        assertNotNull(confirm, "the overlay must derive the confirmed order");
+        assertTrue(OrderRecordDerivation.sameDerivedFields(connect, confirm),
                 "connect and ReferenceVerdicts must derive the same fields for v" + version);
-        assertTrue(OrderRecordDerivation.sameDerivedFields(connect, connectFlagsFlipped),
-                "node-local token confirmation flags must not change the derived record");
-        assertEquals(connect.getTokenDecimals(), overlay.getTokenDecimals());
-        assertEquals(connect.getPrice(), overlay.getPrice());
-        assertEquals(connect.getOfferValue(), overlay.getOfferValue());
-        assertEquals(connect.getOfferTokenid(), overlay.getOfferTokenid());
-        long expectedDecimals = LOW_ISSUANCE.toString().compareTo(HIGH_ISSUANCE.toString()) < 0 ? 6 : 2;
-        assertEquals(expectedDecimals, connect.getTokenDecimals(),
-                "selection must follow token index then block hash, not isConfirmed");
+        assertTrue(OrderRecordDerivation.sameDerivedFields(connectOnBranch, confirm),
+                "connect from the branch overlay must match the confirmation derivation");
+        assertEquals(EXPECTED_ACCEPTED_DECIMALS, connect.getTokenDecimals(),
+                "the lower-hash unconfirmed row must be ignored; accepted rows pick by index then block hash");
+        assertEquals(connect.getTokenDecimals(), confirm.getTokenDecimals());
+        assertEquals(connect.getPrice(), confirm.getPrice());
+        assertEquals(connect.getOfferValue(), confirm.getOfferValue());
+        assertEquals(connect.getOfferTokenid(), confirm.getOfferTokenid());
     }
 
     @Test

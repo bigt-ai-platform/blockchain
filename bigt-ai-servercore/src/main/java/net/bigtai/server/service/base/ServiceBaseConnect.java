@@ -149,10 +149,8 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 		java.util.Optional<net.bigtai.server.service.base.handler.BlockTypeHandler> handler =
 				handlerFor(block.getBlockType());
 		if (handler.isPresent()) {
-			SolidityContext ctx = SolidityContext.builder().block(block).store(blockStore).base(this)
-					.height(block.getHeight()).blockHash(block.getHash())
-					.confirmation(false).chainlength(authoritativeConnectChainlength(block, blockStore))
-					.throwExceptions(false).build();
+			SolidityContext ctx = SolidityContext.connectContext(block, blockStore, this,
+					authoritativeConnectChainlength(block, blockStore));
 			handler.get().connect(ctx);
 			return;
 		}

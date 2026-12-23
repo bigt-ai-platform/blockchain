@@ -32,6 +32,7 @@ import net.bigtai.exception.VerificationException.TransactionOutputsDisallowedEx
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.OrderRecordDerivation;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -128,7 +129,7 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidOrderException("The given order's price is not integer.");
             return SolidityState.getFailState();
         }
-        if (orderInfo.getVersion() > 1 && !coversLimitPrice(orderInfo)) {
+        if (orderInfo.getVersion() > 1 && !coversLimitPrice(block, orderInfo)) {
             if (throwExceptions)
                 throw new InvalidOrderException(orderInfo.buy()
                         ? "The order's base amount does not cover its quantity at the stated limit price"
@@ -163,9 +164,10 @@ public final class OrderValidationSupport {
      * price it is not willing to trade at. Below that bound the target is
      * informational.</p>
      */
-    boolean coversLimitPrice(OrderOpenInfo info) throws BlockStoreException {
+    boolean coversLimitPrice(Block block, OrderOpenInfo info) throws BlockStoreException {
         String tradedTokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
-        Token traded = net.bigtai.l1.order.token.CanonicalToken.of(store, tradedTokenid);
+        Token traded = net.bigtai.l1.order.token.CanonicalToken.of(store, tradedTokenid,
+                branchAnchor(block));
         if (traded == null) {
             return false;
         }
@@ -352,7 +354,8 @@ public final class OrderValidationSupport {
     }
 
     public void connectOrder(Block block) throws BlockStoreException {
-        OrderRecord record = OrderRecordDerivation.derive(block, networkParameters, store, false);
+        OrderRecord record = OrderRecordDerivation.derive(block, networkParameters, store, false,
+                branchAnchor(block));
         OrderRecord existing = store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
         if (existing == null) {
             store.insertOrder(List.of(record));
@@ -369,6 +372,23 @@ public final class OrderValidationSupport {
         } else {
             store.insertOrder(List.of(record));
         }
+    }
+
+    /**
+     * Branch anchor a block's token selection is a fact of: the effects overlay
+     * carries its own, otherwise the nearest stored beacon/genesis ancestor of
+     * the candidate's DAG ancestry. Both validation and connect derive the same
+     * anchor for the same block.
+     */
+    private Sha256Hash branchAnchor(Block block) throws BlockStoreException {
+        if (store == null) {
+            return null;
+        }
+        Sha256Hash scoped = ReferenceVerdicts.branchAnchorOf(store);
+        if (scoped != null) {
+            return scoped;
+        }
+        return net.bigtai.server.stablecoin.StablecoinPolicySupport.branchAnchorForBlock(block, store);
     }
 
     /**

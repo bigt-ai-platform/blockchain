@@ -37,6 +37,9 @@ import net.bigtai.utils.UUIDUtil;
 @Service
 public class MultiSignServiceCreate {
 
+    @Autowired(required = false)
+    protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
     private static final Logger log = LoggerFactory.getLogger(MultiSignServiceCreate.class);
     @Autowired
     protected TokenDomainnameService tokenDomainnameService;
@@ -123,7 +126,7 @@ public class MultiSignServiceCreate {
     public void signTokenAndSaveBlock(Block block, BlockStoreInterface store) throws Exception {
         try {
             ServiceBaseCheck serviceBase = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-                    jsonmapper);
+                    jsonmapper, handlerRegistry);
             if (serviceBase.checkFullTokenSolidity(block, 0, true, store) == SolidityState.getSuccessState()) {
                 this.saveMultiSign(block, store);
                 blockSaveService.saveBlockPermissive(checkBlockPrototype(block, store), store);

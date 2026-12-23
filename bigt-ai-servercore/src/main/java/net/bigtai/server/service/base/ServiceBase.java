@@ -105,6 +105,17 @@ public abstract class ServiceBase {
 		BlockTypeHandlerRegistrations.register(scopeParameters, type, supplier);
 	}
 
+	/**
+	 * Register a handler factory for an explicit context/owner (for example one
+	 * Spring {@code ApplicationContext}). Owned registrations are isolated even
+	 * when two contexts share a chain id or the same {@code NetworkParameters}
+	 * bean; use a context-owned registry for runtime services when possible.
+	 */
+	public static void registerGlobalHandler(Object owner, NetworkParameters scopeParameters, BlockType type,
+			Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier) {
+		BlockTypeHandlerRegistrations.register(owner, scopeParameters, type, supplier);
+	}
+
 	protected abstract void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore)
 			throws BlockStoreException, VerificationException;
 
@@ -158,6 +169,17 @@ public abstract class ServiceBase {
 	protected ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
 			@Nullable BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		this(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry, null);
+	}
+
+	/**
+	 * @param handlerOwner when no shared registry is supplied, populate this
+	 *            instance's registry only from registrations owned by this
+	 *            context token (null keeps the legacy parameter/chain scoping).
+	 */
+	protected ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			@Nullable BlockTypeHandlerRegistry sharedHandlerRegistry, @Nullable Object handlerOwner) {
 		super();
 		this.serverConfiguration = serverConfiguration;
 		this.networkParameters = networkParameters;
@@ -166,7 +188,7 @@ public abstract class ServiceBase {
 		if (sharedHandlerRegistry != null) {
 			this.blockTypeHandlerRegistry = sharedHandlerRegistry;
 		} else {
-			BlockTypeHandlerRegistrations.populate(handlerRegistry(), networkParameters);
+			BlockTypeHandlerRegistrations.populate(handlerRegistry(), networkParameters, handlerOwner);
 		}
 	}
 

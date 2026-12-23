@@ -47,6 +47,9 @@ import java.util.Set;
 @Service
 public class BlockService {
 
+	@Autowired(required = false)
+	protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
 	@Autowired
 	protected StoreService storeService;
 
@@ -83,12 +86,13 @@ public class BlockService {
 
 	public Block getBlock(Sha256Hash blockhash, BlockStoreInterface store) throws BlockStoreException {
 		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+				cacheBlockService, jsonmapper, handlerRegistry);
 		return serviceBase.getBlock(blockhash, store);
 	}
 
 	public BlockWrap getBlockWrap(Sha256Hash blockhash, BlockStoreInterface store) throws BlockStoreException {
-		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper,
+				handlerRegistry)
 				.getBlockWrap(blockhash, store);
 	}
 
@@ -556,7 +560,7 @@ public class BlockService {
 
 	public void checkBlockBeforeSave(Block block, BlockStoreInterface store) throws BlockStoreException {
 
-		new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+		new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, handlerRegistry)
 				.checkBlockBeforeSave(block, store);
 	}
 

@@ -70,6 +70,9 @@ import net.bigtai.server.service.base.ServiceVerifyReward;
 @Service
 public class BlockStoreService {
 
+	@Autowired(required = false)
+	protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
 	private static final Logger log = LoggerFactory.getLogger(BlockStoreService.class);
 
 	@Autowired
@@ -2311,12 +2314,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 	/** Overridable so a regression test can force the solidity check to throw. */
 	protected ServiceBaseCheck newSolidityChecker() {
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper,
+				handlerRegistry);
 	}
 
 	/** Overridable connect entry point sharing the layer's scoped handler registry. */
 	protected ServiceBaseConnect newConnector() {
-		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper,
+				handlerRegistry);
 	}
 
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore)

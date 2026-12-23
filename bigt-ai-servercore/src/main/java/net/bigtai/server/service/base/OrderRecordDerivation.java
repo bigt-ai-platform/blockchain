@@ -1,6 +1,7 @@
 package net.bigtai.server.service.base;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -21,7 +22,10 @@ import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.exception.VerificationException.InvalidOrderException;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -36,34 +40,125 @@ import net.bigtai.store.BlockStoreInterface;
  * {@code isConfirmed} column, while the verdict overlay read the raw first
  * token row with no normalization. The derived record is consensus-visible
  * (decimals and price feed matching/payout arithmetic), so both paths now call
- * this class with the same branch-stable inputs. In particular token selection
- * never reads a local confirmation flag: rows are ordered by token index and
- * then block hash, which every node that holds the same branch rows agrees on.
+ * this class with the same branch-scoped inputs. Token selection only considers
+ * rows whose issuance is accepted/confirmed on the branch, then orders those
+ * rows by token index and block hash. The node-local confirmation flag is not a
+ * branch fact: a branch overlay supplies branch truth in {@code isConfirmed},
+ * while raw reads resolve confirmation from the block's branch ancestry.
  */
 public final class OrderRecordDerivation {
 
     private static final Comparator<Token> TOKEN_ORDER = Comparator
             .comparingLong(Token::getTokenindex)
-            .thenComparing(t -> t.getBlockHash() == null ? "" : t.getBlockHash().toString())
-            .thenComparingInt(Token::getDecimals);
+            .thenComparing(t -> t.getBlockHash() == null ? "" : t.getBlockHash().toString());
 
     private OrderRecordDerivation() {
     }
 
-    /** Deterministic token row for a token id, independent of row order and local flags. */
+    /**
+     * Deterministic token row for a token id. Rows whose issuance is not
+     * accepted/confirmed on the branch are ignored; among branch rows the
+     * selection is independent of row order and node-local confirmation flags.
+     */
     public static Token canonicalToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        return canonicalToken(store, tokenid, null);
+    }
+
+    /**
+     * Branch-scoped token selection. {@code branchAnchor} is the reward-chain
+     * anchor whose ancestry decides whether an issuance row belongs to the
+     * branch; when the store is already a branch-effects overlay its normalized
+     * {@code isConfirmed} flag is the branch truth.
+     */
+    public static Token canonicalToken(BlockStoreInterface store, String tokenid, Sha256Hash branchAnchor)
+            throws BlockStoreException {
         if (store == null || tokenid == null) {
             return null;
         }
-        return canonicalToken(store.getTokenID(tokenid));
+        List<Token> rows = store.getTokenID(tokenid);
+        if (rows == null || rows.isEmpty()) {
+            return null;
+        }
+        return canonicalToken(branchRows(store, rows, branchAnchor));
     }
 
-    /** Deterministic token row among {@code rows}, independent of row order and local flags. */
+    /** Deterministic token row among already branch-scoped {@code rows}. */
     public static Token canonicalToken(List<Token> rows) {
         if (rows == null || rows.isEmpty()) {
             return null;
         }
         return rows.stream().min(TOKEN_ORDER).orElse(null);
+    }
+
+    /**
+     * Filter {@code rows} to issuances accepted/confirmed on the branch. An
+     * effects overlay has already rewritten {@code isConfirmed} to branch
+     * truth, so only confirmed rows are eligible. On a raw store with an
+     * anchor, confirmation is derived from the anchor ancestry. Legacy
+     * fixtures without any branch context keep the historical preference for
+     * locally confirmed rows, falling back to all rows when none is marked.
+     */
+    private static List<Token> branchRows(BlockStoreInterface store, List<Token> rows,
+            Sha256Hash branchAnchor) throws BlockStoreException {
+        if (ReferenceVerdicts.isBranchOverlay(store)) {
+            List<Token> accepted = new ArrayList<>();
+            for (Token row : rows) {
+                if (row != null && row.isConfirmed()) {
+                    accepted.add(row);
+                }
+            }
+            return accepted;
+        }
+        if (branchAnchor != null) {
+            List<Token> accepted = new ArrayList<>();
+            for (Token row : rows) {
+                if (row == null || row.getBlockHash() == null) {
+                    continue;
+                }
+                if (confirmationChainlength(store, row.getBlockHash(), branchAnchor) >= 0) {
+                    accepted.add(row);
+                }
+            }
+            return accepted;
+        }
+        // No branch context (legacy/test fixture): a confirmed row is still a
+        // better choice than an unconfirmed conflicting issuance. A single
+        // unmarked row is accepted for legacy fixtures; multiple unmarked rows
+        // are ambiguous without branch data, so fail closed instead of
+        // choosing from the raw local table.
+        List<Token> confirmed = new ArrayList<>();
+        for (Token row : rows) {
+            if (row != null && row.isConfirmed()) {
+                confirmed.add(row);
+            }
+        }
+        if (!confirmed.isEmpty()) {
+            return confirmed;
+        }
+        return rows.size() == 1 ? rows : List.of();
+    }
+
+    private static long confirmationChainlength(BlockStoreInterface store, Sha256Hash blockHash,
+            Sha256Hash branchAnchor) throws BlockStoreException {
+        try {
+            long onAncestry = SettlementReferences.confirmationChainlengthOnAncestry(
+                    blockHash, branchAnchor, store);
+            if (onAncestry >= 0) {
+                return onAncestry;
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (VerificationException.MissingDependencyException e) {
+            throw new TransientCheckException(
+                    "order token branch confirmation is unavailable for " + blockHash, e);
+        } catch (BlockStoreException e) {
+            throw e;
+        }
+        long effect = ReferenceVerdicts.effectConfirmationChainlength(store, blockHash);
+        if (effect >= 0) {
+            return effect;
+        }
+        return -1L;
     }
 
     /**
@@ -74,6 +169,15 @@ public final class OrderRecordDerivation {
      */
     public static OrderRecord derive(Block block, NetworkParameters params, BlockStoreInterface store,
             boolean confirmed) throws BlockStoreException {
+        return derive(block, params, store, confirmed, null);
+    }
+
+    public static OrderRecord derive(Block block, NetworkParameters params, BlockStoreInterface store,
+            boolean confirmed, Sha256Hash branchAnchor) throws BlockStoreException {
+        Sha256Hash anchor = branchAnchor;
+        if (anchor == null && store != null && !ReferenceVerdicts.isBranchOverlay(store)) {
+            anchor = StablecoinPolicySupport.branchAnchorForBlock(block, store);
+        }
         if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
             throw new BlockInvalidException("ORDER_OPEN block has no transactions");
         }
@@ -110,7 +214,7 @@ public final class OrderRecordDerivation {
         }
         Side side = buy ? Side.BUY : Side.SELL;
         String tradedTokenid = buy ? info.getTargetTokenid() : info.getOfferTokenid();
-        Token traded = canonicalToken(store, tradedTokenid);
+        Token traded = canonicalToken(store, tradedTokenid, anchor);
         if (traded == null) {
             throw new BlockStoreException("order token is unknown for " + block.getHash());
         }

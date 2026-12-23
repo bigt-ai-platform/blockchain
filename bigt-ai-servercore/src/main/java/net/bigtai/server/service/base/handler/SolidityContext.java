@@ -19,6 +19,15 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class SolidityContext {
 
+	/**
+	 * Explicit context lifecycle. {@link #CONNECT} is a branch-neutral connect
+	 * pass: branch-scoped accessors are forbidden instead of silently returning
+	 * null, so a handler cannot mistake "unavailable" for a real branch position.
+	 */
+	public enum Mode {
+		VALIDATION, CONFIRMATION, CONNECT
+	}
+
 	private final Block block;
 	private final BlockStoreInterface store;
 	private final long height;
@@ -27,6 +36,7 @@ public final class SolidityContext {
 	private final long chainlength;
 	private final Sha256Hash blockHash;
 	private final ServiceBase base;
+	private final Mode mode;
 	private final java.util.Set<net.bigtai.core.Sha256Hash> rejectedReferences;
 	private final Sha256Hash confirmingBeacon;
 	private final Sha256Hash branchAnchor;
@@ -41,6 +51,7 @@ public final class SolidityContext {
 		this.chainlength = b.chainlength;
 		this.blockHash = b.blockHash;
 		this.base = b.base;
+		this.mode = b.mode;
 		this.rejectedReferences = b.rejectedReferences;
 		this.confirmingBeacon = b.confirmingBeacon;
 		this.branchAnchor = b.branchAnchor;
@@ -67,6 +78,27 @@ public final class SolidityContext {
 		return confirmation;
 	}
 
+	/** Explicit lifecycle mode of this context. */
+	public Mode mode() {
+		return mode;
+	}
+
+	public boolean isConnectContext() {
+		return mode == Mode.CONNECT;
+	}
+
+	private void requireBranchContext(String accessor) {
+		if (mode == Mode.CONNECT) {
+			throw new IllegalStateException(
+					accessor + " is not a branch-neutral connect fact; connect handlers cannot read it");
+		}
+	}
+
+	/**
+	 * Chain position visible to this context. In {@link Mode#CONNECT} this is
+	 * the node-local evaluation row (or -1 when absent), not a branch-verified
+	 * fact; branch-scoped accessors throw instead of pretending it is one.
+	 */
 	public long chainlength() {
 		return chainlength;
 	}
@@ -85,21 +117,25 @@ public final class SolidityContext {
 	 * callers may still use the old store predicate).
 	 */
 	public java.util.Set<net.bigtai.core.Sha256Hash> rejectedReferences() {
+		requireBranchContext("rejectedReferences");
 		return rejectedReferences;
 	}
 
 	/** The beacon confirming this block, carried explicitly through the call. */
 	public Sha256Hash confirmingBeacon() {
+		requireBranchContext("confirmingBeacon");
 		return confirmingBeacon;
 	}
 
 	/** The branch position against which branch-scoped decisions are judged. */
 	public Sha256Hash branchAnchor() {
+		requireBranchContext("branchAnchor");
 		return branchAnchor;
 	}
 
 	/** The one reference verdict for the confirming beacon, or null outside that pass. */
 	public ReferenceVerdicts.Result referenceVerdict() {
+		requireBranchContext("referenceVerdict");
 		return referenceVerdict;
 	}
 
@@ -120,6 +156,7 @@ public final class SolidityContext {
 		private Sha256Hash confirmingBeacon;
 		private Sha256Hash branchAnchor;
 		private ReferenceVerdicts.Result referenceVerdict;
+		private Mode mode = Mode.VALIDATION;
 
 		public Builder block(Block v) { this.block = v; return this; }
 		public Builder store(BlockStoreInterface v) { this.store = v; return this; }
@@ -137,9 +174,19 @@ public final class SolidityContext {
 		public Builder confirmingBeacon(Sha256Hash v) { this.confirmingBeacon = v; return this; }
 		public Builder branchAnchor(Sha256Hash v) { this.branchAnchor = v; return this; }
 		public Builder referenceVerdict(ReferenceVerdicts.Result v) { this.referenceVerdict = v; return this; }
+		public Builder mode(Mode v) { this.mode = v == null ? Mode.VALIDATION : v; return this; }
 
 		public SolidityContext build() {
 			return new SolidityContext(this);
 		}
+	}
+
+	/** Build the explicit branch-neutral connect context for a block. */
+	public static SolidityContext connectContext(Block block, BlockStoreInterface store, ServiceBase base,
+			long chainlength) {
+		return builder().mode(Mode.CONNECT).confirmation(false).block(block).store(store).base(base)
+				.height(block == null ? 0L : block.getHeight())
+				.blockHash(block == null ? null : block.getHash())
+				.chainlength(chainlength).throwExceptions(false).build();
 	}
 }

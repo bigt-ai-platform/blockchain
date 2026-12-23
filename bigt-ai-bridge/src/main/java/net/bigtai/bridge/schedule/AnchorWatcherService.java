@@ -43,6 +43,9 @@ import net.bigtai.utils.OkHttp3Util;
 @EnableAsync
 public class AnchorWatcherService {
 
+    @Autowired(required = false)
+    protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
     private static final Logger logger = LoggerFactory.getLogger(AnchorWatcherService.class);
 
     @Autowired
@@ -320,9 +323,9 @@ public class AnchorWatcherService {
         logger.info("Reorging L1 to follow L0-anchored tip at height {}", anchor.getL1Height());
 
         ServiceBaseConnect connect = new ServiceBaseConnect(serverConfiguration, networkParameters,
-                cacheBlockService, jsonmapper);
+                cacheBlockService, jsonmapper, handlerRegistry);
         ServiceVerifyReward verifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
-                cacheBlockService, jsonmapper);
+                cacheBlockService, jsonmapper, null, handlerRegistry);
 
         Block anchoredHead = store.get(anchor.getL1RewardHeadHash());
         if (anchoredHead == null) {

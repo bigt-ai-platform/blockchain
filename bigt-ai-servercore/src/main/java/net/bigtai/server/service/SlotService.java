@@ -43,6 +43,9 @@ import net.bigtai.utils.Json;
 @Service
 public class SlotService {
 
+	@Autowired(required = false)
+	protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
     /**
      * Chain-scoped single-proposer election, mirrored from the consensus
      * {@link NetworkParameters#isSingleProposer()} flag at startup. Static
@@ -1693,7 +1696,7 @@ public class SlotService {
             // so they are confirmed on the reward chain — matching the reward
             // service's block collection.
             ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-                    cacheBlockService, jsonmapper);
+                    cacheBlockService, jsonmapper, handlerRegistry);
             // Per-cycle conflict cache: a beacon must not reuse conflict results
             // from a previous slot on this thread once the confirmed state moved
             // on. The reference collection fills it incrementally per candidate.

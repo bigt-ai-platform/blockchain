@@ -74,6 +74,11 @@ public final class ReferenceVerdicts {
     private interface EffectsOverlay {
     }
 
+    /** True when {@code store} is a branch-effects overlay carrying branch token truth. */
+    public static boolean isBranchOverlay(BlockStoreInterface store) {
+        return store instanceof EffectsOverlay;
+    }
+
     /**
      * Branch-scoped facts carried by an effects overlay: the ancestry anchor
      * the overlay was built for and the confirmation position of a block

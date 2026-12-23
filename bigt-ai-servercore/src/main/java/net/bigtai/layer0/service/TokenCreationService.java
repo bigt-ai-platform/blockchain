@@ -32,6 +32,9 @@ import net.bigtai.store.BlockStoreInterface;
 @Service
 public class TokenCreationService {
 
+    @Autowired(required = false)
+    protected net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+
     private static final Logger log = LoggerFactory.getLogger(TokenCreationService.class);
 
     @Autowired
@@ -57,7 +60,7 @@ public class TokenCreationService {
      */
     private ServiceBaseCheck newServiceBaseCheck() {
         ServiceBaseCheck check = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-                jsonmapper);
+                jsonmapper, handlerRegistry);
         check.handlerRegistry().register(BlockType.BLOCKTYPE_TOKEN_CREATION, new TokenCreationHandler());
         return check;
     }
