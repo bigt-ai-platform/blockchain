@@ -47,6 +47,10 @@ public class OutputService {
 
 	private static final Logger logger = LoggerFactory.getLogger(OutputService.class);
 
+	/** Public outputsOfTokenid page bounds. */
+	public static final int OUTPUT_PAGE_DEFAULT = 500;
+	public static final int OUTPUT_PAGE_MAX = 2000;
+
 	/**
 	 * A spend-pending claim older than this is stale (its spender block never
 	 * confirmed) and must stop hiding the output. Matches the timeout the
@@ -171,8 +175,25 @@ public class OutputService {
 
 	public GetOutputsResponse getOpenAllOutputsResponse(String tokenid, BlockStoreInterface store)
 			throws BlockStoreException, UTXOProviderException {
-		List<UTXO> outputs = getOpenAllOutputs(tokenid, store);
-		return GetOutputsResponse.create(outputs, getTokename(outputs, store));
+		return getOpenAllOutputsResponse(tokenid, 0, OUTPUT_PAGE_DEFAULT, store);
+	}
+
+	/**
+	 * One bounded page of open outputs for a token. The response carries
+	 * {@code hasMore} and {@code nextOffset}; a request can no longer amplify
+	 * a tiny body into a multi-megabyte dump.
+	 */
+	public GetOutputsResponse getOpenAllOutputsResponse(String tokenid, int offset, int count,
+			BlockStoreInterface store) throws BlockStoreException, UTXOProviderException {
+		int safeOffset = Math.max(0, offset);
+		int safeCount = Math.max(1, Math.min(count, OUTPUT_PAGE_MAX));
+		List<UTXO> fetched = store.getOpenAllOutputs(tokenid, safeOffset, safeCount + 1);
+		boolean hasMore = fetched.size() > safeCount;
+		List<UTXO> page = hasMore ? fetched.subList(0, safeCount) : fetched;
+		GetOutputsResponse response = GetOutputsResponse.create(page, getTokename(page, store));
+		response.setHasMore(hasMore);
+		response.setNextOffset((long) safeOffset + page.size());
+		return response;
 	}
 
 	public GetOutputsResponse getAccountOutputs(Set<byte[]> pubKeyHashs, BlockStoreInterface store)

@@ -378,7 +378,11 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case outputsOfTokenid: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				int offset = intParam(request, "offset", 0, 0, Integer.MAX_VALUE);
+				int count = intParam(request, "count", OutputService.OUTPUT_PAGE_DEFAULT, 1,
+						OutputService.OUTPUT_PAGE_MAX);
 				AbstractResponse response = walletService.getOpenAllOutputsResponse((String) request.get("tokenid"),
+						offset, count,
 						store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
@@ -720,8 +724,11 @@ public abstract class BaseDispatcherController implements DisposableBean {
 
 			case getAllConfirmedReward: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
-				Json.jsonmapper().readValue(reqStr, Map.class);
-				AbstractResponse response = blockService.getAllConfirmedReward(store);
+				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				int offset = intParam(request, "offset", 0, 0, Integer.MAX_VALUE);
+				int count = intParam(request, "count", BlockService.REWARD_PAGE_DEFAULT, 1,
+						BlockService.REWARD_PAGE_MAX);
+				AbstractResponse response = blockService.getAllConfirmedReward(store, offset, count);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -1046,6 +1053,25 @@ public abstract class BaseDispatcherController implements DisposableBean {
 
 	public String remoteAddr(HttpServletRequest request) {
 		return net.bigtai.server.service.UserDataService.resolveRemoteAddr(request, serverConfiguration);
+	}
+
+	/**
+	 * Reads a bounded integer request field. JSON numbers and numeric strings
+	 * are accepted; an absent/invalid value falls back to {@code defaultValue}.
+	 */
+	private static int intParam(Map<String, Object> request, String key, int defaultValue, int min, int max) {
+		Object value = request == null ? null : request.get(key);
+		int parsed;
+		if (value instanceof Number) {
+			parsed = ((Number) value).intValue();
+		} else {
+			try {
+				parsed = value == null ? defaultValue : Integer.parseInt(value.toString().trim());
+			} catch (NumberFormatException e) {
+				parsed = defaultValue;
+			}
+		}
+		return Math.max(min, Math.min(parsed, max));
 	}
 
 	/** Best-effort: record MEMPOOL status for a user-submitted transaction. */

@@ -825,6 +825,26 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 
 	}
 
+	@Override
+	public List<TXReward> getAllConfirmedReward(int offset, int limit) throws BlockStoreException {
+		if (offset < 0 || limit <= 0) {
+			return new ArrayList<>();
+		}
+		try (PreparedStatement preparedStatement = getConnection()
+				.prepareStatement(SELECT_TX_REWARD_ALL_CONFIRMED_REWARD_SQL + " limit ? offset ?")) {
+			preparedStatement.setInt(1, limit);
+			preparedStatement.setInt(2, offset);
+			ResultSet resultSet = preparedStatement.executeQuery();
+			List<TXReward> list = new ArrayList<>();
+			while (resultSet.next()) {
+				list.add(setReward(resultSet));
+			}
+			return list;
+		} catch (SQLException ex) {
+			throw new BlockStoreException(ex);
+		}
+	}
+
 	private TXReward setReward(ResultSet resultSet) throws SQLException {
 		return new TXReward(Sha256Hash.wrap(resultSet.getBytes("blockhash")), resultSet.getBoolean("confirmed"),
 				resultSet.getBoolean("spent"), Sha256Hash.wrap(resultSet.getBytes("prevblockhash")),

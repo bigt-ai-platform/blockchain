@@ -11,6 +11,11 @@ import net.bigtai.core.TXReward;
 public class GetTXRewardListResponse extends AbstractResponse {
   
     private   List<TXReward> txReward;
+
+    /** Paging metadata for the bounded getAllConfirmedReward response. */
+    private Boolean hasMore;
+
+    private Long nextOffset;
   
  
 
@@ -30,6 +35,22 @@ public class GetTXRewardListResponse extends AbstractResponse {
 
     public void setTxReward(List<TXReward> txReward) {
         this.txReward = txReward;
+    }
+
+    public Boolean getHasMore() {
+        return hasMore;
+    }
+
+    public void setHasMore(Boolean hasMore) {
+        this.hasMore = hasMore;
+    }
+
+    public Long getNextOffset() {
+        return nextOffset;
+    }
+
+    public void setNextOffset(Long nextOffset) {
+        this.nextOffset = nextOffset;
     }
  
 }
