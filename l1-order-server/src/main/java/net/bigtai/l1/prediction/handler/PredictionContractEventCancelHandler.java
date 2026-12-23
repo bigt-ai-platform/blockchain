@@ -11,8 +11,13 @@ import net.bigtai.core.ContractEventCancelInfo;
 import net.bigtai.core.ContractEventInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
+import net.bigtai.exception.VerificationException.InvalidTransactionDataException;
+import net.bigtai.exception.VerificationException.MalformedTransactionDataException;
+import net.bigtai.exception.VerificationException.MissingTransactionDataException;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.l1.contract.handler.ContractConnectHelper;
@@ -38,17 +43,15 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
     private static final Logger log = LoggerFactory.getLogger(PredictionContractEventCancelHandler.class);
 
     @Override
+    public SolidityState checkFormal(SolidityContext ctx) throws BlockStoreException {
+        return validateFormal(ctx);
+    }
+
+    @Override
     public SolidityState checkFull(SolidityContext ctx) throws BlockStoreException {
-        long boundary = ctx.chainlength();
-        // D3/F7: the single-transaction rule binds from block 0 on ORDER, so
-        // the activation-height conjunct is gone. A negative (unknown) reward
-        // chainlength still defers this to hardened pre-confirm.
-        if (boundary >= 0 && ctx.block().getTransactions().size() != 1) {
-            if (ctx.throwExceptions()) {
-                throw new net.bigtai.exception.VerificationException.InvalidTransactionDataException(
-                        "a prediction cancellation block must contain exactly one transaction");
-            }
-            return SolidityState.getFailState();
+        SolidityState formal = validateFormal(ctx);
+        if (formal.notSuccessState()) {
+            return formal;
         }
         // M-F: the cancel's verdict depends on its target event (owner
         // authorization), so the target is a solidity dependency, exactly like
@@ -56,22 +59,57 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
         // vetoed an unauthorized cancel while a node that lacked it confirmed
         // it and spent its inputs. A target that never arrives keeps the cancel
         // unsolid, so it is never referenced and cannot stall a beacon.
-        if (ctx.store() != null && ctx.block().getTransactions().size() == 1) {
-            Sha256Hash targetHash = targetHash(ctx.block());
-            if (targetHash != null && ctx.store().get(targetHash) == null) {
+        if (ctx.store() != null) {
+            Sha256Hash targetHash = parseCancel(ctx).getBlockHash();
+            if (ctx.store().get(targetHash) == null) {
                 return SolidityState.from(targetHash, true);
             }
         }
         return SolidityState.getSuccessState();
     }
 
-    private static Sha256Hash targetHash(Block block) {
-        try {
-            return new ContractEventCancelInfo().parseChecked(block.getTransactions().get(0).getData())
-                    .getBlockHash();
-        } catch (RuntimeException malformed) {
-            return null;
+    private SolidityState validateFormal(SolidityContext ctx) {
+        Block block = ctx.block();
+        if (block == null) {
+            return reject(ctx, new InvalidTransactionDataException("missing cancellation block"));
         }
+        List<Transaction> transactions = block.getTransactions();
+        // D3/F7: the single-transaction rule binds from block 0 on ORDER. A
+        // negative (unknown) reward chainlength keeps the defensive deferral.
+        if (ctx.chainlength() >= 0 && (transactions == null || transactions.size() != 1)) {
+            return reject(ctx, new InvalidTransactionDataException(
+                    "a prediction cancellation block must contain exactly one transaction"));
+        }
+        if (transactions == null || transactions.isEmpty()) {
+            return reject(ctx, new MissingTransactionDataException());
+        }
+        Transaction tx = transactions.get(0);
+        if (!"ContractEventCancelInfo".equals(tx.getDataClassName())) {
+            return reject(ctx, new MalformedTransactionDataException());
+        }
+        if (tx.getData() == null) {
+            return reject(ctx, new MissingTransactionDataException());
+        }
+        try {
+            ContractEventCancelInfo info = new ContractEventCancelInfo().parseChecked(tx.getData());
+            if (info.getBlockHash() == null) {
+                return reject(ctx, new InvalidTransactionDataException("Invalid target block hash"));
+            }
+        } catch (RuntimeException malformed) {
+            return reject(ctx, new MalformedTransactionDataException());
+        }
+        return SolidityState.getSuccessState();
+    }
+
+    private static ContractEventCancelInfo parseCancel(SolidityContext ctx) {
+        return new ContractEventCancelInfo().parseChecked(ctx.block().getTransactions().get(0).getData());
+    }
+
+    private static SolidityState reject(SolidityContext ctx, VerificationException reason) {
+        if (ctx.throwExceptions()) {
+            throw reason;
+        }
+        return SolidityState.getFailState();
     }
 
     @Override
@@ -87,23 +125,30 @@ public class PredictionContractEventCancelHandler implements BlockTypeHandler {
             return true;
         }
         Block block = ctx.block();
-        if (block.getTransactions().isEmpty()) {
-            return true;
+        if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return false;
         }
         if (block.getTransactions().size() != 1) {
             log.warn("prediction cancellation rejected: multiple transactions in one action block {}",
                     block.getHash());
             return false;
         }
+        Transaction tx = block.getTransactions().get(0);
+        if (!"ContractEventCancelInfo".equals(tx.getDataClassName())) {
+            log.warn("prediction cancellation rejected: wrong payload class {} in block {}",
+                    tx.getDataClassName(), block.getHash());
+            return false;
+        }
         ContractEventCancelInfo cancel;
         try {
-            cancel = new ContractEventCancelInfo().parseChecked(block.getTransactions().get(0).getData());
+            cancel = new ContractEventCancelInfo().parseChecked(tx.getData());
         } catch (RuntimeException malformed) {
-            return true; // malformed payload is checkFull's business
+            log.warn("prediction cancellation rejected: malformed payload in block {}", block.getHash());
+            return false;
         }
         Sha256Hash targetHash = cancel.getBlockHash();
         if (targetHash == null) {
-            return true;
+            return false;
         }
         Block target = ctx.store().get(targetHash);
         if (target == null) {

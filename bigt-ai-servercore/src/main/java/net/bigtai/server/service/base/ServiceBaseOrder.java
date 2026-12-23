@@ -47,6 +47,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException.InvalidTransactionDataException;
@@ -217,6 +218,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		super(serverConfiguration, networkParameters, cacheBlockService,jsonmapper);
 
 	} 
+
+	protected ServiceBaseOrder(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry);
+	}
 
 	public void addMatchingEvents(OrderMatchingResult orderMatchingResult, String transactionHash, long matchBlockTime,
 			BlockStoreInterface store) throws BlockStoreException {
@@ -546,11 +553,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					continue;
 				}
 				OrderRecord order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
-				// order is null, write it to
-				if (order == null) {
-					connectUTXOs(b.getBlock(), blockStore);
-					connectTypeSpecificUTXOs(b.getBlock(), blockStore);
+				if (order == null || genericOutputsMissing(b.getBlock(), blockStore)) {
+					// One idempotent path repairs both the generic output rows and
+					// the type-specific (order / handler) state. A type that
+					// requires a registered handler is never a silent no-op.
+					ensureConnected(b.getBlock(), blockStore);
 					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
+				}
+				if (order == null && networkParameters.orderSettlementChain()) {
+					throw new BlockStoreException("ORDER_OPEN block " + b.getBlock().getHash()
+							+ " was not connected: missing type-specific connect handler or order row");
 				}
 				if (order != null && !settledByAnotherBeacon(order, block.getHash())
 						&& orderFormatEligible(order, moneyFormat, blockStore)) {
@@ -635,6 +647,27 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				}
 			}
 		}
+	}
+
+	private boolean genericOutputsMissing(Block block, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		if (block == null || block.getTransactions() == null) {
+			return true;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.getOutputs() == null) {
+				continue;
+			}
+			for (TransactionOutput out : tx.getOutputs()) {
+				if (out.getValue() == null || out.getValue().isZero()) {
+					continue;
+				}
+				if (blockStore.getTransactionOutput(block.getHash(), tx.getHash(), out.getIndex()) == null) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

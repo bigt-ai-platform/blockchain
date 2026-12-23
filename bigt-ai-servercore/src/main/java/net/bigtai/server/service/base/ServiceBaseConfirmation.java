@@ -411,6 +411,12 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 
 	}
 
+	protected ServiceBaseConfirmation(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry);
+	}
+
 	/**
 	 * Recursively removes the specified block and its approvers from the collection
 	 * if this block is contained in the collection.
@@ -656,8 +662,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// ordered prior references in the beacon and is evaluated once over the
 		// selected reference set at the beacon's own chainlength, not per
 		// candidate against stale state.
-		return new ServiceBaseCheck(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper).checkReferencedBlockSolidity(block, store);
+		return newServiceBaseCheck().checkReferencedBlockSolidity(block, store);
 	}
 
 	/**
@@ -677,8 +682,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// against). The sweep must use the same anchor or it would name a block
 		// whose validity depends on a candidate-chosen older DAG parent and
 		// every honest beacon would fail verification.
-		return new ServiceBaseCheck(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper)
+		return newServiceBaseCheck()
 				.withReferenceSlashAnchor(rewardParent)
 				.checkReferencedBlockSolidity(block, store);
 	}

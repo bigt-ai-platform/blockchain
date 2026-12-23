@@ -65,6 +65,7 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.CacheBlockService;
 import net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry;
+import net.bigtai.server.service.base.handler.BlockTypeHandlerRegistrations;
 import net.bigtai.store.BlockStoreInterface;
 
 public abstract class ServiceBase {
@@ -83,32 +84,25 @@ public abstract class ServiceBase {
 	private BlockTypeHandlerRegistry blockTypeHandlerRegistry;
 
 	/**
-	 * Global (static) handler registrations. Layer modules call
-	 * {@link #registerGlobalHandler(BlockType, Supplier)} at startup. Every new
-	 * {@code ServiceBase} instance copies these into its per-instance registry
-	 * during construction, so no instance is ever created without the handlers
-	 * its layer needs.
+	 * Register a handler factory globally for every chain (legacy/test
+	 * convenience). Layer runtime configurations should use
+	 * {@link #registerGlobalHandler(NetworkParameters, BlockType, Supplier)} so
+	 * their registration is scoped to the layer that owns it.
 	 */
-	private static final List<GlobalRegistration> globalRegistrations = Collections.synchronizedList(new ArrayList<>());
-
-	private static class GlobalRegistration {
-		final BlockType type;
-		final Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier;
-
-		GlobalRegistration(BlockType type, Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier) {
-			this.type = type;
-			this.supplier = supplier;
-		}
+	public static void registerGlobalHandler(BlockType type, Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier) {
+		BlockTypeHandlerRegistrations.register(type, supplier);
 	}
 
 	/**
-	 * Register a handler factory globally. Every {@code ServiceBase} (and its
-	 * subclasses) created after this call will include the handler.
-	 * Thread-safe; intended to be called from static initializers or
-	 * {@code @PostConstruct} methods.
+	 * Register a handler factory for the layer/chain described by
+	 * {@code scopeParameters}. Registration is idempotent per handler class and
+	 * block type; a service resolves handlers from the registration matching its
+	 * own parameters first, then its chain id, and only then an unscoped
+	 * registration.
 	 */
-	public static void registerGlobalHandler(BlockType type, Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier) {
-		globalRegistrations.add(new GlobalRegistration(type, supplier));
+	public static void registerGlobalHandler(NetworkParameters scopeParameters, BlockType type,
+			Supplier<net.bigtai.server.service.base.handler.BlockTypeHandler> supplier) {
+		BlockTypeHandlerRegistrations.register(scopeParameters, type, supplier);
 	}
 
 	protected abstract void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore)
@@ -132,7 +126,14 @@ public abstract class ServiceBase {
 
 	/** A fresh connect/confirmation helper sharing this service's configuration. */
 	public ServiceBaseConnect newServiceBaseConnect() {
-		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper,
+				handlerRegistry());
+	}
+
+	/** A fresh checker sharing this service's configuration and handler registry. */
+	public ServiceBaseCheck newServiceBaseCheck() {
+		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper,
+				handlerRegistry());
 	}
 
 	/** Exposes the protected virtual-UTXO connect hook to chain-module extensions. */
@@ -143,15 +144,39 @@ public abstract class ServiceBase {
 
 	public ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
+		this(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, null);
+	}
+
+	/**
+	 * @param sharedHandlerRegistry when non-null, this service shares the
+	 *            caller's effective handler registry instead of building a new
+	 *            one. Used by {@link #newServiceBaseConnect()} and
+	 *            {@link #newServiceBaseCheck()} so validation, confirmation and
+	 *            connect select exactly the same handler (including
+	 *            per-instance test handlers).
+	 */
+	protected ServiceBase(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			@Nullable BlockTypeHandlerRegistry sharedHandlerRegistry) {
 		super();
 		this.serverConfiguration = serverConfiguration;
 		this.networkParameters = networkParameters;
 		this.cacheBlockService = cacheBlockService;
 		this.jsonmapper = jsonmapper;
-		// Copy global registrations into this instance's registry
-		for (GlobalRegistration reg : globalRegistrations) {
-			handlerRegistry().register(reg.type, reg.supplier.get());
+		if (sharedHandlerRegistry != null) {
+			this.blockTypeHandlerRegistry = sharedHandlerRegistry;
+		} else {
+			BlockTypeHandlerRegistrations.populate(handlerRegistry(), networkParameters);
 		}
+	}
+
+	/**
+	 * Idempotently connect both the generic UTXO index and the type-specific
+	 * handler state for {@code block}.
+	 */
+	public void ensureConnected(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
+		connectUTXOs(block, blockStore);
+		connectTypeSpecificUTXOs(block, blockStore);
 	}
 
 	/**
@@ -206,7 +231,7 @@ public abstract class ServiceBase {
 			throws BlockStoreException {
 		List<BlockWrap> result = new ArrayList<>();
 		for (Sha256Hash pred : allBlockHashes)
-			result.add(new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+			result.add(newServiceBaseConnect()
 					.getBlockWrap(pred, store));
 		return result;
 	}
@@ -478,7 +503,7 @@ public abstract class ServiceBase {
 			if (predecessor.getBlockEvaluation().getSolid() == 2) {
 			} else if (predecessor.getBlockEvaluation().getSolid() == 1 && predecessorsSolid) {
 				SolidityState solidityState = SolidityState.getSuccessState();
-				new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				newServiceBaseConnect()
 						.solidifyBlock(predecessor.getBlock(), solidityState, true, store);
 				// missingCalculation =
 				// SolidityState.fromMissingCalculation(predecessor.getBlockHash());
@@ -839,8 +864,7 @@ public abstract class ServiceBase {
 						// check on the main store, as the sequential path does; a
 						// block whose input is created earlier in the same batch is
 						// then validated instead of assumed.
-						st = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-								jsonmapper).checkSolidity(b, false, store, false);
+						st = newServiceBaseCheck().checkSolidity(b, false, store, false);
 					}
 				}
 				solidifyBlock(b, st, false, store);
@@ -858,8 +882,7 @@ public abstract class ServiceBase {
 		// isTxValidated flag. The flag survives a reorg reset, so a block whose
 		// inputs moved to another branch could be declared Success without a
 		// real check. Always re-run checkSolidity.
-		SolidityState st = new ServiceBaseCheck(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper).checkSolidity(block, false, s, false);
+		SolidityState st = newServiceBaseCheck().checkSolidity(block, false, s, false);
 		if (SolidityState.State.MissingPredecessor.equals(st.getState())
 				&& s.get(block.getPrevBlockHash()) != null
 				&& s.get(block.getPrevBranchBlockHash()) != null
@@ -893,7 +916,7 @@ public abstract class ServiceBase {
 
 	/** Overridable so a test can observe the sequential path's re-check. */
 	protected ServiceBaseCheck newSolidityChecker() {
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+		return newServiceBaseCheck();
 	}
 
 	public void solidifyWaiting(Block block, BlockStoreInterface store) throws BlockStoreException {		BlockEvaluation eval = store.getBlockEvaluationsByhashs(block.getHash());

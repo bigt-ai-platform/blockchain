@@ -28,6 +28,12 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 
 	}
 
+	public ServiceBaseReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, null, sharedHandlerRegistry);
+	}
+
 	public RewardBuilderResult calcRewardInfo(BlockWrap prevTrunk, BlockWrap prevBranch,
 			Sha256Hash prevRewardHash, long currentTime, BlockStoreInterface store) throws BlockStoreException {
 
@@ -37,8 +43,7 @@ public class ServiceBaseReward extends ServiceVerifyReward {
 		long cutoffheight = getRewardCutoffHeight(prevRewardHash, store);
 		List<BlockType> ordertypes = getListedBlockOfType();
 
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newServiceBaseConnect();
 
 		Set<BlockWrap> blocks = new HashSet<>();
 		serviceBase.dagBlockHashesFrom(blocks, prevBranch, cutoffheight, prevChainLength, ordertypes, true,

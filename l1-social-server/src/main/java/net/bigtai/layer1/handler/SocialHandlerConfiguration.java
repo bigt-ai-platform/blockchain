@@ -31,7 +31,7 @@ public class SocialHandlerConfiguration {
         // chain takes the configured bridge key instead (see ChainIssuanceKey).
         String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
                 bridgeConfiguration.getIssuancePubKeyHex());
-        ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
+        ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CROSSTANGLE,
                 () -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
     }
 

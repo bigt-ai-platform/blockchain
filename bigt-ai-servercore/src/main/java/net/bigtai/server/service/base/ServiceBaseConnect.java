@@ -37,6 +37,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.response.AbstractResponse;
@@ -56,6 +57,12 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
 		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
 
+	}
+
+	public ServiceBaseConnect(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry);
 	}
 
 	/*
@@ -139,9 +146,14 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 
 	public void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
 		// Layer strategy: delegate to a registered handler if present.
-		if (handlerFor(block.getBlockType()).isPresent()) {
-			SolidityContext ctx = SolidityContext.builder().block(block).store(blockStore).base(this).build();
-			handlerFor(block.getBlockType()).get().connect(ctx);
+		java.util.Optional<net.bigtai.server.service.base.handler.BlockTypeHandler> handler =
+				handlerFor(block.getBlockType());
+		if (handler.isPresent()) {
+			SolidityContext ctx = SolidityContext.builder().block(block).store(blockStore).base(this)
+					.height(block.getHeight()).blockHash(block.getHash())
+					.confirmation(false).chainlength(authoritativeConnectChainlength(block, blockStore))
+					.throwExceptions(false).build();
+			handler.get().connect(ctx);
 			return;
 		}
 		// fallback when no handler registered
@@ -157,33 +169,56 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 		}
 	}
 
-	public void connectToken(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
-		Transaction tx = block.getTransactions().get(0);
-		if (tx.getData() != null) {
-			try {
-				byte[] buf = tx.getData();
-				TokenInfo tokenInfo = new TokenInfo().parse(buf);
-				// Correctly insert tokens
-				tokenInfo.getToken().setConfirmed(false);
-				tokenInfo.getToken().setBlockHash(block.getHash());
-
-				blockStore.insertToken(block.getHash(), tokenInfo.getToken());
-
-				// Correctly insert additional data
-				for (MultiSignAddress permissionedAddress : tokenInfo.getMultiSignAddresses()) {
-					if (permissionedAddress == null)
-						continue;
-					// The primary key must be the correct block
-					permissionedAddress.setBlockhash(block.getHash());
-					permissionedAddress.setTokenid(tokenInfo.getToken().getTokenid());
-					if (permissionedAddress.getAddress() != null)
-						blockStore.insertMultiSignAddress(permissionedAddress);
-				}
-			} catch (IOException e) {
-
-				throw new RuntimeException(e);
+	/**
+	 * Chain position available at connect time. The block's evaluation row can
+	 * carry the chainlength assigned when it was connected; otherwise -1 means
+	 * "unknown" (handlers must defer height-dependent rules).
+	 */
+	private long authoritativeConnectChainlength(Block block, BlockStoreInterface blockStore) {
+		try {
+			net.bigtai.core.BlockEvaluation evaluation = blockStore.getBlockEvaluationsByhashs(block.getHash());
+			if (evaluation != null && evaluation.getChainlength() >= 0) {
+				return evaluation.getChainlength();
 			}
+		} catch (Exception ignored) {
+			// unknown at connect time
+		}
+		return -1L;
+	}
 
+	public void connectToken(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
+		if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+			throw new BlockInvalidException("TOKEN_CREATION block has no transactions");
+		}
+		Transaction tx = block.getTransactions().get(0);
+		byte[] data = tx.getData();
+		if (data == null) {
+			throw new BlockInvalidException("TOKEN_CREATION block has no payload");
+		}
+		TokenInfo tokenInfo;
+		try {
+			tokenInfo = new TokenInfo().parseChecked(data);
+		} catch (RuntimeException e) {
+			throw new BlockInvalidException("malformed token-creation payload", e);
+		}
+		if (tokenInfo.getToken() == null) {
+			throw new BlockInvalidException("token-creation payload has no token");
+		}
+		// Correctly insert tokens
+		tokenInfo.getToken().setConfirmed(false);
+		tokenInfo.getToken().setBlockHash(block.getHash());
+
+		blockStore.insertToken(block.getHash(), tokenInfo.getToken());
+
+		// Correctly insert additional data
+		for (MultiSignAddress permissionedAddress : tokenInfo.getMultiSignAddresses()) {
+			if (permissionedAddress == null)
+				continue;
+			// The primary key must be the correct block
+			permissionedAddress.setBlockhash(block.getHash());
+			permissionedAddress.setTokenid(tokenInfo.getToken().getTokenid());
+			if (permissionedAddress.getAddress() != null)
+				blockStore.insertMultiSignAddress(permissionedAddress);
 		}
 	}
 

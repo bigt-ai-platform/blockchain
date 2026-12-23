@@ -22,6 +22,7 @@ import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException.InvalidOrderException;
 import net.bigtai.exception.VerificationException.InvalidTransactionDataException;
@@ -30,6 +31,8 @@ import net.bigtai.exception.VerificationException.MissingTransactionDataExceptio
 import net.bigtai.exception.VerificationException.TransactionOutputsDisallowedException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.service.base.OrderRecordDerivation;
+import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -341,96 +344,30 @@ public final class OrderValidationSupport {
     }
 
     public Coin countBurnedToken(Block block) throws BlockStoreException {
-        Coin burnedCoins = null;
-        for (Transaction tx : block.getTransactions()) {
-            for (TransactionInput in : tx.getInputs()) {
-                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-                        in.getOutpoint().getIndex());
-                if (prevOut == null) {
-                    throw new IllegalStateException("block spends a non-existent output " + in.getOutpoint());
-                }
-                if (burnedCoins == null) {
-                    burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
-                }
-                try {
-                    burnedCoins = burnedCoins.add(prevOut.getValue());
-                } catch (IllegalArgumentException e) {
-                    throw new net.bigtai.exception.VerificationException.InvalidOrderException(e.getMessage());
-                }
-            }
-            for (TransactionOutput out : tx.getOutputs()) {
-                if (burnedCoins == null) {
-                    burnedCoins = Coin.valueOf(0, Utils.HEX.encode(out.getValue().getTokenid()));
-                }
-                try {
-                    burnedCoins = burnedCoins.subtract(out.getValue());
-                } catch (IllegalArgumentException e) {
-                    throw new net.bigtai.exception.VerificationException.InvalidOrderException(e.getMessage());
-                }
-            }
-        }
-        return burnedCoins;
+        return OrderRecordDerivation.countBurnedToken(block, store);
     }
 
     public Coin countBurnedToken(Block block, String tokenid) throws BlockStoreException {
-        Coin burnedCoins = null;
-        for (Transaction tx : block.getTransactions()) {
-            for (TransactionInput in : tx.getInputs()) {
-                UTXO prevOut = store.getTransactionOutput(in.getOutpoint().getBlockHash(), in.getOutpoint().getTxHash(),
-                        in.getOutpoint().getIndex());
-                if (prevOut == null) {
-                    throw new IllegalStateException("block spends a non-existent output " + in.getOutpoint());
-                }
-                if (Utils.HEX.encode(prevOut.getValue().getTokenid()).equals(tokenid)) {
-                    if (burnedCoins == null) {
-                        burnedCoins = Coin.valueOf(0, Utils.HEX.encode(prevOut.getValue().getTokenid()));
-                    }
-                    try {
-                        burnedCoins = burnedCoins.add(prevOut.getValue());
-                    } catch (IllegalArgumentException e) {
-                        throw new net.bigtai.exception.VerificationException.InvalidOrderException(e.getMessage());
-                    }
-                }
-            }
-            for (TransactionOutput out : tx.getOutputs()) {
-                if (burnedCoins != null && Utils.HEX.encode(out.getValue().getTokenid()).equals(tokenid)) {
-                    try {
-                        burnedCoins = burnedCoins.subtract(out.getValue());
-                    } catch (IllegalArgumentException e) {
-                        throw new net.bigtai.exception.VerificationException.InvalidOrderException(e.getMessage());
-                    }
-                }
-            }
-        }
-        return burnedCoins;
+        return OrderRecordDerivation.countBurnedToken(block, tokenid, store);
     }
+
     public void connectOrder(Block block) throws BlockStoreException {
-        try {
-            OrderOpenInfo reqInfo = new OrderOpenInfo().parse(block.getTransactions().get(0).getData());
-            if (reqInfo.getVersion() == 1) {
-                Coin burned = countBurnedToken(block);
-                reqInfo.setOfferValue(legacyVersionOneEscrow(burned,
-                        networkParameters.getDefaultFee()));
-                reqInfo.setOfferTokenid(burned.getTokenHex());
-            }
-            boolean buy = reqInfo.buy();
-            Side side = buy ? Side.BUY : Side.SELL;
-            Token traded = net.bigtai.l1.order.token.CanonicalToken.of(store,
-                    buy ? reqInfo.getTargetTokenid() : reqInfo.getOfferTokenid());
-            if (traded == null) {
-                throw new BlockStoreException("order token is unknown for " + block.getHash());
-            }
-            int decimals = traded.getDecimals();
-            OrderRecord record = new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH, reqInfo.getOfferValue(),
-                    reqInfo.getOfferTokenid(), false, false, null, reqInfo.getTargetValue(), reqInfo.getTargetTokenid(),
-                    reqInfo.getBeneficiaryPubKey(), reqInfo.getValidToTime(), reqInfo.getValidFromTime(), side.name(),
-                    reqInfo.getBeneficiaryAddress(), reqInfo.getOrderBaseToken(), reqInfo.getPrice(), decimals);
-            versionPrice(record, reqInfo);
-            List<OrderRecord> orders = new java.util.ArrayList<>();
-            orders.add(record);
-            store.insertOrder(orders);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        OrderRecord record = OrderRecordDerivation.derive(block, networkParameters, store, false);
+        OrderRecord existing = store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
+        if (existing == null) {
+            store.insertOrder(List.of(record));
+            return;
+        }
+        if (OrderRecordDerivation.sameDerivedFields(existing, record)) {
+            return;
+        }
+        // A row written before the deterministic derivation (or partially
+        // connected earlier) must not keep stale decimals/offer/price: repair
+        // the consensus-visible fields from the same block payload.
+        if (store instanceof OrderBlockStore orderStore) {
+            orderStore.updateOrderDerivedFields(record);
+        } else {
+            store.insertOrder(List.of(record));
         }
     }
 
@@ -441,14 +378,7 @@ public final class OrderValidationSupport {
      * both compute the same historical amount.
      */
     static BigInteger legacyVersionOneEscrow(Coin burned, long fee) {
-        if (burned == null) {
-            return BigInteger.ZERO;
-        }
-        if (!burned.isBIG()) {
-            return burned.getValue();
-        }
-        return burned.getValue().subtract(java.math.BigInteger.valueOf(fee))
-                .max(BigInteger.ZERO);
+        return OrderRecordDerivation.legacyVersionOneEscrow(burned, fee);
     }
 
     /** A valid order amount or price: the shared 1 .. 2^256-1 ORDER bound. */
@@ -458,39 +388,26 @@ public final class OrderValidationSupport {
 
     /** Legacy version-1 orders carry no price in the payload; derive it. */
     void versionPrice(OrderRecord record, OrderOpenInfo reqInfo) {
-        if (reqInfo.getVersion() != 1) {
-            return;
-        }
-        boolean buy = record.getOfferTokenid().equals(NetworkParameters.BIGT_AI_TOKENID_STRING);
-        if (buy) {
-            record.setPrice(calc(record.getOfferValue(), record.getTokenDecimals(), record.getTargetValue()));
-        } else {
-            record.setPrice(calc(record.getTargetValue(), record.getTokenDecimals(), record.getOfferValue()));
-        }
-    }
-
-    /**
-     * Derive the price for a legacy payload, entirely in BigInteger (the scale
-     * is a power of ten that a token may make larger than long arithmetic can
-     * hold). The existing truncating division is preserved.
-     */
-    private BigInteger calc(BigInteger m, int decimals, BigInteger d) {
-        BigInteger price = m.multiply(BigInteger.TEN.pow(decimals)).divide(d);
-        if (!OrderLimits.isValid(price)) {
-            throw new InvalidOrderException("Derived price is outside 1 .. 2^256-1: " + price);
-        }
-        return price;
+        OrderRecordDerivation.applyVersionPrice(record, reqInfo);
     }
 
     public void connectCancelOrder(Block block) throws BlockStoreException {
-        try {
-            OrderCancelInfo info = new OrderCancelInfo().parse(block.getTransactions().get(0).getData());
-            net.bigtai.core.OrderCancel record = new net.bigtai.core.OrderCancel(info.getBlockHash());
-            record.setBlockHash(block.getHash());
-            store.insertCancelOrder(record);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()
+                || block.getTransactions().get(0).getData() == null) {
+            throw new BlockInvalidException("ORDER_CANCEL block has no payload");
         }
+        OrderCancelInfo info;
+        try {
+            info = new OrderCancelInfo().parseChecked(block.getTransactions().get(0).getData());
+        } catch (RuntimeException e) {
+            throw new BlockInvalidException("malformed order-cancel payload", e);
+        }
+        if (info.getBlockHash() == null) {
+            throw new BlockInvalidException("ORDER_CANCEL block has no target");
+        }
+        net.bigtai.core.OrderCancel record = new net.bigtai.core.OrderCancel(info.getBlockHash());
+        record.setBlockHash(block.getHash());
+        store.insertCancelOrder(record);
     }
 
 }

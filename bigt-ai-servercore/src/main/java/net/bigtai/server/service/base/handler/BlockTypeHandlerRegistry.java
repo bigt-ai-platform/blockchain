@@ -4,6 +4,9 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import net.bigtai.core.BlockType;
 
 /**
@@ -19,10 +22,30 @@ import net.bigtai.core.BlockType;
  */
 public final class BlockTypeHandlerRegistry {
 
+	private static final Logger log = LoggerFactory.getLogger(BlockTypeHandlerRegistry.class);
+
 	private final Map<BlockType, BlockTypeHandler> handlers = new EnumMap<>(BlockType.class);
 
-	/** Register (or replace) the handler for a block type. */
+	/**
+	 * Register the handler for a block type. Re-registering the same handler
+	 * class is idempotent (the first instance is kept), so repeated Spring
+	 * contexts / {@code @PostConstruct} invocations do not accumulate or
+	 * replace an equivalent handler. A different handler class is an explicit
+	 * instance-level override (used by tests and extensions); it replaces the
+	 * current handler and is logged.
+	 */
 	public void register(BlockType type, BlockTypeHandler handler) {
+		if (type == null || handler == null) {
+			throw new IllegalArgumentException("handler type and instance are required");
+		}
+		BlockTypeHandler existing = handlers.get(type);
+		if (existing != null && existing.getClass().equals(handler.getClass())) {
+			return;
+		}
+		if (existing != null) {
+			log.info("replacing {} handler {} with {}", type, existing.getClass().getName(),
+					handler.getClass().getName());
+		}
 		handlers.put(type, handler);
 	}
 

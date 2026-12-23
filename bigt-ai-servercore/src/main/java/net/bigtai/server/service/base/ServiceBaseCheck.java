@@ -105,6 +105,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 	}
 
+	public ServiceBaseCheck(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry);
+	}
+
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseCheck.class);
 
 	// Deterministic per-beacon verification results: a connected beacon's
@@ -3429,9 +3435,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// computed the node is behind — defer, never accept windowless.
 				long cutoffHeight = 0;
 				try {
-					net.bigtai.server.service.base.ServiceBaseConnect sbc =
-							new net.bigtai.server.service.base.ServiceBaseConnect(
-									serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+					net.bigtai.server.service.base.ServiceBaseConnect sbc = newServiceBaseConnect();
 					cutoffHeight = sbc.getRewardCutoffHeight(ri.getPrevRewardHash(), store);
 				} catch (Exception e) {
 					return SolidityState.fromPrevReward(ri.getPrevRewardHash(), true);
@@ -3614,8 +3618,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 
 		// Ensure dependency (prev reward hash) exists
 		Sha256Hash prevRewardHash = rewardInfo.getPrevRewardHash();
-		BlockWrap dependency = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService,
-				jsonmapper).getBlockWrap(prevRewardHash, store);
+		BlockWrap dependency = newServiceBaseConnect().getBlockWrap(prevRewardHash, store);
 		if (dependency == null)
 			return SolidityState.fromPrevReward(prevRewardHash, true);
 
@@ -4139,8 +4142,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						"Block formal solidity is not available yet: " + block.getHashAsString());
 			return formalState;
 		}
-		ServiceBaseConnect servicebase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect servicebase = newServiceBaseConnect();
 		BlockWrap prevTrunkBlock = servicebase.getBlockWrap(block.getPrevBlockHash(), store);
 		BlockWrap prevBranchBlock = servicebase.getBlockWrap(block.getPrevBranchBlockHash(), store);
 		// A missing DAG parent must DEFER the block (return the missing state),
@@ -4850,8 +4852,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			List<BlockWrap> allPredecessors, boolean allowMissingPredecessor, BlockStoreInterface store,
 			boolean batch) {
 		try {
-			ServiceBaseConnect servicebase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-					cacheBlockService, jsonmapper);
+			ServiceBaseConnect servicebase = newServiceBaseConnect();
 			BlockWrap storedPrev = servicebase.getBlockWrap(block.getPrevBlockHash(), store);
 			BlockWrap storedPrevBranch = servicebase.getBlockWrap(block.getPrevBranchBlockHash(), store);
 
@@ -5401,8 +5402,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							|| recorded.isDecided(hash)) {
 						continue; // not confirmed here; no body load on a pruned node
 					}
-					BlockWrap block = new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService,
-							jsonmapper).getBlockWrap(hash, store);
+					BlockWrap block = newServiceBaseConnect().getBlockWrap(hash, store);
 					if (block == null)
 						return SolidityState.fromReferenced(hash, true);
 					if (block.getBlock().getHeight() <= cutoffHeight && cutoffHeight > 0)

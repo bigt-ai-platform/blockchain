@@ -45,25 +45,33 @@ public class OrderMatchHandlerConfiguration {
 		TokenCreationPolicyRegistry.register(new SecurityTokenPolicy());
 		OrderConfirmationExtensionRegistry.register(new OrderMatchingConfirmation());
 		TransactionDataValidatorRegistry.register(new OrderTransactionValidator(networkParameters));
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_OPEN, OrderOpenHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_ORDER_CANCEL, OrderCancelHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_ORDER_OPEN,
+				OrderOpenHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_ORDER_CANCEL,
+				OrderCancelHandler::new);
 		// Token creation was handled by the fallback switch on L1-order; the
 		// handler delegates to the same base checks and adds the stablecoin
 		// mint eligibility veto at confirmation.
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_STABLECOIN_POLICY, StablecoinPolicyHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TRANSFER, StablecoinTransferHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_SECURITY_ACTION, SecurityActionHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_SECURITY_CLAIM, SecurityClaimHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TOKEN_CREATION,
+				TokenCreationHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+				StablecoinPolicyHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TRANSFER,
+				StablecoinTransferHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_SECURITY_ACTION,
+				SecurityActionHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_SECURITY_CLAIM,
+				SecurityClaimHandler::new);
 		// Prediction-market contract events (create/split/merge/resolve/...)
 		// and their pre-resolution voids. The engine executes on this chain;
 		// the L1-prediction server was merged into this module.
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACT_EVENT, PredictionContractEventHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CONTRACT_EVENT,
+				PredictionContractEventHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
 				PredictionContractEventCancelHandler::new);
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CROSSTANGLE,
 				() -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
 	}
 }

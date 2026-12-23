@@ -238,6 +238,14 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		setMempoolService(mempoolService);
 	}
 
+	public ServiceVerifyReward(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
+			CacheBlockService cacheBlockService, ObjectMapper jsonmapper, MempoolService mempoolService,
+			net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry sharedHandlerRegistry) {
+		super(serverConfiguration, networkParameters, cacheBlockService, jsonmapper, sharedHandlerRegistry);
+		this.mempoolService = mempoolService;
+		setMempoolService(mempoolService);
+	}
+
 	private static final Logger logger = LoggerFactory.getLogger(ServiceVerifyReward.class);
 
 	/** Log the per-beacon connect breakdown when a beacon references this many blocks. */
@@ -807,7 +815,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			throw new net.bigtai.server.data.TransientCheckException(
 					"beacon reference summary is not readable", e);
 		}
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+		return newServiceBaseCheck()
 				.checkSolidity(beacon, false, ReferenceVerdicts.strictView(store), false, false,
 						recordedReferences);
 	}
@@ -824,7 +832,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 
 	protected SolidityState checkReferencedSolidity(Block block, BlockStoreInterface store,
 			Sha256Hash slashingBranchAnchor) throws BlockStoreException {
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+		return newServiceBaseCheck()
 				.withReferenceSlashAnchor(slashingBranchAnchor)
 				.checkReferencedBlockSolidity(block, ReferenceVerdicts.strictView(store));
 	}
@@ -847,7 +855,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		}
 		SolidityState state;
 		try {
-			state = new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+			state = newServiceBaseCheck()
 					.checkFormalBlockSolidity(block, false, ReferenceVerdicts.strictView(store));
 		} catch (VerificationException e) {
 			// A malformed payload is an invalid block, not a retryable gap.
@@ -1125,8 +1133,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
 						"reward reference " + hash + " is not stored");
 			}
-			if (!new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
-					networkParameters, cacheBlockService, jsonmapper)
+			if (!newServiceBaseCheck()
 					.transactionSignaturesValid(blockWrap.getBlock(),
 							ReferenceVerdicts.strictView(store))) {
 				// N1/M4b: a batch save takes the producer shortcut and is
@@ -1852,7 +1859,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 */
 	protected SolidityState probeWinnerSolidity(Block winning, BlockStoreInterface store)
 			throws BlockStoreException {
-		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+		return newServiceBaseCheck()
 				.checkSolidity(winning, false, store, false);
 	}
 

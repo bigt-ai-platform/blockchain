@@ -683,6 +683,40 @@ public class OrderPostgreSQLFullBlockStore extends ContractStoreBase implements 
 	}
 
 	@Override
+	public void updateOrderDerivedFields(net.bigtai.core.OrderRecord order) throws BlockStoreException {
+		if (order == null) {
+			return;
+		}
+		String sql = getUpdate() + " orders SET offercoinvalue = ?, offertokenid = ?, targetcoinvalue = ?, "
+				+ "targettokenid = ?, beneficiarypubkey = ?, validToTime = ?, validFromTime = ?, side = ?, "
+				+ "beneficiaryaddress = ?, orderbasetoken = ?, price = ?, tokendecimals = ? "
+				+ "WHERE blockhash = ? AND collectinghash = ?";
+		try (PreparedStatement preparedStatement = getConnection().prepareStatement(sql)) {
+			preparedStatement.setBigDecimal(1, new java.math.BigDecimal(order.getOfferValue()));
+			preparedStatement.setString(2, order.getOfferTokenid());
+			preparedStatement.setBigDecimal(3, order.getTargetValue() == null ? null
+					: new java.math.BigDecimal(order.getTargetValue()));
+			preparedStatement.setString(4, order.getTargetTokenid());
+			preparedStatement.setBytes(5, order.getBeneficiaryPubKey());
+			preparedStatement.setLong(6, order.getValidToTime());
+			preparedStatement.setLong(7, order.getValidFromTime());
+			preparedStatement.setString(8, order.getSide() == null ? null : order.getSide().name());
+			preparedStatement.setString(9, order.getBeneficiaryAddress());
+			preparedStatement.setString(10, order.getOrderBaseToken());
+			preparedStatement.setBigDecimal(11, order.getPrice() == null ? null
+					: new java.math.BigDecimal(order.getPrice()));
+			preparedStatement.setInt(12, order.getTokenDecimals());
+			preparedStatement.setBytes(13, order.getBlockHash().getBytes());
+			preparedStatement.setBytes(14, order.getIssuingMatcherBlockHash() == null
+					? Sha256Hash.ZERO_HASH.getBytes()
+					: order.getIssuingMatcherBlockHash().getBytes());
+			preparedStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public int clearOrderSettlementBySpender(Sha256Hash spenderBlockHash) throws BlockStoreException {
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(
 				"UPDATE orders SET spent = false, spenderblockhash = NULL WHERE spenderblockhash = ?")) {

@@ -15,7 +15,8 @@ import net.bigtai.core.Token;
 
 /**
  * H-B: two nodes must read the same token row whatever order the database
- * returns them in, and a confirmed issuance must beat a conflicting one.
+ * returns them in. The node-local {@code isConfirmed} flag must not affect
+ * the choice, because two nodes can disagree on it.
  */
 class CanonicalTokenTest {
 
@@ -29,16 +30,26 @@ class CanonicalTokenTest {
     }
 
     @Test
-    void theConfirmedIssuanceWinsRegardlessOfRowOrder() {
+    void theLocalConfirmedFlagDoesNotAffectTheChoice() {
         Token conflicting = row("conflicting-issuance", 0, false, 8);
         Token confirmed = row("confirmed-issuance", 0, true, 2);
         Token reissue = row("reissue", 1, true, 2);
+        Token expectedFirstIndex = conflicting.getBlockHash().toString()
+                .compareTo(confirmed.getBlockHash().toString()) < 0 ? conflicting : confirmed;
         List<Token> rows = new ArrayList<>(List.of(conflicting, reissue, confirmed));
         for (int i = 0; i < rows.size(); i++) {
             Collections.rotate(rows, 1);
-            assertEquals(confirmed, CanonicalToken.of(rows));
+            assertEquals(expectedFirstIndex, CanonicalToken.of(rows));
             Collections.reverse(rows);
-            assertEquals(confirmed, CanonicalToken.of(rows));
+            assertEquals(expectedFirstIndex, CanonicalToken.of(rows));
+        }
+        // Flipping the node-local flags must not change the selected row.
+        conflicting.setConfirmed(true);
+        confirmed.setConfirmed(false);
+        assertEquals(expectedFirstIndex, CanonicalToken.of(rows));
+        if (!expectedFirstIndex.getBlockHash().equals(conflicting.getBlockHash())) {
+            // (sanity: the expected row is one of the two; flipping both flags still selects it)
+            assertEquals(expectedFirstIndex, CanonicalToken.of(List.of(confirmed, reissue, conflicting)));
         }
     }
 

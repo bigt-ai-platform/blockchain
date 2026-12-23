@@ -2458,7 +2458,8 @@ public final class ReferenceVerdicts {
                                 Sha256Hash orderHash = (Sha256Hash) args[0];
                                 OrderRecord order = (OrderRecord) invoke(delegate, method, args);
                                 if (order == null && effects.confirmedOrders.contains(orderHash)) {
-                                    order = confirmOrderRecord(effects.blocks.get(orderHash), delegate);
+                                    order = confirmOrderRecord(effects.blocks.get(orderHash),
+                                            (BlockStoreInterface) proxy);
                                 }
                                 if (order != null && effects.confirmedOrders.contains(order.getBlockHash())) {
                                     order.setConfirmed(true);
@@ -2580,26 +2581,7 @@ public final class ReferenceVerdicts {
             return null;
         }
         try {
-            Transaction tx = block.getTransactions().get(0);
-            OrderOpenInfo info = new OrderOpenInfo().parse(tx.getData());
-            int decimals = 0;
-            Token token = null;
-            String tokenid = info.buy() ? info.getTargetTokenid() : info.getOfferTokenid();
-            try {
-                List<Token> tokens = store.getTokenID(tokenid);
-                if (tokens != null && !tokens.isEmpty()) {
-                    token = tokens.get(0);
-                    decimals = token.getDecimals();
-                }
-            } catch (Exception ignore) {
-                // decimals are not part of authorization applicability
-            }
-            return new OrderRecord(block.getHash(), net.bigtai.core.Sha256Hash.ZERO_HASH,
-                    info.getOfferValue(), info.getOfferTokenid(), true, false, null,
-                    info.getTargetValue(), info.getTargetTokenid(), info.getBeneficiaryPubKey(),
-                    info.getValidToTime(), info.getValidFromTime(),
-                    info.buy() ? "BUY" : "SELL", info.getBeneficiaryAddress(),
-                    info.getOrderBaseToken(), info.getPrice(), decimals);
+            return OrderRecordDerivation.derive(block, block.getParams(), store, true);
         } catch (Exception ignore) {
             return null;
         }

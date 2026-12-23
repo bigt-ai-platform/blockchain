@@ -22,10 +22,11 @@ public class PaymentHandlerConfiguration {
 
     @PostConstruct
     public void registerHandlers() throws Exception {
-        ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TRANSFER, TransferHandler::new);
+        ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TRANSFER,
+                TransferHandler::new);
         String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
                 bridgeConfiguration.getIssuancePubKeyHex());
-        ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
+        ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CROSSTANGLE,
                 () -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
     }
 }

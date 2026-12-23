@@ -33,6 +33,14 @@ public interface OrderBlockStore extends BlockStoreInterface {
     void updateOrderConfirmedOnly(Sha256Hash blockhash, boolean confirm) throws BlockStoreException;
 
     /**
+     * Repair the consensus-visible derived fields (escrow, price, decimals,
+     * side, beneficiary, validity) of an existing order row from a
+     * deterministic re-derivation of its block. Confirmed/spent state is
+     * untouched.
+     */
+    void updateOrderDerivedFields(net.bigtai.core.OrderRecord order) throws BlockStoreException;
+
+    /**
      * Undo the settlement performed by one beacon: every order row that beacon
      * marked spent becomes unspent again. Used by unconfirmation so a rollback
      * does not depend on the recomputed match reproducing the same spent set.

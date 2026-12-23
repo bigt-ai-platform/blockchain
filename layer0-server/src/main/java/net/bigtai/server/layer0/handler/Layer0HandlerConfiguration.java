@@ -33,8 +33,9 @@ public class Layer0HandlerConfiguration {
 
 	@PostConstruct
 	public void registerHandlers() {
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_BEACON, RewardHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TOKEN_CREATION,
+				TokenCreationHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_BEACON, RewardHandler::new);
 		// Stablecoin code is only consensus-relevant on a chain that accepts
 		// the policy block type (today Layer0TestParams; production L0 does
 		// not). Every other L0 keeps the original no-op TRANSFER handler and
@@ -42,13 +43,17 @@ public class Layer0HandlerConfiguration {
 		boolean stablecoinPolicy =
 				networkParameters.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
 		if (stablecoinPolicy) {
-			ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TRANSFER, StablecoinTransferHandler::new);
-			ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_STABLECOIN_POLICY, StablecoinPolicyHandler::new);
+			ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TRANSFER,
+					StablecoinTransferHandler::new);
+			ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_STABLECOIN_POLICY,
+					StablecoinPolicyHandler::new);
 		} else {
-			ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TRANSFER, NoOpConfirmHandler::new);
+			ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TRANSFER,
+					NoOpConfirmHandler::new);
 		}
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CROSSTANGLE,
 				() -> new L0AnchorHandler(anchorService, bridgeService));
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_INITIAL, NoOpConfirmHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_INITIAL,
+				NoOpConfirmHandler::new);
 	}
 }

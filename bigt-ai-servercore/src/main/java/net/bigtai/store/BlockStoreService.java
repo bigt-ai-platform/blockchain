@@ -424,8 +424,7 @@ public class BlockStoreService {
 	 * is promoted here (solid=2) and becomes referenceable/confirmable again.
 	 */
 	public void recheckDeferredBlocks(BlockStoreInterface store) throws BlockStoreException {
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
 		long cutoffHeight = serviceBase.getCurrentCutoffHeight(maxConfirmedReward, store);
 		List<Sha256Hash> hashes = store.deferredNonChainHashes(cutoffHeight, DEFERRED_RECHECK_LIMIT);
@@ -1599,8 +1598,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					}
 					try {
 						if (!prewarmStores.isEmpty()) {
-							new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService,
-									jsonmapper).prewarmBeaconCrypto(windowBeacons, prewarmStores);
+							newSolidityChecker().prewarmBeaconCrypto(windowBeacons, prewarmStores);
 						}
 					} finally {
 						for (BlockStoreInterface ws : prewarmStores) {
@@ -1926,6 +1924,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 			// Solidify referenced blocks
 			RewardInfo currRewardInfo = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+			ServiceBaseCheck checker = newSolidityChecker();
 
 			// Solidify only the references the shared selection will actually
 			// settle; a declared-but-deferred reference may have an unavailable
@@ -1935,9 +1934,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					&& currRewardInfo.getBlocks() != null
 					&& !currRewardInfo.getBlocks().isEmpty()
 					&& currRewardInfo.getPrevRewardHash() != null) {
-				net.bigtai.server.service.base.ServiceBaseCheck referenceBase =
-						new net.bigtai.server.service.base.ServiceBaseCheck(serverConfiguration,
-								networkParameters, cacheBlockService, jsonmapper);
+				net.bigtai.server.service.base.ServiceBaseCheck referenceBase = checker;
 				net.bigtai.server.service.base.ReferenceVerdicts.BranchRecorded recorded =
 						net.bigtai.server.service.base.ReferenceVerdicts.recordedOnBranchForValidation(
 								store, currRewardInfo.getPrevRewardHash(), referenceBase);
@@ -1954,7 +1951,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 
 			// Solidify referenced blocks
 			try {
-				new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+				checker.newServiceBaseConnect()
 						.solidifyBlocks(solidifyInfo, store);
 			} catch (MissingDependencyException e) {
 				// Propagate so the queue wrapper keeps this beacon for retry once
@@ -1962,8 +1959,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				throw e;
 			}
 			long solidifyMs = System.currentTimeMillis() - phaseStart - verifyMs;
-			SolidityState solidityState = new ServiceBaseCheck(serverConfiguration, networkParameters,
-					cacheBlockService, jsonmapper).checkChainSolidity(block, true, store);
+			SolidityState solidityState = checker.checkChainSolidity(block, true, store);
 			long checkMs = System.currentTimeMillis() - phaseStart - verifyMs - solidifyMs;
 
 			if (solidityState.isDirectlyMissing()) {
@@ -1985,8 +1981,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				String depInfo = "dependency=absent-local";
 				if (dep != null) {
 					try {
-						Block depBlock = new ServiceBaseConnect(serverConfiguration, networkParameters,
-								cacheBlockService, jsonmapper).getBlock(dep, store);
+						Block depBlock = checker.newServiceBaseConnect().getBlock(dep, store);
 						depInfo = depBlock == null ? "dependency=absent-local"
 								: "dependency=present-local type=" + depBlock.getBlockType();
 					} catch (Exception e) {
@@ -2057,7 +2052,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// data change AND the commit. Releasing it when the attempt returned
 			// let a finality write land between the unwind and the commit.
 			synchronized (net.bigtai.server.service.ChainStateLock.get()) {
-				adoption = connectRewardBlock(block, solidityState, store);
+				adoption = connectRewardBlock(block, solidityState, store, checker.newServiceBaseConnect());
 				// C3: fence the commit against a lease that was reaped while this
 				// pass was connecting. FOR UPDATE holds the row to the commit.
 				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
@@ -2319,6 +2314,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		return new ServiceBaseCheck(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
 	}
 
+	/** Overridable connect entry point sharing the layer's scoped handler registry. */
+	protected ServiceBaseConnect newConnector() {
+		return new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper);
+	}
+
 	public boolean addNonChain(Block block, boolean allowUnsolid, BlockStoreInterface blockStore)
 			throws BlockStoreException {
 		return addNonChain(block, allowUnsolid, blockStore, false);
@@ -2378,7 +2378,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// of storing an unvalidated block as valid. Genuine missing-state
 		// results are returned as SolidityState, not thrown, so this does not
 		// break first-sync ordering.
-		SolidityState solidityState = newSolidityChecker()
+		ServiceBaseCheck checker = newSolidityChecker();
+		SolidityState solidityState = checker
 				.checkSolidity(block, !allowUnsolid, blockStore, allowMissingPredecessor, batch);
 		if (crosstangle && solidityState.isFailState()) {
 			throw new VerificationException("CROSSTANGLE block failed consensus validation: "
@@ -2427,7 +2428,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			if (manageTransaction) {
 				blockStore.beginDatabaseBatchWrite();
 			}
-			connect(block, solidityState, blockStore);
+			connect(block, solidityState, blockStore, checker.newServiceBaseConnect());
 			if (manageTransaction) {
 				blockStore.commitDatabaseBatchWrite();
 			}
@@ -2458,10 +2459,11 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	private ServiceVerifyReward.ReorgOutcome connectRewardBlock(final Block block, SolidityState solidityState,
-			BlockStoreInterface store) throws BlockStoreException, VerificationException {
+			BlockStoreInterface store, ServiceBaseConnect connector)
+			throws BlockStoreException, VerificationException {
 
 		if (solidityState.isFailState()) {
-			connect(block, solidityState, store);
+			connect(block, solidityState, store, connector);
 			return null;
 		}
 		net.bigtai.core.TXReward confirmedTip = store.getMaxConfirmedReward();
@@ -2481,7 +2483,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					"confirmed reward parent " + head.getHash() + " is not confirmed");
 		}
 		ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper, mempoolService);
+				cacheBlockService, jsonmapper, mempoolService, connector.handlerRegistry());
 		serviceVerifyReward.setSolidifyStoreSupplier(() -> {
 			try { return storeService.getStore(); } catch (Exception e) { return null; }
 		});
@@ -2491,7 +2493,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		long cbStart = System.currentTimeMillis();
 		RewardInfo rewardInfo = serviceVerifyReward.getRewardInfo(block);
 		if (rewardInfo.getPrevRewardHash().equals(head.getHash())) {
-			connect(block, solidityState, store);
+			connect(block, solidityState, store, connector);
 			long connectMs = System.currentTimeMillis() - cbStart;
 			serviceVerifyReward.verifyRewardChainConfirmReferenced(block, store);
 			long verifyRefMs = System.currentTimeMillis() - cbStart - connectMs;
@@ -2517,7 +2519,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// Connect the block FIRST so the GHOST walk can see it as a child
 			// (store.put happens in connect; executeGhost reads the blocks
 			// table via getBlocksByPrevHash).
-			connect(block, solidityState, store);
+			connect(block, solidityState, store, connector);
 			// MONOTONICITY: a reorg must not move the confirmed chain onto an
 			// older branch. When the justified/finalized checkpoints are missing
 			// or stale, the GHOST walk can wander into a very old branch and
@@ -3594,6 +3596,12 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	private void connect(final Block block, SolidityState solidityState, BlockStoreInterface store)
 			throws BlockStoreException, VerificationException {
+		connect(block, solidityState, store, newConnector());
+	}
+
+	private void connect(final Block block, SolidityState solidityState, BlockStoreInterface store,
+			ServiceBaseConnect connector)
+			throws BlockStoreException, VerificationException {
 		store.put(block);
 		if (!net.bigtai.store.DatabaseFullBlockStoreBase.isCacheSkipped()) {
 			cacheBlockService.cachePutBlock(block, store);
@@ -3610,8 +3618,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.warn("Mempool eviction after connect failed for {}: {}", block.getHashAsString(), e.getMessage());
 			}
 		}
-		new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
-				.solidifyBlock(block, solidityState, false, store);
+		connector.solidifyBlock(block, solidityState, false, store);
 		// Connect-time application of chain-derived state. This is what makes a
 		// STAKE/SLASHING/EXIT block received via sync/gossip apply on EVERY node:
 		// the local-save path (BlockSaveService.notifyChainDerived) and the
@@ -3670,7 +3677,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		BlockStoreInterface blockStore = storeService.getStore();
 		try {
 			updateTransactionOutputSpendPending(block, blockStore);
-			new ServiceBaseConnect(serverConfiguration, networkParameters, cacheBlockService, jsonmapper)
+			newConnector()
 					.evictTransactionsAndBlockEva(block, blockStore);
 		} finally {
 			if (blockStore != null)
@@ -3713,8 +3720,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	 */
 	@Deprecated
 	public void updateUnConfirmedDo(BlockStoreInterface blockStore) throws BlockStoreException {
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(blockStore);
 		long cutoffHeight = serviceBase.getCurrentCutoffHeight(maxConfirmedReward, blockStore);
 		long maxHeight = serviceBase.getCurrentMaxHeight(maxConfirmedReward, blockStore);
@@ -3722,8 +3728,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	public void confirmDo(BlockStoreInterface blockStore) throws BlockStoreException {
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(blockStore);
 		long cutoffHeight = serviceBase.getCurrentCutoffHeight(maxConfirmedReward, blockStore);
 		long maxHeight = serviceBase.getCurrentMaxHeight(maxConfirmedReward, blockStore);
@@ -3749,8 +3754,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	@Deprecated
 	public void confirmDo(BlockStoreInterface blockStore, long cutoffHeight, Set<BlockWrap> blocksToAdd,
 			boolean resolveConflict, long prevChainlength) throws BlockStoreException {
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		try {
 			blockStore.beginDatabaseBatchWrite();
 			Set<BlockWrap> blocks = new HashSet<>();
@@ -4080,8 +4084,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	public void unconfirmDo(BlockStoreInterface blockStore, long cutoffHeight, long maxHeight)
 			throws BlockStoreException {
 		updateChainlengthConflicts(blockStore, cutoffHeight, maxHeight);
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		try {
 			blockStore.beginDatabaseBatchWrite();
 
@@ -4316,8 +4319,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	public void updateChainlengthConflicts(BlockStoreInterface blockStore, long cutoffHeight, long maxHeight)
 			throws BlockStoreException {
 
-		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+		ServiceBaseConnect serviceBase = newConnector();
 		try {
 			blockStore.beginDatabaseBatchWrite();
 			// First remove any blocks that should no longer be in the chainlength

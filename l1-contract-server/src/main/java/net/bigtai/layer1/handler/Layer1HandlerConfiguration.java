@@ -29,17 +29,22 @@ public class Layer1HandlerConfiguration {
 
 	@PostConstruct
 	public void registerHandlers() throws Exception {
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACT_EVENT, ContractEventHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL, ContractEventCancelHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_DEPLOY, EVMTransactionHandler::new);
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_EVM_CALL, EVMTransactionHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CONTRACT_EVENT,
+				ContractEventHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL,
+				ContractEventCancelHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_EVM_DEPLOY,
+				EVMTransactionHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_EVM_CALL,
+				EVMTransactionHandler::new);
 		// The EVM shell allows token creation but does not load l1-order's
 		// handler configuration; register the shared core handler here.
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_TOKEN_CREATION, TokenCreationHandler::new);
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_TOKEN_CREATION,
+				TokenCreationHandler::new);
 		// The key is resolved from the running chain's id.
 		String issuancePubKeyHex = ChainIssuanceKey.resolve(networkParameters,
 				bridgeConfiguration.getIssuancePubKeyHex());
-		ServiceBase.registerGlobalHandler(BlockType.BLOCKTYPE_CROSSTANGLE,
+		ServiceBase.registerGlobalHandler(networkParameters, BlockType.BLOCKTYPE_CROSSTANGLE,
 				() -> ChainIssuanceKey.handler(issuancePubKeyHex, networkParameters));
 	}
 }
