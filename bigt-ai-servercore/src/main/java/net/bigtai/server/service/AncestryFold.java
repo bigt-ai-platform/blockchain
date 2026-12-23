@@ -454,10 +454,12 @@ public final class AncestryFold {
                 // loading any block bytes.
                 try {
                     if (store.getRewardChainLength(cursor) == 0L
-                            && store.getRewardConfirmed(cursor)) {
+                            && CanonicalConfirmation.isConfirmed(cursor, store, 0L)) {
                         complete = true;
                         break;
                     }
+                } catch (TransientCheckException e) {
+                    throw e;
                 } catch (Exception ignore) {
                     // fall through to body check
                 }
@@ -1413,9 +1415,11 @@ public final class AncestryFold {
                 boolean terminal = false;
                 try {
                     if (store.getRewardChainLength(cursor) == 0L
-                            && Boolean.TRUE.equals(store.getRewardConfirmed(cursor))) {
+                            && CanonicalConfirmation.isConfirmed(cursor, store, 0L)) {
                         terminal = true;
                     }
+                } catch (TransientCheckException e) {
+                    throw e;
                 } catch (Exception ignored) {
                     // fall through to the body check
                 }
@@ -1594,6 +1598,44 @@ public final class AncestryFold {
         if (prior == null || effective < prior) {
             target.put(key, effective);
         }
+    }
+
+    /**
+     * C2: bootstrap seed identities derived from the immutable genesis
+     * configuration plus the beacon's branch lifecycle facts. It never consults
+     * local stake-row presence: a node whose local table has not replayed (or
+     * still carries a losing branch's row) must reach the same verdict.
+     *
+     * @throws TransientCheckException when the ancestry facts cannot be proven
+     */
+    public static List<StakeRecord> bootstrapSeedRows(Sha256Hash anchorHash, long positionBound,
+            BlockStoreInterface store, long slots) {
+        if (anchorHash == null || store == null) {
+            throw new TransientCheckException("bootstrap seed ancestry is unavailable");
+        }
+        BranchSeedFacts facts = readBranchSeedFacts(anchorHash, store, slots);
+        if (facts == null) {
+            throw new TransientCheckException(
+                    "bootstrap seed ancestry cannot be proven at " + anchorHash);
+        }
+        List<StakeRecord> out = new ArrayList<>();
+        for (net.bigtai.store.GenesisValidatorSeeds.Seed seed
+                : net.bigtai.store.GenesisValidatorSeeds.configured()) {
+            if (seed == null || seed.pubkey == null) {
+                continue;
+            }
+            String key = Utils.HEX.encode(seed.pubkey);
+            if (seedOffenceOnBranch(facts, key, positionBound)) {
+                continue;
+            }
+            StakeRecord copy = new StakeRecord(seed.pubkey, seed.amount, null);
+            copy.setBlockHash(null);
+            copy.setTxHash(net.bigtai.store.GenesisValidatorSeeds.seedMarker(seed.pubkey));
+            copy.setActivatedEpoch(0L);
+            out.add(copy);
+        }
+        out.sort(Comparator.comparing(r -> Utils.HEX.encode(r.getPubkey())));
+        return out;
     }
 
     private static boolean seedOffenceOnBranch(BranchSeedFacts facts, String pubkeyHex, long bound) {

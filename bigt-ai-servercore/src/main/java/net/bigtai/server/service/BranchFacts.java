@@ -68,7 +68,7 @@ public final class BranchFacts {
         }
     }
 
-    record BeaconFact(Sha256Hash hash, long chainlength, boolean epochStart, Sha256Hash prevReward,
+    public record BeaconFact(Sha256Hash hash, long chainlength, boolean epochStart, Sha256Hash prevReward,
             List<Sha256Hash> references, List<AttestationData> embeddedVotes,
             List<LifecycleFact> events, boolean confirmed) {
     }
@@ -867,7 +867,7 @@ public final class BranchFacts {
         }
     }
 
-    static BeaconFact read(Sha256Hash beacon, BlockStoreInterface store) {
+    public static BeaconFact read(Sha256Hash beacon, BlockStoreInterface store) {
         if (beacon == null || store == null) {
             return null;
         }

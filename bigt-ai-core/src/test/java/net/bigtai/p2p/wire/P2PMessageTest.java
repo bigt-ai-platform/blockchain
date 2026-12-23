@@ -140,4 +140,29 @@ class P2PMessageTest {
                         NetAddress.unspecified(), 1, "x".repeat(VersionMessage.MAX_USER_AGENT + 1),
                         0, true));
     }
+
+    @Test
+    void versionParseRejectsTruncatedOptionalFieldsAndTrailingBytes() throws Exception {
+        byte[] genesis = filled(32, (byte) 0x5a);
+        byte[] finalized = filled(32, (byte) 0x6b);
+        byte[] digest = filled(32, (byte) 0x7c);
+        VersionMessage original = VersionMessage.defaults(123, 9L, "x", genesis)
+                .withConsensusParameters(digest, java.util.Map.of("g", filled(32, (byte) 0x8d)));
+        byte[] raw = original.serialize();
+        // Exact legacy field ends must still parse.
+        assertThrows(P2PProtocolException.class, () -> VersionMessage.parse(java.util.Arrays.copyOf(raw, 86)));
+        VersionMessage legacy = VersionMessage.parse(java.util.Arrays.copyOf(raw, 87));
+        assertEquals("x", legacy.userAgent());
+        // Every cut inside a later field is malformed, never a shorter legacy message.
+        for (int cut : new int[] { 88, 100, 118, 120, 122, 124, 130, 132, 162, 164, 194,
+                196, 198, 208, raw.length - 1 }) {
+            assertThrows(P2PProtocolException.class,
+                    () -> VersionMessage.parse(java.util.Arrays.copyOf(raw, cut)),
+                    "truncated version payload at " + cut + " must be rejected");
+        }
+        byte[] trailing = java.util.Arrays.copyOf(raw, raw.length + 1);
+        trailing[raw.length] = 1;
+        assertThrows(P2PProtocolException.class, () -> VersionMessage.parse(trailing),
+                "trailing bytes after the last consensus group must be rejected");
+    }
 }

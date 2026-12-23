@@ -31,6 +31,11 @@ public class TransactionStreamHandler extends AbstractStreamHandler {
     protected void process(KStream<String, byte[]> stream) {
         stream.foreach((key, bytes) -> {
             if (foreignChainRecord(key)) return;
+            if (!recordWithinBound(bytes)) {
+                log.warn("Kafka transaction record dropped: payload out of bounds ({})",
+                        bytes == null ? -1 : bytes.length);
+                return;
+            }
             try {
                 Transaction tx = networkParameters.getDefaultSerializer().makeTransaction(bytes);
                 mempoolService.submitTransaction(tx);

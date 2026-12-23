@@ -91,8 +91,10 @@ public class TokenCreationHandler implements BlockTypeHandler {
 		long limit = ctx.chainlength()
 				- net.bigtai.server.stablecoin.StablecoinPolicySupport.policyDelay(
 						ctx.base().getNetworkParameters());
+		net.bigtai.core.Sha256Hash branchAnchor =
+				net.bigtai.server.stablecoin.StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
 		return net.bigtai.server.stablecoin.StablecoinTransferHandler.mintOutputsEligible(
-				ctx.block(), ctx.store(), ctx.base().getNetworkParameters(), limit);
+				ctx.block(), ctx.store(), ctx.base().getNetworkParameters(), limit, branchAnchor);
 	}
 
 	@Override

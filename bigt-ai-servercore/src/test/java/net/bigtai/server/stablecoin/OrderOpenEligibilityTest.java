@@ -27,6 +27,7 @@ import net.bigtai.core.StablecoinPolicy;
 import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
@@ -78,6 +79,11 @@ class OrderOpenEligibilityTest {
                 .thenReturn(BlockEvaluation.build(policyHash, 0, 1, 0, 0, 0, true));
         when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(utxo);
         when(store.getTokenID(any())).thenReturn(List.of(stablecoinToken(policyTokenid)));
+        Sha256Hash beacon = Sha256Hash.of("policy-beacon".getBytes(StandardCharsets.UTF_8));
+        when(store.getConfirmingBeacon(policyHash)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(1L);
+        when(store.getRewardConfirmedAtHeight(1L)).thenReturn(
+                new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 1L));
         return store;
     }
 

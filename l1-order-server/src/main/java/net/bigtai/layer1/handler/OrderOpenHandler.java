@@ -55,19 +55,35 @@ public class OrderOpenHandler implements BlockTypeHandler {
 		if (info.getVersion() >= 3 && !moneyFormat) {
 			return false;
 		}
+		net.bigtai.core.Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
+		java.util.Set<net.bigtai.core.Sha256Hash> rejected = ctx.rejectedReferences();
+		if (rejected == null && ctx.referenceVerdict() != null) {
+			rejected = new java.util.HashSet<>(ctx.referenceVerdict().vetoed());
+			rejected.addAll(ctx.referenceVerdict().branchVetoed());
+		}
+		if (rejected == null && branchAnchor != null) {
+			try {
+				rejected = net.bigtai.server.service.base.ReferenceVerdicts
+						.recordedOnBranch(ctx.store(), branchAnchor).vetoed();
+			} catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+				throw new net.bigtai.server.data.TransientCheckException(
+						"order funding branch veto is not derivable", e);
+			}
+		}
 		// A selected order may settle together with the unconfirmed block that
 		// funds it. If that funding block was itself vetoed earlier in this
 		// confirmation pass (solid < 0), the order's value does not exist on
 		// the chain: reject the order instead of settling it unfunded. The
 		// matcher applies the same predicate before admitting the order.
 		if (net.bigtai.server.service.base.OrderFundingSupport.spendsVetoedFunding(ctx.block(),
-				ctx.store(), ctx.rejectedReferences())) {
+				ctx.store(), rejected)) {
 			return false;
 		}
 		// The same decision the matcher makes: whole order-open transaction
 		// (funding input owners + outputs) and the beneficiary.
 		return StablecoinPolicySupport.orderOpenEligible(ctx.block(), info.getOfferTokenid(),
-				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit, hardened);
+				info.getTargetTokenid(), info.getBeneficiaryPubKey(), params, ctx.store(), limit, hardened,
+				branchAnchor);
 	}
 
 	@Override

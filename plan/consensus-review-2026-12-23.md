@@ -4633,8 +4633,35 @@ carried findings remain separately tracked.
   image/jar parity remain **unrun** on this host; they remain a hard deployment
   gate on one coordinated image containing these final jars.
 
-Still open after this pass: bootstrap/beacon-window values,
-`revertInactivityLeak` classification, P2P/Kafka perimeter bounds,
-12-22 Mediums 25/26/27/30, C-1/H-1/H-2 deployment closure, and the Docker-only
-acceptance gates. Operators relying on DNS discovery must configure
-`peer.dnsSeeds` or chain DNS seeds because no placeholder seed is shipped.
+Still open after this pass: P2P/Kafka perimeter bounds, 12-22 Mediums
+25/26/27/30, C-1/H-1/H-2 deployment closure, and the Docker-only acceptance
+gates. Operators relying on DNS discovery must configure `peer.dnsSeeds` or
+chain DNS seeds because no placeholder seed is shipped.
+
+## 2026-12-23 review F-1 through F-5 closure
+
+The bootstrap/beacon-window values and `revertInactivityLeak` classification
+previously listed as open are closed by the F-1 through F-5 pass. The closure
+record, follow-up fixes and evidence pointers are in
+`plan/verification/2026-12-23-review-fixes/README.md` and
+`plan/verification/2026-12-23-review-fixes/working-tree-20261223/`.
+
+| Finding | Closure |
+|---|---|
+| F-1 bootstrap proposer cap | `ServiceBaseCheck.bootstrapProposerOk` verifies the chain-elected proposer before the 1024-entry scan, electing from the same set the proposer and non-bootstrap verifier use (boundary snapshot when present, anchor active set otherwise). A transient seed failure now rethrows and defers instead of falling through to the capped scan. `BootstrapProposerCapDbTest` and `BootstrapElectionSetTest` cover >1024, snapshot-vs-anchor and unavailable-seed deferral. |
+| F-2 node-local slot/chainlength markers | `ServiceVerifyReward` derives both markers from the canonical confirmed reward row, accepts a local `pos_state` alias only as a canonically verified hint, and defers on incomplete state. `SlotChainlengthMarkerDerivedDbTest` now includes a real `verifyRewardChainConfirmReferenced` entry that confirms the winner and supersedes the sibling on both a marker-bearing and marker-less store; red/green evidence in `red-slot-marker-realpath.log` / `green-review-followup.log`. |
+| F-3 zero-digest P2P handshake | Fail-closed digest checks in `P2PHandshake` and `P2PNodeConfig`, covered by `P2PConsensusDigestFailClosedTest` (`red-f3-p2p.log`, `green-f3-p2p.log`). |
+| F-4 inactivity-leak owner determinism | `CasperService.revertInactivityLeak` derives the epoch from canonical state when an `owner_` alias is missing and defers on unreadable state. `LeakOwnerBranchDeterminismDbTest` now drives the real `PosTransitionService.applyUnconfirmed` unwind entry, asserts identical revert verdicts, byte-for-byte intact leak state on a deferred read and a clean retry. |
+| F-5 beacon time-window fail-open boundaries | `ServiceBaseCheck.beaconTimeWindowValid` defers on a missing reward parent and rejects a non-INITIAL parent without `SlotData`. `BeaconTimeWindowBoundaryDbTest` additionally drives the public `verifyBeaconSlotData` entry for a non-anchor parent rejection and an unreadable-parent deferral. |
+
+Genesis-correctness is unchanged: no activation epoch, height or legacy
+fallback was introduced; every node must run one coordinated image. Docker-only
+acceptance gates (`helper/fulltest/run-tests.sh`, fault/seed-outage/leak drills)
+and the coordinated image/`/app/app.jar` SHA-256 cut gate remain open on this
+host because Docker is unavailable.
+
+Follow-up verification: the full servercore suite passes with PostgreSQL
+(`green-servercore-followup-full.log.gz`, 1264 tests, 0 failures/errors),
+`mvn -q -DskipTests package` exits 0, and `helper/check-layer-deps.sh` reports
+`layer-dependency guard: OK`; red logs for both F-1/F-2 follow-up tests are in
+`working-tree-20261223/`.

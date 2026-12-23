@@ -1,0 +1,16 @@
+ced2915ab53e2cfee164e8a4d0e494e353569682e36b9b4dd512ac51be333289  ./bigt-ai-bridge/target/bigt-ai-bridge-0.6.120.jar
+654e338aeed93cac4c1f29ca23895e30438d4a33c30e55368240fac4c2ed3554  ./bigt-ai-core/target/bigt-ai-core-0.6.120.jar
+aabf01cbbf400dae28f8c779be23a11d506af1b483c97aa453cde8fe1860b9ae  ./bigt-ai-evm/target/bigt-ai-evm-0.6.120.jar
+1980241bec0dd883ad461587b037830795365f10fd1fe154755c922adf5c590b  ./bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-exec.jar
+020ed77d50051522798c52da5b31db0780b6ddc078811bd78144873abb2b790a  ./bigt-ai-servercore/target/bigt-ai-servercore-0.6.120.jar
+5fd6cbf353c5771839b2f060ad521eb855e9ecfb4f3c63778da03a3df3090c1f  ./bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-tests.jar
+96f5dec84f70f7238a70c3ad3a342a4fc265e7c7786924b95fadadbe9d5a06da  ./l1-contract-server/target/l1-contract-server-0.6.120-exec.jar
+be4251821458ec223468fd651ba53332566c9265df804f1cb7e9e933db6eec2d  ./l1-contract-server/target/l1-contract-server-0.6.120.jar
+35c93076c264fa717df5d5daaa1d47c5509706df8c9888c2f4129517e153aa23  ./l1-order-server/target/l1-order-server-0.6.120-exec.jar
+17d2a72c6646a207946ba41133d69cd6eee9b7d75fdee8e4da8bf3238c9057c8  ./l1-order-server/target/l1-order-server-0.6.120.jar
+663cc3bc68f2e28aabaf3c88d56245d0f8fce25f8c94e280fc4e33110ad2a657  ./l1-payment-server/target/l1-payment-server-0.6.120.jar
+d1b091942d61b5df91aef62ebd5e6d2e9b54b380184d46ae3e65a30051c17b89  ./l1-social-server/target/l1-social-server-0.6.120.jar
+3692aac987db16913f2d1db97db511ffff7da95b08e1b5484e95498520049413  ./layer0-mcmc/target/layer0-mcmc-0.6.0-exec.jar
+9e1a7a5e446ecb4ee14cd158da49f0c359505846c5b0620e7c54743a1744a0e5  ./layer0-mcmc/target/layer0-mcmc-0.6.0.jar
+9709cd8d772ce72dfdbeeb6c1d6d52cafb71adbc0d6877df45d49aae73a18c67  ./layer0-server/target/layer0-server-0.6.120-exec.jar
+8053a901a34e24e61f68485e263f259443ccb0e855e22fe47268244c8e289cce  ./layer0-server/target/layer0-server-0.6.120.jar

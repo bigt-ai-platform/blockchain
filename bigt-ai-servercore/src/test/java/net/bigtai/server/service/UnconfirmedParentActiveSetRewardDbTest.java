@@ -268,9 +268,15 @@ public class UnconfirmedParentActiveSetRewardDbTest {
         Block block = Block.createBlock(params, parent, parent);
         block.setBlockType(BlockType.BLOCKTYPE_BEACON);
         block.setHeight(chainlength);
+        block.setTime(System.currentTimeMillis() / 1000L);
         Transaction tx = new Transaction(params);
         tx.setData(new RewardInfo(prevReward, new HashSet<>(refs), chainlength).toByteArray());
         block.addTransaction(tx);
+        long slot = Math.max(0L, chainlength - 1L);
+        SlotData sd = new SlotData(slot, slot / params.getSlotsPerEpoch(), 0, parent.getHash());
+        sd.setAttestations(new ArrayList<>());
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(new ArrayList<>()));
+        block.addTransaction(SlotDataCodec.toTransaction(params, sd));
         block.invalidateTransactionHashes();
         return block;
     }

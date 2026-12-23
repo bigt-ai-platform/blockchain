@@ -11,10 +11,10 @@ import java.util.ArrayList;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
 import net.bigtai.core.PQKey;
-import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.KeyValue;
 import net.bigtai.core.MultiSignAddress;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StablecoinPolicy;
 import net.bigtai.core.StablecoinPolicyMode;
@@ -27,9 +27,14 @@ import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.response.MultiSignByRequest;
-import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.CanonicalConfirmation;
+import net.bigtai.server.service.base.ReferenceVerdicts;
+import net.bigtai.server.service.base.SettlementReferences;
+import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -75,14 +80,30 @@ public final class StablecoinPolicySupport {
     }
 
     public static Token latestToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        return latestTokenOnAncestry(store, tokenid, null);
+    }
+
+    /**
+     * Latest confirmed token row on the branch ending at {@code branchAnchor}.
+     * Confirmation is derived from the branch ancestry (or the branch-effects
+     * overlay), never from the row's node-local {@code Token.confirmed} flag.
+     */
+    public static Token latestTokenOnAncestry(BlockStoreInterface store, String tokenid,
+            Sha256Hash branchAnchor) throws BlockStoreException {
         List<Token> tokens = store.getTokenID(tokenid);
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
         Token latestConfirmed = null;
         for (Token token : tokens) {
-            if (token != null && token.isConfirmed()
-                    && (latestConfirmed == null || token.getTokenindex() > latestConfirmed.getTokenindex())) {
+            if (token == null || token.getBlockHash() == null
+                    || branchConfirmationChainlength(store, token.getBlockHash(), branchAnchor) < 0) {
+                continue;
+            }
+            if (latestConfirmed == null
+                    || token.getTokenindex() > latestConfirmed.getTokenindex()
+                    || (token.getTokenindex() == latestConfirmed.getTokenindex()
+                        && compareBlockHash(token, latestConfirmed) < 0)) {
                 latestConfirmed = token;
             }
         }
@@ -96,13 +117,19 @@ public final class StablecoinPolicySupport {
      * and an unconfirmed row must not enable it early.
      */
     public static Token firstIssuanceToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
+        return firstIssuanceTokenOnAncestry(store, tokenid, null);
+    }
+
+    public static Token firstIssuanceTokenOnAncestry(BlockStoreInterface store, String tokenid,
+            Sha256Hash branchAnchor) throws BlockStoreException {
         List<Token> tokens = store.getTokenID(tokenid);
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
         Token first = null;
         for (Token token : tokens) {
-            if (token == null || !token.isConfirmed()) {
+            if (token == null || token.getBlockHash() == null
+                    || branchConfirmationChainlength(store, token.getBlockHash(), branchAnchor) < 0) {
                 continue;
             }
             if (first == null
@@ -127,7 +154,12 @@ public final class StablecoinPolicySupport {
      * inherit the classification; unconfirmed rows do not activate it.
      */
     public static boolean isStablecoinTokenId(BlockStoreInterface store, String tokenid) throws BlockStoreException {
-        return isStablecoinToken(firstIssuanceToken(store, tokenid));
+        return isStablecoinTokenIdOnAncestry(store, tokenid, null);
+    }
+
+    public static boolean isStablecoinTokenIdOnAncestry(BlockStoreInterface store, String tokenid,
+            Sha256Hash branchAnchor) throws BlockStoreException {
+        return isStablecoinToken(firstIssuanceTokenOnAncestry(store, tokenid, branchAnchor));
     }
 
     public static StablecoinPolicy parsePolicy(Block block) {
@@ -192,21 +224,41 @@ public final class StablecoinPolicySupport {
      */
     public static Sha256Hash confirmedPolicyBlockHash(BlockStoreInterface store, String tokenid, long version)
             throws BlockStoreException {
+        ActivePolicy confirmed = confirmedPolicyOnAncestry(store, tokenid, version, null);
+        return confirmed == null ? null : confirmed.blockHash;
+    }
+
+    /**
+     * Branch-scoped confirmed policy for an exact version. The chainlength is
+     * the confirming beacon position on {@code branchAnchor}'s ancestry.
+     */
+    public static ActivePolicy confirmedPolicyOnAncestry(BlockStoreInterface store, String tokenid,
+            long version, Sha256Hash branchAnchor) throws BlockStoreException {
         List<UserData> rows = store.getUserDataListWithBlocktypePubKeyList(
                 BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal(), List.of(tokenid));
+        ActivePolicy best = null;
         for (UserData row : rows) {
-            if (row.getData() == null || row.getBlockhash() == null || !isConfirmed(store, row.getBlockhash())) {
+            if (row.getData() == null || row.getBlockhash() == null) {
                 continue;
             }
+            StablecoinPolicy policy;
             try {
-                if (new StablecoinPolicy().parse(row.getData()).getPolicyversion() == version) {
-                    return row.getBlockhash();
-                }
+                policy = new StablecoinPolicy().parse(row.getData());
             } catch (Exception e) {
-                // ignore malformed row
+                continue;
+            }
+            if (policy.getPolicyversion() != version) {
+                continue;
+            }
+            long chainlength = branchConfirmationChainlength(store, row.getBlockhash(), branchAnchor);
+            if (chainlength < 0) {
+                continue;
+            }
+            if (best == null || row.getBlockhash().compareTo(best.blockHash) < 0) {
+                best = new ActivePolicy(policy, row.getBlockhash(), chainlength);
             }
         }
-        return null;
+        return best;
     }
 
     /**
@@ -255,6 +307,12 @@ public final class StablecoinPolicySupport {
      */
     public static ActivePolicy activePolicy(BlockStoreInterface store, String tokenid, long maxChainlength,
             Sha256Hash excludeBlockHash) throws BlockStoreException {
+        return activePolicyOnAncestry(store, tokenid, null, maxChainlength, excludeBlockHash);
+    }
+
+    public static ActivePolicy activePolicyOnAncestry(BlockStoreInterface store, String tokenid,
+            Sha256Hash branchAnchor, long maxChainlength, Sha256Hash excludeBlockHash)
+            throws BlockStoreException {
         List<UserData> rows = store.getUserDataListWithBlocktypePubKeyList(
                 BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal(), List.of(tokenid));
         ActivePolicy best = null;
@@ -263,9 +321,8 @@ public final class StablecoinPolicySupport {
                     || row.getBlockhash().equals(excludeBlockHash)) {
                 continue;
             }
-            BlockEvaluation eval = store.getBlockEvaluationsByhashs(row.getBlockhash());
-            if (eval == null || !eval.isConfirmed() || eval.getChainlength() < 0
-                    || eval.getChainlength() > maxChainlength) {
+            long chainlength = branchConfirmationChainlength(store, row.getBlockhash(), branchAnchor);
+            if (chainlength < 0 || chainlength > maxChainlength) {
                 continue;
             }
             StablecoinPolicy policy;
@@ -278,18 +335,194 @@ public final class StablecoinPolicySupport {
                     || policy.getPolicyversion() > best.policy.getPolicyversion()
                     || (policy.getPolicyversion() == best.policy.getPolicyversion()
                         && row.getBlockhash().compareTo(best.blockHash) < 0)) {
-                best = new ActivePolicy(policy, row.getBlockhash(), eval.getChainlength());
+                best = new ActivePolicy(policy, row.getBlockhash(), chainlength);
             }
         }
         return best;
     }
 
     public static boolean isConfirmed(BlockStoreInterface store, Sha256Hash blockhash) throws BlockStoreException {
-        if (blockhash == null) {
-            return false;
+        return branchConfirmationChainlength(store, blockhash, null) >= 0;
+    }
+
+    /**
+     * The confirming reward-chainlength of {@code blockHash} on the branch
+     * ending at {@code branchAnchor}, or {@code -1}. An anchor is required for
+     * branch-specific verdicts; when null, a branch-scoped store supplies its
+     * own anchor and a plain store uses the canonical confirmation fact. Read
+     * failures throw the retryable {@link TransientCheckException}.
+     */
+    static long branchConfirmationChainlength(BlockStoreInterface store, Sha256Hash blockHash,
+            Sha256Hash branchAnchor) throws BlockStoreException {
+        if (store == null || blockHash == null) {
+            return -1L;
         }
-        BlockWrap wrap = store.getBlockWrap(blockhash);
-        return wrap != null && wrap.getBlockEvaluation() != null && wrap.getBlockEvaluation().isConfirmed();
+        Sha256Hash anchor = branchAnchor != null ? branchAnchor
+                : ReferenceVerdicts.branchAnchorOf(store);
+        if (anchor != null) {
+            long onAncestry;
+            try {
+                onAncestry = SettlementReferences.confirmationChainlengthOnAncestry(
+                        blockHash, anchor, -1L, store);
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (VerificationException.MissingDependencyException e) {
+                throw new TransientCheckException(
+                        "stablecoin confirmation ancestry is unavailable for " + blockHash, e);
+            } catch (BlockStoreException e) {
+                throw new TransientCheckException(
+                        "stablecoin confirmation ancestry is unreadable for " + blockHash, e);
+            }
+            if (onAncestry >= 0) {
+                return onAncestry;
+            }
+            long effect = ReferenceVerdicts.effectConfirmationChainlength(store, blockHash);
+            return effect >= 0 ? effect : -1L;
+        }
+        long effect = ReferenceVerdicts.effectConfirmationChainlength(store, blockHash);
+        if (effect >= 0) {
+            return effect;
+        }
+        return CanonicalConfirmation.confirmedChainlength(blockHash, store);
+    }
+
+    /**
+     * Resolve the branch anchor for a handler context. Confirmation fallbacks
+     * pass the confirming beacon in {@code branchAnchor}; use its reward parent
+     * because the beacon's own summary is written after confirmation. Shared
+     * reference-verdict contexts already pass the reward parent.
+     */
+    public static Sha256Hash branchAnchorFor(SolidityContext ctx, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (ctx == null) {
+            return null;
+        }
+        Sha256Hash anchor = ctx.branchAnchor();
+        if (anchor != null && ctx.confirmingBeacon() != null
+                && ctx.confirmingBeacon().equals(anchor)) {
+            return rewardParentOf(anchor, store);
+        }
+        if (anchor != null) {
+            return anchor;
+        }
+        return branchAnchorForBlock(ctx.block(), store);
+    }
+
+    /** Nearest stored beacon/genesis ancestor on the candidate's DAG ancestry. */
+    public static Sha256Hash branchAnchorForBlock(Block block, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (block == null || store == null) {
+            return null;
+        }
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            Sha256Hash prev = rewardParentOf(block.getHash(), store);
+            if (prev != null) {
+                return prev;
+            }
+        }
+        java.util.ArrayDeque<Sha256Hash> queue = new java.util.ArrayDeque<>();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        if (block.getPrevBlockHash() != null) {
+            queue.addLast(block.getPrevBlockHash());
+        }
+        if (block.getPrevBranchBlockHash() != null) {
+            queue.addLast(block.getPrevBranchBlockHash());
+        }
+        int budget = 2 * NetworkParameters.CHAINLENGTH_CUTOFF;
+        while (!queue.isEmpty() && budget-- > 0) {
+            Sha256Hash hash = queue.removeFirst();
+            if (hash == null || !seen.add(hash)) {
+                continue;
+            }
+            Block parent = store.get(hash);
+            if (parent == null) {
+                continue;
+            }
+            if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    || parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return parent.getHash();
+            }
+            if (parent.getPrevBlockHash() != null) {
+                queue.addLast(parent.getPrevBlockHash());
+            }
+            if (parent.getPrevBranchBlockHash() != null) {
+                queue.addLast(parent.getPrevBranchBlockHash());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Branch anchor for a conflict-point read. A branch-scoped store carries
+     * its own anchor; otherwise the current confirmed chain head is the branch
+     * a new candidate competes on. Falls back to the candidate's stored
+     * beacon/genesis ancestor for fixtures without a reward head.
+     */
+    public static Sha256Hash branchAnchorForConflict(Block candidate, BlockStoreInterface store)
+            throws BlockStoreException {
+        Sha256Hash branchScoped = ReferenceVerdicts.branchAnchorOf(store);
+        if (branchScoped != null) {
+            return branchScoped;
+        }
+        if (store != null) {
+            try {
+                net.bigtai.core.TXReward head = store.getMaxConfirmedReward();
+                if (head != null && head.getBlockHash() != null) {
+                    return head.getBlockHash();
+                }
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (UnsupportedOperationException ignored) {
+                // fixture store without a reward head
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "confirmed chain head is unreadable for conflict resolution", e);
+            }
+        }
+        return branchAnchorForBlock(candidate, store);
+    }
+
+    private static Sha256Hash rewardParentOf(Sha256Hash beaconHash, BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return null;
+        }
+        Block beacon;
+        try {
+            beacon = store.get(beaconHash);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "stablecoin branch anchor beacon is unreadable at " + beaconHash, e);
+        }
+        if (beacon != null) {
+            if (beacon.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return beaconHash;
+            }
+            try {
+                RewardInfo ri = new RewardInfo()
+                        .parseChecked(beacon.getTransactions().get(0).getData());
+                if (ri != null && ri.getPrevRewardHash() != null) {
+                    return ri.getPrevRewardHash();
+                }
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "stablecoin branch anchor reward header is unreadable at " + beaconHash, e);
+            }
+        }
+        try {
+            Sha256Hash prev = store.getRewardPrevBlockHash(beaconHash);
+            if (prev != null) {
+                return prev;
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "stablecoin branch anchor reward link is unreadable at " + beaconHash, e);
+        }
+        throw new TransientCheckException(
+                "stablecoin branch anchor beacon is unavailable at " + beaconHash);
     }
 
     /**
@@ -431,6 +664,13 @@ public final class StablecoinPolicySupport {
     public static boolean orderOpenEligible(Block orderBlock, String offerTokenid, String targetTokenid,
             byte[] beneficiaryPubkey, NetworkParameters params, BlockStoreInterface store, long maxChainlength,
             boolean hardened) throws BlockStoreException {
+        return orderOpenEligible(orderBlock, offerTokenid, targetTokenid, beneficiaryPubkey, params, store,
+                maxChainlength, hardened, null);
+    }
+
+    public static boolean orderOpenEligible(Block orderBlock, String offerTokenid, String targetTokenid,
+            byte[] beneficiaryPubkey, NetworkParameters params, BlockStoreInterface store, long maxChainlength,
+            boolean hardened, Sha256Hash branchAnchor) throws BlockStoreException {
         if (orderBlock == null || orderBlock.getTransactions().isEmpty()) {
             return false;
         }
@@ -444,12 +684,13 @@ public final class StablecoinPolicySupport {
         // output outside the declared pair (or in a sibling transaction) must
         // still be checked.
         for (Transaction tx : orderBlock.getTransactions()) {
-            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength,
+                    branchAnchor)) {
                 return false;
             }
         }
         return orderPayoutEligible(offerTokenid, targetTokenid, beneficiaryPubkey, params, store, maxChainlength,
-                hardened);
+                hardened, branchAnchor);
     }
 
     /**
@@ -462,8 +703,15 @@ public final class StablecoinPolicySupport {
     public static boolean orderPayoutEligible(String offerTokenid, String targetTokenid, byte[] beneficiaryPubkey,
             NetworkParameters params, BlockStoreInterface store, long maxChainlength, boolean hardened)
             throws BlockStoreException {
-        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength);
-        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength);
+        return orderPayoutEligible(offerTokenid, targetTokenid, beneficiaryPubkey, params, store, maxChainlength,
+                hardened, null);
+    }
+
+    public static boolean orderPayoutEligible(String offerTokenid, String targetTokenid, byte[] beneficiaryPubkey,
+            NetworkParameters params, BlockStoreInterface store, long maxChainlength, boolean hardened,
+            Sha256Hash branchAnchor) throws BlockStoreException {
+        StablecoinPolicy offerPolicy = policyAt(store, offerTokenid, maxChainlength, branchAnchor);
+        StablecoinPolicy targetPolicy = policyAt(store, targetTokenid, maxChainlength, branchAnchor);
         // Pause is independent of address membership: an order buying a paused
         // token need not carry that token in its funding transaction.
         if (offerPolicy != null && offerPolicy.isPaused()) {
@@ -492,11 +740,17 @@ public final class StablecoinPolicySupport {
      */
     public static boolean orderCancelEligible(Block cancelBlock, NetworkParameters params, BlockStoreInterface store,
             long maxChainlength) throws BlockStoreException {
+        return orderCancelEligible(cancelBlock, params, store, maxChainlength, null);
+    }
+
+    public static boolean orderCancelEligible(Block cancelBlock, NetworkParameters params, BlockStoreInterface store,
+            long maxChainlength, Sha256Hash branchAnchor) throws BlockStoreException {
         if (cancelBlock == null || cancelBlock.getTransactions() == null) {
             return false;
         }
         for (Transaction tx : cancelBlock.getTransactions()) {
-            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength)) {
+            if (!StablecoinTransferHandler.isTransactionEligibleAt(tx, store, params, maxChainlength,
+                    branchAnchor)) {
                 return false;
             }
         }
@@ -523,12 +777,12 @@ public final class StablecoinPolicySupport {
         return null;
     }
 
-    private static StablecoinPolicy policyAt(BlockStoreInterface store, String tokenid, long maxChainlength)
-            throws BlockStoreException {
+    private static StablecoinPolicy policyAt(BlockStoreInterface store, String tokenid, long maxChainlength,
+            Sha256Hash branchAnchor) throws BlockStoreException {
         if (tokenid == null || NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenid)) {
             return null;
         }
-        ActivePolicy active = activePolicy(store, tokenid, maxChainlength);
+        ActivePolicy active = activePolicyOnAncestry(store, tokenid, branchAnchor, maxChainlength, null);
         return active == null ? null : active.policy;
     }
 

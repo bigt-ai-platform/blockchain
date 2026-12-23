@@ -155,6 +155,47 @@ public final class SlotDataCodec {
     }
 
     /**
+     * C3 (latest review): the SlotData carrier transaction itself is part of
+     * the beacon wire encoding, while {@link BeaconCommitment} rebuilds the
+     * SlotData transaction from its data payload. A carrier that differs in
+     * any other transaction field (version, lock time, inputs, outputs, memo,
+     * data signature, PQ bundles, ...) must therefore be rejected before a
+     * beacon identity is assigned.
+     *
+     * <p>This compares the complete serialized transaction against the one
+     * canonical carrier for the same compact payload, without resolving any
+     * attester pubkeys.</p>
+     */
+    public static void requireCanonicalTransactionCarrier(NetworkParameters params, Transaction tx)
+            throws IOException {
+        if (params == null || tx == null) {
+            throw new IOException("missing SlotData carrier");
+        }
+        if (!isSlotData(tx.getDataClassName()) || tx.getData() == null) {
+            throw new IOException("not a compact SlotData carrier");
+        }
+        requireCanonicalCompact(tx.getData());
+        Transaction canonical = new Transaction(params);
+        canonical.setDataClassName(CLASS_COMPACT);
+        canonical.setData(tx.getData());
+        byte[] expected = canonical.unsafeBitcoinSerialize();
+        byte[] actual = tx.unsafeBitcoinSerialize();
+        if (!java.util.Arrays.equals(expected, actual)) {
+            throw new IOException("non-canonical SlotData transaction carrier");
+        }
+    }
+
+    /** Non-throwing form used by identity derivation to fail closed. */
+    public static boolean isCanonicalTransactionCarrier(NetworkParameters params, Transaction tx) {
+        try {
+            requireCanonicalTransactionCarrier(params, tx);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * Parse the compact frame structurally (no pubkey lookup) and return the
      * canonical encoding with an empty proposer signature. Throws IOException
      * when the input is malformed or is not its own canonical encoding.

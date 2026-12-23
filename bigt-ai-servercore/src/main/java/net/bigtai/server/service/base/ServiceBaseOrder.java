@@ -306,7 +306,24 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		return generateOrderMatching(rewardBlock, rewardInfo, blockStore);
 	}
 
+	public OrderMatchingResult generateOrderMatching(Block rewardBlock, BlockStoreInterface blockStore,
+			ReferenceVerdicts.Result referenceVerdict) throws BlockStoreException {
+		RewardInfo rewardInfo = new RewardInfo().parseChecked(rewardBlock.getTransactions().get(0).getData());
+		return generateOrderMatching(rewardBlock, rewardInfo, blockStore, referenceVerdict);
+	}
+
 	public OrderMatchingResult generateOrderMatching(Block block, RewardInfo rewardInfo, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		return generateOrderMatching(block, rewardInfo, blockStore, null);
+	}
+
+	/**
+	 * Branch-verdict variant: the matcher consumes the confirming beacon's
+	 * accepted references and branch veto set instead of consulting this
+	 * node's local {@code solid} parking flags.
+	 */
+	public OrderMatchingResult generateOrderMatching(Block block, RewardInfo rewardInfo,
+			BlockStoreInterface blockStore, ReferenceVerdicts.Result referenceVerdict)
 			throws BlockStoreException {
 		TreeMap<ByteBuffer, TreeMap<String, BigInteger>> payouts = new TreeMap<>();
 
@@ -330,12 +347,19 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			// Confirmation recorded the exact accepted set before any block was
 			// confirmed. Use it instead of recomputing against the mutated state.
 			collectedBlocks = new java.util.LinkedHashSet<>(recorded);
+		} else if (referenceVerdict != null) {
+			collectedBlocks = new java.util.LinkedHashSet<>(referenceVerdict.accepted());
 		} else if (networkParameters.orderSettlementChain()) {
 			collectedBlocks = new java.util.LinkedHashSet<>(
 					SettlementReferences.select(rewardInfo.getBlocks(), blockStore, beaconChainlength,
 							rewardInfo.getPrevRewardHash()));
 		} else {
 			collectedBlocks = rewardInfo.getBlocks();
+		}
+		Set<Sha256Hash> branchVetoed = new HashSet<>();
+		if (referenceVerdict != null) {
+			branchVetoed.addAll(referenceVerdict.vetoed());
+			branchVetoed.addAll(referenceVerdict.branchVetoed());
 		}
 		final Block prevMatchingBlock = getBlock(prevHash, blockStore);
 
@@ -365,7 +389,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			toBeSpentOrders.add(OrderRecord.cloneOrderRecord(r));
 		}
 		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
-				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet(), beaconChainlength);
+				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet(), beaconChainlength,
+				prevHash, branchVetoed);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -388,10 +413,10 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				// "eligible" pays a refund that a validator whose read succeeded
 				// omits, which splits consensus on the virtual transaction, not
 				// just on a log line.
-				eligible = stablecoinOrderEligible(o, policyLimit, blockStore, true);
+				eligible = stablecoinOrderEligible(o, policyLimit, blockStore, true, prevHash);
 			} else {
 				try {
-					eligible = stablecoinOrderEligible(o, policyLimit, blockStore, false);
+					eligible = stablecoinOrderEligible(o, policyLimit, blockStore, false, prevHash);
 				} catch (BlockStoreException e) {
 					// Pre-hardening result: keep the order locked (drop the
 					// cancel) instead of paying a refund on a failed lookup.
@@ -421,21 +446,21 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// Add old orders first without not valid yet
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout, prevHash))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now orders not valid before but valid now
 		for (OrderRecord o : sortedOldOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds()) && !o.isValidYet(prevMatchingBlock.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout, prevHash))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
 		// Now new orders that are valid yet
 		for (OrderRecord o : sortedNewOrders.values()) {
 			if (o.isValidYet(block.getTimeSeconds())
-					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout))
+					&& stablecoinOrderEligible(o, policyLimit, blockStore, hardenedPayout, prevHash))
 				insertIntoOrderBooks(o, orderBooks, orderId2Order, orderId++, blockStore);
 		}
 
@@ -463,15 +488,21 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
 			long beaconChainlength)
 			throws BlockStoreException {
+		collectOrdersWithCancel(block, collectedBlocks, cancels, newOrders, toBeSpentOrders, blockStore,
+				moneyFormat, policyLimit, hardenedPayout, liveOrderBlocks, beaconChainlength, null, null);
+	}
+
+	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
+			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
+			long beaconChainlength, Sha256Hash branchAnchor, Set<Sha256Hash> branchVetoed)
+			throws BlockStoreException {
 		final boolean singletonOrderActions = networkParameters.orderSettlementChain()
 				&& networkParameters.isHardeningActive(beaconChainlength);
 		for (Sha256Hash bHash : collectedBlocks) {
-			// The accepted set is recorded before per-block pre-confirm
-			// handlers run. A handler may veto a block in this pass (solid < 0)
-			// while leaving it unconfirmed; never match a block the chain just
-			// rejected.
-			net.bigtai.core.BlockEvaluation evaluation = blockStore.getBlockEvaluationsByhashs(bHash);
-			if (evaluation != null && evaluation.getSolid() < 0) {
+			// Membership in the accepted set and branch vetoes come from the
+			// shared branch verdict, never this node's local solid parking.
+			if (branchVetoed != null && branchVetoed.contains(bHash)) {
 				continue;
 			}
 			BlockWrap b = getBlockWrap(bHash, blockStore);
@@ -510,7 +541,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				// collection: a vetoed open must not be carried into the next
 				// beacon (where a later policy change could match or refund it).
 				// Confirmation applies the same decision to the same block.
-				if (!newOrderAdmissible(b.getBlock(), moneyFormat, policyLimit, hardenedPayout, blockStore)) {
+				if (!newOrderAdmissible(b.getBlock(), moneyFormat, policyLimit, hardenedPayout, blockStore,
+						branchAnchor, branchVetoed)) {
 					continue;
 				}
 				OrderRecord order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
@@ -532,7 +564,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				// refund the resting order even though its block is in this
 				// beacon's reference set. Shared predicate, one verdict.
 				if (!StablecoinPolicySupport.orderCancelEligible(b.getBlock(), networkParameters, blockStore,
-						policyLimit)) {
+						policyLimit, branchAnchor)) {
 					continue;
 				}
 				if (!orderCancelAuthorized(b.getBlock(), blockStore, hardenedPayout)) {
@@ -553,15 +585,42 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// cancellations. This is a hardened rule: below the activation height
 		// the historical matcher result is preserved, and L0 is unchanged.
 		if (hardenedPayout && networkParameters.orderSettlementChain() && !newOrders.isEmpty()) {
+			Sha256Hash cancelAnchor = branchAnchor;
+			if (cancelAnchor == null && block != null
+					&& block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+					&& block.getTransactions() != null && !block.getTransactions().isEmpty()
+					&& block.getTransactions().get(0).getData() != null) {
+				try {
+					RewardInfo ri = new RewardInfo()
+							.parseChecked(block.getTransactions().get(0).getData());
+					if (ri != null) {
+						cancelAnchor = ri.getPrevRewardHash();
+					}
+				} catch (Exception ignored) {
+					cancelAnchor = null;
+				}
+			}
 			HashSet<String> orderHashes = new HashSet<>();
 			for (Sha256Hash h : newOrders.keySet()) {
 				orderHashes.add(h.toString());
 			}
 			for (OrderCancel cancel : blockStore.getOrderCancelByOrderBlockHash(orderHashes)) {
-				net.bigtai.core.BlockEvaluation evaluation = blockStore
-						.getBlockEvaluationsByhashs(cancel.getBlockHash());
-				if (evaluation == null || !evaluation.isConfirmed() || evaluation.getSolid() < 0
-						|| !networkParameters.isHardeningActive(evaluation.getChainlength())) {
+				if (cancelAnchor == null) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"order cancellation confirmation anchor is unavailable for "
+									+ cancel.getBlockHash());
+				}
+				long confirmedChainlength;
+				try {
+					confirmedChainlength = SettlementReferences.confirmationChainlengthOnAncestry(
+							cancel.getBlockHash(), cancelAnchor, blockStore);
+				} catch (MissingDependencyException e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"order cancellation confirmation ancestry is unavailable for "
+									+ cancel.getBlockHash(), e);
+				}
+				if (confirmedChainlength < 0
+						|| !networkParameters.isHardeningActive(confirmedChainlength)) {
 					// A cancellation confirmed below activation does not carry
 					// forward and acquire the hardened authorization rule.
 					continue;
@@ -700,13 +759,19 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 */
 	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
 			boolean hardenedPayout) throws BlockStoreException {
+		return stablecoinOrderEligible(order, policyLimit, blockStore, hardenedPayout, null);
+	}
+
+	private boolean stablecoinOrderEligible(OrderRecord order, long policyLimit, BlockStoreInterface blockStore,
+			boolean hardenedPayout, Sha256Hash branchAnchor) throws BlockStoreException {
 		// A resting order's funding is already committed and was checked when it
 		// was admitted. Re-reading the order block and its funding inputs here
 		// made the verdict depend on local history retention (a pruned spent UTXO
 		// is silently skipped by the transfer check). Only the payout-side facts
 		// are evaluated per beacon.
 		return StablecoinPolicySupport.orderPayoutEligible(order.getOfferTokenid(), order.getTargetTokenid(),
-				order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit, hardenedPayout);
+				order.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit, hardenedPayout,
+				branchAnchor);
 	}
 
 	/**
@@ -715,7 +780,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 	 * record is created or added to the matching set.
 	 */
 	private boolean newOrderAdmissible(Block orderBlock, boolean moneyFormat, long policyLimit,
-			boolean hardenedPayout, BlockStoreInterface blockStore) throws BlockStoreException {
+			boolean hardenedPayout, BlockStoreInterface blockStore, Sha256Hash branchAnchor,
+			Set<Sha256Hash> branchVetoed) throws BlockStoreException {
 		if (orderBlock.getTransactions().isEmpty() || orderBlock.getTransactions().get(0).getData() == null) {
 			return false;
 		}
@@ -732,12 +798,12 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		// whose funding block was vetoed in this pass must not enter matching.
 		// Without this, confirmation rejects the order while the matcher still
 		// pays it out — the two paths must agree on the value that funds it.
-		if (OrderFundingSupport.spendsVetoedFunding(orderBlock, blockStore)) {
+		if (OrderFundingSupport.spendsVetoedFunding(orderBlock, blockStore, branchVetoed)) {
 			return false;
 		}
 		return StablecoinPolicySupport.orderOpenEligible(orderBlock, info.getOfferTokenid(),
 				info.getTargetTokenid(), info.getBeneficiaryPubKey(), networkParameters, blockStore, policyLimit,
-				hardenedPayout);
+				hardenedPayout, branchAnchor);
 	}
 
 	protected Transaction createOrderPayoutTransaction(Block block,

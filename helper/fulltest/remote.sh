@@ -574,7 +574,9 @@ L1_PEER_ARGS="-Dpeer.udpPort=$L1_PEER_UDP -Dpeer.tcpPort=$L1_PEER_TCP -Dgossip.p
 # fully separated from Layer 0. It connects to L0 only to pull order blocks via
 # the cross-layer transfer (blocksFromNonChainHeight).
 L1_ARGS="--server.net=Test --server.port=$L1_PORT --server.mineraddress=mj61qqqkFDcXFx6P5bMtspDH7tJZ7jVHL4 --server.requester=http://127.0.0.1:$L0_PORT --spring.main.allow-circular-references=true"
-L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=true"
+# Every fresh PoS chain needs a bootstrap validator set for its first beacon.
+L1_GENESIS_VALIDATORS="${L1_GENESIS_VALIDATORS:-${L1_VALIDATOR_PUBKEY}:32000000000}"
+L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=true -Dgenesis.validators=$L1_GENESIS_VALIDATORS"
 # L1 must NOT mint bc at genesis (genesisMintsBIG=false, layers.md §5). It is
 # funded by vault peg-ins instead: the bridge watches L0 vault locks for this
 # chain and mints wrapped bc (PegInWatcherService -> processPegInFromL0). The

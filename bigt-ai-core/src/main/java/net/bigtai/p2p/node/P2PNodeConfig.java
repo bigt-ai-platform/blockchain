@@ -54,6 +54,10 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
             throw new IllegalArgumentException("consensusDigest must be "
                     + VersionMessage.CONSENSUS_DIGEST_SIZE + " bytes");
         }
+        if (VersionMessage.isZero(consensusDigest)) {
+            throw new IllegalArgumentException(
+                    "consensusDigest must be non-zero (consensus-parameter identity is required)");
+        }
         consensusDigest = consensusDigest.clone();
         if (consensusGroupDigests == null) {
             consensusGroupDigests = Collections.emptyMap();
@@ -72,7 +76,11 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
         consensusGroupDigests = Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
     }
 
-    /** Legacy constructor: genesis-only, no consensus-parameter digest. */
+    /**
+     * Legacy constructor: no consensus-parameter digest. Kept for source
+     * compatibility but fails closed in the record constructor (F-3).
+     */
+    @Deprecated
     public P2PNodeConfig(int port, byte[] magic, List<String> seeds, String userAgent,
             int startHeight, int maxPeers, int maxMessageBytes, long pingIntervalMs,
             long connectIntervalMs, byte[] genesisHash) {
@@ -81,7 +89,8 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
                 new byte[VersionMessage.CONSENSUS_DIGEST_SIZE], Collections.emptyMap());
     }
 
-    /** Constructor without a pinned genesis (unit tests / legacy callers). */
+    /** Legacy constructor without pinned genesis/consensus (fails closed in the record constructor). */
+    @Deprecated
     public P2PNodeConfig(int port, byte[] magic, List<String> seeds, String userAgent,
             int startHeight, int maxPeers, int maxMessageBytes, long pingIntervalMs,
             long connectIntervalMs) {
@@ -113,10 +122,16 @@ public record P2PNodeConfig(int port, byte[] magic, List<String> seeds, String u
         return Collections.unmodifiableMap(copy);
     }
 
+    /**
+     * Legacy zero-digest helper; kept only as a fail-closed compatibility
+     * entry point.
+     */
+    @Deprecated
     public static P2PNodeConfig defaults(int port, byte[] magic, List<String> seeds) {
         return defaults(port, magic, seeds, new byte[32]);
     }
 
+    @Deprecated
     public static P2PNodeConfig defaults(int port, byte[] magic, List<String> seeds,
             byte[] genesisHash) {
         return new P2PNodeConfig(port, magic, seeds, "bigtai:dev", 0, 64,

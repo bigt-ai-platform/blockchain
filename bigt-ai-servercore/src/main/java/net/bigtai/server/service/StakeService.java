@@ -2664,8 +2664,7 @@ public class StakeService {
         // rows are authoritative: a withdrawal deletes them and frees the
         // output, so a confirmed block without a bond row is released, not
         // guarded.
-        net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(blockHash);
-        if (evaluation != null && evaluation.isConfirmed()) {
+        if (CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(blockHash, store)) {
             // STK-2 (review 2026-12-05): a STAKE deferred by the churn cap is
             // confirmed but has no bond row yet. Releasing its output here let
             // the owner spend it before the deferred apply ran; the apply then
@@ -4286,7 +4285,7 @@ public class StakeService {
         }
         boolean confirmed;
         try {
-            confirmed = store.getRewardConfirmed(anchorHash);
+            confirmed = CanonicalConfirmation.isConfirmed(anchorHash, store);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -4395,7 +4394,11 @@ public class StakeService {
             byte[] mix = net.bigtai.server.service.RandaoService
                     .electionSeedForAncestry(seedAnchor, slot, slotsPerEpoch, store);
             if (mix == null) {
-                return null;
+                // C1: an unavailable ancestry seed is missing chain state, not
+                // a different (node-local) proposer. Defer instead of returning
+                // a verdict that depends on this node's view.
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing-evidence chain seed is not derivable from the container ancestry");
             }
             long idx = SlotService.selectProposerForSlot(slot, validators, mix);
             if (idx < 0 || idx >= validators.size()) {
@@ -4445,33 +4448,53 @@ public class StakeService {
         // validators_<E-2> row — which a reorg unwind deliberately leaves stale.
         // Resolve the boundary from the container's chain parent instead.
         Block anchor = evidenceSnapshotAnchor(container, store);
-        if (anchor != null) {
-            try {
-                Sha256Hash boundary = net.bigtai.server.service.RandaoService
-                        .boundaryHashForSnapshot(anchor, slot, slotsPerEpoch, store);
-                if (boundary != null && SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch)) {
-                    List<StakeRecord> keyed = SlotService.getValidatorSnapshot(epoch - 2, boundary, store,
-                            slotsPerEpoch);
-                    // N3 (2026-11-30 review): an empty/absent boundary set is a
-                    // chain fact, not a reason to read the shared
-                    // `validators_<epoch>` row. The shared row is node-local and
-                    // can hold a losing branch's set.
-                    return keyed != null ? keyed : new java.util.ArrayList<>();
-                }
-            } catch (net.bigtai.server.data.TransientCheckException e) {
-                throw e;
-            } catch (Exception e) {
-                if (e instanceof net.bigtai.exception.BlockStoreException) {
-                    // VAL-5 (review 2026-12-05): an unreadable boundary must
-                    // defer, not fall back to the node-local shared row.
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "evidence boundary snapshot is not readable", e);
-                }
-                // Fall through to the shared row only when no chain boundary
-                // could be resolved at all (cold bootstrap).
-            }
+        if (anchor == null) {
+            // C1: an evidence container whose ancestry cannot be positioned has
+            // no chain fact to authenticate against. Never read the node-local
+            // shared validators_<epoch> row: a reorg unwind leaves it stale, so
+            // two nodes would name different proposers for the same offence.
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing-evidence ancestry anchor is unavailable");
         }
-        return SlotService.getValidatorSnapshot(epoch - 2, store);
+        Sha256Hash boundary;
+        try {
+            boundary = net.bigtai.server.service.RandaoService
+                    .boundaryHashForSnapshot(anchor, slot, slotsPerEpoch, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "evidence boundary snapshot is not readable", e);
+        }
+        if (boundary == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing-evidence chain boundary is unavailable for slot " + slot);
+        }
+        boolean chainDomain;
+        try {
+            chainDomain = SlotService.chainDomainBoundary(boundary, store, slotsPerEpoch);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing-evidence chain boundary position is not readable", e);
+        }
+        if (!chainDomain) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing-evidence chain boundary has no chain-domain position for slot " + slot);
+        }
+        try {
+            List<StakeRecord> keyed = SlotService.getBoundaryValidatorSnapshot(epoch - 2, boundary, store,
+                    slotsPerEpoch);
+            // N3 (2026-11-30 review): an empty/absent boundary set is a chain
+            // fact, not a reason to read the shared validators_<epoch> row.
+            return keyed != null ? keyed : new java.util.ArrayList<>();
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "evidence boundary snapshot is not readable", e);
+        }
     }
 
     /**
@@ -4715,9 +4738,10 @@ public class StakeService {
             // applied it. Trust it only while that container is STILL CONFIRMED;
             // a reorg that unconfirms it (or a revert that failed and left a
             // stale marker) must not block re-proposal on the winning branch.
-            net.bigtai.core.BlockEvaluation evaluation = store
-                    .getBlockEvaluationsByhashs(Sha256Hash.wrap(container));
-            return evaluation != null && evaluation.isConfirmed();
+            return CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(
+                    Sha256Hash.wrap(container), store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             // An unreadable marker is not proof of a duplicate; let the
             // proposer try (the apply path is idempotent anyway).
@@ -5279,13 +5303,21 @@ public class StakeService {
 
     private static String readSlashOutcome(Block block, BlockStoreInterface store,
             Sha256Hash confirmingAnchor) {
+        if (block == null) {
+            return null;
+        }
+        return readSlashOutcome(block.getHash(), store, confirmingAnchor);
+    }
+
+    private static String readSlashOutcome(Sha256Hash blockHash, BlockStoreInterface store,
+            Sha256Hash confirmingAnchor) {
         try {
             byte[] raw = store.getPosState(SLASH_OUTCOME_SERVICE,
-                    slashOutcomeKey(confirmingAnchor, block));
+                    slashOutcomeKey(confirmingAnchor, blockHash));
             return raw == null ? null : new String(raw, java.nio.charset.StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new net.bigtai.server.data.TransientCheckException(
-                    "slash outcome is unreadable for " + block.getHashAsString(), e);
+                    "slash outcome is unreadable for " + blockHash, e);
         }
     }
 
@@ -5375,14 +5407,11 @@ public class StakeService {
                     // that reversal could erase a sibling branch's confirmed
                     // slash. Record this container's outcome from the already
                     // materialized branch facts and move the evidence owner.
-                    Block previous;
-                    try {
-                        previous = store.get(Sha256Hash.wrap(appliedBytes));
-                    } catch (Exception e) {
-                        previous = null;
-                    }
-                    String previousOutcome = previous == null ? null
-                            : readSlashOutcome(previous, store, confirmingAnchor);
+                    // Read the recorded outcome by HASH: the previous block's
+                    // body may be pruned, and a body read failure must defer
+                    // rather than invent a no-op outcome.
+                    String previousOutcome = readSlashOutcome(Sha256Hash.wrap(appliedBytes), store,
+                            confirmingAnchor);
                     SlashOutcomeRecord prev = parseSlashOutcome(previousOutcome);
                     store.savePosState(SLASH_EVIDENCE_SERVICE,
                             markupEvidenceKey(confirmingAnchor, evidence), block.getHash().getBytes());
@@ -5739,30 +5768,36 @@ public class StakeService {
         if (appliedBytes == null) {
             return false;
         }
-        Block applied;
-        try {
-            applied = store.get(Sha256Hash.wrap(appliedBytes));
-        } catch (Exception e) {
-            return false;
-        }
-        if (applied == null || !isBlockConfirmed(applied, store)) {
+        Sha256Hash appliedHash = Sha256Hash.wrap(appliedBytes);
+        // Confirmation provenance is available by hash, so a pruned applied
+        // container is still known to be confirmed; never decide by body presence
+        // or a node-local flag.
+        if (!CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(appliedHash, store)) {
             return true; // stale marker: let the candidate apply
         }
-        long candidatePosition = blockPositionOf(candidate, store);
-        long appliedPosition = blockPositionOf(applied, store);
+        long candidatePosition = blockPositionOf(candidate.getHash(), store);
+        long appliedPosition = blockPositionOf(appliedHash, store);
         if (candidatePosition != appliedPosition) {
             return candidatePosition < appliedPosition;
         }
-        return candidate.getHash().toString().compareTo(applied.getHash().toString()) < 0;
+        return candidate.getHash().toString().compareTo(appliedHash.toString()) < 0;
     }
 
-    private static long blockPositionOf(Block block, BlockStoreInterface store) {
+    private static long blockPositionOf(Sha256Hash blockHash, BlockStoreInterface store) {
+        net.bigtai.core.BlockEvaluation evaluation;
         try {
-            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
-            return evaluation == null ? Long.MAX_VALUE : evaluation.getChainlength();
+            evaluation = store.getBlockEvaluationsByhashs(blockHash);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
-            return Long.MAX_VALUE;
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container position is unreadable for " + blockHash, e);
         }
+        if (evaluation == null || evaluation.getChainlength() < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing container position is unavailable for " + blockHash);
+        }
+        return evaluation.getChainlength();
     }
 
     private static String markupEvidenceKey(Sha256Hash confirmingAnchor, Sha256Hash evidence) {
@@ -5832,8 +5867,9 @@ public class StakeService {
         }
         try {
             Sha256Hash beacon = Sha256Hash.wrap(rest.substring(0, 64));
-            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(beacon);
-            return eval != null && eval.isConfirmed();
+            return CanonicalConfirmation.isConfirmed(beacon, store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             return false;
         }
@@ -6865,8 +6901,7 @@ public class StakeService {
 
     /** Whether the block is currently confirmed, from its block evaluation. */
     private boolean isBlockConfirmed(Block block, BlockStoreInterface store) throws Exception {
-        net.bigtai.core.BlockEvaluation be = store.getBlockEvaluationsByhashs(block.getHash());
-        return be != null && be.isConfirmed();
+        return CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(block.getHash(), store);
     }
 
     /**

@@ -71,9 +71,11 @@ class SlashingEvidenceSeedFallbackTest {
         store.pos.put("posvalidators/validators_1", encoded(validator.key));
         store.pos.put("randao/fseed", "local-seed".getBytes(StandardCharsets.UTF_8));
 
-        assertNull(StakeService.expectedProposerPubkeyForEvidence(container, 3 * spe + 1,
-                store.proxy(), spe),
-                "without the chain seed the evidence must fail closed, not use randao/fseed");
+        org.junit.jupiter.api.Assertions.assertThrows(
+                net.bigtai.server.data.TransientCheckException.class,
+                () -> StakeService.expectedProposerPubkeyForEvidence(container, 3 * spe + 1,
+                        store.proxy(), spe),
+                "without the chain seed the evidence must defer, not use randao/fseed");
     }
 
     @Test

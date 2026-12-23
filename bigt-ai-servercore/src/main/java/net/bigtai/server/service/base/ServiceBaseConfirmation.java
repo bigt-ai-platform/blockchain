@@ -1751,11 +1751,18 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			long chainlength = entry.confirmedChainlength();
 			if (chainlength <= 0) {
 				try {
-					net.bigtai.core.BlockEvaluation eval = store
-							.getBlockEvaluationsByhashs(entry.spenderBlockHash());
-					if (eval != null) {
-						chainlength = eval.getChainlength();
+					chainlength = net.bigtai.server.service.base.SettlementReferences
+							.confirmationChainlengthOnAncestry(entry.confirmingBeaconHash(), anchor, store);
+					if (chainlength < 0) {
+						chainlength = net.bigtai.server.service.base.SettlementReferences
+								.confirmationChainlengthOnAncestry(entry.spenderBlockHash(), anchor, store);
 					}
+				} catch (net.bigtai.server.data.TransientCheckException e) {
+					throw e;
+				} catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+					throw new net.bigtai.server.data.TransientCheckException(
+							"spend-index position ancestry is unavailable for "
+									+ entry.spenderBlockHash(), e);
 				} catch (Exception e) {
 					throw new net.bigtai.server.data.TransientCheckException(
 							"spend-index position is not readable for " + entry.spenderBlockHash(), e);
@@ -1909,16 +1916,15 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				return NoConflict;
 		case POLICYISSUANCE: {
 			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
-			Sha256Hash confirmed = StablecoinPolicySupport.confirmedPolicyBlockHash(store,
-					connectedPolicy.getTokenid(), connectedPolicy.getPolicyversion());
-			if (confirmed == null || confirmed.equals(c.getBlock().getBlockHash())) {
+			Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorForConflict(
+					c.getBlock().getBlock(), store);
+			StablecoinPolicySupport.ActivePolicy confirmed = StablecoinPolicySupport
+					.confirmedPolicyOnAncestry(store, connectedPolicy.getTokenid(),
+							connectedPolicy.getPolicyversion(), branchAnchor);
+			if (confirmed == null || confirmed.blockHash.equals(c.getBlock().getBlockHash())) {
 				return NoConflict;
 			}
-			BlockWrap conflictBlock = getBlockWrap(confirmed, store);
-			if (conflictBlock == null) {
-				return NoConflict;
-			}
-			long conflictChainlength = conflictBlock.getBlockEvaluation().getChainlength();
+			long conflictChainlength = confirmed.chainlength;
 			if (conflictChainlength > 0) {
 				return conflictChainlength;
 			}
@@ -1995,7 +2001,8 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 				return s.isConfirmed();
 
 		case REWARDISSUANCE:
-			return store.getRewardConfirmed(c.getConflictPoint().getConnectedReward().getPrevRewardHash());
+			return net.bigtai.server.service.CanonicalConfirmation.isConfirmed(
+					c.getConflictPoint().getConnectedReward().getPrevRewardHash(), store);
 		case DOMAINISSUANCE:
 
 			final Token connectedDomainToken = c.getConflictPoint().getConnectedDomainToken();
@@ -2014,8 +2021,9 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		case POLICYISSUANCE:
 			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
-			return StablecoinPolicySupport.confirmedPolicyBlockHash(store, connectedPolicy.getTokenid(),
-					connectedPolicy.getPolicyversion()) != null;
+			return StablecoinPolicySupport.confirmedPolicyOnAncestry(store,
+					connectedPolicy.getTokenid(), connectedPolicy.getPolicyversion(),
+					StablecoinPolicySupport.branchAnchorForConflict(c.getBlock().getBlock(), store)) != null;
 
 		default:
 			throw new RuntimeException("not implemented");
@@ -2429,9 +2437,11 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		}
 		case POLICYISSUANCE:
 			StablecoinPolicy connectedPolicy = c.getConflictPoint().getConnectedPolicy();
-			Sha256Hash policyBlock = StablecoinPolicySupport.confirmedPolicyBlockHash(store,
-					connectedPolicy.getTokenid(), connectedPolicy.getPolicyversion());
-			return policyBlock == null ? null : getBlockWrap(policyBlock, store);
+			StablecoinPolicySupport.ActivePolicy confirmed = StablecoinPolicySupport
+					.confirmedPolicyOnAncestry(store, connectedPolicy.getTokenid(),
+							connectedPolicy.getPolicyversion(),
+							StablecoinPolicySupport.branchAnchorForConflict(c.getBlock().getBlock(), store));
+			return confirmed == null ? null : getBlockWrap(confirmed.blockHash, store);
 		default:
 			throw new RuntimeException("No Implementation");
 		}
@@ -2703,7 +2713,7 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 			OrderConfirmationExtensionRegistry.get()
 					.ifPresent(ext -> {
 						try {
-							ext.confirmOrderMatching(this, block, confirmation, blockStore);
+							ext.confirmOrderMatching(this, block, confirmation, blockStore, activeVerdict);
 						} catch (BlockStoreException e) {
 							throw new RuntimeException(e);
 						}

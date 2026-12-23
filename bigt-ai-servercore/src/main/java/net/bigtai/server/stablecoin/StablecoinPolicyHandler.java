@@ -4,6 +4,7 @@ import java.util.List;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StablecoinPolicy;
 import net.bigtai.core.Token;
 import net.bigtai.core.Transaction;
@@ -156,8 +157,10 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
             }
         }
 
-        Token token = StablecoinPolicySupport.latestToken(ctx.store(), policy.getTokenid());
-        Token first = StablecoinPolicySupport.firstIssuanceToken(ctx.store(), policy.getTokenid());
+        Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
+        Token token = StablecoinPolicySupport.latestTokenOnAncestry(ctx.store(), policy.getTokenid(), branchAnchor);
+        Token first = StablecoinPolicySupport.firstIssuanceTokenOnAncestry(ctx.store(), policy.getTokenid(),
+                branchAnchor);
         if (token == null || first == null || !StablecoinPolicySupport.isStablecoinToken(first)
                 || !policy.getTokenBlockHash().equals(token.getBlockHash())) {
             return SolidityState.getFailState();
@@ -191,8 +194,10 @@ public class StablecoinPolicyHandler implements BlockTypeHandler {
         // the latest policy CONFIRMED on the confirming branch, independent of
         // whether that predecessor has finished its binding delay yet. Transfer
         // enforcement keeps the delayed binding view in StablecoinTransferHandler.
+        net.bigtai.core.Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
         StablecoinPolicySupport.ActivePolicy latestConfirmed = StablecoinPolicySupport
-                .activePolicy(ctx.store(), policy.getTokenid(), Long.MAX_VALUE, ctx.blockHash());
+                .activePolicyOnAncestry(ctx.store(), policy.getTokenid(), branchAnchor, Long.MAX_VALUE,
+                        ctx.blockHash());
         if (policy.getPolicyversion() == 1) {
             // First policy for the token: no policy may already be confirmed on
             // the ancestry. Competing v1 blocks are rejected by the

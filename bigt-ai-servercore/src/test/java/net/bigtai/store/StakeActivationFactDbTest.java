@@ -202,6 +202,12 @@ public class StakeActivationFactDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            RewardInfo ri = new RewardInfo().parseChecked(
+                    block.getTransactions().get(0).getData());
+            store.insertReward(block.getHash(), ri.getPrevRewardHash(), chainlength);
+            store.updateRewardConfirmed(block.getHash(), true);
+        }
     }
 
     private Block beacon(Block parent, Sha256Hash prevReward, long chainlength) {
@@ -246,6 +252,8 @@ public class StakeActivationFactDbTest {
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         put(block, height);
+        store.updateBlockEvaluationConfirmedBatch(List.of(block.getHash()),
+                List.of(height), List.of(parent.getHash()));
         return block;
     }
 

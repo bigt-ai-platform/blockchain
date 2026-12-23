@@ -2,6 +2,7 @@ package net.bigtai.core;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
@@ -131,6 +132,43 @@ class BeaconIdentityTest {
         paddedMore[raw.length + 2] = 3;
         assertThrows(ProtocolException.class,
                 () -> params.getDefaultSerializer().makeBlock(paddedMore));
+    }
+
+    @Test
+    void aNonCanonicalSlotDataTransactionCarrierIsRejectedBeforeIdentity() throws Exception {
+        TestParams params = new TestParams();
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block b = beacon(params, genesis);
+        Sha256Hash canonicalId = b.getHash();
+
+        Transaction slotTx = null;
+        for (Transaction tx : b.getTransactions()) {
+            if (SlotDataCodec.isSlotData(tx.getDataClassName())) {
+                slotTx = tx;
+                break;
+            }
+        }
+        // Alter a carrier field that is outside the SlotData payload: the
+        // canonical rebuilt transaction ignores it, so without a carrier check
+        // this variant would share the canonical beacon identity.
+        slotTx.setLockTime(123_456_789L);
+        slotTx.resetHash();
+        b.invalidateTransactionHashes();
+
+        final Transaction slotCarrier = slotTx;
+        assertNull(BeaconCommitment.computeIdentity(b),
+                "a non-canonical SlotData carrier has no beacon identity");
+        assertThrows(IllegalStateException.class, b::getHash,
+                "a non-canonical carrier must not alias the canonical beacon hash");
+        byte[] raw = b.unsafeBitcoinSerialize();
+        assertThrows(ProtocolException.class,
+                () -> params.getDefaultSerializer().makeBlock(raw),
+                "parse must reject the non-canonical SlotData carrier before assigning an identity");
+        slotCarrier.setLockTime(0L);
+        slotCarrier.resetHash();
+        b.invalidateTransactionHashes();
+        assertEquals(canonicalId, b.getHash(),
+                "restoring the canonical carrier restores the single canonical identity");
     }
 
     @Test

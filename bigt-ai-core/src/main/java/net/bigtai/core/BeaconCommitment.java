@@ -85,6 +85,12 @@ public final class BeaconCommitment {
             // header hash fallback.
             return computeWithoutSlotData(block);
         }
+        if (!SlotDataCodec.isCanonicalTransactionCarrier(block.getParams(), slotTx)) {
+            // The identity normalizes the carrier transaction to the canonical
+            // one built from the SlotData payload. A non-canonical carrier is
+            // not a second encoding of the same beacon; fail closed.
+            return null;
+        }
         Sha256Hash zeroedHash = SlotDataCodec.transactionHashWithZeroProposerSignature(
                 block.getParams(), slotTx.getData());
         if (zeroedHash == null) {

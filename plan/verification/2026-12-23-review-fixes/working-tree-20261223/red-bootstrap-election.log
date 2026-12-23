@@ -1,0 +1,89 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 2 resources from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.base.BootstrapElectionSetTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-23T08:55:26,359 WARN  [main] n.b.s.s.b.ServiceBaseCheck: Bootstrap proposer check capped at 1024 deposits; beacon a0609df163ab1326521fc12a45e7b694fc659ac1736b69b05838b73ec57e346c not authenticated in this pass
+2026-12-23T08:55:26,362 WARN  [main] n.b.s.s.b.ServiceBaseCheck: Bootstrap-window beacon verification failed (slot=521, block=a0609df163ab1326521fc12a45e7b694fc659ac1736b69b05838b73ec57e346c): proposer signature matches no local deposit — will retry while local state replays
+2026-12-23T08:55:26,942 DEBUG [main] n.b.s.s.b.ServiceBaseCheck: Bootstrap elected-proposer check unavailable for bc61eede352aaee3610fe08edfb887682bac1029f85b9dc77fb03c80bcf0632c: seed ancestor chainlength is not derivable for ef32ab2a508d6f67f49f4c135135452c866552ab0d25c90c7b23330f56e98461
+2026-12-23T08:55:27,249 WARN  [main] n.b.s.s.b.ServiceBaseCheck: Bootstrap proposer check capped at 1024 deposits; beacon bc61eede352aaee3610fe08edfb887682bac1029f85b9dc77fb03c80bcf0632c not authenticated in this pass
+2026-12-23T08:55:27,249 WARN  [main] n.b.s.s.b.ServiceBaseCheck: Bootstrap-window beacon verification failed (slot=64, block=bc61eede352aaee3610fe08edfb887682bac1029f85b9dc77fb03c80bcf0632c): proposer signature matches no local deposit — will retry while local state replays
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 3.472 s <<< FAILURE! -- in net.bigtai.server.service.base.BootstrapElectionSetTest
+[ERROR] net.bigtai.server.service.base.BootstrapElectionSetTest.snapshotElectionWinsOverTheAnchorActiveSetInAnOpenBootstrapWindow -- Time elapsed: 2.581 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: the snapshot-elected proposer must authenticate even though its key is only in the boundary snapshot and sorts past the 1024 cap ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.server.service.base.BootstrapElectionSetTest.snapshotElectionWinsOverTheAnchorActiveSetInAnOpenBootstrapWindow(BootstrapElectionSetTest.java:118)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.base.BootstrapElectionSetTest.bootstrapProposerDefersWhenTheSeedAncestryIsUnavailableBeyondTheCap -- Time elapsed: 0.866 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an unavailable seed ancestry must defer, not reject a >1024 signer through the cap ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:39)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3153)
+	at net.bigtai.server.service.base.BootstrapElectionSetTest.bootstrapProposerDefersWhenTheSeedAncestryIsUnavailableBeyondTheCap(BootstrapElectionSetTest.java:162)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   BootstrapElectionSetTest.bootstrapProposerDefersWhenTheSeedAncestryIsUnavailableBeyondTheCap:162 an unavailable seed ancestry must defer, not reject a >1024 signer through the cap ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+[ERROR]   BootstrapElectionSetTest.snapshotElectionWinsOverTheAnchorActiveSetInAnOpenBootstrapWindow:118 the snapshot-elected proposer must authenticate even though its key is only in the boundary snapshot and sorts past the 1024 cap ==> expected: <true> but was: <false>
+[INFO] 
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  6.482 s
+[INFO] Finished at: 2026-12-23T08:55:27+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

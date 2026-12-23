@@ -1,0 +1,106 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/3]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/3]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 2 source files with javac [debug parameters release 25] to target/classes
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java uses or overrides a deprecated API.
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 2 resources from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.LeakRevertMissingStakeRowDbTest
+2026-12-22T22:32:32,037 INFO  [main] n.b.s.s.CasperService: Reorg: leak epoch 50 for 050101010a20262b5825e16c197d833c2cb0fb79806904829f49b488417def20b0fd9f9e069d300652a73e6bac0e711a5ec4bba1f55b1446e487e6d8edef0264f09a09e3d28041377ad0c11d976383f3158a28284a72e33aca7cd877b21739b55441f7cf3206d20e58ac7986dbda618d77a9eca86afa29c1681e9a9d0b8bf458e3878c0de30520886908194ef5f2f7e0877850704e2a719e95f75eeeb95758faa80b8e1d0e9a81418cad0212478bf99ad568b03c4da4554407efbb6dc36c4cce5f3037d593fbaaa100b225b54eca133f0b6063f9f60fffefb9b20e97d101e055f10e350bedbb0c83e341d9af579ca10b3b85ab2bc4570726c82e737184223efc2a73a568ce2a304c561533c89545fb5cd0c80c1f85633dc376669c63bf2ffbc8fc357d0a4d2bd3925ee73d76fb42d52fecb032dd8d8aea473a5f6c1c64d9d42e0bec29b79faa16f045db136819c0d0d1d0dc214997b393a691ceb1b3b5ce27b1ce7864e81057a404101d8d6746fefa59b732f0c3b80746b4bf5023e0a5eb6f275d8ed939996e48c7ca0480f7792d1a7b91833d0282ea3916824f0a4861845e982776e0efbf4c96e68a6533f56a55f7c36d1ef24483272fc895704bfd533ce399e388529a77fbd9165c4801380212da8a243ead42efefd71e09af72f9aeeb2ea9d372ad902628a99093ea0a84c4e1b66f84d4d728a3234605b283da54faf531494bb857ee83f71fa626008eb96d26d45beb9e5b37fe6b67edc8079983c341d9339d57931fd777f7a351f67e3e59b465779731d38d33dfc96b1659f8399e83b009179be123aca59cc3379c1d149da38a6c16cefe11709bbc1e30fb57224ed09bfae79206e96b08e372f0954ffe33bffd1d1306d959d7d8b1f9a3407f9e3853c7650d9edecc24c02a91f3569fde6d0bac0e38c3345cd8d701185c562f3845644630961cc5f7308693610d77a441fcc0380993e028472a0d7dcd5d9f1723290a7d09f2fce07e7eb7d03896548fc4e7b516a468afd2e03a7f30644bc1ffa42959e4473855e82abfa7f5fbb7cea871883984ffbb85ea433845833841779298a23a01a4523a1ba5b9e7d261ce73c0b6709228b68444630912472ea4b257d5de1c5ef1498070b339de6ee1a597819f27b51384abbc423e28ca674dd230769fed73fa08157889df81b4fa080f43eddda969e18489c03206f1456075f75f37451e113608bfd3d72cb530811137a0e9e0f094a2c92a6e53e93e42d22b4ab2fb28ac8003dfd12f8d6e8d76f1fc07e0243cf580b2158253490a26f54493fc3a0a99d9088a78ebb7ecbebc0e2067cfbb5a61f0748837b7b2ec59dd591e89e351c0e2c7f8524db6edeaa22a6fcc580692af2d5378c4fbf8e550cebb0f1e7d509b83d5f00b687e9ada0648a10e31b6bb6e6378e3cb1743cfbdad1c18f6d4a33407f359e1fb2130f3c54c02da4ee8dc2ca7dc08350cf950c03f1ac5c6e31fb42dea4299b26e847dd0a76bb785a5a11f1dc3e513e72473709414b3c8a076fa62738f96846664a8f02b13fa9223ae95f5b7cf3a02929b119dc004d7b34a588b7074ce22dd6a1999408d1c70d2746ae009a027d4ac7e3e989096ee2684af733bdc48c34e386fc85efd3947aa00fe45d626090701970a494dfe42222e846fb7c5b100c359a5e5095ab741a8310c894d24b9205a22eb662a3e87a24f00b755b191779ee784b03a7db45223d9bbf05998edc3c56a69b6ffa5b7ac879a70fde2d72a899871892a57836a0fc03e936960c8fdedc69f90e3d1671307a40558459253312f8f9240bfdfc96eb313a67ffa65ff70ab00de2df64062ed19cd3f3373a87569379948bfc165fc8296bd3b9c413f8b1a7b5d9da1ea82abc88df6d66feb426374f9989a77425c142c8ab595d70b5d3507665b4dffcd50bc9bf86b22929a9f791f65a1d74366269f350c75b88dd06305d466c1ea5c85325173e6357d61c1cf7f3627287a0704a85ca09e82dd49dd0adf08ffe722cbaa8f6b3a6d1feeb9ef3130d7279c690736ad08ff39f0ce94b1f47c7160316f63694d2bccd9c331db33a4b12422212752ee52415424b7c0eac99249379bf85f0bc7da733e99b0e2322c23f95367f2d7615f1d8978843783b0e1813b81c510fa64b7e2e6fd26e39ab26776e66537966c0fa511a83d8febfaf5737cfe676d2ff692007365ce04b50e109250716d8a28079c077590d2a6e4b253673c34798a36e745527eebba88f225d50ac7ce36b872a3f86bb115ca67816ea01ced1acda60738283805a5766c35d4ff22a96620e21ca19bd39db464d4e4d5373ca9285ddb1bc5783b7efe0a1b821aa21879baf1b2569c0727904ea26c49321bda3d5fc79eec5c36d9760dbbf3309c0fb74ae97272899de4b8312c3359c5c715ca0d5e5c1b32511556c7b9331ec28c36062c7f536a1cc46d9379c3abfe3ba67745b7faac1abeabf8d42b4ed0cddcba7944c1defb315c2237d35a75c44f7baac5d14a7a251eb48525b182eb4de08faa4afe4d81eb9e13b2f6c9acedebdbc1463111091447f7875a2222ba41f0704ac6b2723cc53b56c9e64e4e4368c32ddd22fc185687fbb6faa2eb6b21ca285350b49cf21abb74f4934f304e671e71c55d2a4676244c3f63d0592c1787e6e86efe2048c6f4bcda3473d3d36dff3cd4d5071b3cba3de3eadd502d723e9e3237a5e8fe271ca84ee7f19481220ddb8c4ef52de016df3ca3ce7bd9270c47d499d300e0aa6ca62cce1c177c516d07ff1609ae8109e43641f959784ed5c04d9fc8d1531a66e536a5b991a7916a7ecd1a13a8a56638324674ba0e6699c32ccc4aeffd564ab59f3f406b66e989eece0b9e0be1a118f77892c4c5c586bcc5e50b7b0ece28dcb92595cb7e6aae104e5693495cfe8643f2db6ce9ee6b845b04d292ecb834e0a6b4484ed2f521dcc4dda4977367d03ed1da195f3700ef403b0f20eb180e1b09e505ffe46e34349a9b42b88e78e4efbf2e0b305f3dcab45d1e4e168d273d150a1af39a92cd9ac90435792fc3bfbb7954affffe26b9a38d8e4738179346f0753169de4f0e6a50a427c843db6a06565be196d5757c4aa40557f741fc432afc2d710f22eaacf1023229b1d9b80ba1372120838cc2242b434dbb783938221c82745951653b8b9e390def2cd75c83af3aec8fd2a5fa1410d3c92edbf07a5f6b8ecefd0eae76864733828ca8564a2c7f61a05a7b1caefb6b72e01de73d53274ab83b1bada68cd6317b01296668c62dd78cf166d3bc6b68026b4faa76d2476e777ae00d9e9ba35cc41bb69105ad3f2cdf5e9e85446257171fa0f9c3e3245874e0c294a7bedee2553bb49f8488b9dfd232890c83c1d9dd9d4e8513e5606487d7f47de8353180ab073fc6d3695643f88bac5c571fd08c8cfeee2ee2ba310e37eec360789022320631997fcb1fedc609bd80fb963c91ba5ed926b71ac05a89aa35067ddeb032e2f3f51e161dcb4654e301cab34d6c31e1bc0b09b06306c0052697ca1e80bdbbc4066f6e48761df70ebe0565c84576855fa80cfd2c8a9f631dd7997bde6a5612a9bb43dc24106b5b0d10a4e363a5b306b27ee1b1eac6f1cba4502b370ef4e2981fb61beb04ce1bc40c278c8b098c1d1a9fd7d64420ecc05cb9c10fed4a4f99d1e130bc06457e993d4c16396363ed92ff7d6d760d14ef cannot restore a bond withdrawn on the unwound branch
+2026-12-22T22:32:32,055 INFO  [main] n.b.s.s.CasperService: Reorg: reverted inactivity leak for epoch 50 (beacon 8a987130dea913afec295847bb5e5979a53aea629765f75e2f00bce71a6dc2ab)
+2026-12-22T22:32:33,346 INFO  [main] n.b.s.s.CasperService: Inactivity leak: epoch=10 reduced stake of 050101010a202e0bbf3b9270ca462bf3ed3cb57b4c63f4ce5118ce9732424b004880c5831dc113b60263aff8bf1d30da9b4e11c3335cf7e028b759aeac15c4d37d474ecdcdcfa493141882b461cb899eb12c6429c6e252aa6ae121fb31933d764717d77ed57240b055b5f389adf4661d1df2c3e8bd3d5a066b53590218d468fc1368b8f2bc24ccd4db54890eb170fcc7938d6281a827c09c368f17dc2d7a0565ece2370f21446b072eba99ff2e042e3a0fe574ad2022646f4483f99c170cf8952098833ce5beb193c90656dd674072a3f4cc2c7027cec700fbc26a88951c72ade5005fa0d5d14b28ef4e4fa746ef5fa3d96e980d6a8852f418e643eba41c865f9375ca195f36d26a01cb953a5cb56d44853a22b98b4a1c9f597a84d66e95936c78ef006d8bb7acc9148edffaceae34df1b553ef2ec44d68620d60f5ff72156a8d1af7a29415b190d129e5d7955a8145a64a01fbc523505d478290fb189fd879919b0359980849836ca2a029ac530c7d7928564dcc9981c0aecc3dd632dfbb9b46a56f75cdfd0f08c2b3a0018e8a645f8a4275bac3f9721eed88ba57e93508075452ec9a7e28f8f6aa96aa8df322b6aa6f6dfa50742d40fd24d7dc08c4c4bc68437689a82530845ebd657e0c1cd4382ce92673bded1f8aef0c80d6e104556deab2b33983355aa767bf2206b0a4aac9b642791eea10f408d7ec5557ddb415e3984f0c18c1f49550a2a90cbdc87dc0b6a6f43a49f1a1c32f9f5d5257703e6eb7c62041ae0604dd9cd7f9c44d1781a99c5f8a18615151256a8814f5e8b2c9d48e4b9155902b62e4506dea13e5dc1ece253b43a3ca883adbffbdc72b1a195b96a3b1558cfae4ec34ad78093fd6c8208eae0912934b8ef5371da1d1d1be8377dc0f4c3b8aeb4e2bde02c13bbb9c4d273a95285117144db26279ba48dde98ebd0b31e13f4a384423ae0b364ad6cabf1d0e725f365eded533ceeec817c22dce6d0c28d34f3d0b3d3390f4fdc29c6157596e9d9977e31c362795de3627e490d1ec54ce89fecd762d8d007ea7fbee35c3dbbbf8a760c704361f25cac5564b5e1ba2d32824f538b9ece51a619f37b7aedd866dc70ef445f6ed66a41e25e1bb4849a1974b1f40e84d366872822b4562a21323886cfc81f98fde6fa4d8ca2275136696ec3716b3dc6dfdc8878795815a92fe00c15a16316e3df3ba974be19535aa6203be7fdbb2013a84c8ce1e94659f6fc16d2f9b187bd28eb0a52262eadf0623cec68ca798929324bcbf03a141f6a043b67b848fdd3e8e51ebf1f3388e00e836026308e9c7a8b1f830c4ddecde51f7d9e6f0b8ff6f3957390c84295da37a77e0b345413e2499a09418aa81c75f37bf9fa448738a99ffa0ec0d29f0b5aff81e8ea57f46f989f7c7ea3b6742dab433879f879a806ddca66a6af8f079886ce5b7eb8f5648a48b2db6a670f6f70c5fac23176f57b6418f0c9b63bf47c74886cb1f97a4aa274f2a735ab722af411135ee2f89eebbe18fb5375c32601d1bb5a09ae3f92cde7051441433c08920202bf7e14f366de3be4b5e9701bb7ad625bc7d8211900936d5a86184bab08c50e63c2c8a8813f4146ef7b3719263bc66525a739e4566572510e0d37a1794ab0fa46cc046e1fef1e8d80414697b3871e1880fb7ad79830567e6495d07fe714353c39c99018da4aefc806d075c8c56e6fb99e5e9bdc8f5b4251af1806dacd1a988bccdc0d0a4f3d17c0018cffcf889eafddc9a507479d20b3c31243a950e6d004c39ed1cae7713aa9da298e1051113c274493d83b6ecce2dbac9ba51581f3cd458d18748d40f456dd2f3f7bdb660ef1605a9545aebb8d3ebf1e5102604d2b0b32d554f4e203158730c02237bcf0a2e422f24f6e90dbf39a9210fdfef81fce18c3c90947b46f52d8fa861eb987271af93ca58d7d99ec0512902efaf3d243aa87cd70cdd868b9b27ce05ad5ece4efaac65e44ad716547dbf24e41c1046bcb28e4c43e6d3b0757d17f629acbca3dbe0c72c4bd0ddf9a39d5b3ddcb4181959662bde6746f5fac06f9992ddae4cf3b02e0584b12877ed93f8d2e75a62378ea2121effd5b1ab45ebbc2bb68dbdda01066e85d13df8da670e4ccb462548c3c11588afe13a85e4fda2c4abf95c579b60c36f66150b9e52e81b6e5ce67dcd30ab3ad42f617c2f3e9e6326a0bd893d342972526777da385e2ad634aba26dc441339c8b0f6dee5135ee8d8f30e0f9f92ec7dd9708d58ee4c05bef8c02b46357e6d9adf9b878a63ea9c67ed720803a99291ba0fb8d5cefa2ca4aac3b43d6c95a046f028d0e9753a655fc6ea14bf4f59b09baeefe955d192eb95399fe6998627009e45f783f188a658fff4a2396eed1bf83d6cea1933cca2d7dbd54ca8cd3f83365dfa302da69c323d604c9b4743ee2e78c2095de26b8bc192c1d0d7476be0414acec792f201c274f6925b2ab6f113c8c7bb4b58765775fa877ebda2a301bbf4ba0f2eefe1d0d578230154febf18ed5c6be259bd507a0c7eed887bacbd4b31f6d139d984e58a935aa5cd66cc2891bd81021ec53be37a74ca5ec411ccad81ef5a8118f513358cd8171ba8a9e3d064e09244f26d7e7ebb4a23436fc13707876d540b3b139c1ffc898f33f67eaaa0161426af420d5cccd9102d14f60a648ccaa86ca3b4b1737b621d04256f8b5fe2fccc908961ded2946c6e9d3388d5b3be719f9c6086ad5ae908a320c09ef7a9a8037b234e83a9dd6bdd6cb09058d243f78d2fa8a15885f26f5379200359ab8c3b9ae81c6486d49f6563379198191a8cf578796f73009278ae37bb0bde9f67faa6710fb5c238ea39975e5b3b1df57fc2f8924d89e683abfc5cd989514854c0cccf453240de9570c23f8c9e1c872b240a1359907d476060f77035b72e1dc444610bae3d42d1c22593680a9c375dc06a177dba82acb6b49fe0c0567cd16c8c074374cdddba36936a43b53d214775a69445572a8621796d935124deb1a719340d48405db3149a713affa2521b4e8e5e2869b79e5fcf5bd04631fa995e0b3a9b879a14e0bea326408f84bd679da996ff8335cc8887cd3efe3d0d97c8779a57994040606c9b7fe2341b75677edc346c402f40d06840f4300fd858e322541b30b6ff16ecc0e1c1a4b57e5de6ab1de1b89171130db43015fdcd67332a120c9b27e50a4d78f2453ee34e59ce609912f68fad03527e2be3e197a44e509381f387a5c8765b51903319783d6dd5a82f0c4926f2715f31198610cb888d6e0dbc9da19e0eada739dcf65dbed00dc4709ab41fe3a0761e7c777d2ba2eef09c5e42020b87bd7c59f833f4781ffd727b5270ea19863c503d279702d32444ed89fb36a7aad230a6a43d81d038e9daec323af7b9f2a4d1ea43a3cfaec3311119d30ea574ed2b3a5259f73ff0b89fa47b8b9abddefd1c43dcc9f57a6aab77d687d50122808c92c3ed2d5a438d908a9282e128eed9e8b2ae299346718f2a4c5cffab57164cf877922e1bc2073c89160381cd25472b39259cd00aa651137474348d091cdfea56abc014e101f974df729e0c011869d0032fc4935046d977350bf2fc5f3cf03d646b85579bbc40838fcfd3629ce523f6b50eb46daaac98ebe824200257cb0ad46a22fd5e1ff4c05c04918314f56f93a2b7c3145830a7613c4ae4d899a825335928b3 1000000 -> 0 (applied 1000000), burned 1000000 and re-bonded 0
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.871 s -- in net.bigtai.server.service.LeakRevertMissingStakeRowDbTest
+[INFO] Running net.bigtai.server.service.base.BatchShortcutConsensusLimitsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.047 s -- in net.bigtai.server.service.base.BatchShortcutConsensusLimitsTest
+[INFO] Running net.bigtai.server.service.BatchSaveConsensusRejectionDbTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T22:32:42,255 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=3063a310cffafde8799c697ea5bb0efbab7f17b5006d6c54330a72c2da826c54
+2026-12-22T22:32:43,401 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=a01fa54dc8bc18aa8876bc544218a808b25db52d30bb1dd4ea8f3678491b5734
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.994 s -- in net.bigtai.server.service.BatchSaveConsensusRejectionDbTest
+[INFO] Running net.bigtai.server.service.SlashingEvidenceNoLocalSnapshotFallbackDbTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.492 s -- in net.bigtai.server.service.SlashingEvidenceNoLocalSnapshotFallbackDbTest
+[INFO] Running net.bigtai.server.service.NonResetChainReplayAuditTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.876 s -- in net.bigtai.server.service.NonResetChainReplayAuditTest
+[INFO] Running net.bigtai.server.service.LeakRevertMissingOwnerRowDbTest
+2026-12-22T22:32:55,261 DEBUG [main] n.b.s.s.CasperService: Reorg: no inactivity-leak owner row for beacon b0dfe0dc9996ea20f129a1b1f5f14d93e7591d5aa6a3da383672ea1484422f0e; nothing to revert
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.873 s -- in net.bigtai.server.service.LeakRevertMissingOwnerRowDbTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 18, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.040 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.658 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [ 35.312 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  36.316 s
+[INFO] Finished at: 2026-12-22T22:32:58+01:00
+[INFO] ------------------------------------------------------------------------

@@ -112,6 +112,12 @@ public class ChurnReplayEquivalenceDbTest {
         for (Block block : List.of(sa, sb, sc)) {
             store.updateBlockEvaluationChainlength(block.getHash(), 100L);
         }
+        // Confirmation provenance: each STAKE was confirmed by this beacon, so
+        // canonical confirmation is derived from durable facts, not a local flag.
+        store.updateBlockEvaluationConfirmedBatch(
+                List.of(sa.getHash(), sb.getHash(), sc.getHash()),
+                List.of(100L, 100L, 100L),
+                List.of(confirming.getHash(), confirming.getHash(), confirming.getHash()));
         long slots = params.getSlotsPerEpoch();
         // 2026-12-21 item 5: the live path buckets at the CONFIRMING beacon's
         // epoch (chainlength 100), not the STAKE parent's 64.
@@ -167,7 +173,14 @@ public class ChurnReplayEquivalenceDbTest {
         store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         store.updateBlockEvaluationSolid(block.getHash(), 0);
-        if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+        if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            store.insertReward(block.getHash(), block.getHash(), 0L);
+            store.updateRewardConfirmed(block.getHash(), true);
+        } else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            RewardInfo ri = new RewardInfo().parseChecked(
+                    block.getTransactions().get(0).getData());
+            store.insertReward(block.getHash(), ri.getPrevRewardHash(), chainlength);
+            store.updateRewardConfirmed(block.getHash(), true);
             BranchFactTestSupport.materializeSummary(block, store);
         }
     }

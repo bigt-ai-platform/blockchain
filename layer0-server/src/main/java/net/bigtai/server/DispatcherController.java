@@ -439,6 +439,15 @@ public class DispatcherController extends BaseDispatcherController {
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}
+		case activateValidator: {
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+			String pubkeyHex = (String) request.get("pubkey");
+			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
+			stakeService.activateValidator(Utils.HEX.decode(pubkeyHex), epoch, store);
+			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+			return true;
+		}
 		case getValidators: {
 			List<StakeRecord> validators = store.getActiveStakeDeposits();
 			Map<String, Object> result = new HashMap<>();

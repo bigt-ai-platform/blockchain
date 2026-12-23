@@ -351,8 +351,12 @@ public final class PosTransitionService {
 
     private static boolean stillConfirmed(Block block, BlockStoreInterface store) {
         try {
-            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
-            return evaluation != null && evaluation.isConfirmed();
+            // A per-block confirmed flag is node-local mutable state. Use the
+            // durable confirming-beacon provenance and require that beacon to be
+            // the canonical confirmed reward block at its own height.
+            return CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(block.getHash(), store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             // H1 (2026-12-09 review): an unreadable confirmation state is not
             // "still confirmed". Returning true left state applied on a branch

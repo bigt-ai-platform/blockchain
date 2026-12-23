@@ -24,14 +24,18 @@ public class BeforeStartup {
     @PostConstruct
     public void run() throws Exception {
         logger.debug("server config: {}", serverConfiguration.toString());
-        if (serverConfiguration.getCreatetable()) {
-            BlockStoreInterface store = new PostgreSQLFullBlockStore(networkParameters, dataSource.getConnection());
-            try {
+        BlockStoreInterface store = new PostgreSQLFullBlockStore(networkParameters, dataSource.getConnection());
+        try {
+            if (serverConfiguration.getCreatetable()) {
                 store.create();
                 store.updateDatabse();
-            } finally {
-                store.close();
             }
+            // C4: refuse to start on a surviving chain whose stored history
+            // the current parser or transaction-size rule rejects on replay.
+            net.bigtai.server.service.ConsensusHistoryPreflight
+                    .assertReplayCompatible(store, networkParameters);
+        } finally {
+            store.close();
         }
     }
 

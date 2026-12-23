@@ -592,11 +592,7 @@ public class CasperService {
         if (!isCanonicalCheckpoint(epoch, hash)) {
             return false;
         }
-        try {
-            return store.getRewardConfirmed(hash);
-        } catch (Exception e) {
-            return false;
-        }
+        return CanonicalConfirmation.isConfirmed(hash, store);
     }
 
     /**
@@ -666,10 +662,10 @@ public class CasperService {
                 return existing;
             }
             try {
-                if (store.getRewardConfirmed(existing.blockHash)) {
+                if (CanonicalConfirmation.isConfirmed(existing.blockHash, store)) {
                     return existing;
                 }
-            } catch (Exception e) {
+            } catch (TransientCheckException e) {
                 // Cannot prove it stale; use the cached chain-derived value.
                 return existing;
             }
@@ -825,7 +821,7 @@ public class CasperService {
                 return cp;
             }
             try {
-                if (store.getRewardConfirmed(cp.blockHash)) {
+                if (CanonicalConfirmation.isConfirmed(cp.blockHash, store)) {
                     return cp;
                 }
             } catch (Exception e) {
@@ -888,10 +884,10 @@ public class CasperService {
             return false;
         }
         try {
-            return !store.getRewardConfirmed(hash);
+            return !CanonicalConfirmation.isConfirmed(hash, store);
         } catch (Exception e) {
-            log.debug("confirmed-chain check failed for {}: {}", hash, e.getMessage());
-            return false;
+            throw new TransientCheckException(
+                    "confirmed-chain check failed for " + hash, e);
         }
     }
 
@@ -1141,7 +1137,7 @@ public class CasperService {
                 continue;
             }
             try {
-                if (store.getRewardConfirmed(cp.blockHash)) {
+                if (CanonicalConfirmation.isConfirmed(cp.blockHash, store)) {
                     best = cp;
                 }
             } catch (net.bigtai.server.data.TransientCheckException e) {
@@ -1206,7 +1202,7 @@ public class CasperService {
                 continue;
             }
             try {
-                if (!store.getRewardConfirmed(cp.blockHash)) {
+                if (!CanonicalConfirmation.isConfirmed(cp.blockHash, store)) {
                     cp.justified = false;
                     persistCheckpoint(cp, store);
                     log.info("Justified checkpoint epoch={} demoted: block {} is not on the confirmed chain",
@@ -1288,7 +1284,7 @@ public class CasperService {
             return false;
         }
         try {
-            if (!store.getRewardConfirmed(derived)) {
+            if (!CanonicalConfirmation.isConfirmed(derived, store)) {
                 log.warn("anchor adoption refused: derived boundary {} is not confirmed locally",
                         derived);
                 return false;
@@ -1304,7 +1300,7 @@ public class CasperService {
         if (justifiedEntry != null && justifiedEntry.blockHash != null) {
             boolean onChain;
             try {
-                onChain = store.getRewardConfirmed(justifiedEntry.blockHash);
+                onChain = CanonicalConfirmation.isConfirmed(justifiedEntry.blockHash, store);
                 if (onChain) {
                     TXReward head = store.getMaxConfirmedReward();
                     if (head != null && head.getBlockHash() != null
@@ -1402,25 +1398,14 @@ public class CasperService {
         if (startHash == null || chainAncestor == null) {
             return false;
         }
-        long anchorChainlength = rewardChainlengthOf(chainAncestor, store);
+        long anchorChainlength = CanonicalConfirmation.rewardChainlengthOf(chainAncestor, store);
         // The confirmed reward chain is a single path: once the walk reaches it, a
         // confirmed anchor is answered by chainlength instead of walking (with
         // finality parked near genesis during a cold replay, the walk read every
         // block down to the anchor on each fork-choice call).
-        boolean anchorConfirmed = false;
-        long anchorConfirmedCl = -1;
-        try {
-            anchorConfirmed = store.getRewardConfirmed(chainAncestor);
-            anchorConfirmedCl = anchorConfirmed ? store.getRewardChainLength(chainAncestor) : -1;
-        } catch (TransientCheckException e) {
-            throw e;
-        } catch (Exception e) {
-            // A read failure is not "not confirmed": the anchor may be a
-            // confirmed ancestor this node merely cannot read right now.
-            // Returning false here refuses a reorg the peers accept.
-            throw new TransientCheckException(
-                    "descent anchor confirmation is not readable for " + chainAncestor, e);
-        }
+        boolean anchorConfirmed = anchorChainlength >= 0
+                && CanonicalConfirmation.isConfirmed(chainAncestor, store, anchorChainlength);
+        long anchorConfirmedCl = anchorConfirmed ? anchorChainlength : -1;
         Sha256Hash cursor = startHash;
         java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
         while (cursor != null && visited.add(cursor)) {
@@ -1428,8 +1413,12 @@ public class CasperService {
                 return true;
             }
             try {
-                if (anchorConfirmed && anchorConfirmedCl >= 0 && store.getRewardConfirmed(cursor)) {
-                    return store.getRewardChainLength(cursor) >= anchorConfirmedCl;
+                if (anchorConfirmed && anchorConfirmedCl >= 0) {
+                    long cursorCl = CanonicalConfirmation.rewardChainlengthOf(cursor, store);
+                    if (cursorCl >= 0
+                            && CanonicalConfirmation.isConfirmed(cursor, store, cursorCl)) {
+                        return cursorCl >= anchorConfirmedCl;
+                    }
                 }
                 Block b = store.get(cursor);
                 if (b == null) {
@@ -1471,17 +1460,7 @@ public class CasperService {
 
     /** Reward chainlength of a stored beacon, or -1 for genesis/unparseable. */
     private static long rewardChainlengthOf(Sha256Hash hash, BlockStoreInterface store) {
-        try {
-            Block b = store.get(hash);
-            if (b == null || b.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-                return -1;
-            }
-            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                    .parseChecked(b.getTransactions().get(0).getData());
-            return ri != null ? ri.getChainlength() : -1;
-        } catch (Exception e) {
-            return -1;
-        }
+        return CanonicalConfirmation.rewardChainlengthOf(hash, store);
     }
 
     public void processSlot(long slot, Sha256Hash beaconHash,
@@ -4117,8 +4096,14 @@ public class CasperService {
                 freeze = epochBoundaryHash(epoch + 1,
                         boundaryBeacon.getHash(), chainlength, store);
             }
-        } catch (Exception ignore) {
-            freeze = null;
+        } catch (TransientCheckException e) {
+            // A read failure is missing chain state. Falling back to the
+            // evaluation beacon hash here selected a node-local cache key and
+            // froze a different leaked amount than every peer.
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inactivity-leak finality key is not derivable for epoch " + epoch, e);
         }
         if (freeze == null) {
             freeze = boundaryBeacon.getHash();
@@ -5959,9 +5944,7 @@ public class CasperService {
         // Mirror {@code getStakeBonds}: a bond only exists for a CONFIRMED
         // container. Burning an unconfirmed deposit's output would destroy value
         // the active set never counted.
-        net.bigtai.core.BlockEvaluation evaluation = store
-                .getBlockEvaluationsByhashs(block.getHash());
-        if (evaluation == null || !evaluation.isConfirmed()) {
+        if (!CanonicalConfirmation.isBlockConfirmedOnCanonicalBranch(block.getHash(), store)) {
             return null;
         }
         for (Transaction tx : block.getTransactions()) {
@@ -6154,9 +6137,7 @@ public class CasperService {
             // Mirror the slashing-refund mint: the replacement rides the
             // boundary block's confirmation state (confirmed in production,
             // because the canonical crossing beacon is a confirmed chain fact).
-            net.bigtai.core.BlockEvaluation evaluation = store
-                    .getBlockEvaluationsByhashs(swap.mintBlockHash);
-            utxo.setConfirmed(evaluation != null && evaluation.isConfirmed());
+            utxo.setConfirmed(CanonicalConfirmation.isConfirmed(swap.mintBlockHash, store));
             utxo.setSpent(false);
             store.addUnspentTransactionOutput(List.of(utxo));
             return;
@@ -6276,16 +6257,74 @@ public class CasperService {
         }
         try {
             String ownerKey = "owner_" + boundaryBeacon.getHashAsString();
-            byte[] owner = store.getPosState(LEAK_SERVICE, ownerKey);
+            byte[] owner;
+            try {
+                owner = store.getPosState(LEAK_SERVICE, ownerKey);
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                // Unreadable local state is missing chain state: abort before
+                // any destructive write so the unconfirm batch can retry.
+                throw new TransientCheckException(
+                        "inactivity-leak owner row is not readable for beacon "
+                                + boundaryBeacon.getHashAsString(), e);
+            }
+            long derivedEpoch = leakEpochOfBeacon(boundaryBeacon, store);
             if (owner == null) {
+                // F-4 (2026-12-23 review): the owner_ row is only a local alias.
+                // Derive the leak epoch from the beacon's own chain position first;
+                // when that is available, a missing alias is recoverable state and
+                // must be judged by the canonical chain, not silently treated as
+                // ambiguity or permission to accept a local-only view.
+                if (derivedEpoch < 0) {
+                    if (leakStateAmbiguousWithoutOwner(boundaryBeacon, store)) {
+                        throw new TransientCheckException(
+                                "inactivity-leak owner row is missing for beacon "
+                                        + boundaryBeacon.getHashAsString()
+                                        + " while durable leak state exists");
+                    }
+                    log.debug("Reorg: no inactivity-leak owner row for beacon {}; nothing to revert",
+                            boundaryBeacon.getHashAsString());
+                    return;
+                }
+                if (!hasLeakStateForEpoch(derivedEpoch, store)) {
+                    log.debug("Reorg: no inactivity-leak owner row or durable state for beacon {} epoch {}; "
+                            + "nothing to revert", boundaryBeacon.getHashAsString(), derivedEpoch);
+                    return;
+                }
+            }
+            long epoch = derivedEpoch;
+            if (owner != null) {
+                try {
+                    long ownerEpoch = Long.parseLong(new String(owner, StandardCharsets.UTF_8).trim());
+                    if (ownerEpoch < 0) {
+                        throw new NumberFormatException("negative epoch");
+                    }
+                    epoch = ownerEpoch;
+                } catch (NumberFormatException malformed) {
+                    // Deterministic local corruption: retrying can never repair it
+                    // and would wedge the unconfirm batch forever. Drop only the
+                    // corrupt alias; every other epoch's state stays untouched.
+                    log.warn("Reorg: dropping malformed inactivity-leak owner row {}: {}", ownerKey,
+                            new String(owner, StandardCharsets.UTF_8));
+                    store.deletePosState(LEAK_SERVICE, ownerKey);
+                    if (epoch < 0) {
+                        return;
+                    }
+                }
+            }
+            if (epoch < 0) {
+                log.debug("Reorg: inactivity-leak epoch is not derivable for beacon {}; nothing to revert",
+                        boundaryBeacon.getHashAsString());
                 return;
             }
-            long epoch = Long.parseLong(new String(owner, StandardCharsets.UTF_8).trim());
-            if (anotherConfirmedOwner(epoch, boundaryBeacon.getHashAsString(), store)) {
+            if (anotherConfirmedOwner(epoch, boundaryBeacon, store)) {
                 // This beacon is unconfirmed, but a sibling that confirmed the
                 // same epoch is still on the winning branch: keep the leak and
                 // drop only this alias.
-                store.deletePosState(LEAK_SERVICE, ownerKey);
+                if (owner != null) {
+                    store.deletePosState(LEAK_SERVICE, ownerKey);
+                }
                 log.info("Reorg: keeping inactivity leak for epoch {} (another confirmed beacon owns it)",
                         epoch);
                 return;
@@ -6303,7 +6342,28 @@ public class CasperService {
             String prefix = "delta_" + epoch + "_";
             // Prefix-scoped read: only THIS epoch's deltas are loaded, not the
             // whole leak namespace (every other epoch's records stay untouched).
-            for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE, prefix).entrySet()) {
+            Map<String, byte[]> deltaRows = store.getPosStateByServicePrefix(LEAK_SERVICE, prefix);
+            // C3: prove every missing stake row is a withdrawal on the unwound
+            // branch BEFORE any destructive write. A node whose local row is
+            // absent for any other reason (fresh sync, partial unwind, state
+            // loss) must defer with the leak state intact, exactly like a peer
+            // that still has the row.
+            for (Map.Entry<String, byte[]> e : deltaRows.entrySet()) {
+                String pubkeyHex = e.getKey().substring(prefix.length());
+                byte[] pubkey;
+                try {
+                    pubkey = Utils.HEX.decode(pubkeyHex);
+                } catch (Exception malformed) {
+                    continue;
+                }
+                if (store.getStakeDeposit(pubkey) == null
+                        && !stakeRowWithdrawnOnBranch(boundaryBeacon, pubkey, store)) {
+                    throw new TransientCheckException(
+                            "leak epoch " + epoch + " stake row for " + pubkeyHex
+                                    + " is missing without a branch withdrawal proof");
+                }
+            }
+            for (Map.Entry<String, byte[]> e : deltaRows.entrySet()) {
                 String pubkeyHex = e.getKey().substring(prefix.length());
                 byte[] pubkey;
                 try {
@@ -6328,11 +6388,11 @@ public class CasperService {
                 StakeRecord v = store.getStakeDeposit(pubkey);
                 LeakBondSwap swap = decodeLeakSwap(e.getValue(), pubkey);
                 if (v == null) {
-                    // Withdrawn: the (already reduced) value has left. Never
-                    // resurrect the original full-value bond for a row that no
-                    // longer exists — that would create value. Drop any stale
+                    // Proven above: the row was withdrawn on the unwound branch.
+                    // Never resurrect the original full-value bond for a row that
+                    // no longer exists — that would create value. Drop any stale
                     // revert-intent marker from an earlier interrupted unwind.
-                    log.info("Reorg: leak epoch {} for {} cannot restore a withdrawn bond",
+                    log.info("Reorg: leak epoch {} for {} cannot restore a bond withdrawn on the unwound branch",
                             epoch, pubkeyHex);
                     store.deletePosState(LEAK_SERVICE, "brevert_" + epoch + "_" + pubkeyHex);
                 } else {
@@ -6443,30 +6503,241 @@ public class CasperService {
         }
     }
 
-    /** True when another CONFIRMED beacon also recorded ownership of {@code epoch}. */
-    private static boolean anotherConfirmedOwner(long epoch, String currentHash, BlockStoreInterface store)
-            throws Exception {
-        for (Map.Entry<String, byte[]> e : store.getPosStateByServicePrefix(LEAK_SERVICE, "owner_").entrySet()) {
-            String hash = e.getKey().substring("owner_".length());
-            if (hash.equals(currentHash)) {
-                continue; // the beacon being unconfirmed
-            }
-            try {
-                long ownerEpoch = Long.parseLong(new String(e.getValue(), StandardCharsets.UTF_8).trim());
-                if (ownerEpoch != epoch) {
+    /**
+     * C3: true when durable leak state exists that could belong to this beacon:
+     * an applied marker for its epoch (or any applied marker when the beacon's
+     * epoch cannot be derived), or a pending/leakb/basis row naming its hash.
+     * Read failures defer; an unreadable store is not proof of "never applied".
+     */
+    private boolean leakStateAmbiguousWithoutOwner(Block beacon, BlockStoreInterface store) {
+        if (beacon == null || beacon.getHash() == null) {
+            throw new TransientCheckException(
+                    "inactivity-leak owner row is missing and the beacon is unknown");
+        }
+        String hash = beacon.getHashAsString();
+        byte[] hashBytes = beacon.getHash().getBytes();
+        try {
+            for (String prefix : new String[] { "pending_", "leakb_" }) {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(LEAK_SERVICE, prefix);
+                if (rows == null) {
                     continue;
                 }
-                net.bigtai.core.BlockEvaluation evaluation = store
-                        .getBlockEvaluationsByhashs(Sha256Hash.wrap(hash));
-                if (evaluation != null && evaluation.isConfirmed()) {
+                for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                    if (row.getValue() != null && java.util.Arrays.equals(row.getValue(), hashBytes)) {
+                        return true;
+                    }
+                }
+            }
+            for (String prefix : new String[] { "base_", "baseupto_" }) {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(LEAK_SERVICE, prefix);
+                if (rows == null) {
+                    continue;
+                }
+                for (String key : rows.keySet()) {
+                    if (key != null && key.endsWith("_" + hash)) {
+                        return true;
+                    }
+                }
+            }
+            long epoch = leakEpochOfBeacon(beacon, store);
+            if (epoch >= 0) {
+                if (store.getPosState(LEAK_SERVICE, "applied_epoch_" + epoch) != null) {
                     return true;
                 }
-            } catch (Exception ignored) {
-                // Malformed/unreadable owner row: it cannot prove the epoch is
-                // still confirmed, so keep scanning.
+            } else {
+                Map<String, byte[]> applied =
+                        store.getPosStateByServicePrefix(LEAK_SERVICE, "applied_epoch_");
+                if (applied != null && !applied.isEmpty()) {
+                    return true;
+                }
+            }
+            // 2026-12-22 review: an orphaned delta/done/revert/brevert row for
+            // this epoch proves a leak may have been applied here even when the
+            // applied marker was lost. Treating that as an idempotent no-op
+            // left the leak applied on this node while peers reverted it.
+            for (String prefix : new String[] { "delta_", "done_", "revert_", "brevert_" }) {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(LEAK_SERVICE, prefix);
+                if (rows == null || rows.isEmpty()) {
+                    continue;
+                }
+                if (epoch < 0) {
+                    return true;
+                }
+                String epochPrefix = prefix + epoch + "_";
+                for (String key : rows.keySet()) {
+                    if (key != null && key.startsWith(epochPrefix)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (UnsupportedOperationException unsupported) {
+            // A minimal store that cannot enumerate cannot refine the no-op;
+            // it has no durable leak state to prove ambiguity either.
+            return false;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inactivity-leak state is not readable while checking owner row for "
+                            + hash, e);
+        }
+    }
+
+    /** Chain epoch whose leak this beacon would apply, or -1 when not derivable. */
+    private long leakEpochOfBeacon(Block beacon, BlockStoreInterface store) {
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        if (slotsPerEpoch <= 0) {
+            return -1L;
+        }
+        long chainlength = chainlengthOfBlock(beacon, store);
+        if (chainlength <= 0) {
+            return -1L;
+        }
+        return chainlength / slotsPerEpoch - 1L;
+    }
+
+    /**
+     * C3: prove a missing local stake row was withdrawn on the unwound branch.
+     * The LATEST accepted generation for the key must be ended (exit/slash) and
+     * its deterministic withdrawal release epoch must be finalized on the
+     * boundary beacon's ancestry. An earlier released generation followed by a
+     * live re-stake is not proof, and neither is an unfinalized release;
+     * anything unreadable or unproven defers.
+     */
+    private boolean stakeRowWithdrawnOnBranch(Block boundaryBeacon, byte[] pubkey,
+            BlockStoreInterface store) {
+        if (boundaryBeacon == null || boundaryBeacon.getHash() == null || pubkey == null
+                || store == null) {
+            throw new TransientCheckException(
+                    "inactivity-leak withdrawal proof context is unavailable");
+        }
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "inactivity-leak withdrawal proof slot schedule is unavailable");
+        }
+        AncestryFold fold;
+        AncestryFold.Derived derived;
+        try {
+            fold = StakeService.branchFoldFor(boundaryBeacon.getHash(), store);
+            derived = fold.derive(store);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inactivity-leak withdrawal proof ancestry is not derivable for "
+                            + boundaryBeacon.getHashAsString(), e);
+        }
+        String pubHex = Utils.HEX.encode(pubkey);
+        AncestryFold.BranchGeneration latest = null;
+        boolean hasLiveGeneration = false;
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            if (g == null || !pubHex.equals(g.pubkeyHex())) {
+                continue;
+            }
+            if (g.exitPosition() < 0 && g.slashPosition() < 0) {
+                hasLiveGeneration = true;
+            }
+            if (latest == null || g.startPosition() > latest.startPosition()
+                    || (g.startPosition() == latest.startPosition()
+                            && String.valueOf(g.originStakeBlock())
+                                    .compareTo(String.valueOf(latest.originStakeBlock())) > 0)) {
+                latest = g;
             }
         }
-        return false;
+        if (latest == null || hasLiveGeneration) {
+            return false;
+        }
+        // A live (not ended) latest generation is a current bond, not a
+        // withdrawal: the missing local row is missing state and must defer.
+        if (latest.exitPosition() < 0 && latest.slashPosition() < 0) {
+            return false;
+        }
+        if (latest.releaseEpoch() < 0) {
+            return false;
+        }
+        return AncestryFold.releaseFinalizedBefore(boundaryBeacon.getHash(), latest.releaseEpoch(),
+                slotsPerEpoch, store, derived.generations());
+    }
+
+    /**
+     * True when durable leak state exists for {@code epoch}. Used when the local
+     * owner row was lost: an empty epoch is an idempotent no-op, while any row
+     * means the canonical chain facts must decide the revert.
+     */
+    private static boolean hasLeakStateForEpoch(long epoch, BlockStoreInterface store)
+            throws Exception {
+        try {
+            if (store.getPosState(LEAK_SERVICE, "applied_epoch_" + epoch) != null
+                    || store.getPosState(LEAK_SERVICE, "pending_" + epoch) != null
+                    || store.getPosState(LEAK_SERVICE, "leakb_" + epoch) != null) {
+                return true;
+            }
+            for (String prefix : new String[] { "delta_", "done_", "revert_", "brevert_",
+                    "base_", "baseupto_" }) {
+                Map<String, byte[]> rows;
+                try {
+                    rows = store.getPosStateByServicePrefix(LEAK_SERVICE, prefix);
+                } catch (UnsupportedOperationException unsupported) {
+                    continue; // minimal store cannot enumerate this prefix
+                }
+                if (rows == null || rows.isEmpty()) {
+                    continue;
+                }
+                String epochPrefix = prefix + epoch + "_";
+                for (String key : rows.keySet()) {
+                    if (key != null && key.startsWith(epochPrefix)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "inactivity-leak state is not readable while checking epoch " + epoch, e);
+        }
+    }
+
+    /**
+     * F-4: true when the canonical confirmed chain has another beacon at this
+     * leak epoch's boundary chainlength. This reads the canonical confirmed row
+     * directly and never trusts a node-local owner_ alias; read failures defer.
+     */
+    private boolean anotherConfirmedOwner(long epoch, Block boundaryBeacon, BlockStoreInterface store)
+            throws Exception {
+        if (boundaryBeacon == null || boundaryBeacon.getHash() == null || store == null) {
+            throw new TransientCheckException(
+                    "inactivity-leak owner comparison context is unavailable");
+        }
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "inactivity-leak owner comparison slot schedule is unavailable");
+        }
+        long boundaryChainlength;
+        try {
+            boundaryChainlength = Math.multiplyExact(epoch + 1L, slotsPerEpoch);
+        } catch (ArithmeticException overflow) {
+            throw new TransientCheckException(
+                    "inactivity-leak owner comparison boundary overflows for epoch " + epoch, overflow);
+        }
+        TXReward confirmed;
+        try {
+            confirmed = store.getRewardConfirmedAtHeight(boundaryChainlength);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "canonical confirmed owner is unreadable at chainlength "
+                            + boundaryChainlength + " for epoch " + epoch, e);
+        }
+        if (confirmed == null || confirmed.getBlockHash() == null) {
+            return false;
+        }
+        return !confirmed.getBlockHash().equals(boundaryBeacon.getHash());
     }
 
     /** True when a v2 leak row's reduction is present on the current record. */
@@ -6519,7 +6790,11 @@ public class CasperService {
         long tipChainlength = tipBlock != null ? chainlengthOfBlock(tipBlock, store)
                 : rewardChainlengthOf(ancestryTip, store);
         if (tipChainlength < 0) {
-            return new HashSet<>();
+            // Missing chain position is a deferred dependency, not an empty
+            // voter set: a node that cannot position the ancestry tip must not
+            // compute a split (or accept a verdict) different from a full node.
+            throw new TransientCheckException(
+                    "voter-set ancestry chainlength is unavailable for " + ancestryTip);
         }
         IncludedVotes included = materialized(includedAttestationsFrom(ancestryTip, store, slotsPerEpoch));
         if (epoch <= 0) {
@@ -6719,7 +6994,7 @@ public class CasperService {
         }
         Checkpoint finalizedAnchor = getLastFinalizedCheckpoint();
         if (finalizedAnchor != null && finalizedAnchor.epoch > 0
-            && !store.getRewardConfirmed(finalizedAnchor.blockHash)) {
+            && !CanonicalConfirmation.isConfirmed(finalizedAnchor.blockHash, store)) {
             log.error("Refusing finalization: finalized checkpoint epoch={} hash={} is not confirmed",
                 finalizedAnchor.epoch, finalizedAnchor.blockHash);
             return;
@@ -7162,7 +7437,8 @@ public class CasperService {
                     // CONFIRMED ancestry must not be treated as "no more
                     // attestations", because the partial set would then be
                     // cached and used for finality and the reward split.
-                    if (store.isBlockPruned(cursor) || !store.getRewardConfirmed(cursor)) {
+                    if (store.isBlockPruned(cursor)
+                            || !CanonicalConfirmation.isConfirmed(cursor, store)) {
                         break;
                     }
                     throw new TransientCheckException(

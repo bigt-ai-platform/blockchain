@@ -120,6 +120,13 @@ class OrderSettlementAdmissionTest {
                 toBeSpent, store, true, 10, true, live, 10);
     }
 
+    private void collectWithBranchVeto(TestService service, Block block, BlockStoreInterface store,
+            Set<Sha256Hash> live, Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpent,
+            Set<Sha256Hash> branchVetoed) throws Exception {
+        service.collectOrdersWithCancel(block, Set.of(block.getHash()), new ArrayList<OrderCancelInfo>(), newOrders,
+                toBeSpent, store, true, 10, true, live, 10, null, branchVetoed);
+    }
+
     @Test
     void aMultiTransactionOrderActionIsNeverMatchedAfterActivation() throws Exception {
         net.bigtai.params.TestParams orderParams = new net.bigtai.params.TestParams() {
@@ -290,15 +297,32 @@ class OrderSettlementAdmissionTest {
     void aVetoedOrderBlockIsNotAdmitted() throws Exception {
         Block block = orderOpenBlock();
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getBlockEvaluationsByhashs(block.getHash()))
-                .thenReturn(BlockEvaluation.build(block.getHash(), 0, -1, 0, 0, -1, false));
 
         Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
         Set<OrderRecord> toBeSpent = new HashSet<>();
-        collect(service(block), block, store, Set.of(), newOrders, toBeSpent);
+        collectWithBranchVeto(service(block), block, store, Set.of(), newOrders, toBeSpent,
+                Set.of(block.getHash()));
 
-        assertTrue(newOrders.isEmpty(), "a block vetoed by its pre-confirm handler is not matched");
+        assertTrue(newOrders.isEmpty(), "a block vetoed by the branch verdict is not matched");
         assertTrue(toBeSpent.isEmpty());
+    }
+
+    @Test
+    void aStaleLocalParkedFlagDoesNotDropABranchAcceptedOrder() throws Exception {
+        Block block = orderOpenBlock();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(block.getHash()))
+                .thenReturn(BlockEvaluation.build(block.getHash(), 0, -1, 0, 0, -1, false));
+        OrderRecord fresh = record(block, false, null);
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(fresh);
+
+        Map<Sha256Hash, OrderRecord> newOrders = new HashMap<>();
+        Set<OrderRecord> toBeSpent = new HashSet<>();
+        collectWithBranchVeto(service(block), block, store, Set.of(), newOrders, toBeSpent, Set.of());
+
+        assertEquals(Set.of(block.getHash()), newOrders.keySet(),
+                "the node-local solid<0 parking flag is not a branch rejection");
+        assertEquals(Set.of(fresh), toBeSpent);
     }
 
     @Test

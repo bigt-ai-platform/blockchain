@@ -2394,6 +2394,16 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			throw new VerificationException("BEACON block failed consensus validation: "
 					+ solidityState.getState() + " " + block.getHashAsString());
 		}
+		// 2026-12-22 review: the producer batch shortcut must never persist a
+		// fail-state block. The batch validator enforces the size/sigop/coinbase
+		// ceilings explicitly, so a FailState here means every non-producer peer
+		// rejects the block. Reject it before connect/store.put/broadcast instead
+		// of logging it and storing an Invalid block that this node then
+		// announces to the mesh.
+		if (batch && solidityState.isFailState()) {
+			throw new VerificationException("batch block failed consensus validation: "
+					+ solidityState.getState() + " " + block.getHashAsString());
+		}
 		if (solidityState.isFailState()) {
 			// log.debug("{} block {}", solidityState, block);
 		}
@@ -2464,7 +2474,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			throw new net.bigtai.server.data.TransientCheckException(
 					"confirmed reward parent is not present locally");
 		}
-		if (!store.getRewardConfirmed(head.getHash())) {
+		if (!net.bigtai.server.service.CanonicalConfirmation.isConfirmed(head.getHash(), store)) {
 			// R1: a cached tip could name a reward row the database rolled back.
 			// Never build on an unconfirmed parent — that is a permanent fork.
 			throw new net.bigtai.server.data.TransientCheckException(
@@ -4220,8 +4230,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 							stillConfirmedBeacon, position, blockStore);
 				}
 			} else {
-				net.bigtai.core.BlockEvaluation eval = blockStore.getBlockEvaluationsByhashs(referenced);
-				if (eval == null || !eval.isConfirmed()) {
+				if (!net.bigtai.server.service.CanonicalConfirmation
+						.isBlockConfirmedOnCanonicalBranch(referenced, blockStore)) {
 					stakeService.clearWithdrawableForBlock(refBlock, blockStore);
 				}
 			}

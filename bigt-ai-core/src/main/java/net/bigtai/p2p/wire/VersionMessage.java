@@ -246,38 +246,89 @@ public record VersionMessage(int version, long services, long timestamp,
             NetAddress addrRecv = NetAddress.read(in);
             NetAddress addrFrom = NetAddress.read(in);
             long nonce = P2PWire.readInt64LE(in);
-            String userAgent = in.available() > 0 ? P2PWire.readVarStr(in, MAX_USER_AGENT) : "";
-            int startHeight = in.available() >= 4 ? (int) P2PWire.readUint32LE(in) : 0;
-            boolean relay = in.available() <= 0 || in.readUnsignedByte() != 0;
-            // Legacy (pre-reset) payloads end here: leave the genesis empty so
-            // the handshake rejects them when we expect a specific genesis.
-            byte[] genesis = in.available() >= GENESIS_HASH_SIZE
-                    ? P2PWire.readFully(in, GENESIS_HASH_SIZE)
-                    : new byte[GENESIS_HASH_SIZE];
-            int prunedBelow = in.available() >= 4 ? (int) P2PWire.readUint32LE(in) : 0;
-            long finalizedEpoch = in.available() >= 8 ? P2PWire.readInt64LE(in) : 0;
-            byte[] finalized = in.available() >= GENESIS_HASH_SIZE
-                    ? P2PWire.readFully(in, GENESIS_HASH_SIZE)
-                    : new byte[GENESIS_HASH_SIZE];
+            // Optional fields must be complete: a payload that stops in the
+            // middle of a trailing field is malformed, never a shorter legacy
+            // message. Every legacy boundary is one of the explicit field ends
+            // below (userAgent, relay, genesis, prunedBelow, finalized, digest).
+            if (in.available() <= 0) {
+                throw new P2PProtocolException("truncated version payload: missing user agent");
+            }
+            String userAgent = P2PWire.readVarStr(in, MAX_USER_AGENT);
+            if (in.available() < 4) {
+                throw new P2PProtocolException("truncated version payload: missing start height");
+            }
+            int startHeight = (int) P2PWire.readUint32LE(in);
+            if (in.available() < 1) {
+                throw new P2PProtocolException("truncated version payload: missing relay flag");
+            }
+            boolean relay = in.readUnsignedByte() != 0;
+            byte[] genesis = new byte[GENESIS_HASH_SIZE];
+            int prunedBelow = 0;
+            long finalizedEpoch = 0;
+            byte[] finalized = new byte[GENESIS_HASH_SIZE];
             byte[] consensusDigest = new byte[CONSENSUS_DIGEST_SIZE];
             Map<String, byte[]> consensusGroups = Collections.emptyMap();
-            if (in.available() >= CONSENSUS_DIGEST_SIZE) {
-                consensusDigest = P2PWire.readFully(in, CONSENSUS_DIGEST_SIZE);
-                if (in.available() > 0) {
-                    int groupCount = P2PWire.readCount(in, MAX_CONSENSUS_GROUPS,
-                            "consensus parameter group");
-                    TreeMap<String, byte[]> groups = new TreeMap<>();
-                    for (int i = 0; i < groupCount; i++) {
-                        String label = P2PWire.readVarStr(in, MAX_GROUP_LABEL);
-                        byte[] value = P2PWire.readVarBytes(in, CONSENSUS_DIGEST_SIZE);
-                        if (value.length != CONSENSUS_DIGEST_SIZE) {
-                            throw new P2PProtocolException(
-                                    "consensus group digest has wrong length: " + value.length);
-                        }
-                        groups.put(label, value);
+            if (in.available() == 0) {
+                // Legacy pre-genesis payload ends after relay.
+                return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                        nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                        finalizedEpoch, finalized, consensusDigest, consensusGroups);
+            }
+            if (in.available() < GENESIS_HASH_SIZE) {
+                throw new P2PProtocolException("truncated version payload: missing genesis hash");
+            }
+            genesis = P2PWire.readFully(in, GENESIS_HASH_SIZE);
+            if (in.available() == 0) {
+                return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                        nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                        finalizedEpoch, finalized, consensusDigest, consensusGroups);
+            }
+            if (in.available() < 4) {
+                throw new P2PProtocolException("truncated version payload: missing pruned floor");
+            }
+            prunedBelow = (int) P2PWire.readUint32LE(in);
+            if (in.available() == 0) {
+                return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                        nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                        finalizedEpoch, finalized, consensusDigest, consensusGroups);
+            }
+            if (in.available() < 8) {
+                throw new P2PProtocolException("truncated version payload: missing finalized epoch");
+            }
+            finalizedEpoch = P2PWire.readInt64LE(in);
+            if (in.available() == 0) {
+                return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                        nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                        finalizedEpoch, finalized, consensusDigest, consensusGroups);
+            }
+            if (in.available() < GENESIS_HASH_SIZE) {
+                throw new P2PProtocolException("truncated version payload: missing finalized hash");
+            }
+            finalized = P2PWire.readFully(in, GENESIS_HASH_SIZE);
+            if (in.available() == 0) {
+                return new VersionMessage(version, services, timestamp, addrRecv, addrFrom,
+                        nonce, userAgent, startHeight, relay, genesis, prunedBelow,
+                        finalizedEpoch, finalized, consensusDigest, consensusGroups);
+            }
+            if (in.available() < CONSENSUS_DIGEST_SIZE) {
+                throw new P2PProtocolException(
+                        "truncated version payload: missing consensus digest");
+            }
+            consensusDigest = P2PWire.readFully(in, CONSENSUS_DIGEST_SIZE);
+            if (in.available() > 0) {
+                int groupCount = P2PWire.readCount(in, MAX_CONSENSUS_GROUPS,
+                        "consensus parameter group");
+                TreeMap<String, byte[]> groups = new TreeMap<>();
+                for (int i = 0; i < groupCount; i++) {
+                    String label = P2PWire.readVarStr(in, MAX_GROUP_LABEL);
+                    byte[] value = P2PWire.readVarBytes(in, CONSENSUS_DIGEST_SIZE);
+                    if (value.length != CONSENSUS_DIGEST_SIZE) {
+                        throw new P2PProtocolException(
+                                "consensus group digest has wrong length: " + value.length);
                     }
-                    consensusGroups = groups;
+                    groups.put(label, value);
                 }
+                consensusGroups = groups;
             }
             if (in.available() > 0) {
                 throw new P2PProtocolException(

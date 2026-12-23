@@ -4026,7 +4026,15 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			return new ArrayList<>();
 		}
 		Block anchor = get(anchorHash);
+		net.bigtai.server.service.BranchFacts.BeaconFact anchorFact = null;
 		if (anchor == null) {
+			// A pruned anchor body is not missing chain state when its durable
+			// branch fact still carries the position and reward ancestry. The
+			// vote fold and the reward split must read the same active set on a
+			// pruned node as on an archive node.
+			anchorFact = net.bigtai.server.service.BranchFacts.read(anchorHash, contextStore);
+		}
+		if (anchor == null && anchorFact == null) {
 			// 2026-12-12 review: an unreadable/missing anchor is missing chain
 			// state, not an empty validator set. Returning empty made the finality
 			// denominator and the slashing correlation denominator collapse — a
@@ -4035,14 +4043,19 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			throw new net.bigtai.server.data.TransientCheckException(
 					"stake ancestry anchor is not available: " + anchorHash);
 		}
-		long anchorChainlength = anchorChainlength(anchor);
+		long anchorChainlength = anchor != null ? anchorChainlength(anchor) : anchorFact.chainlength();
+		if (anchorChainlength < 0) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"stake ancestry anchor position is unavailable: " + anchorHash);
+		}
 		long positionBound = positionBoundOverride >= 0 ? positionBoundOverride
 				: BlockStoreInterface.activeSetPositionBound(anchorChainlength, currentEpoch,
 						params.getSlotsPerEpoch());
 		AncestryFold.Derived validationLifecycle = null;
 		java.util.Map<String, BigInteger> validationFoldedAmounts = java.util.Collections.emptyMap();
-		if (allowUnconfirmedParent && requiresValidationLifecycle(contextStore, anchor)) {
-			validationLifecycle = validationLifecycle(anchor, positionBound, contextStore);
+		if (allowUnconfirmedParent && requiresValidationLifecycle(contextStore, anchorHash, anchor,
+				anchorFact != null)) {
+			validationLifecycle = validationLifecycle(anchorHash, positionBound, contextStore);
 		}
 		List<StakeRecord> candidates = new ArrayList<>();
 		java.util.Set<String> localPubkeys = new HashSet<>();
@@ -4063,7 +4076,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		//
 		// 2026-12-14 review (decision): the fold-first reader is switched OFF
 		// until N3/N10-N15 and 6c are fixed. Keep the durable ledger path.
-		addLedgerStakeCandidates(candidates, localPubkeys, anchor, anchorChainlength, contextStore);
+		addLedgerStakeCandidates(candidates, localPubkeys, anchorHash, anchorChainlength, contextStore);
 		validationFoldedAmounts = mergeValidationStakeCandidates(candidates, validationLifecycle,
 				contextStore);
 		if (candidates.isEmpty()) {
@@ -4072,7 +4085,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		Set<Sha256Hash> candidateHashes = new HashSet<>();
 		for (StakeRecord r : candidates) {
 			if (r.getBlockHash() != null && !net.bigtai.server.service.StakeService
-					.stakeConfirmedOnAncestry(r.getBlockHash(), anchor.getHash(), anchorChainlength,
+					.stakeConfirmedOnAncestry(r.getBlockHash(), anchorHash, anchorChainlength,
 							contextStore)) {
 				// Only blocks the ledger cannot place on THIS anchor's branch
 				// need the walk. A confirmed deposit resolves in O(1), so a
@@ -4082,12 +4095,13 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		}
 		Set<Sha256Hash> onBranch = new HashSet<>();
 		if (!candidateHashes.isEmpty()) {
+			Sha256Hash cursorHash = anchorHash;
 			Block cursor = anchor;
 			int steps = 0;
 			int segments = 0;
 			Set<Sha256Hash> visited = new HashSet<>();
-			while (cursor != null) {
-				if (!visited.add(cursor.getHash())) {
+			while (cursorHash != null) {
+				if (!visited.add(cursorHash)) {
 					break; // cycle guard (a malformed ancestry must not loop)
 				}
 				if (steps >= MAX_ANCESTRY_WALK) {
@@ -4103,7 +4117,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 				// the reader stops there instead of walking every ancestor.
 				net.bigtai.server.service.AncestryCheckpointIndex.Fold checkpoint =
 						net.bigtai.server.service.AncestryCheckpointIndex.load(contextStore,
-								cursor.getHash());
+								cursorHash);
 				if (checkpoint != null) {
 					onBranch.addAll(checkpoint.confirmed().keySet());
 					for (net.bigtai.server.service.AncestryFold.Beacon b : checkpoint.beacons()) {
@@ -4114,26 +4128,33 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 					break;
 				}
 				steps++;
-				onBranch.add(cursor.getHash());
+				onBranch.add(cursorHash);
 				net.bigtai.core.RewardInfo ri = rewardInfoOf(cursor);
-				if (ri != null && ri.getBlocks() != null) {
+				net.bigtai.server.service.BranchFacts.BeaconFact fact = null;
+				if (ri == null) {
+					fact = net.bigtai.server.service.BranchFacts.read(cursorHash, contextStore);
+				}
+				Collection<Sha256Hash> refs = ri != null ? ri.getBlocks()
+						: (fact != null ? fact.references() : null);
+				if (refs != null) {
 					onBranch.addAll(allowUnconfirmedParent
 							? net.bigtai.server.service.base.ReferenceVerdicts
 									.acceptedReferencesOnBranchForValidation(contextStore,
-											cursor.getHash(), ri.getBlocks(), base)
+											cursorHash, refs, base)
 							: net.bigtai.server.service.base.ReferenceVerdicts
-									.acceptedReferencesOnBranch(contextStore, cursor.getHash(),
-											ri.getBlocks()));
+									.acceptedReferencesOnBranch(contextStore, cursorHash, refs));
 				}
 				if (onBranch.containsAll(candidateHashes)) {
 					break; // every candidate already located on this branch
 				}
 				Sha256Hash prev = ri != null && ri.getPrevRewardHash() != null
 						? ri.getPrevRewardHash()
-						: cursor.getPrevBlockHash();
+						: (cursor != null ? cursor.getPrevBlockHash()
+								: (fact != null ? fact.prevReward() : null));
 				if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
 					break;
 				}
+				cursorHash = prev;
 				cursor = get(prev);
 			}
 		}
@@ -4149,7 +4170,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			}
 			BigInteger seedFallbackAmount = null;
 			if (r.getBlockHash() != null) {
-				boolean confirmedOnAnchor = bondConfirmedOnAncestry(r, anchor.getHash(), anchorChainlength,
+				boolean confirmedOnAnchor = bondConfirmedOnAncestry(r, anchorHash, anchorChainlength,
 						onBranch, contextStore);
 				if (confirmedOnAnchor) {
 					// STK-N13 (2026-12-13 review): use the ONE stored activation
@@ -4212,11 +4233,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			// slashes). Read the plain store here so the validation fold is not
 			// re-entered recursively.
 			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), generation,
-					anchor.getHash(), positionBound, this)) {
+					anchorHash, positionBound, this)) {
 				continue;
 			}
 			if (net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), generation,
-					anchor.getHash(), positionBound, this)) {
+					anchorHash, positionBound, this)) {
 				continue;
 			}
 			// Finding 3: weights must be the bonds confirmed on the anchor's
@@ -4231,7 +4252,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 					net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
 			r.setAmount(seedFallbackAmount != null ? seedFallbackAmount
 					: foldedAmount != null ? foldedAmount
-					: branchBondAmount(r, anchor.getHash(), positionBound, contextStore));
+					: branchBondAmount(r, anchorHash, positionBound, contextStore));
 			list.add(r);
 		}
 		// H3 (2026-12-09 review): the amount above is the chain-derived PRE-leak
@@ -4244,7 +4265,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		// anchor's ancestry (and within the read's position bound) may reduce the
 		// weight. A delta recorded on a different branch used to reduce the same
 		// validator here, so two nodes computed different proposer weights.
-		applyWeightOnlyLeakDeltas(list, currentEpoch, anchor.getHash(), positionBound, contextStore);
+		applyWeightOnlyLeakDeltas(list, currentEpoch, anchorHash, positionBound, contextStore);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
 		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
@@ -4258,24 +4279,28 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	 * validated) has not run confirmation, so its accepted STAKE/EXIT/SLASHING
 	 * references have no stakeconf/stakeact/posexit/posslash rows on this node.
 	 */
-	private boolean requiresValidationLifecycle(BlockStoreInterface contextStore, Block anchor) {
-		if (anchor == null || anchor.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+	private boolean requiresValidationLifecycle(BlockStoreInterface contextStore, Sha256Hash anchorHash,
+			Block anchor, boolean beaconFactPresent) {
+		boolean isBeacon = anchor != null ? anchor.getBlockType() == BlockType.BLOCKTYPE_BEACON
+				: beaconFactPresent;
+		if (!isBeacon) {
 			return false;
 		}
 		try {
-			return !contextStore.getRewardConfirmed(anchor.getHash());
+			return !net.bigtai.server.service.CanonicalConfirmation
+					.isConfirmed(anchorHash, contextStore);
 		} catch (net.bigtai.server.data.TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {
 			throw new net.bigtai.server.data.TransientCheckException(
-					"validation lifecycle confirmation state is not readable at " + anchor.getHash(), e);
+					"validation lifecycle confirmation state is not readable at " + anchorHash, e);
 		}
 	}
 
-	private AncestryFold.Derived validationLifecycle(Block anchor, long positionBound,
+	private AncestryFold.Derived validationLifecycle(Sha256Hash anchorHash, long positionBound,
 			BlockStoreInterface contextStore) throws BlockStoreException {
 		try {
-			AncestryFold fold = AncestryFold.walk(anchor.getHash(), positionBound, contextStore, params);
+			AncestryFold fold = AncestryFold.walk(anchorHash, positionBound, contextStore, params);
 			return fold.derive(contextStore);
 		} catch (BlockStoreException e) {
 			throw e;
@@ -4283,7 +4308,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			throw e;
 		} catch (Exception e) {
 			throw new net.bigtai.server.data.TransientCheckException(
-					"validation lifecycle ancestry is not derivable at " + anchor.getHash(), e);
+					"validation lifecycle ancestry is not derivable at " + anchorHash, e);
 		}
 	}
 
@@ -4495,7 +4520,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	 * (ties by stake-block hash), so every node builds the same election list.
 	 */
 	private void addLedgerStakeCandidates(List<StakeRecord> candidates, java.util.Set<String> knownPubkeys,
-			Block anchor, long anchorChainlength, BlockStoreInterface contextStore)
+			Sha256Hash anchorHash, long anchorChainlength, BlockStoreInterface contextStore)
 			throws BlockStoreException {
 		Map<String, byte[]> ledger;
 		try {
@@ -4532,7 +4557,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
 				continue;
 			}
-			if (!net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(stakeHash, anchor.getHash(),
+			if (!net.bigtai.server.service.StakeService.stakeConfirmedOnAncestry(stakeHash, anchorHash,
 					anchorChainlength, contextStore)) {
 				continue;
 			}
@@ -4585,7 +4610,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			}
 			StakeRecord local = candidates.get(index);
 			if (local.getBlockHash() != null
-					&& bondConfirmedOnAncestry(local, anchor.getHash(), anchorChainlength,
+					&& bondConfirmedOnAncestry(local, anchorHash, anchorChainlength,
 							new HashSet<>(), contextStore)) {
 				continue; // the local row's generation is a fact on this branch
 			}

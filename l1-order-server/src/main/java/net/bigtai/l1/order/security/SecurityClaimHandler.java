@@ -122,7 +122,8 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         if (ctx.chainlength() >= 0 && ctx.chainlength() < action.getPayChainlength()) {
             return SolidityState.getFailState();
         }
-        if (SecurityActionSupport.latestToken(ctx.store(), action.getTokenId()) == null) {
+        Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
+        if (SecurityActionSupport.latestToken(ctx.store(), action.getTokenId(), branchAnchor) == null) {
             return SolidityState.getFailState();
         }
         if (action.getEntitlementTotal() != null && action.getEntitlementTotal().signum() > 0
@@ -162,7 +163,8 @@ public class SecurityClaimHandler implements BlockTypeHandler {
         // vote claims too (they still spend).
         if (hardening && !StablecoinTransferHandler.isTransactionEligibleAt(tx, ctx.store(),
                 ctx.base().getNetworkParameters(),
-                ctx.chainlength() - StablecoinPolicySupport.policyDelay(ctx.base().getNetworkParameters()))) {
+                ctx.chainlength() - StablecoinPolicySupport.policyDelay(ctx.base().getNetworkParameters()),
+                branchAnchor)) {
             return SolidityState.getFailState();
         }
         return SolidityState.getSuccessState();

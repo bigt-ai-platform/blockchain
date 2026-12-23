@@ -12,6 +12,8 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.CanonicalConfirmation;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -41,8 +43,8 @@ public final class OrderFundingSupport {
      * order's value conditional on a rejected block even though T itself was
      * never vetoed.</p>
      *
-     * <p>Reads only chain-derived evaluation and block rows, so every validator
-     * reaches the same answer for the same confirmation state.</p>
+     * <p>Reads chain-derived branch confirmation and block rows, so every
+     * validator reaches the same answer for the same confirmation state.</p>
      */
     public static boolean spendsVetoedFunding(Block orderBlock, BlockStoreInterface store)
             throws BlockStoreException {
@@ -80,27 +82,59 @@ public final class OrderFundingSupport {
                     if (branchVetoed != null && branchVetoed.contains(fundingHash)) {
                         return true;
                     }
-                    BlockEvaluation funding = store.getBlockEvaluationsByhashs(fundingHash);
-                    if (funding == null) {
-                        // Missing history is a general dependency problem, not a
-                        // funding veto.
+                    if (branchVetoed == null) {
+                        // Legacy direct calls have no shared verdict. Preserve
+                        // the historical store-derived predicate there; the
+                        // branch-verdict path never reads a node-local parking
+                        // flag.
+                        BlockEvaluation funding;
+                        try {
+                            funding = store.getBlockEvaluationsByhashs(fundingHash);
+                        } catch (TransientCheckException e) {
+                            throw e;
+                        } catch (BlockStoreException e) {
+                            throw new TransientCheckException(
+                                    "funding evaluation is unreadable for " + fundingHash, e);
+                        } catch (RuntimeException e) {
+                            throw new TransientCheckException(
+                                    "funding evaluation is unreadable for " + fundingHash, e);
+                        }
+                        if (funding == null) {
+                            // Missing history is a general dependency problem,
+                            // not a funding veto.
+                            continue;
+                        }
+                        if (funding.getSolid() < 0) {
+                            return true;
+                        }
+                    }
+                    boolean fundingConfirmed;
+                    try {
+                        fundingConfirmed = CanonicalConfirmation
+                                .isBlockConfirmedOnCanonicalBranch(fundingHash, store);
+                    } catch (TransientCheckException e) {
+                        throw e;
+                    } catch (RuntimeException e) {
+                        throw new TransientCheckException(
+                                "funding confirmation is unreadable for " + fundingHash, e);
+                    }
+                    if (fundingConfirmed || !visited.add(fundingHash)) {
+                        // Canonically accepted history anchors the chain; visited
+                        // prevents a cycle from re-walking it.
                         continue;
                     }
-                    // In the shared branch-verdict path ctx.store() is the
-                    // ordered effects overlay: a vetoed reference (or a block
-                    // reached through an unconfirmed funding source not listed
-                    // explicitly in the beacon) carries solid < 0, while a
-                    // node-local parking flag is normalized away. In legacy
-                    // direct calls this remains the store-derived predicate.
-                    if (branchVetoed == null && funding.getSolid() < 0) {
-                        return true;
+                    BlockWrap wrap;
+                    try {
+                        wrap = store.getBlockWrap(fundingHash);
+                    } catch (TransientCheckException e) {
+                        throw e;
+                    } catch (BlockStoreException e) {
+                        throw new TransientCheckException(
+                                "funding block is unreadable for " + fundingHash, e);
+                    } catch (RuntimeException e) {
+                        throw new TransientCheckException(
+                                "funding block is unreadable for " + fundingHash, e);
                     }
-                    if (funding.isConfirmed() || !visited.add(fundingHash)) {
-                        // Accepted history anchors the chain; visited prevents
-                        // a cycle from re-walking it.
-                        continue;
-                    }
-                    BlockWrap wrap = store.getBlockWrap(fundingHash);
                     if (wrap != null && wrap.getBlock() != null) {
                         queue.add(wrap.getBlock());
                     }

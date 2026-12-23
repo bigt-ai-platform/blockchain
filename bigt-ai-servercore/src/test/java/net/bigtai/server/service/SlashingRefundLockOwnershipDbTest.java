@@ -126,6 +126,12 @@ public class SlashingRefundLockOwnershipDbTest {
         for (PostgreSQLFullBlockStore store : List.of(freshWithBoth, node, freshWithWinnerOnly)) {
             putSlashing(store, winner, 5L * spe);
             putSlashing(store, duplicate, 5L * spe);
+            // Both containers are in chain.tip's confirmation batch: record the
+            // durable confirming-beacon provenance the live confirmation path writes.
+            store.updateBlockEvaluationConfirmedBatch(
+                    List.of(winner.getHash(), duplicate.getHash()),
+                    List.of(5L * spe, 5L * spe),
+                    List.of(chain.tip.getHash(), chain.tip.getHash()));
         }
 
         StakeService service = newStakeService();

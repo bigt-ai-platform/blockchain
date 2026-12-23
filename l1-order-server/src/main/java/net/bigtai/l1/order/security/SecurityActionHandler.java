@@ -20,6 +20,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
 
@@ -147,7 +148,8 @@ public class SecurityActionHandler implements BlockTypeHandler {
         if (!withStore || ctx.store() == null) {
             return SolidityState.getSuccessState();
         }
-        Token token = SecurityActionSupport.latestToken(ctx.store(), action.getTokenId());
+        Token token = SecurityActionSupport.latestToken(ctx.store(), action.getTokenId(),
+                StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store()));
         if (token == null || !SecurityProfile.isSecurityToken(token)
                 || !SecurityActionSupport.sameAssetClass(action, token)) {
             return SolidityState.getFailState();

@@ -27,9 +27,14 @@ import net.bigtai.params.TestParams;
 class P2PHandshakeConsensusTest {
 
     private static final byte[] MAGIC = ChainMagic.forChainId("prediction");
+    private static final byte[] GENESIS = new byte[32];
+
+    static {
+        GENESIS[0] = 0x24;
+    }
 
     private static VersionMessage version(NetworkParameters params, long nonce) {
-        return VersionMessage.defaults(0, nonce, "consensus-test")
+        return VersionMessage.defaults(0, nonce, "consensus-test", GENESIS)
                 .withConsensusParameters(params.consensusDigest(),
                         params.consensusParameterGroupDigests());
     }
@@ -55,7 +60,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(local, 2L));
+                                version(local, 2L), GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -64,7 +69,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(remote, 1L));
+                                version(remote, 1L), GENESIS);
                     }
                 });
 
@@ -101,7 +106,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(local, 2L));
+                                version(local, 2L), GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -110,7 +115,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(remote, 1L));
+                                version(remote, 1L), GENESIS);
                     }
                 });
 
@@ -184,7 +189,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(localParams, 2L));
+                                version(localParams, 2L), GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -193,7 +198,7 @@ class P2PHandshakeConsensusTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(remoteParams, 1L));
+                                version(remoteParams, 1L), GENESIS);
                     }
                 });
                 VersionMessage clientSeen = clientSide.get();

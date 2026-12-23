@@ -1,0 +1,13 @@
+e86c603b6dbf063d652223e44736626b5a8f9b0c71ebf32d01c3456590b8eb7b  bigt-ai-core/target/bigt-ai-core-0.6.120.jar
+539bbb0f68ae7644134acde9af47d28cb9a8e47575fd61cc23bd5723313b6ab7  bigt-ai-servercore/target/bigt-ai-servercore-0.6.120.jar
+2a0effd427edbe246cd357882c026fd6568f8f68325ce3b4f34418ca8f608030  bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-exec.jar
+265891f4ed038175b6f480f23f179c38821b9327601419a8aa99899bb0005f20  bigt-ai-bridge/target/bigt-ai-bridge-0.6.120.jar
+9645cdbf12546b29fbc0f4d159da3d3d81fba37ddead74f71c0b8d5b06d4fcda  layer0-server/target/layer0-server-0.6.120.jar
+62bd52fe4bdcf217138f71ccbf0487aee9aaa696aa8cddb5f8825e88b75ec626  layer0-server/target/layer0-server-0.6.120-exec.jar
+1bfe62ef3f20256e323ffd4eeecc4c94a34da3e5b867e8ba4a0cb87e36959464  l1-order-server/target/l1-order-server-0.6.120.jar
+68a0b195009c9b967774b549480150842c3f24576d59170e2822449c2717c0a5  l1-order-server/target/l1-order-server-0.6.120-exec.jar
+663cc3bc68f2e28aabaf3c88d56245d0f8fce25f8c94e280fc4e33110ad2a657  l1-payment-server/target/l1-payment-server-0.6.120.jar
+1039329868e19d9a11bd4657cc4da42c1b8d93f809ccdb14d887b2cc27a65947  l1-social-server/target/l1-social-server-0.6.120.jar
+be4251821458ec223468fd651ba53332566c9265df804f1cb7e9e933db6eec2d  l1-contract-server/target/l1-contract-server-0.6.120.jar
+fea4d54224abd52ae75128de8fb540ebe94c8cc7548343450d71e5936b1d74de  l1-contract-server/target/l1-contract-server-0.6.120-exec.jar
+aabf01cbbf400dae28f8c779be23a11d506af1b483c97aa453cde8fe1860b9ae  bigt-ai-evm/target/bigt-ai-evm-0.6.120.jar

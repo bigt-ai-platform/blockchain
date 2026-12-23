@@ -67,8 +67,8 @@ public class KafkaConfigurationTest {
         assertTrue(h.foreignChainRecord("SOCIAL:abc123"));
         assertTrue(h.foreignChainRecord("other:abc123"));
 
-        // unprefixed legacy records are accepted as local
-        assertFalse(h.foreignChainRecord("abc123"));
+        // an unstamped record cannot be routed and is filtered out too
+        assertTrue(h.foreignChainRecord("abc123"));
         assertEquals("abc123", h.recordKey("abc123"));
 
         // a chain id whose name contains the local id is still foreign

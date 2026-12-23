@@ -73,6 +73,7 @@ import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.OrderMatchingResult;
 import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.ServiceVerifyReward;
 import net.bigtai.server.service.base.SettlementReferences;
@@ -207,7 +208,7 @@ class OrderBeaconRestartDbTest {
         Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         Transaction prevTx = new Transaction(PARAMS);
-        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(), 9).toByteArray());
         prevBeacon.addTransaction(prevTx);
         store.put(prevBeacon);
         store.insertReward(prevBeacon.getHash(), Sha256Hash.ZERO_HASH, 9);
@@ -224,9 +225,7 @@ class OrderBeaconRestartDbTest {
                 new net.bigtai.script.Script(new byte[] {}));
         transfer.addTransaction(transferTx);
         store.put(transfer);
-        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
-        store.updateBlockEvaluationChainlength(transfer.getHash(), 9);
-        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+        markConfirmedBy(transfer, prevBeacon, 9);
 
         // New BUY order: 100 BIG for 1 traded at price 100.
         OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
@@ -277,7 +276,7 @@ class OrderBeaconRestartDbTest {
         predictionFunding.addTransaction(predictionFundingTx);
         store.put(predictionFunding);
         service.connectUTXOs(predictionFunding, store);
-        markConfirmedEarlier(predictionFunding);
+        markConfirmedBy(predictionFunding, prevBeacon, 9);
 
         ContractEventInfo createInfo = new ContractEventInfo(CONTRACTID, PRED_SUPPLY, PRED_YES, marketAddress, null,
                 null, "{\"action\":\"create\"}");
@@ -529,7 +528,7 @@ class OrderBeaconRestartDbTest {
         Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         Transaction prevTx = new Transaction(PARAMS);
-        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(), 9).toByteArray());
         prevBeacon.addTransaction(prevTx);
         store.put(prevBeacon);
 
@@ -544,9 +543,6 @@ class OrderBeaconRestartDbTest {
                 new net.bigtai.script.Script(new byte[] {}));
         transfer.addTransaction(transferTx);
         store.put(transfer);
-        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
-        store.updateBlockEvaluationChainlength(transfer.getHash(), 9);
-        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
 
         OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
                 nowMs - 60_000L, Side.BUY, beneficiary, BIG, PRICE, ESCROW, BIG);
@@ -582,6 +578,16 @@ class OrderBeaconRestartDbTest {
         cancel.setBlockHash(cancelBlock.getHash());
         store.insertCancelOrder(cancel);
 
+        // The earlier beacon confirms the cancellation and carries a readable
+        // reward ancestry summary, matching production confirmation.
+        prevTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(cancelBlock.getHash()), 9).toByteArray());
+        prevBeacon.invalidateTransactionHashes();
+        store.put(prevBeacon);
+        store.insertReward(prevBeacon.getHash(), Sha256Hash.ZERO_HASH, 9);
+        store.updateRewardConfirmed(prevBeacon.getHash(), true);
+        BranchFactTestSupport.recordConfirmed(prevBeacon, List.of(cancelBlock), store);
+        markConfirmedBy(transfer, prevBeacon, 9);
+
         RewardInfo rewardInfo = new RewardInfo(prevBeacon.getHash(), Set.of(orderBlockHash), 10);
         Block beacon = Block.setBlock7(PARAMS, prevBeacon.getHash(), prevBeacon.getHash(),
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
@@ -615,9 +621,11 @@ class OrderBeaconRestartDbTest {
         Block prevBeacon = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
                 BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
         Transaction prevTx = new Transaction(PARAMS);
-        prevTx.setData("previous-reward".getBytes(StandardCharsets.UTF_8));
+        prevTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, Set.of(), 9).toByteArray());
         prevBeacon.addTransaction(prevTx);
         store.put(prevBeacon);
+        store.insertReward(prevBeacon.getHash(), Sha256Hash.ZERO_HASH, 9);
+        store.updateRewardConfirmed(prevBeacon.getHash(), true);
 
         Sha256Hash anchor = Sha256Hash.of("veto-anchor".getBytes(StandardCharsets.UTF_8));
         Block transfer = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
@@ -629,9 +637,7 @@ class OrderBeaconRestartDbTest {
                 new net.bigtai.script.Script(new byte[] {}));
         transfer.addTransaction(transferTx);
         store.put(transfer);
-        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
-        store.updateBlockEvaluationChainlength(transfer.getHash(), 9);
-        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+        markConfirmedBy(transfer, prevBeacon, 9);
 
         OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
                 nowMs - 60_000L, Side.BUY, beneficiary, BIG, PRICE, ESCROW, BIG);
@@ -725,6 +731,7 @@ class OrderBeaconRestartDbTest {
         ancestor.addTransaction(ancestorTx);
         store.put(ancestor);
         store.insertReward(ancestor.getHash(), Sha256Hash.ZERO_HASH, 1);
+        store.updateRewardConfirmed(ancestor.getHash(), true);
         store.updateBlockEvaluationChainlength(ancestor.getHash(), 1);
         store.updateBlockEvaluationSolid(ancestor.getHash(), 2);
         store.updateBlockEvaluationConfirmed(ancestor.getHash(), true);
@@ -740,9 +747,7 @@ class OrderBeaconRestartDbTest {
                 new net.bigtai.script.Script(new byte[] {}));
         transfer.addTransaction(transferTx);
         store.put(transfer);
-        store.updateBlockEvaluationConfirmed(transfer.getHash(), true);
-        store.updateBlockEvaluationChainlength(transfer.getHash(), 1);
-        store.updateBlockEvaluationSolid(transfer.getHash(), 2);
+        markConfirmedBy(transfer, ancestor, 1);
 
         // Order open funded by that transfer, plus a resting sell.
         OrderOpenInfo info = new OrderOpenInfo(QTY, TRADED, buyerKey.getPubKey(), nowMs + 3_600_000L,
@@ -1058,10 +1063,12 @@ class OrderBeaconRestartDbTest {
         }
     }
 
-    private void markConfirmedEarlier(Block block) throws Exception {
+    private void markConfirmedBy(Block block, Block beacon, long chainlength) throws Exception {
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
-        store.updateBlockEvaluationChainlength(block.getHash(), 9);
+        store.updateBlockEvaluationChainlength(block.getHash(), chainlength);
         store.updateBlockEvaluationSolid(block.getHash(), 2);
+        store.updateBlockEvaluationConfirmedBatch(List.of(block.getHash()), List.of(chainlength),
+                List.of(beacon.getHash()));
     }
 
     private static void signFirstInput(Transaction tx, PQKey key, Script script) {

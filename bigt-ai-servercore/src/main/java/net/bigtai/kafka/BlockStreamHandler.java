@@ -32,6 +32,10 @@ public class BlockStreamHandler extends AbstractStreamHandler {
 
     /** Max buffered out-of-order blocks. Oldest entries are dropped beyond this. */
     private static final int RETRY_CAPACITY = 5_000;
+    /** Max total bytes buffered in the retry queue (oldest entries dropped beyond this). */
+    static final long RETRY_MAX_BYTES =
+            Long.getLong("kafka.blockRetryMaxBytes", 256L * 1024L * 1024L);
+    private final long retryMaxBytes;
     /** Give up on a block after this many failed attempts. */
     private static final int MAX_ATTEMPTS = 30;
 
@@ -39,7 +43,18 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     BlockService blockService;
 
     private final ConcurrentLinkedQueue<RetryEntry> retryQueue = new ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicLong retryBytes =
+            new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean replayThreadStarted;
+
+    public BlockStreamHandler() {
+        this(RETRY_MAX_BYTES);
+    }
+
+    /** Test seam: a smaller byte budget keeps the bound check cheap to exercise. */
+    BlockStreamHandler(long retryMaxBytes) {
+        this.retryMaxBytes = retryMaxBytes;
+    }
 
     /** Buffered failed ingest with its attempt counter. */
     private static final class RetryEntry {
@@ -65,6 +80,11 @@ public class BlockStreamHandler extends AbstractStreamHandler {
         stream.foreach((key, bytes) -> {
             if (foreignChainRecord(key))
                 return;
+            if (!recordWithinBound(bytes)) {
+                log.warn("Kafka block record dropped: payload out of bounds ({})",
+                        bytes == null ? -1 : bytes.length);
+                return;
+            }
             try {
                 String payloadKey = recordKey(key);
                 if (!blockService.addConnectedFromKafka(payloadKey.getBytes(), bytes).isPresent()) {
@@ -89,6 +109,16 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     }
 
     private void enqueueRetry(String key, byte[] bytes) {
+        if (key == null || !recordWithinBound(bytes)) {
+            log.warn("retry buffer: refusing out-of-bounds block record ({})",
+                    bytes == null ? -1 : bytes.length);
+            return;
+        }
+        if (bytes.length > retryMaxBytes) {
+            log.warn("retry buffer: block record {} exceeds byte budget {}", bytes.length,
+                    retryMaxBytes);
+            return;
+        }
         // The producer key is sha256(bytes), not the block hash retryBytesFor() is
         // asked for.
         String hashHex = key;
@@ -99,12 +129,25 @@ public class BlockStreamHandler extends AbstractStreamHandler {
             // MAX_ATTEMPTS
         }
         retryQueue.add(new RetryEntry(hashHex, key.getBytes(), bytes));
-        while (retryQueue.size() > RETRY_CAPACITY) {
+        retryBytes.addAndGet(bytes.length);
+        while (retryQueue.size() > RETRY_CAPACITY || retryBytes.get() > retryMaxBytes) {
             RetryEntry dropped = retryQueue.poll();
-            if (dropped != null) {
-                log.warn("retry buffer overflow: dropping block {} (oldest)", dropped.keyHex);
+            if (dropped == null) {
+                break;
             }
+            retryBytes.addAndGet(-dropped.bytes.length);
+            log.warn("retry buffer overflow: dropping block {} (oldest, {} bytes)",
+                    dropped.keyHex, dropped.bytes.length);
         }
+    }
+
+    /** Test/diagnostic accessors for the bounded retry queue. */
+    public int retryQueueSize() {
+        return retryQueue.size();
+    }
+
+    public long retryQueueBytes() {
+        return retryBytes.get();
     }
 
     /** Periodically replays failed ingests; runs until the handler dies. */
@@ -129,6 +172,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                     entry.attempts++;
                     if (blockService.addConnectedFromKafka(entry.key, entry.bytes).isPresent()) {
                         it.remove();
+                        retryBytes.addAndGet(-entry.bytes.length);
                     } else if (entry.attempts >= MAX_ATTEMPTS) {
                         // Give up LOUDLY: the block was received but could
                         // never be stored locally. Peers still hold their
@@ -136,6 +180,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                         // it later — but silently keeping a dead entry in the
                         // buffer hid permanent ingest failures until now.
                         it.remove();
+                        retryBytes.addAndGet(-entry.bytes.length);
                         log.warn("retry buffer: block {} dropped after {} failed attempts",
                                 entry.keyHex, entry.attempts);
                     }

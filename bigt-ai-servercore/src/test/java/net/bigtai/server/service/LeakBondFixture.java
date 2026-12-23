@@ -61,6 +61,8 @@ final class LeakBondFixture implements InvocationHandler {
     final Set<Sha256Hash> pruned = new HashSet<>();
     final Map<Long, Block> blocksByEpoch = new HashMap<>();
     final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
+    final Map<Long, Sha256Hash> rewardConfirmedAtHeight = new HashMap<>();
+    final Map<Sha256Hash, Long> rewardChainlength = new HashMap<>();
     Block genesis;
     Block boundary;
 
@@ -425,6 +427,24 @@ final class LeakBondFixture implements InvocationHandler {
         blocks.put(block.getHash(), block);
         evaluations.computeIfAbsent(block.getHash(),
                 h -> BlockEvaluation.build(h, 0, 0, 0, 0, 0, true));
+        long cl = -1L;
+        if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            cl = 0L;
+        } else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                && block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+            try {
+                RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+                if (ri != null) {
+                    cl = ri.getChainlength();
+                }
+            } catch (Exception ignored) {
+                // non-reward fixture block
+            }
+        }
+        if (cl >= 0) {
+            rewardChainlength.put(block.getHash(), cl);
+            rewardConfirmedAtHeight.put(cl, block.getHash());
+        }
     }
 
     private static String key(Sha256Hash blockHash, Sha256Hash txHash, long index) {
@@ -668,7 +688,20 @@ final class LeakBondFixture implements InvocationHandler {
             case "isBlockPruned":
                 return pruned.contains(arguments[0]);
             case "getRewardConfirmed":
-                return false;
+                return rewardConfirmedAtHeight.containsValue(arguments[0]);
+            case "getRewardConfirmedAtHeight": {
+                long cl = ((Number) arguments[0]).longValue();
+                Sha256Hash h = rewardConfirmedAtHeight.get(cl);
+                return h == null ? null
+                        : new net.bigtai.core.TXReward(h, true, false, Sha256Hash.ZERO_HASH,
+                                Sha256Hash.ZERO_HASH, cl);
+            }
+            case "getRewardChainLength": {
+                Long cl = rewardChainlength.get(arguments[0]);
+                return cl == null ? -1L : cl;
+            }
+            case "getConfirmingBeacon":
+                return null;
             case "getMaxConfirmedReward":
                 return null;
             case "toString":

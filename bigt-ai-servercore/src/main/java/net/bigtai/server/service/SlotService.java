@@ -756,13 +756,30 @@ public class SlotService {
      */
     public static Set<String> rewardVotersFor(Block beacon, BlockStoreInterface store, long slotsPerEpoch) {
         long epoch = rewardVoterEpoch(beacon, store, slotsPerEpoch);
-        Block parent = storedRewardParent(beacon, store);
-        if (parent == null) {
-            // No parent this node can read: the voter set is not a chain fact
-            // here, and an empty set must never be replaced by the local tip.
-            return new HashSet<>();
+        // The parent HASH (plus the durable reward row used above) is enough to
+        // anchor the voter walk. Requiring the parent's block body made a
+        // pruned node return an empty voter set while an archive node computed
+        // the real split for the same beacon.
+        Sha256Hash parentHash = rewardParentHash(beacon);
+        if (parentHash == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "reward voter parent is not derivable for "
+                            + (beacon == null ? "null" : beacon.getHashAsString()));
         }
-        return CasperService.votersForEpoch(epoch, parent.getHash(), store, slotsPerEpoch);
+        return CasperService.votersForEpoch(epoch, parentHash, store, slotsPerEpoch);
+    }
+
+    /** The reward parent hash named by the beacon's reward header, or null when malformed/absent. */
+    private static Sha256Hash rewardParentHash(Block beacon) {
+        if (beacon == null || beacon.getTransactions() == null || beacon.getTransactions().isEmpty()) {
+            return null;
+        }
+        try {
+            RewardInfo ri = new RewardInfo().parseChecked(beacon.getTransactions().get(0).getData());
+            return ri == null ? null : ri.getPrevRewardHash();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -1029,6 +1046,17 @@ public class SlotService {
      * losing branch's set.
      */
     public static List<StakeRecord> getValidatorSnapshot(long epoch, Sha256Hash boundary,
+            BlockStoreInterface store, long slotsPerEpoch) {
+        return getBoundaryValidatorSnapshot(epoch, boundary, store, slotsPerEpoch);
+    }
+
+    /**
+     * Boundary-only snapshot read used by consensus verification. There is no
+     * fallback to the node-local shared {@code validators_<epoch>} row: an
+     * absent boundary or an underivable/empty boundary set is an empty chain
+     * fact, and callers must fail closed / defer instead of reading local state.
+     */
+    public static List<StakeRecord> getBoundaryValidatorSnapshot(long epoch, Sha256Hash boundary,
             BlockStoreInterface store, long slotsPerEpoch) {
         // N3 (2026-11-30 review): the shared `validators_<epoch>` row is never a
         // fallback. It is a node-local write with an ambiguous derivation (and
@@ -1606,12 +1634,15 @@ public class SlotService {
         // proposer extends it linearly (measured: confirmed length 12 in 900s
         // vs ~1 beacon per slot once proposals serialize).
         try {
-            if (prevRewardHash != null && !store.getRewardConfirmed(prevRewardHash)) {
+            if (prevRewardHash != null
+                    && !net.bigtai.server.service.CanonicalConfirmation.isConfirmed(prevRewardHash, store)) {
                 log.warn("propose: GHOST head {} is not confirmed locally yet — skipping slot {} "
                         + "until it confirms (confirmed tip cl={})",
                         prevRewardHash, slot, maxConfirmedReward.getChainLength());
                 return null;
             }
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
         } catch (Exception e) {
             log.debug("propose: confirmed-head check failed: {}", e.getMessage());
             return null;

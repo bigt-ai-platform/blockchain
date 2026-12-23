@@ -29,18 +29,23 @@ public final class P2PHandshake {
     private P2PHandshake() {
     }
 
-    public static VersionMessage perform(P2PCodec codec, InputStream in, OutputStream out,
-            VersionMessage ours) throws IOException {
-        return perform(codec, in, out, ours, new byte[VersionMessage.GENESIS_HASH_SIZE]);
-    }
-
     /**
-     * @param expectedGenesisHash the chain's genesis hash; a non-zero value is
+     * @param expectedGenesisHash the chain's genesis hash. It is REQUIRED and
      *        enforced against the peer's version, so an old-genesis or
      *        same-chain-id test net is rejected before any block is downloaded.
+     *        There is no default overload that silently skips this check.
      */
     public static VersionMessage perform(P2PCodec codec, InputStream in, OutputStream out,
             VersionMessage ours, byte[] expectedGenesisHash) throws IOException {
+        if (VersionMessage.isZero(expectedGenesisHash)) {
+            throw new P2PProtocolException("expected genesis hash is required");
+        }
+        if (VersionMessage.isZero(ours.consensusDigest())) {
+            // F-3 (2026-12-23 review): a zero local consensus digest used to
+            // skip the parameter comparison entirely. Production configs must
+            // pin the chain's consensus digest; fail closed instead.
+            throw new P2PProtocolException("local consensus parameter digest is required");
+        }
         codec.write(out, P2PMessage.version(ours));
 
         VersionMessage peer = awaitVersion(codec, in, out);
@@ -51,8 +56,7 @@ public final class P2PHandshake {
         if (peer.nonce() == ours.nonce()) {
             throw new P2PProtocolException("self-connection (same nonce)");
         }
-        if (!VersionMessage.isZero(expectedGenesisHash)
-                && !java.util.Arrays.equals(expectedGenesisHash, peer.genesisHash())) {
+        if (!java.util.Arrays.equals(expectedGenesisHash, peer.genesisHash())) {
             throw new P2PProtocolException("genesis hash mismatch");
         }
         enforceConsensusParameters(ours, peer);
@@ -84,7 +88,7 @@ public final class P2PHandshake {
             throws P2PProtocolException {
         byte[] expected = ours.consensusDigest();
         if (VersionMessage.isZero(expected)) {
-            return;
+            throw new P2PProtocolException("local consensus parameter digest is required");
         }
         byte[] actual = peer.consensusDigest();
         if (!java.security.MessageDigest.isEqual(expected, actual)) {

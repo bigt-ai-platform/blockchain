@@ -277,7 +277,7 @@ public class Block extends Message {
 					if (tx != null && SlotDataCodec.isSlotData(tx.getDataClassName())
 							&& tx.getData() != null) {
 						try {
-							SlotDataCodec.requireCanonicalCompact(tx.getData());
+							SlotDataCodec.requireCanonicalTransactionCarrier(params, tx);
 						} catch (IOException e) {
 							throw new ProtocolException("non-canonical beacon SlotData: " + e.getMessage());
 						}

@@ -1,0 +1,162 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[[1;34mINFO[m] Scanning for projects...
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1mReactor Build Order:[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] bigt-ai                                                            [pom]
+[[1;34mINFO[m] bigt-ai-core                                                       [jar]
+[[1;34mINFO[m] bigt-ai-servercore                                                 [jar]
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m-------------------------< [0;36mnet.bigtai:bigt-ai[0;1m >-------------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai 0.6.120                                           [1/3][m
+[[1;34mINFO[m]   from pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ pom ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m----------------------< [0;36mnet.bigtai:bigt-ai-core[0;1m >-----------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai-core 0.6.120                                      [2/3][m
+[[1;34mINFO[m]   from bigt-ai-core/pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ jar ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:resources[m [1m(default-resources)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/main/java to target/classes
+[[1;34mINFO[m] Copying 1 resource from src/main/resources to target/classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:compile[m [1m(default-compile)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:testResources[m [1m(default-testResources)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/test/java to target/test-classes
+[[1;34mINFO[m] Copying 1 resource from src/main/resources to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:testCompile[m [1m(default-testCompile)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32msurefire:3.2.3:test[m [1m(default-test)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m-------------------< [0;36mnet.bigtai:bigt-ai-servercore[0;1m >--------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai-servercore 0.6.120                                [3/3][m
+[[1;34mINFO[m]   from bigt-ai-servercore/pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ jar ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:resources[m [1m(default-resources)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/main/java to target/classes
+[[1;34mINFO[m] Copying 2 resources from src/main/resources to target/classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:compile[m [1m(default-compile)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:testResources[m [1m(default-testResources)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/test/java to target/test-classes
+[[1;34mINFO[m] Copying 2 resources from src/main/resources to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:testCompile[m [1m(default-testCompile)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32msurefire:3.2.3:test[m [1m(default-test)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[[1;34mINFO[m] 
+[[1;34mINFO[m] -------------------------------------------------------
+[[1;34mINFO[m]  T E S T S
+[[1;34mINFO[m] -------------------------------------------------------
+[[1;34mINFO[m] Running net.bigtai.server.service.[1mCanonicalConfirmationConsensusDbTest[m
+[30m2026-12-22T12:43:45,947[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: leak epoch 1 for aa cannot restore a withdrawn bond
+[30m2026-12-22T12:43:45,971[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 1 (beacon ed76ddcb9fe18b4feb448079037017e821d9decea071fa3e0e52286c9520c2c1)
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m5[m, [1;31mFailures: [0;1;31m5[m, Errors: 0, Skipped: 0, Time elapsed: 6.809 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.[1mCanonicalConfirmationConsensusDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.prunedConfirmedMarkerIsStillRecognizedByTheSlotGate -- Time elapsed: 1.794 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: Expected java.lang.reflect.InvocationTargetException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:35)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3128)
+	at net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.prunedConfirmedMarkerIsStillRecognizedByTheSlotGate(CanonicalConfirmationConsensusDbTest.java:160)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.descendsFromDefersWhenCanonicalConfirmationIsUnreadable -- Time elapsed: 1.324 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an unreadable canonical confirmation must defer, not answer false ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:39)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3153)
+	at net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.descendsFromDefersWhenCanonicalConfirmationIsUnreadable(CanonicalConfirmationConsensusDbTest.java:137)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.unwindKeepsATransitionConfirmedByCanonicalProvenanceWhenTheLocalFlagIsStale -- Time elapsed: 1.272 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a transition still confirmed by a canonical beacon must keep its applied marker ==> expected: not <null>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertNotNull.failNull(AssertNotNull.java:49)
+	at org.junit.jupiter.api.AssertNotNull.assertNotNull(AssertNotNull.java:35)
+	at org.junit.jupiter.api.Assertions.assertNotNull(Assertions.java:312)
+	at net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.unwindKeepsATransitionConfirmedByCanonicalProvenanceWhenTheLocalFlagIsStale(CanonicalConfirmationConsensusDbTest.java:192)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.descendsFromIgnoresAStaleLocalConfirmedFlag -- Time elapsed: 1.222 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a stale local confirmed flag must not make a sibling branch descend from the anchor ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.descendsFromIgnoresAStaleLocalConfirmedFlag(CanonicalConfirmationConsensusDbTest.java:118)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.leakRevertDefersWhenAnotherOwnerConfirmationIsUnreadable -- Time elapsed: 1.167 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an unreadable sibling-owner confirmation must defer the leak revert ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:39)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3153)
+	at net.bigtai.server.service.CanonicalConfirmationConsensusDbTest.leakRevertDefersWhenAnotherOwnerConfirmationIsUnreadable(CanonicalConfirmationConsensusDbTest.java:227)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;34mINFO[m] 
+[[1;34mINFO[m] Results:
+[[1;34mINFO[m] 
+[[1;31mERROR[m] [1;31mFailures: [m
+[[1;31mERROR[m] [1;31m  CanonicalConfirmationConsensusDbTest.descendsFromDefersWhenCanonicalConfirmationIsUnreadable:137 an unreadable canonical confirmation must defer, not answer false ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.[m
+[[1;31mERROR[m] [1;31m  CanonicalConfirmationConsensusDbTest.descendsFromIgnoresAStaleLocalConfirmedFlag:118 a stale local confirmed flag must not make a sibling branch descend from the anchor ==> expected: <false> but was: <true>[m
+[[1;31mERROR[m] [1;31m  CanonicalConfirmationConsensusDbTest.leakRevertDefersWhenAnotherOwnerConfirmationIsUnreadable:227 an unreadable sibling-owner confirmation must defer the leak revert ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.[m
+[[1;31mERROR[m] [1;31m  CanonicalConfirmationConsensusDbTest.prunedConfirmedMarkerIsStillRecognizedByTheSlotGate:160 Expected java.lang.reflect.InvocationTargetException to be thrown, but nothing was thrown.[m
+[[1;31mERROR[m] [1;31m  CanonicalConfirmationConsensusDbTest.unwindKeepsATransitionConfirmedByCanonicalProvenanceWhenTheLocalFlagIsStale:192 a transition still confirmed by a canonical beacon must keep its applied marker ==> expected: not <null>[m
+[[1;34mINFO[m] 
+[[1;31mERROR[m] [1;31mTests run: 5, Failures: 5, Errors: 0, Skipped: 0[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1mReactor Summary for bigt-ai 0.6.120:[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] bigt-ai ............................................ [1;32mSUCCESS[m [  0.035 s]
+[[1;34mINFO[m] bigt-ai-core ....................................... [1;32mSUCCESS[m [  0.557 s]
+[[1;34mINFO[m] bigt-ai-servercore ................................. [1;31mFAILURE[m [  8.738 s]
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1;31mBUILD FAILURE[m
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] Total time:  9.594 s
+[[1;34mINFO[m] Finished at: 2026-12-22T12:43:46+01:00
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;31mERROR[m] Failed to execute goal [32morg.apache.maven.plugins:maven-surefire-plugin:3.2.3:test[m [1m(default-test)[m on project [36mbigt-ai-servercore[m: [1;31mThere are test failures.[m
+[[1;31mERROR[m] [1;31m[m
+[[1;31mERROR[m] [1;31mPlease refer to /goal-home/.jcode/scratch/baseline-worktree/bigt-ai-servercore/target/surefire-reports for the individual test results.[m
+[[1;31mERROR[m] [1;31mPlease refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.[m
+[[1;31mERROR[m] -> [1m[Help 1][m
+[[1;31mERROR[m] 
+[[1;31mERROR[m] To see the full stack trace of the errors, re-run Maven with the [1m-e[m switch.
+[[1;31mERROR[m] Re-run Maven using the [1m-X[m switch to enable full debug logging.
+[[1;31mERROR[m] 
+[[1;31mERROR[m] For more information about the errors and possible solutions, please read the following articles:
+[[1;31mERROR[m] [1m[Help 1][m http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[[1;31mERROR[m] 
+[[1;31mERROR[m] After correcting the problems, you can resume the build with the command
+[[1;31mERROR[m]   [1mmvn <args> -rf :bigt-ai-servercore[m

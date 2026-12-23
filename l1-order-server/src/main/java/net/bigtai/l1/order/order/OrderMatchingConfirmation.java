@@ -15,6 +15,7 @@ import net.bigtai.server.data.OrderMatchingResult;
 import net.bigtai.l1.order.store.Orderresult;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.ServiceBaseOrder;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.server.service.base.handler.OrderConfirmationExtension;
 import net.bigtai.store.BlockStoreInterface;
@@ -25,6 +26,12 @@ public class OrderMatchingConfirmation implements OrderConfirmationExtension {
     @Override
     public void confirmOrderMatching(ServiceBaseOrder base, BlockWrap blockWrap, boolean confirmation,
             BlockStoreInterface store) throws BlockStoreException {
+        confirmOrderMatching(base, blockWrap, confirmation, store, null);
+    }
+
+    @Override
+    public void confirmOrderMatching(ServiceBaseOrder base, BlockWrap blockWrap, boolean confirmation,
+            BlockStoreInterface store, ReferenceVerdicts.Result verdict) throws BlockStoreException {
         Block block = blockWrap.getBlock();
         if (!confirmation) {
             // Unconfirmation must recompute the beacon's original match. Rows
@@ -36,7 +43,8 @@ public class OrderMatchingConfirmation implements OrderConfirmationExtension {
         }
         OrderMatchingResult result;
         try {
-            result = base.generateOrderMatching(block, store);
+            result = verdict == null ? base.generateOrderMatching(block, store)
+                    : base.generateOrderMatching(block, store, verdict);
         } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
             if (!confirmation) {
                 // Spend records were already cleared. Reporting success here

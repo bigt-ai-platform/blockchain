@@ -110,13 +110,21 @@ class P2PNodeTest {
         return HexFormat.of().formatHex(bytes);
     }
 
+    private static final byte[] DEFAULT_GENESIS = new byte[32];
+    private static final byte[] CONSENSUS_DIGEST = new byte[32];
+
+    static {
+        DEFAULT_GENESIS[0] = 0x11;
+        CONSENSUS_DIGEST[0] = 0x22;
+    }
+
     private static P2PNodeConfig config(byte[] magic, long pingMs) {
-        return config(magic, pingMs, new byte[32]);
+        return config(magic, pingMs, DEFAULT_GENESIS);
     }
 
     private static P2PNodeConfig config(byte[] magic, long pingMs, byte[] genesis) {
         return new P2PNodeConfig(0, magic, List.of(), "bigtangle:test", 0, 8,
-                1 << 20, pingMs, 60_000, genesis);
+                1 << 20, pingMs, 60_000, genesis, CONSENSUS_DIGEST, Map.of());
     }
 
     private static void await(BooleanSupplier condition, long timeoutMs) {
@@ -146,13 +154,12 @@ class P2PNodeTest {
             nodeB.connect(nodeA.localAddress());
             await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 1, 5_000);
             NetAddress listen = NetAddress.fromHost("127.0.0.1", nodeB.port());
-            await(() -> nodeA.addrMan().contains(listen), 5_000);
-            // No entry may carry the peer's ephemeral source port.
+            await(() -> !nodeA.addrMan().contains(listen), 5_000);
+            // Loopback is non-routable and must never enter the peer table,
+            // especially not with the ephemeral source port.
             for (NetAddress entry : nodeA.knownAddresses(100)) {
-                if ("127.0.0.1".equals(entry.hostString())) {
-                    assertEquals(nodeB.port(), entry.port(),
-                            "addrman kept an ephemeral source port: " + AddrMan.key(entry));
-                }
+                assertNotEquals("127.0.0.1", entry.hostString(),
+                        "addrman kept a loopback/ephemeral entry: " + AddrMan.key(entry));
             }
         } finally {
             nodeA.stop();

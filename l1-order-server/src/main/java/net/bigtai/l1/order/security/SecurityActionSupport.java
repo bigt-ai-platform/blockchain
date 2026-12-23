@@ -22,6 +22,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.response.MultiSignByRequest;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -80,7 +81,21 @@ public final class SecurityActionSupport {
      * cannot authorize a security action or claim.
      */
     public static Token latestToken(BlockStoreInterface store, String tokenid) throws BlockStoreException {
-        return latestToken(store, tokenid, false);
+        return latestToken(store, tokenid, (Sha256Hash) null);
+    }
+
+    /**
+     * Latest token confirmed on the branch ending at {@code branchAnchor}, or
+     * on the branch-scoped store's own anchor (falling back to the canonical
+     * confirmation fact for a plain store). Never reads the node-local
+     * {@code Token.confirmed} row flag.
+     */
+    public static Token latestToken(BlockStoreInterface store, String tokenid, Sha256Hash branchAnchor)
+            throws BlockStoreException {
+        if (store == null || tokenid == null || tokenid.isEmpty()) {
+            return null;
+        }
+        return StablecoinPolicySupport.latestTokenOnAncestry(store, tokenid, branchAnchor);
     }
 
     /**
@@ -90,11 +105,6 @@ public final class SecurityActionSupport {
      * from a consensus verdict.
      */
     public static Token latestTokenForSnapshot(BlockStoreInterface store, String tokenid)
-            throws BlockStoreException {
-        return latestToken(store, tokenid, true);
-    }
-
-    private static Token latestToken(BlockStoreInterface store, String tokenid, boolean includeUnconfirmed)
             throws BlockStoreException {
         if (store == null || tokenid == null || tokenid.isEmpty()) {
             return null;
@@ -109,7 +119,7 @@ public final class SecurityActionSupport {
             if (token == null) {
                 continue;
             }
-            if (includeUnconfirmed && later(token, latestAny)) {
+            if (later(token, latestAny)) {
                 latestAny = token;
             }
             if (token.isConfirmed() && later(token, latestConfirmed)) {

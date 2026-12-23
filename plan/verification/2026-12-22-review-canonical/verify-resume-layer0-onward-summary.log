@@ -1,0 +1,117 @@
+[INFO] Building layer0-server 0.6.120                                     [1/4]
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.201 s -- in net.bigtai.store.CoreStoreFactoryTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.469 s -- in net.bigtai.server.layer0.handler.AnchorConfirmRetryTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.261 s -- in net.bigtai.server.layer0.handler.AnchorAncestryWalkBoundTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.754 s -- in net.bigtai.server.layer0.handler.AnchorCopyBranchTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.72 s -- in net.bigtai.server.layer0.handler.VaultReleaseAnchorConfirmDeterminismDbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.011 s -- in net.bigtai.server.layer0.handler.L0AnchorHandlerFailureClassificationTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.015 s -- in net.bigtai.server.OptimisticFinalitySupermajorityTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.590 s -- in net.bigtai.server.test.MultiValidatorSlotAdvanceTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.392 s -- in net.bigtai.server.test.EcToPqMigrationTest
+[WARNING] Tests run: 25, Failures: 0, Errors: 0, Skipped: 6, Time elapsed: 19.96 s -- in net.bigtai.server.test.ValidatorServiceTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.838 s -- in net.bigtai.server.test.DirectExchangeTest
+[INFO] Tests run: 61, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 71.76 s -- in net.bigtai.server.test.PoSTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.326 s -- in net.bigtai.server.test.PaymentServiceTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.606 s -- in net.bigtai.server.test.GenesisBlockTipsTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.376 s -- in net.bigtai.server.test.CrossChainFlowTest
+[WARNING] Tests run: 1, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 0.010 s -- in net.bigtai.server.test.EpochRewardTest
+[WARNING] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 3.276 s -- in net.bigtai.server.test.RewardServiceTest
+[INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 13.46 s -- in net.bigtai.server.test.L1CrosstangleHandlerTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.776 s -- in net.bigtai.server.test.ParallelBranchReconcileTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.371 s -- in net.bigtai.server.test.GossipServiceTest
+[INFO] Tests run: 17, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.60 s -- in net.bigtai.server.test.AnchorRoundTripTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.133 s -- in net.bigtai.server.test.VoteDirectionReconcileTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.425 s -- in net.bigtai.server.test.ValidatorDutyTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.715 s -- in net.bigtai.server.test.TransactionStatusTest
+[WARNING] Tests run: 21, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 21.91 s -- in net.bigtai.server.test.BridgeServiceTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.107 s -- in net.bigtai.server.test.GhostForkChoiceRealPathIntegrationTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 25.99 s -- in net.bigtai.server.test.SyncForkTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.242 s -- in net.bigtai.server.test.SlotTickServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.632 s -- in net.bigtai.server.test.Layer0BlockTypeScopingTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.882 s -- in net.bigtai.server.test.AttestationPersistenceRetryDbTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.486 s -- in net.bigtai.server.SlashingProofDedupTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.078 s -- in net.bigtai.server.service.CacheBlockPrototypeServiceTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.065 s -- in net.bigtai.server.service.BlockSaveServiceTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in net.bigtai.server.AnchorQueryLimitTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.002 s -- in net.bigtai.server.ProcessWithdrawalFinalityTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.599 s -- in net.bigtai.bridge.L1CrosstangleBranchReadDbTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.012 s -- in net.bigtai.bridge.L1CrosstangleBranchReadTest
+[WARNING] Tests run: 242, Failures: 0, Errors: 0, Skipped: 9
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 74.80 s -- in net.bigtai.server.test.StaleBacklogIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.857 s -- in net.bigtai.server.test.BlockPruneIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 22.21 s -- in net.bigtai.server.test.DivergedSyncCutoffIT
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.148 s -- in net.bigtai.server.test.SubmitTransactionsIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.507 s -- in net.bigtai.server.test.L0AdmissionHardeningIT
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.164 s -- in net.bigtai.server.test.SiblingBatchDeadlockIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.701 s -- in net.bigtai.server.test.StakeInputOwnershipIT
+[WARNING] Tests run: 29, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 121.1 s -- in net.bigtai.server.test.ConsensusPhase0HarnessIT
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.877 s -- in net.bigtai.server.test.ElectionSnapshotActivationIT
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.805 s -- in net.bigtai.server.test.FinalitySurvivesRestartIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.034 s -- in net.bigtai.server.test.UnsolidWinnerRetryIT
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 153.2 s -- in net.bigtai.server.test.AttestationStallReproIT
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 22.70 s -- in net.bigtai.server.test.SideBranchBeaconValidationIT
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 25.48 s -- in net.bigtai.server.test.GenesisGateMatrixIT
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.672 s -- in net.bigtai.server.test.NodeWedgeReorgIT
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.191 s -- in net.bigtai.server.test.DoubleBatchStatusIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.007 s -- in net.bigtai.server.test.StrictFinalityThresholdIT
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.063 s -- in net.bigtai.server.test.StakeIT
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.612 s -- in net.bigtai.server.test.ConfirmedReferenceConflictIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.555 s -- in net.bigtai.server.test.ReorgFinalityGuardIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.031 s -- in net.bigtai.server.test.LateInclusionFinalityIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.416 s -- in net.bigtai.server.test.PqSerializationIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.327 s -- in net.bigtai.server.test.BeaconCommitmentBindingIT
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.998 s -- in net.bigtai.server.test.EpochAttestationFinalityIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.844 s -- in net.bigtai.server.service.base.SweepMissingDependencyIT
+[WARNING] Tests run: 98, Failures: 0, Errors: 0, Skipped: 1
+[INFO] Building l1-order-server 0.6.120                                   [2/4]
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.260 s -- in net.bigtai.l1.ordermatch.OrderMatchStoreFactoryTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.553 s -- in net.bigtai.l1.ordermatch.OrderMatchDispatcherPredictionTest
+[INFO] Tests run: 32, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.460 s -- in net.bigtai.l1.prediction.contract.PredictionEngineTest
+[INFO] Tests run: 34, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.145 s -- in net.bigtai.l1.prediction.contract.PredictionEventAuthenticationTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.020 s -- in net.bigtai.l1.prediction.contract.PredictionCancelDbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.26 s -- in net.bigtai.l1.order.store.OrderGenesisBootstrapDbTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.841 s -- in net.bigtai.l1.order.store.ConflictExtensionTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 2.003 s -- in net.bigtai.l1.order.store.SecuritySnapshotStoreDbTest
+[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.496 s -- in net.bigtai.l1.order.store.OrderMoneyDbTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.24 s -- in net.bigtai.l1.order.store.OrderBeaconRestartDbTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.072 s -- in net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.268 s -- in net.bigtai.l1.order.security.SecurityTokenPolicyTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.902 s -- in net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.884 s -- in net.bigtai.l1.order.security.SecurityHandlerTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.392 s -- in net.bigtai.l1.order.token.CanonicalTokenTest
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.960 s -- in net.bigtai.l1.order.order.OrderValidationSupportTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.359 s -- in net.bigtai.l1.order.order.OrderMatchingConfirmationTest
+[WARNING] Tests run: 16, Failures: 0, Errors: 0, Skipped: 7, Time elapsed: 21.65 s -- in net.bigtai.l1.order.TokenL1Test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.755 s -- in net.bigtai.l1.contract.executor.ContractExecutorRegistryTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.381 s -- in net.bigtai.l1.contract.confirmation.ContractExecutionRegistrarTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.690 s -- in net.bigtai.l1.contract.confirmation.PredictionRollbackTest
+[INFO] Tests run: 7, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.731 s -- in net.bigtai.l1.contract.confirmation.BranchVerdictContractConfirmationTest
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 16.31 s -- in net.bigtai.store.ActionAdmissionDbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.402 s -- in net.bigtai.store.OrderStoreSchemaTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.406 s -- in net.bigtai.layer1.params.OrderMatchL1ParamsTest
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.745 s -- in net.bigtai.layer1.handler.OrderCrosstangleHandlerTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.566 s -- in net.bigtai.layer1.handler.CrosstangleIssuanceReplayDbTest
+[INFO] Tests run: 8, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 15.07 s -- in net.bigtai.server.test.FullPrunedBlockGraphTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.999 s -- in net.bigtai.server.test.OrderOmittedReferenceSummaryTest
+[WARNING] Tests run: 14, Failures: 0, Errors: 0, Skipped: 1, Time elapsed: 21.10 s -- in net.bigtai.server.test.ValidatorService2Test
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.243 s -- in net.bigtai.server.test.DeferredReferenceSolidityTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.972 s -- in net.bigtai.server.test.OrderDeferredReferenceSettlementTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 17.77 s -- in net.bigtai.server.test.RewardService2Test
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.000 s -- in net.bigtai.server.test.OrderRecordedReferencePruneTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.055 s -- in net.bigtai.server.test.OrderEpochStartProposalReferenceBoundTest
+[WARNING] Tests run: 224, Failures: 0, Errors: 0, Skipped: 8
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 5.443 s -- in net.bigtai.l1.order.VetoReferenceParityIT
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Building l1-payment-server 0.6.120                                 [3/4]
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.051 s -- in net.bigtai.layer1.params.PaymentL1ParamsTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.663 s -- in net.bigtai.layer1.handler.ChainIssuanceKeyTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+[INFO] Building l1-social-server 0.6.120                                  [4/4]
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.043 s -- in net.bigtai.l1.social.SocialL1ServerStartTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.355 s -- in net.bigtai.l1.social.UserdataL1Test
+[INFO] Tests run: 34, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.794 s -- in net.bigtai.l1.social.SocialGroupStoreTest
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.408 s -- in net.bigtai.layer1.params.SocialL1ParamsTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.667 s -- in net.bigtai.layer1.handler.SocialIssuanceTest
+[INFO] Tests run: 11, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.715 s -- in net.bigtai.server.DispatcherControllerSocialTest
+[INFO] Tests run: 62, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS

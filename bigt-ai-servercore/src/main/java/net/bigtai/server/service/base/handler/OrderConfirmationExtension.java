@@ -14,6 +14,16 @@ public interface OrderConfirmationExtension {
             BlockStoreInterface store) throws BlockStoreException;
 
     /**
+     * Branch-verdict-aware variant used by confirmation. The default fallback
+     * keeps older extensions source-compatible.
+     */
+    default void confirmOrderMatching(ServiceBaseOrder base, BlockWrap block, boolean confirmation,
+            BlockStoreInterface store, net.bigtai.server.service.base.ReferenceVerdicts.Result verdict)
+            throws BlockStoreException {
+        confirmOrderMatching(base, block, confirmation, store);
+    }
+
+    /**
      * Conflict dependency for an {@code ORDEREXECUTE} conflict point. The order
      * result rows live only in an order-capable store, so the core switch
      * delegates here.

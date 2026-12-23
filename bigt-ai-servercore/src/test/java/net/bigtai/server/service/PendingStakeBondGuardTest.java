@@ -61,6 +61,13 @@ class PendingStakeBondGuardTest {
                         case "getBlockEvaluationsByhashs":
                             return net.bigtai.core.BlockEvaluation.build(
                                     stake.getHash(), 0, 0, 0, 0, 0, true);
+                        case "getRewardChainLength":
+                            return 1L;
+                        case "getRewardConfirmedAtHeight":
+                            return new net.bigtai.core.TXReward(stake.getHash(), true, false,
+                                    Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, 1L);
+                        case "getConfirmingBeacon":
+                            return null;
                         case "getPosStateByServicePrefix": {
                             java.util.Map<String, byte[]> pendingRows = new java.util.HashMap<>();
                             if (pending && PosTransitionService.SERVICE.equals(args[0])

@@ -35,6 +35,7 @@ import net.bigtai.core.TokenKeyValues;
 import net.bigtai.core.TokenType;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionOutput;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
@@ -125,7 +126,18 @@ class StablecoinPolicyHandlerTest {
         when(store.getBlockEvaluationsByhashs(policyBlock.getHash()))
                 .thenReturn(BlockEvaluation.build(policyBlock.getHash(), 0, 1, 0, 0, 0, true));
         when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(utxo);
+        confirmedByBeacon(store, policyBlock.getHash(), 1L);
+        confirmedByBeacon(store, token.getBlockHash(), 1L);
         return store;
+    }
+
+    private static void confirmedByBeacon(BlockStoreInterface store, Sha256Hash blockHash, long chainlength)
+            throws Exception {
+        Sha256Hash beacon = Sha256Hash.of("test-confirming-beacon".getBytes(StandardCharsets.UTF_8));
+        when(store.getConfirmingBeacon(blockHash)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(chainlength);
+        when(store.getRewardConfirmedAtHeight(chainlength)).thenReturn(
+                new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, chainlength));
     }
 
     @Test
@@ -207,6 +219,7 @@ class StablecoinPolicyHandlerTest {
         when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
+        confirmedByBeacon(store, tokenBlockHash, 1L);
 
         SolidityState state = new StablecoinPolicyHandler().checkFull(context(block, store, base));
         assertEquals(SolidityState.State.Success, state.getState());
@@ -257,6 +270,7 @@ class StablecoinPolicyHandlerTest {
         when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of());
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
+        confirmedByBeacon(store, tokenBlockHash, 1L);
 
         SolidityState state = new StablecoinPolicyHandler().checkFull(context(block, store, base));
         assertEquals(SolidityState.State.Invalid, state.getState());
@@ -303,6 +317,8 @@ class StablecoinPolicyHandlerTest {
         when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList())).thenReturn(List.of(v1Row));
         when(store.getBlockEvaluationsByhashs(v1Block.getHash()))
                 .thenReturn(BlockEvaluation.build(v1Block.getHash(), 0, 1, 0, 0, 0, true));
+        confirmedByBeacon(store, v1Block.getHash(), 1L);
+        confirmedByBeacon(store, tokenBlockHash, 1L);
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
 
@@ -425,6 +441,8 @@ class StablecoinPolicyHandlerTest {
         when(store.getBlockEvaluationsByhashs(policyBlockHash))
                 .thenReturn(BlockEvaluation.build(policyBlockHash, 0, 1, 0, 0, 0, true));
         when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(utxo);
+        confirmedByBeacon(store, policyBlockHash, 1L);
+        confirmedByBeacon(store, tokenBlockHash, 1L);
 
         assertFalse(new StablecoinTransferHandler().checkPreConfirm(context(transfer, store, base)),
                 "paused token must be vetoed at confirmation");

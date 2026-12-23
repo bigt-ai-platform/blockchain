@@ -32,7 +32,14 @@ public class Layer0TestParams extends TestParams {
         super();
         this.chainId = "L0";
         this.id = ID_UNITTESTNET + "-" + this.chainId;
-        setBridgeVaultScripts(Map.of(chainId, harnessVaultScript()));
+        // The harness pegs in to the L1 chains by their destination chain id;
+        // consensus fee-exempts a peg-in only when the declared chain has a
+        // genesis-fixed vault script, so publish the harness vault for them.
+        String vaultScript = harnessVaultScript();
+        setBridgeVaultScripts(Map.of(
+                chainId, vaultScript,
+                "ordermatch", vaultScript,
+                "SOCIAL", vaultScript));
     }
 
     /** P2PKH output script of the harness vault key, hex. */

@@ -501,6 +501,17 @@ public class EquivocationExclusionTest {
                     return blocks.get(args[0]);
                 case "getRewardConfirmed":
                     return confirmed.contains(args[0]);
+                case "getRewardConfirmedAtHeight": {
+                    long cl = ((Number) args[0]).longValue();
+                    for (Map.Entry<Sha256Hash, Long> e : chainLengths.entrySet()) {
+                        if (e.getValue() != null && e.getValue() == cl
+                                && confirmed.contains(e.getKey())) {
+                            return new TXReward(e.getKey(), true, false, Sha256Hash.ZERO_HASH,
+                                    Sha256Hash.ZERO_HASH, cl);
+                        }
+                    }
+                    return null;
+                }
                 case "getRewardChainLength": {
                     Long cl = chainLengths.get(args[0]);
                     return cl == null ? -1L : cl;

@@ -45,10 +45,10 @@ public class StreamKeyRoutingTest {
     }
 
     @Test
-    public void testStampedAndLegacyKeysUnchanged() {
+    public void testStampedKeysRoutedAndUnstampedDropped() {
         assertFalse(probe.foreignChainRecord(chain + ":abc"));
         assertEquals("abc", probe.recordKey(chain + ":abc"));
-        assertFalse(probe.foreignChainRecord("legacy-unprefixed"));
+        assertTrue(probe.foreignChainRecord("legacy-unprefixed"));
         assertEquals("legacy-unprefixed", probe.recordKey("legacy-unprefixed"));
     }
 

@@ -1,0 +1,185 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/3]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/3]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.LeakRevertClassificationDbTest
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 3.341 s <<< FAILURE! -- in net.bigtai.server.service.LeakRevertClassificationDbTest
+[ERROR] net.bigtai.server.service.LeakRevertClassificationDbTest.aMalformedOwnerRowIsDroppedInsteadOfRetriedForever -- Time elapsed: 0.847 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a deterministic malformed owner row must not abort the unconfirm batch forever ==> Unexpected exception thrown: net.bigtai.server.data.TransientCheckException: inactivity leak revert failed for beacon 4cc68a416734e75335c0aa5c5d44b5f436a37cd50bdd4e7ebc86da4d108d6d0d
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertDoesNotThrow.createAssertionFailedError(AssertDoesNotThrow.java:84)
+	at org.junit.jupiter.api.AssertDoesNotThrow.assertDoesNotThrow(AssertDoesNotThrow.java:53)
+	at org.junit.jupiter.api.AssertDoesNotThrow.assertDoesNotThrow(AssertDoesNotThrow.java:40)
+	at org.junit.jupiter.api.Assertions.assertDoesNotThrow(Assertions.java:3218)
+	at net.bigtai.server.service.LeakRevertClassificationDbTest.aMalformedOwnerRowIsDroppedInsteadOfRetriedForever(LeakRevertClassificationDbTest.java:99)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+Caused by: net.bigtai.server.data.TransientCheckException: inactivity leak revert failed for beacon 4cc68a416734e75335c0aa5c5d44b5f436a37cd50bdd4e7ebc86da4d108d6d0d
+	at net.bigtai.server.service.CasperService.revertInactivityLeak(CasperService.java:6417)
+	at net.bigtai.server.service.LeakRevertClassificationDbTest.lambda$aMalformedOwnerRowIsDroppedInsteadOfRetriedForever$0(LeakRevertClassificationDbTest.java:99)
+	at org.junit.jupiter.api.AssertDoesNotThrow.assertDoesNotThrow(AssertDoesNotThrow.java:49)
+	... 6 more
+Caused by: java.lang.NumberFormatException: For input string: "not-a-number"
+	at java.base/java.lang.NumberFormatException.forInputString(NumberFormatException.java:67)
+	at java.base/java.lang.Long.parseLong(Long.java:594)
+	at java.base/java.lang.Long.parseLong(Long.java:698)
+	at net.bigtai.server.service.CasperService.revertInactivityLeak(CasperService.java:6258)
+	... 8 more
+
+[INFO] Running net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.875 s <<< FAILURE! -- in net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+[ERROR] net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest.aMalformedRewardHeaderRejectsInsteadOfFailingOpen -- Time elapsed: 0.008 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a beacon with a malformed reward header must not pass the time window ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest.aMalformedRewardHeaderRejectsInsteadOfFailingOpen(BeaconTimeWindowMalformedParentTest.java:42)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 7.565 s <<< FAILURE! -- in net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[ERROR] net.bigtai.server.service.RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet -- Time elapsed: 2.263 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a pruned body with a durable reward row must compute the same voter set as the archive node ==> expected: <[050101010a204d47e28c6d9df6b3f56e9ce37ce0a415634a7d0e0e0650ba69e444e9e54dfc69d7d415ca59256ffbc551ff76b67c0e6ecf5c6e67a8997878a7d770a6d3ba853fada8b29b6df0484e2f334c9ea996b544dd15f3cb5bc96155daa5afa3741e842ab2f8443fee39a2b9213a3713056f71e4aaf47b667319a8b7d55e38134193d0f46a6cff269de175daff60c75aebea4e6d2830d6f1b94d720df5982cc98cdb9f9cae758a36ff93e76a09e3a627c6254ba55cdfa618a3192435da493d56ad8cb67174eb7611904d7b56c22e580e1050ac7b2b8de21015de5d7817f50a0eb0043cfaa1bd6673b440ca00ccd0bda9e6f4d29c2e5026946379ef8b485918db7000a56503d0820ad4dcf0613443dee273fec34d153a8d6bb62ccefd7d1e01f06a42817d7088deb630c49a9901dcb951562dfb44ab02635bd0a206d3ccffce14b2a7a4aa9d5c7fa480ea115c38cb97ad639f28ca2f72e4c159e7a5d94cad1db282cc486fda5ce8df0f1af527d424d30fd40cd60cbb7e2582de8ac8fd0033a85cca8f39ae2362ef6561e89da45b888852b37085879fe7e2032387993bee926ea3c214d394cc7b84bc2f8954c69d22916ae932247b1c4bd1e9517cbd6d56d23d7d34e931c4a5e6752bd6e3175f4c50a9b1b49466e410254b819434eafbe0c939b92776a41a23c4bb02b1ba4c63e7b0af253103cf1c7fad85f84e7243f1c40816996d9bd0cd6fcf9f6f3d7f5f2e5814c4767c3e12c3900faab714444fb8bf3938aa330e4306f58189c699543ddd13ef3a8b0b28548fe70945332b8b1ee71337a7fa433019a5759209dc201258b893929114a29c5a94d4571eb4cc798cd0193c386ac01dc681fbb5c4ee3dee5139ac0c62379fd1f5c93833ecaac4ab4372fce0954f06db6cf476fd6a052121f958acff032350accabe33db824042c42eddb5fd72192ed1211c483828dc8a9b2f0f58c5e90198f707f2843a92518be6e42b677cd0d6be8f683a87103d26f3ea3df3065b5c4902d147f1ec609d40e2af2d388f0f7e86b85b4da5dff817fb537a4183ac6cae39f08ba92a3df8e3077b5d7040daaf0c74c13bc1c7269922db063d74eb957f241fcce9c79eba5db440eb857797cdd320d69bc4703b5c0773ed86407920b3935e13278032ca4deef918728587ccd2c0dc90c3033befbf6efb4133d92dfb06c96f6feee388ec168329af1026e5ba334ba2d9d7992b7003f323879285290596bbd1123155410f55b515fda692f288c8ab1325282a2d70df75cdef3d80a14ca320b860333e4f9e0c3297ffa04f81557fd0f626da15443d277a4889fd367bd26cbe93c655a83e3830c822c65cbeed3a812aaec938d31e3940f14722e4296f8b3e8371a3018a910c68e2e65bd39a3940998bda4134c8599012e06db7ea2ba27dffb5d053d424e5dfe1ac7901e77978de26ef5988e1e84fcc37b9ded3f7b4110515b0858b03ea6820a5a262cce45bf0f2fb0873a9cca9e660dea808cf0401512d9c461e98d2af42ba4b09b1251ac2d7793051e36b245386e69514801b01a92a161da0402c7acdf94a0899bcf606cdc8df1e6c030c5d367e4aa7b8d36cba2afd5c5f33831ca58c9b24d4127cd12278e045be39d97c423e78018bac5e606044a68e940f14e7028934ca07e3cf86a1499a38b9630e26e5d9ab7e32511119ea39de8ff0051368b12c5d3be7e7aedc80441f2d10ee0f2d6a220dc23edc1c6ce47d8c96e1ab82bed0d09b99a8f147a25c99bd67b3876874f31d9c546b76cff1501a3f90cf2c9af88a16fc0fea8818867c29b74c3ecffb266ad0161aa9a458221d9ae1b92d81e82063ef0e941acea967d9b80451e2163ea68e094e1c352ac2ea85635df3f7f8f19780698d973fbd1bc717ad58e173af1d5606d4e7834077d938da44064238f70974a1696e2e59ee08128fd4ac0e781c5cef79e4f2057b67089c44099a366a7708d3d8843d9a737ba00caabcc5e5f53975d0f5df2270d365a3016cef9c3e6f61ff5970551e7ab5ce34d934d6eb1e76f807b75b9fcde0791cf51e6d6d89062cdf07cedded322e84f45c1b7a383e848d00330163ceb6206e51f4cb56bd1457b067be63691a257f7319729f7353d63cd98c543baef821f6b47f99975480d6580437aa1cc5d9d040f29256d73bd93819c8bae229a57aaf7a4cc55036111897ec332b42626798c989136a7ee6a51c8dec18932d420cd6f39a519f86e2b1462ebe3501caa81186cf6506bdb33069ea1c274a70f47e398bcbeb6d8e2ca3f46b4dc54a2eed7c85b036ff37170467d6c8cee23bf83d1a61bd8c4e6feeb49ff00d14c73775cd5cf279e7f9f49a5137ebcdb2257e04d3f79b36212054412c49bf04d835d856f0f66fcd77e8c03c7ea8e7f8cbd3feb481cc0b9d4457c1d2f0b818f7b47992b989fbb30735988406697fb7fb14261bf642d27fe18b0814fa5adffbd0e5aeffc70c42650d65365056e1c31befc4c2eaa080fc99445d0881a4bf7d0ef05a62cf1509bf5a52c2ae7ecf8ea1fd9915644fbb95c020c90e0dd11700c3ef07a3435135d549d49f3ca01f236b5099e0dffd76ad33aa06ab82787df4271015ce14fdb0ac005e8a9a5d2fddef536cc44be474e3c021a4cf5fb669032b98fa655b27988857ac08c090cc33c6826952a6089c02d0c21b8126228cb517866168d6e64cbfd4dede7ea5c0bb1aa89c61c8e9802af5624bde9f804121df3cec0da9acf516a24086f3c64c933a82587f33f862851788479b7a55686e6f501fa41477e1103c5159ebc3a76f36dcfebf4383f687bbf36eecce10b3559c9cc4116b1d35cf017251e33ac2cb75cf6e01b53420cb94f33da9608fada4527099be6effc0d4459cd887d531c6a72c86483ab8a025fca6e8172c2ddd4c2f0aa0036f314b553ffb9306cce350e91e9b38cd67d95e3a839b4ceaf1202526d01e17ee9807ea4ac3e77630361422107bd77a3282b74f6fa0af896061e8c18bdfa5387c1be73b01103044526795b60d7e47a696272d2bb0c504341cfac7db6fb187e68c3f01955ea43426cf8770e8aebe4ddf645680a6dc66b1553e1d81f470033d6c18227148c8a63eaf9c5386860ac2d67b9c74a4785c237e0706a98dbaf7d9e66abd701462b46a7e9f4f7e01f397bdbbb20a46255ba1805d230ba281b591e995eafb2902ea3ddf5630f200854d68b120767254be9cb112db0fa3dea9d1717f828ffb2a0e52ebbc1a95a9236a4007efd7348e04fb4cf4ed4fe7ff9f159ced01a45f98c4f3572d46a61c0c872c520fa46e944bd4884694bc32fc3de162b69c230a6baabdbd7c676fd455d7d2507ed03fbaeb60b41369bc89ae11b8f549eb613c70317ffe1e09e48df0fdc6c25ea71aed352b7208e9c71fd59c4fc74b6d559ec3870d9001e747b9f5752a8708426430de037d90b1b5a89a7b7c8fe082fb9cd603e0d9676b8e1030e79baaea3c41aba45531c656f376d8304c31b0980071242ed13ae1d4461e3f385668dba89d85ff0afe5e8273962911e6fa38b5ece6c1f29915841a0851fbe675c8cddec1b1894980a9d185d7e6a1a3c893c228d8ba0f2fb3d6f884bb9df2f38220f164293be2e0c4138c27ad6720b546cd2d4a84a2abe28c9eccb46241ba4da4c8173676b7a24eafa1b33052ac1ba19ffd0255d4481b36fd6613da7e84]> but was: <[]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.server.service.RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet(RewardVoterPrunedParentDbTest.java:136)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.RewardVoterPrunedParentDbTest.anUnpositionedAncestryTipDefersInsteadOfAnEmptyVoterSet -- Time elapsed: 2.509 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an ancestry tip with no chain position is missing state, not an empty voter set ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:39)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3153)
+	at net.bigtai.server.service.RewardVoterPrunedParentDbTest.anUnpositionedAncestryTipDefersInsteadOfAnEmptyVoterSet(RewardVoterPrunedParentDbTest.java:164)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] Running net.bigtai.server.service.LeakFinalityKeyFailureTest
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.006 s <<< FAILURE! -- in net.bigtai.server.service.LeakFinalityKeyFailureTest
+[ERROR] net.bigtai.server.service.LeakFinalityKeyFailureTest.aReadFailureWhileDerivingTheFreezeKeyDefers -- Time elapsed: 0.002 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: an unreadable freeze position must abort the leak pass instead of using a local key ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:39)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3153)
+	at net.bigtai.server.service.LeakFinalityKeyFailureTest.aReadFailureWhileDerivingTheFreezeKeyDefers(LeakFinalityKeyFailureTest.java:52)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   LeakFinalityKeyFailureTest.aReadFailureWhileDerivingTheFreezeKeyDefers:52 an unreadable freeze position must abort the leak pass instead of using a local key ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+[ERROR]   LeakRevertClassificationDbTest.aMalformedOwnerRowIsDroppedInsteadOfRetriedForever:99 a deterministic malformed owner row must not abort the unconfirm batch forever ==> Unexpected exception thrown: net.bigtai.server.data.TransientCheckException: inactivity leak revert failed for beacon 4cc68a416734e75335c0aa5c5d44b5f436a37cd50bdd4e7ebc86da4d108d6d0d
+[ERROR]   RewardVoterPrunedParentDbTest.anUnpositionedAncestryTipDefersInsteadOfAnEmptyVoterSet:164 an ancestry tip with no chain position is missing state, not an empty voter set ==> Expected net.bigtai.server.data.TransientCheckException to be thrown, but nothing was thrown.
+[ERROR]   RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet:136 a pruned body with a durable reward row must compute the same voter set as the archive node ==> expected: <[050101010a204d47e28c6d9df6b3f56e9ce37ce0a415634a7d0e0e0650ba69e444e9e54dfc69d7d415ca59256ffbc551ff76b67c0e6ecf5c6e67a8997878a7d770a6d3ba853fada8b29b6df0484e2f334c9ea996b544dd15f3cb5bc96155daa5afa3741e842ab2f8443fee39a2b9213a3713056f71e4aaf47b667319a8b7d55e38134193d0f46a6cff269de175daff60c75aebea4e6d2830d6f1b94d720df5982cc98cdb9f9cae758a36ff93e76a09e3a627c6254ba55cdfa618a3192435da493d56ad8cb67174eb7611904d7b56c22e580e1050ac7b2b8de21015de5d7817f50a0eb0043cfaa1bd6673b440ca00ccd0bda9e6f4d29c2e5026946379ef8b485918db7000a56503d0820ad4dcf0613443dee273fec34d153a8d6bb62ccefd7d1e01f06a42817d7088deb630c49a9901dcb951562dfb44ab02635bd0a206d3ccffce14b2a7a4aa9d5c7fa480ea115c38cb97ad639f28ca2f72e4c159e7a5d94cad1db282cc486fda5ce8df0f1af527d424d30fd40cd60cbb7e2582de8ac8fd0033a85cca8f39ae2362ef6561e89da45b888852b37085879fe7e2032387993bee926ea3c214d394cc7b84bc2f8954c69d22916ae932247b1c4bd1e9517cbd6d56d23d7d34e931c4a5e6752bd6e3175f4c50a9b1b49466e410254b819434eafbe0c939b92776a41a23c4bb02b1ba4c63e7b0af253103cf1c7fad85f84e7243f1c40816996d9bd0cd6fcf9f6f3d7f5f2e5814c4767c3e12c3900faab714444fb8bf3938aa330e4306f58189c699543ddd13ef3a8b0b28548fe70945332b8b1ee71337a7fa433019a5759209dc201258b893929114a29c5a94d4571eb4cc798cd0193c386ac01dc681fbb5c4ee3dee5139ac0c62379fd1f5c93833ecaac4ab4372fce0954f06db6cf476fd6a052121f958acff032350accabe33db824042c42eddb5fd72192ed1211c483828dc8a9b2f0f58c5e90198f707f2843a92518be6e42b677cd0d6be8f683a87103d26f3ea3df3065b5c4902d147f1ec609d40e2af2d388f0f7e86b85b4da5dff817fb537a4183ac6cae39f08ba92a3df8e3077b5d7040daaf0c74c13bc1c7269922db063d74eb957f241fcce9c79eba5db440eb857797cdd320d69bc4703b5c0773ed86407920b3935e13278032ca4deef918728587ccd2c0dc90c3033befbf6efb4133d92dfb06c96f6feee388ec168329af1026e5ba334ba2d9d7992b7003f323879285290596bbd1123155410f55b515fda692f288c8ab1325282a2d70df75cdef3d80a14ca320b860333e4f9e0c3297ffa04f81557fd0f626da15443d277a4889fd367bd26cbe93c655a83e3830c822c65cbeed3a812aaec938d31e3940f14722e4296f8b3e8371a3018a910c68e2e65bd39a3940998bda4134c8599012e06db7ea2ba27dffb5d053d424e5dfe1ac7901e77978de26ef5988e1e84fcc37b9ded3f7b4110515b0858b03ea6820a5a262cce45bf0f2fb0873a9cca9e660dea808cf0401512d9c461e98d2af42ba4b09b1251ac2d7793051e36b245386e69514801b01a92a161da0402c7acdf94a0899bcf606cdc8df1e6c030c5d367e4aa7b8d36cba2afd5c5f33831ca58c9b24d4127cd12278e045be39d97c423e78018bac5e606044a68e940f14e7028934ca07e3cf86a1499a38b9630e26e5d9ab7e32511119ea39de8ff0051368b12c5d3be7e7aedc80441f2d10ee0f2d6a220dc23edc1c6ce47d8c96e1ab82bed0d09b99a8f147a25c99bd67b3876874f31d9c546b76cff1501a3f90cf2c9af88a16fc0fea8818867c29b74c3ecffb266ad0161aa9a458221d9ae1b92d81e82063ef0e941acea967d9b80451e2163ea68e094e1c352ac2ea85635df3f7f8f19780698d973fbd1bc717ad58e173af1d5606d4e7834077d938da44064238f70974a1696e2e59ee08128fd4ac0e781c5cef79e4f2057b67089c44099a366a7708d3d8843d9a737ba00caabcc5e5f53975d0f5df2270d365a3016cef9c3e6f61ff5970551e7ab5ce34d934d6eb1e76f807b75b9fcde0791cf51e6d6d89062cdf07cedded322e84f45c1b7a383e848d00330163ceb6206e51f4cb56bd1457b067be63691a257f7319729f7353d63cd98c543baef821f6b47f99975480d6580437aa1cc5d9d040f29256d73bd93819c8bae229a57aaf7a4cc55036111897ec332b42626798c989136a7ee6a51c8dec18932d420cd6f39a519f86e2b1462ebe3501caa81186cf6506bdb33069ea1c274a70f47e398bcbeb6d8e2ca3f46b4dc54a2eed7c85b036ff37170467d6c8cee23bf83d1a61bd8c4e6feeb49ff00d14c73775cd5cf279e7f9f49a5137ebcdb2257e04d3f79b36212054412c49bf04d835d856f0f66fcd77e8c03c7ea8e7f8cbd3feb481cc0b9d4457c1d2f0b818f7b47992b989fbb30735988406697fb7fb14261bf642d27fe18b0814fa5adffbd0e5aeffc70c42650d65365056e1c31befc4c2eaa080fc99445d0881a4bf7d0ef05a62cf1509bf5a52c2ae7ecf8ea1fd9915644fbb95c020c90e0dd11700c3ef07a3435135d549d49f3ca01f236b5099e0dffd76ad33aa06ab82787df4271015ce14fdb0ac005e8a9a5d2fddef536cc44be474e3c021a4cf5fb669032b98fa655b27988857ac08c090cc33c6826952a6089c02d0c21b8126228cb517866168d6e64cbfd4dede7ea5c0bb1aa89c61c8e9802af5624bde9f804121df3cec0da9acf516a24086f3c64c933a82587f33f862851788479b7a55686e6f501fa41477e1103c5159ebc3a76f36dcfebf4383f687bbf36eecce10b3559c9cc4116b1d35cf017251e33ac2cb75cf6e01b53420cb94f33da9608fada4527099be6effc0d4459cd887d531c6a72c86483ab8a025fca6e8172c2ddd4c2f0aa0036f314b553ffb9306cce350e91e9b38cd67d95e3a839b4ceaf1202526d01e17ee9807ea4ac3e77630361422107bd77a3282b74f6fa0af896061e8c18bdfa5387c1be73b01103044526795b60d7e47a696272d2bb0c504341cfac7db6fb187e68c3f01955ea43426cf8770e8aebe4ddf645680a6dc66b1553e1d81f470033d6c18227148c8a63eaf9c5386860ac2d67b9c74a4785c237e0706a98dbaf7d9e66abd701462b46a7e9f4f7e01f397bdbbb20a46255ba1805d230ba281b591e995eafb2902ea3ddf5630f200854d68b120767254be9cb112db0fa3dea9d1717f828ffb2a0e52ebbc1a95a9236a4007efd7348e04fb4cf4ed4fe7ff9f159ced01a45f98c4f3572d46a61c0c872c520fa46e944bd4884694bc32fc3de162b69c230a6baabdbd7c676fd455d7d2507ed03fbaeb60b41369bc89ae11b8f549eb613c70317ffe1e09e48df0fdc6c25ea71aed352b7208e9c71fd59c4fc74b6d559ec3870d9001e747b9f5752a8708426430de037d90b1b5a89a7b7c8fe082fb9cd603e0d9676b8e1030e79baaea3c41aba45531c656f376d8304c31b0980071242ed13ae1d4461e3f385668dba89d85ff0afe5e8273962911e6fa38b5ece6c1f29915841a0851fbe675c8cddec1b1894980a9d185d7e6a1a3c893c228d8ba0f2fb3d6f884bb9df2f38220f164293be2e0c4138c27ad6720b546cd2d4a84a2abe28c9eccb46241ba4da4c8173676b7a24eafa1b33052ac1ba19ffd0255d4481b36fd6613da7e84]> but was: <[]>
+[ERROR]   BeaconTimeWindowMalformedParentTest.aMalformedRewardHeaderRejectsInsteadOfFailingOpen:42 a beacon with a malformed reward header must not pass the time window ==> expected: <false> but was: <true>
+[INFO] 
+[ERROR] Tests run: 11, Failures: 5, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.039 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  7.047 s]
+[INFO] bigt-ai-servercore ................................. FAILURE [ 13.717 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  21.157 s
+[INFO] Finished at: 2026-12-22T19:08:03+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :bigt-ai-servercore
+EXIT=1

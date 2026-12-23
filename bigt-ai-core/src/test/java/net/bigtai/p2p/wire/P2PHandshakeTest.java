@@ -17,9 +17,17 @@ import org.junit.jupiter.api.Timeout;
 class P2PHandshakeTest {
 
     private static final byte[] MAGIC = ChainMagic.forChainId("prediction");
+    private static final byte[] GENESIS = new byte[32];
+    private static final byte[] CONSENSUS_DIGEST = new byte[32];
+
+    static {
+        GENESIS[0] = 0x42;
+        CONSENSUS_DIGEST[0] = 0x5a;
+    }
 
     private static VersionMessage version(long nonce, String agent, int height) {
-        return VersionMessage.defaults(height, nonce, agent);
+        return VersionMessage.defaults(height, nonce, agent, GENESIS)
+                .withConsensusParameters(CONSENSUS_DIGEST, java.util.Map.of());
     }
 
     @Test
@@ -33,7 +41,7 @@ class P2PHandshakeTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(2L, "server", 10));
+                                version(2L, "server", 10), GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -42,7 +50,7 @@ class P2PHandshakeTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(1L, "client", 20));
+                                version(1L, "client", 20), GENESIS);
                     }
                 });
 
@@ -71,7 +79,7 @@ class P2PHandshakeTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(7L, "server", 0));
+                                version(7L, "server", 0), GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -80,7 +88,7 @@ class P2PHandshakeTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(7L, "client", 0));
+                                version(7L, "client", 0), GENESIS);
                     }
                 });
 
@@ -103,7 +111,8 @@ class P2PHandshakeTest {
     @Timeout(20)
     void oldProtocolVersionIsRejected() throws Exception {
         VersionMessage old = new VersionMessage(70014, 0, 0, NetAddress.unspecified(),
-                NetAddress.unspecified(), 3L, "old", 0, true);
+                NetAddress.unspecified(), 3L, "old", 0, true, GENESIS)
+                .withConsensusParameters(CONSENSUS_DIGEST, java.util.Map.of());
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             ExecutorService pool = Executors.newFixedThreadPool(2);
             try {
@@ -111,7 +120,7 @@ class P2PHandshakeTest {
                     try (Socket socket = server.accept()) {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
-                                socket.getInputStream(), socket.getOutputStream(), old);
+                                socket.getInputStream(), socket.getOutputStream(), old, GENESIS);
                     }
                 });
                 Future<VersionMessage> clientSide = pool.submit(() -> {
@@ -120,7 +129,7 @@ class P2PHandshakeTest {
                         socket.setSoTimeout(5_000);
                         return P2PHandshake.perform(new P2PCodec(MAGIC),
                                 socket.getInputStream(), socket.getOutputStream(),
-                                version(4L, "client", 0));
+                                version(4L, "client", 0), GENESIS);
                     }
                 });
 
@@ -134,6 +143,18 @@ class P2PHandshakeTest {
                 pool.shutdownNow();
             }
         }
+    }
+
+    @Test
+    void zeroExpectedGenesisHashIsRejectedBeforeAnyExchange() {
+        P2PCodec codec = new P2PCodec(MAGIC);
+        assertThrows(P2PProtocolException.class, () -> P2PHandshake.perform(codec,
+                new java.io.ByteArrayInputStream(new byte[0]),
+                new java.io.ByteArrayOutputStream(), version(5L, "client", 0), new byte[32]),
+                "a zero expected genesis hash must fail closed, never skip the check");
+        assertThrows(P2PProtocolException.class, () -> P2PHandshake.perform(codec,
+                new java.io.ByteArrayInputStream(new byte[0]),
+                new java.io.ByteArrayOutputStream(), version(5L, "client", 0), null));
     }
 
     @Test
@@ -153,7 +174,7 @@ class P2PHandshakeTest {
             try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort())) {
                 socket.setSoTimeout(5_000);
                 assertThrows(IOException.class, () -> P2PHandshake.perform(new P2PCodec(MAGIC),
-                        socket.getInputStream(), socket.getOutputStream(), version(8L, "client", 0)));
+                        socket.getInputStream(), socket.getOutputStream(), version(8L, "client", 0), GENESIS));
             } finally {
                 rawServer.join(5_000);
             }

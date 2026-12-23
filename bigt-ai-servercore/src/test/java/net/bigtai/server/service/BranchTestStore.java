@@ -35,6 +35,7 @@ final class BranchTestStore implements InvocationHandler {
     final Map<String, StakeBond> bonds = new LinkedHashMap<>();
     final Map<Sha256Hash, Long> rewardChainlength = new HashMap<>();
     final Set<Sha256Hash> rewardConfirmed = new LinkedHashSet<>();
+    final Map<Long, Sha256Hash> rewardConfirmedAtHeight = new HashMap<>();
     TXReward maxConfirmedReward;
 
     BranchTestStore(NetworkParameters params) {
@@ -53,6 +54,7 @@ final class BranchTestStore implements InvocationHandler {
         rewardChainlength.put(block.getHash(), chainlength);
         if (confirmed) {
             rewardConfirmed.add(block.getHash());
+            rewardConfirmedAtHeight.put(chainlength, block.getHash());
         }
     }
 
@@ -127,8 +129,16 @@ final class BranchTestStore implements InvocationHandler {
                 }
                 if (confirmed) {
                     rewardConfirmed.add(h);
+                    Long cl = rewardChainlength.get(h);
+                    if (cl != null) {
+                        rewardConfirmedAtHeight.put(cl, h);
+                    }
                 } else {
                     rewardConfirmed.remove(h);
+                    Long cl = rewardChainlength.get(h);
+                    if (cl != null && h.equals(rewardConfirmedAtHeight.get(cl))) {
+                        rewardConfirmedAtHeight.remove(cl);
+                    }
                 }
                 return null;
             }
@@ -141,6 +151,10 @@ final class BranchTestStore implements InvocationHandler {
                         ev.setConfirmed(true);
                     }
                     rewardConfirmed.add(h);
+                    Long cl = rewardChainlength.get(h);
+                    if (cl != null) {
+                        rewardConfirmedAtHeight.put(cl, h);
+                    }
                 }
                 return null;
             }
@@ -277,6 +291,15 @@ final class BranchTestStore implements InvocationHandler {
                 Sha256Hash h = (Sha256Hash) args[0];
                 return rewardConfirmed.contains(h) ? Boolean.TRUE : Boolean.FALSE;
             }
+            case "getRewardConfirmedAtHeight": {
+                long cl = ((Number) args[0]).longValue();
+                Sha256Hash h = rewardConfirmedAtHeight.get(cl);
+                return h == null ? null
+                        : new TXReward(h, true, false, Sha256Hash.ZERO_HASH,
+                                Sha256Hash.ZERO_HASH, cl);
+            }
+            case "getConfirmingBeacon":
+                return null;
             case "getMaxConfirmedReward":
                 return maxConfirmedReward;
             case "getRewardPrevBlockHash": {

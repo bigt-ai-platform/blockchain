@@ -214,6 +214,9 @@ final class GhostForkChoiceTestSupport {
                     // walked to, not assumed confirmed. This is what makes the
                     // finality-descent guard observable in the fixture.
                     return false;
+                case "getRewardConfirmedAtHeight":
+                    // Same fixture contract: no canonical confirmed reward row.
+                    return null;
                 case "getActiveStakeDepositsOnAncestry": {
                     Sha256Hash tip = (Sha256Hash) arguments[1];
                     List<StakeRecord> records = stakeByTip.get(tip);

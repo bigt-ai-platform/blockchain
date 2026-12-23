@@ -38,7 +38,8 @@ public class OrderCancelHandler implements BlockTypeHandler {
 			return false;
 		}
 		long limit = ctx.chainlength() - StablecoinPolicySupport.policyDelay(params);
-		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), params, ctx.store(), limit);
+		net.bigtai.core.Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, ctx.store());
+		return StablecoinPolicySupport.orderCancelEligible(ctx.block(), params, ctx.store(), limit, branchAnchor);
 	}
 
 	@Override

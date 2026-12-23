@@ -259,12 +259,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (op == null || op.getBlockHash() == null || store == null) {
 			return false;
 		}
-		try {
-			return store.isBlockConfirmed(op.getBlockHash());
-		} catch (Exception e) {
-			throw new net.bigtai.server.data.TransientCheckException(
-					"input source confirmation is not readable for " + op.getBlockHash(), e);
-		}
+		// Confirmation is a canonical-chain fact (confirmed reward row or
+		// confirming-beacon provenance), never the node-local blocks.confirmed
+		// flag. Read failures defer as TransientCheckException inside the helper.
+		return net.bigtai.server.service.CanonicalConfirmation
+				.isBlockConfirmedOnCanonicalBranch(op.getBlockHash(), store);
 	}
 
 	private static boolean isTransientFailure(Throwable t) {
@@ -494,11 +493,31 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		// is rejected before the shortcut.
 		if (batch) {
 			checCoinbaseTransactionalSolidity(block, store);
+			// C-5 (2026-12-22 review): the producer shortcut skips the UTXO pass,
+			// so enforce the consensus byte and sigop ceilings here explicitly
+			// (actual serialized bytes, not only the cached optimal estimate,
+			// and the block's own sigops). A batch block must never be persisted
+			// when peers would reject it as LargerThanMaxBlockSize/SigOpsException.
+			long batchBytes = block.bitcoinSerialize().length;
+			if (batchBytes > block.getBlockType().getMaxBlockSize()) {
+				if (throwExceptions)
+					throw new InvalidTransactionException(
+							"batch block exceeds the consensus size limit: " + batchBytes);
+				return SolidityState.getFailState();
+			}
+			long batchSigOps = 0L;
 			for (Transaction tx : block.getTransactions()) {
 				if (tx.isCoinBase() && !(block.getBlockType() == BlockType.BLOCKTYPE_TOKEN_CREATION
 						&& block.getTransactions().get(0) == tx)) {
 					if (throwExceptions)
 						throw new InvalidTransactionException("coinbase is not allowed");
+					return SolidityState.getFailState();
+				}
+				batchSigOps += tx.getSigOpCount();
+				if (batchSigOps > NetworkParameters.MAX_BLOCK_SIGOPS) {
+					if (throwExceptions)
+						throw new InvalidTransactionException(
+								"batch block exceeds the consensus sigop limit: " + batchSigOps);
 					return SolidityState.getFailState();
 				}
 			}
@@ -680,8 +699,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// only while the block is EXACTLY that protocol message. A block
 				// with an anchor plus any value transaction used the anchor as a
 				// blanket fee waiver.
+				// A wrapped-token issuance is also a protocol mint: a single
+				// zero-input transaction (authorised by its issuance signature
+				// and lock declaration, not by inputs). It has no input to pay
+				// a fee from and must be fee-exempt like the mintTx path below.
+				boolean crossChainMintBlock = false;
+				if (block.getTransactions() != null && block.getTransactions().size() == 1) {
+					Transaction only = block.getTransactions().get(0);
+					crossChainMintBlock = only != null && !only.isCoinBase()
+							&& only.getInputs().isEmpty() && !only.getOutputs().isEmpty();
+				}
 				crosstangleFeeExempt = (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
-						|| isVaultSpend(block, networkParameters, store);
+						|| isVaultSpend(block, networkParameters, store)
+						|| crossChainMintBlock;
 			}
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
@@ -913,6 +943,18 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * the height-dependent decision instead of guessing from DAG height.
 	 */
 	private long authoritativeChainlength(Block block, BlockStoreInterface store) {
+		if (referenceSlashAnchor != null) {
+			// A referenced block is validated against the confirming beacon's
+			// reward parent. Its confirming chainlength is that anchor's reward
+			// position + 1, never this node's local BlockEvaluation row.
+			long anchorChainlength = net.bigtai.server.service.CanonicalConfirmation
+					.rewardChainlengthOf(referenceSlashAnchor, store);
+			if (anchorChainlength >= 0) {
+				return anchorChainlength + 1L;
+			}
+			throw new TransientCheckException(
+					"reference-branch chainlength is not derivable at " + referenceSlashAnchor);
+		}
 		try {
 			net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(block.getHash());
 			if (evaluation != null && evaluation.getChainlength() >= 0) {
@@ -1464,7 +1506,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// reads the beacon's ancestor chain (genesis seeds and the
 			// ancestry-derived set). Passing null made the defer path see only
 			// genesis seeds even when the parent's active set was non-empty.
-			return bootstrapProposerOk(store, sd, -1L, block);
+			long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
+			List<StakeRecord> electionValidators = validatorsForEpoch(laggedEpoch, sd.getSlot(), block,
+					store);
+			return bootstrapProposerOk(store, sd, laggedEpoch, block, electionValidators);
 		} catch (TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {
@@ -1580,7 +1625,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
 				if (bw.open) {
-					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block, active);
 					if (!ok) {
 						logBootstrapFailure(block.getHash(), sd.getSlot(),
 								"proposer signature matches no local deposit");
@@ -1597,7 +1642,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				// nodes — honest beacons get rejected and the mesh forks.
 				// Authenticate against any locally-registered key instead;
 				// slot-election enforcement resumes once snapshots exist.
-				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block, active);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature matches no local deposit");
@@ -1788,7 +1833,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			List<StakeRecord> active = validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store);
 			if (active.isEmpty()) {
 				if (bw.open) {
-					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+					boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block, active);
 					if (!ok) {
 						logBootstrapFailure(block.getHash(), sd.getSlot(),
 								"proposer signature/attestations match no local deposit");
@@ -1801,7 +1846,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (bw.open) {
 				// Pre-snapshot bootstrap: authenticate against any locally-known
 				// deposit key — see bootstrapProposerOk.
-				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block);
+				boolean ok = bootstrapProposerOk(store, sd, laggedEpoch, block, active);
 				if (!ok) {
 					logBootstrapFailure(block.getHash(), sd.getSlot(),
 							"proposer signature/attestations match no local deposit");
@@ -2072,18 +2117,54 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * The first beacon after genesis (or after a legacy beacon without SlotData)
 	 * has no signed slot anchor to compare against and is only bounded by the
 	 * block timestamp rules; every beacon from the first SlotData on is bounded.
-	 * Missing parent state returns true — dependency solidity defers it.
+	 * A missing reward parent defers with {@link TransientCheckException}; only
+	 * an INITIAL/genesis parent legitimately lacks a signed slot timeline.
 	 */
 	private boolean beaconTimeWindowValid(Block block, net.bigtai.core.SlotData sd,
 			BlockStoreInterface store) {
 		try {
-			Block parent = rewardParentBlock(block, store);
+			if (block == null || sd == null || block.getTransactions() == null
+					|| block.getTransactions().isEmpty()) {
+				return false;
+			}
+			net.bigtai.core.RewardInfo ri;
+			try {
+				ri = new net.bigtai.core.RewardInfo()
+						.parseChecked(block.getTransactions().get(0).getData());
+			} catch (Exception malformed) {
+				// Deterministic malformed reward header: the formal checks reject
+				// the block, and the window must not turn it into a pass.
+				return false;
+			}
+			if (ri == null || ri.getPrevRewardHash() == null) {
+				return false;
+			}
+			Block parent;
+			try {
+				parent = store.get(ri.getPrevRewardHash());
+			} catch (TransientCheckException e) {
+				throw e;
+			} catch (Exception e) {
+				// H1 (2026-12-09 review): a read failure is missing chain state, not
+				// "no reward parent".
+				throw new TransientCheckException(
+						"reward parent read failed for " + block.getHashAsString(), e);
+			}
 			if (parent == null) {
-				return true; // missing dependency is decided by solidity states
+				// F-5 (2026-12-23 review): missing parent state is explicitly
+				// deferred, never a silent pass. The caller caches neither true nor
+				// false for a transient dependency; retry once the parent arrives.
+				throw new TransientCheckException(
+						"reward parent is not stored for beacon time window "
+								+ block.getHashAsString());
 			}
 			net.bigtai.core.SlotData parentSd = net.bigtai.core.SlotDataCodec.of(parent);
 			if (parentSd == null) {
-				return true; // no signed slot timeline yet (genesis/legacy)
+				// F-5: only the genesis/INITIAL parent legitimately has no signed
+				// slot timeline. The first beacon after genesis is the sole
+				// unchecked case; every later parent without SlotData is invalid,
+				// not an unchecked anchor.
+				return parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL;
 			}
 			long slots = sd.getSlot() - parentSd.getSlot();
 			if (slots <= 0) {
@@ -2112,28 +2193,6 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new TransientCheckException("beacon time-window read failed", e);
 			}
 			return false;
-		}
-	}
-
-	/** The beacon's reward parent (the block named by RewardInfo.prevRewardHash), or null. */
-	private Block rewardParentBlock(Block block, BlockStoreInterface store) {
-		net.bigtai.core.RewardInfo ri;
-		try {
-			ri = new net.bigtai.core.RewardInfo()
-					.parseChecked(block.getTransactions().get(0).getData());
-		} catch (Exception e) {
-			return null; // malformed header: the formal checks reject the block
-		}
-		if (ri == null || ri.getPrevRewardHash() == null) {
-			return null;
-		}
-		try {
-			return store.get(ri.getPrevRewardHash());
-		} catch (Exception e) {
-			// H1 (2026-12-09 review): a read failure is missing chain state, not
-			// "no reward parent".
-			throw new TransientCheckException(
-					"reward parent read failed for " + block.getHashAsString(), e);
 		}
 	}
 
@@ -2406,7 +2465,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	 * chain with no authentication at all.
 	 */
 	private boolean bootstrapProposerOk(BlockStoreInterface store, net.bigtai.core.SlotData sd,
-			long sourceEpoch, Block block) {
+			long sourceEpoch, Block block, List<StakeRecord> electionValidators) {
 		try {
 			// C2: without the beacon's reward parent there is no ancestry to
 			// filter the genesis seeds against, and no election set. Defer.
@@ -2451,8 +2510,51 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (everFinalizedOnAncestry(store, block)) {
 					return false;
 				}
-				eligible = genesisSeedDeposits(store, anchor);
+				eligible = genesisSeedDeposits(store, anchor, networkParameters.getSlotsPerEpoch());
 				BOOTSTRAP_ACTIVE_SET_EMPTY.incrementAndGet();
+			}
+			// F-1 (2026-12-23 review): verify the chain-elected proposer FIRST
+			// when its seed is derivable, so the deterministic 1024-key cap can
+			// never cut off the honest elected validator on a large active set.
+			// The bootstrap window still admits any active validator afterwards
+			// (the historical liveness rule), but an elected proposer is never
+			// rejected merely because its pubkey sorts after the cap.
+			// F-1 follow-up: the election MUST use the same set the proposer and
+			// the non-bootstrap verifier use (boundary snapshot when one exists,
+			// anchor active set otherwise), never the anchor set alone: an open
+			// bootstrap window can coexist with a snapshot whose active set
+			// differs from the anchor's.
+			java.util.List<net.bigtai.core.StakeRecord> electionSet =
+					(electionValidators != null && !electionValidators.isEmpty())
+							? electionValidators : eligible;
+			Block seedParent = net.bigtai.server.service.SlotService
+					.storedRewardParent(block, store);
+			if (seedParent != null) {
+				try {
+					byte[] mix = net.bigtai.server.service.RandaoService.seedForAncestry(
+							seedParent, sd.getSlot(), networkParameters.getSlotsPerEpoch(), store);
+					long electedIdx = net.bigtai.server.service.SlotService.selectProposerForSlot(
+							sd.getSlot(), electionSet, mix);
+					if (electedIdx >= 0 && electedIdx < electionSet.size()) {
+						Boolean electedResult = verifyBootstrapCandidate(
+								electionSet.get((int) electedIdx), block, sd, store);
+						if (electedResult != null) {
+							return electedResult;
+						}
+					}
+				} catch (TransientCheckException e) {
+					// F-2 (2026-12-23 review): an unreadable ancestry seed is
+					// missing chain state. Defer instead of falling through to a
+					// capped scan that would reject a signer sorting past the cap.
+					throw e;
+				} catch (Exception e) {
+					if (isTransientFailure(e)) {
+						throw new TransientCheckException(
+								"bootstrap election seed read failed", e);
+					}
+					logger.debug("Bootstrap elected-proposer check skipped for {}: {}",
+							block.getHashAsString(), e.getMessage());
+				}
 			}
 			// Medium (12-07): a junk beacon must not force one PQ check per
 			// eligible deposit without bound. The cap is deterministic (the
@@ -2468,19 +2570,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 							+ "in this pass", BOOTSTRAP_MAX_PROPOSER_SIGNATURE_CHECKS, block.getHash());
 					break;
 				}
-				if (verifySlotDataSignature(dep.getPubkey(), block, sd)) {
-					if (!net.bigtai.server.service.RandaoService.verifyProposerReveal(dep, sd, store)) {
-						return false;
-					}
-					boolean ok = verifyEmbeddedAttestations(block, sd, store);
-					if (ok) {
-						// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
-						// a beacon accepted because "some depositor signed it" must
-						// trend to zero on a healthy mesh after C3. Non-zero here is
-						// the signal, not a log line buried among thousands.
-						BOOTSTRAP_ACCEPTANCES.incrementAndGet();
-					}
-					return ok;
+				Boolean candidateResult = verifyBootstrapCandidate(dep, block, sd, store);
+				if (candidateResult != null) {
+					return candidateResult;
 				}
 			}
 			return false;
@@ -2496,69 +2588,84 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	}
 
 	/**
-	 * N4: the validators seeded at genesis. A genesis seed is a stake record
-	 * with no STAKE block to confirm; it is part of the chain's configuration,
-	 * not a block this node happened to gossip. Filtering the full table to
-	 * exactly those rows keeps the bootstrap authentication independent of this
-	 * node's unconfirmed-deposit view.
+	 * C2: the validators seeded at genesis, derived from the immutable genesis
+	 * configuration plus the beacon's branch lifecycle facts. The old
+	 * implementation filtered the node-local stake table and required a local
+	 * row to exist, so two nodes holding different local rows (an unconfirmed
+	 * stake, an exit, a slash, a reorg) disagreed on whether a bootstrap beacon
+	 * was authentic and whether its reward outputs were valid.
 	 *
-	 * <p>2026-11-30 review finding 1: a seed that has submitted its first real
-	 * STAKE is no longer a no-block row, but its genesis membership is
-	 * configuration, not the row's current hash. Include every configured seed,
-	 * at its configured amount, so a replaced seed can still authenticate a
-	 * bootstrap beacon on an anchor that predates the re-stake.
+	 * <p>Never read local stake rows here: the ancestry walk proves whether a
+	 * configured seed is still live on the branch. When that proof is
+	 * unavailable the caller defers.
 	 */
-	private static java.util.List<net.bigtai.core.StakeRecord> genesisSeedDeposits(BlockStoreInterface store,
-			Block anchor) throws Exception {
-		java.util.List<net.bigtai.core.StakeRecord> seeds = new java.util.ArrayList<>();
-		java.util.Set<String> seen = new java.util.HashSet<>();
-		for (net.bigtai.core.StakeRecord r : store.getAllStakeDeposits()) {
-			if (r != null && r.getBlockHash() == null && !r.isRefundLock()) {
-				seeds.add(r);
-				if (r.getPubkey() != null) {
-					seen.add(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
-				}
+	private static java.util.List<net.bigtai.core.StakeRecord> genesisSeedDeposits(
+			BlockStoreInterface store, Block anchor, long slotsPerEpoch) throws Exception {
+		if (anchor == null || anchor.getHash() == null) {
+			throw new TransientCheckException(
+					"bootstrap genesis-seed ancestry is unavailable");
+		}
+		long anchorChainlength;
+		try {
+			anchorChainlength = store.getRewardChainLength(anchor.getHash());
+		} catch (TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new TransientCheckException(
+					"bootstrap genesis-seed chain position is not readable", e);
+		}
+		if (anchorChainlength < 0 && anchor.getTransactions() != null
+				&& !anchor.getTransactions().isEmpty()
+				&& anchor.getTransactions().get(0).getData() != null) {
+			try {
+				RewardInfo ri = new RewardInfo().parseChecked(
+						anchor.getTransactions().get(0).getData());
+				anchorChainlength = ri == null ? -1L : ri.getChainlength();
+			} catch (Exception e) {
+				anchorChainlength = -1L;
 			}
 		}
-		for (net.bigtai.store.GenesisValidatorSeeds.Seed seed
-				: net.bigtai.store.GenesisValidatorSeeds.configured()) {
-			String key = net.bigtai.core.Utils.HEX.encode(seed.pubkey);
-			if (seen.contains(key)) {
-				continue;
-			}
-			// Only a seed that still has a row is a live bootstrap identity. A
-			// missing row may have been withdrawn or slashed away; do not
-			// resurrect it from configuration.
-			net.bigtai.core.StakeRecord r = store.getStakeDeposit(seed.pubkey);
-			if (r == null) {
-				continue;
-			}
-			r.setAmount(seed.amount);
-			seeds.add(r);
+		if (anchorChainlength < 0) {
+			throw new TransientCheckException(
+					"bootstrap genesis-seed chain position is not derivable for "
+							+ anchor.getHashAsString());
 		}
-		// M9: a seed that was slashed or exited ON THE BRANCH being extended is
-		// not a bootstrap identity there. The old filter only checked
-		// refundLock, so a slashed/exited genesis seed still authenticated a
-		// beacon. Use the same branch ledgers/ancestry the active-set read uses;
-		// with no branch record the ledger falls back to the position row.
-		if (anchor == null) {
-			return new java.util.ArrayList<>();
+		try {
+			return net.bigtai.server.service.AncestryFold.bootstrapSeedRows(
+					anchor.getHash(), anchorChainlength, store, slotsPerEpoch);
+		} catch (TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new TransientCheckException(
+					"bootstrap genesis-seed lifecycle ancestry is not derivable", e);
 		}
-		long anchorChainlength = store.getRewardChainLength(anchor.getHash());
-		java.util.Iterator<net.bigtai.core.StakeRecord> it = seeds.iterator();
-		while (it.hasNext()) {
-			net.bigtai.core.StakeRecord r = it.next();
-			if (r.getPubkey() == null) {
-				continue;
-			}
-			if (net.bigtai.server.service.StakeService.isSlashedOnAncestry(r.getPubkey(), anchor.getHash(),
-					anchorChainlength, store)
-					|| net.bigtai.server.service.StakeService.isExitedOnAncestry(r.getPubkey(), anchor.getHash(),
-							anchorChainlength, store)) {
-				it.remove();
-			}
+	}
+
+	/**
+	 * Authenticates one bootstrap candidate deposit: NULL means its key did not
+	 * sign this beacon (keep scanning), TRUE means it verified completely, FALSE
+	 * means its signature matched but the proposal content is invalid.
+	 */
+	private Boolean verifyBootstrapCandidate(net.bigtai.core.StakeRecord dep, Block block,
+			net.bigtai.core.SlotData sd, BlockStoreInterface store) {
+		if (dep == null || dep.getPubkey() == null || dep.isRefundLock()) {
+			return null;
 		}
-		return seeds;
+		if (!verifySlotDataSignature(dep.getPubkey(), block, sd)) {
+			return null;
+		}
+		if (!net.bigtai.server.service.RandaoService.verifyProposerReveal(dep, sd, store)) {
+			return Boolean.FALSE;
+		}
+		boolean ok = verifyEmbeddedAttestations(block, sd, store);
+		if (ok) {
+			// Phase-0 instrumentation (plan/l0-consensus-redesign.md):
+			// a beacon accepted because "some depositor signed it" must
+			// trend to zero on a healthy mesh after C3. Non-zero here is
+			// the signal, not a log line buried among thousands.
+			BOOTSTRAP_ACCEPTANCES.incrementAndGet();
+		}
+		return ok;
 	}
 
 	private static final java.util.concurrent.atomic.AtomicLong BOOTSTRAP_ACCEPTANCES =
@@ -3182,7 +3289,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					throw new TransientCheckException(
 							"reward recipient set is empty after finality for " + block.getHashAsString());
 				}
-				__eligible = genesisSeedDeposits(store, __rewardParent);
+				__eligible = genesisSeedDeposits(store, __rewardParent,
+					networkParameters.getSlotsPerEpoch());
 			}
 			for (net.bigtai.core.StakeRecord v : __eligible) {
 				if (v == null || v.getPubkey() == null || v.isRefundLock()) {

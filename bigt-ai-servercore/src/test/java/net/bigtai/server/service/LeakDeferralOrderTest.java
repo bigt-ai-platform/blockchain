@@ -390,6 +390,8 @@ class LeakDeferralOrderTest {
         final Map<Sha256Hash, Long> epochByHash = new HashMap<>();
         final Set<Long> hidden = new HashSet<>();
         final Map<Sha256Hash, net.bigtai.core.BlockEvaluation> evaluations = new HashMap<>();
+        final Map<Long, Sha256Hash> rewardConfirmedAtHeight = new HashMap<>();
+        final Map<Sha256Hash, Long> rewardChainlength = new HashMap<>();
         final Block genesis;
 
         ChainStore() {
@@ -481,6 +483,24 @@ class LeakDeferralOrderTest {
             blocks.put(block.getHash(), block);
             evaluations.computeIfAbsent(block.getHash(), h -> net.bigtai.core.BlockEvaluation.build(
                     h, 0, 0, 0, 0, 0, true));
+            long cl = -1L;
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                cl = 0L;
+            } else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    && block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                try {
+                    RewardInfo ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+                    if (ri != null) {
+                        cl = ri.getChainlength();
+                    }
+                } catch (Exception ignored) {
+                    // non-reward fixture block
+                }
+            }
+            if (cl >= 0) {
+                rewardChainlength.put(block.getHash(), cl);
+                rewardConfirmedAtHeight.put(cl, block.getHash());
+            }
         }
 
         net.bigtai.core.BlockEvaluation evaluation(Block block) {
@@ -591,8 +611,27 @@ class LeakDeferralOrderTest {
                     Long epoch = epochByHash.get(b.getHash());
                     return epoch != null && hidden.contains(epoch) ? null : b;
                 }
-                case "getRewardConfirmed":
-                    return false;
+                case "getRewardConfirmed": {
+                    Block b = blocks.get(arguments[0]);
+                    Long cl = b == null ? null : rewardChainlength.get(b.getHash());
+                    return cl != null && b.getHash().equals(rewardConfirmedAtHeight.get(cl));
+                }
+                case "getRewardConfirmedAtHeight": {
+                    long cl = ((Number) arguments[0]).longValue();
+                    Sha256Hash h = rewardConfirmedAtHeight.get(cl);
+                    net.bigtai.core.BlockEvaluation ev = h == null ? null : evaluations.get(h);
+                    if (h == null || ev == null || !ev.isConfirmed()) {
+                        return null;
+                    }
+                    return new net.bigtai.core.TXReward(h, true, false, Sha256Hash.ZERO_HASH,
+                            Sha256Hash.ZERO_HASH, cl);
+                }
+                case "getRewardChainLength": {
+                    Long cl = rewardChainlength.get(arguments[0]);
+                    return cl == null ? -1L : cl;
+                }
+                case "getConfirmingBeacon":
+                    return null;
                 case "getMaxConfirmedReward":
                     return null;
                 case "toString":

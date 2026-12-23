@@ -69,6 +69,11 @@ public class AttestationStreamHandler extends AbstractStreamHandler {
     protected void process(KStream<String, byte[]> stream) {
         stream.foreach((key, bytes) -> {
             if (foreignChainRecord(key)) return;
+            if (!recordWithinBound(bytes)) {
+                log.warn("Kafka attestation record dropped: payload out of bounds ({})",
+                        bytes == null ? -1 : bytes.length);
+                return;
+            }
             BlockStoreInterface store = null;
             String voteKey = null;
             try {

@@ -1,0 +1,47 @@
+C4 replay audit: surviving-chain candidate databases
+host=localhost:5432 params=TestParams
+scannedDBs=227 totalOffending=1377
+layer0: CLEAN
+info: OFFENDING=26
+DB info offending=26
+  07578fc56db8e447ef5f18abacbfec24c033a8dbc19213a72a71c328d45e461e height=14 type=BLOCKTYPE_BEACON chainlength=14 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  0903dc6bc362e6c0c86e82418de6491ac0b2a81b1e76bf420963ac03a540d37c height=9 type=BLOCKTYPE_BEACON chainlength=9 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  1649177130ed3b1b47add6c89fe309351cf429ef39752a29d1d3ab181223a57a height=20 type=BLOCKTYPE_BEACON chainlength=20 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  1984db91600bef84cc5f77bb77e263c9f129255ac3da42abfcf914db8f212368 height=6 type=BLOCKTYPE_BEACON chainlength=6 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  228377270430ba0f786b26c31d189303041b092c17f0ebe9097ceaf3f150d0ee height=18 type=BLOCKTYPE_BEACON chainlength=18 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  257fb6ddd7a1c967dd3385cc43012785749efb674e3a7787c8cbbe0568538f1f height=16 type=BLOCKTYPE_BEACON chainlength=16 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  2a8bf1fc253646dbb48f61d5189100949170ecb7518fe00338f275f5b9a1bf34 height=8 type=BLOCKTYPE_BEACON chainlength=8 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  2bba81e7a8dc08c2c35583f6a28dc721432abb1d552e56a876cccc4f080821f6 height=1 type=BLOCKTYPE_BEACON chainlength=1 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  35ed1f01fd043e3d34d61064167d7345d34ee8bd11c75642fd73378060b481c3 height=26 type=BLOCKTYPE_BEACON chainlength=26 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  5c91a4accd40d287e6934689645f2a0b0a0e5cb75923562299574a61b2726f79 height=15 type=BLOCKTYPE_BEACON chainlength=15 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  738d8dee2175f3e66b799c6e636e79080cbf5df98b34a14c77febd8464db0fab height=5 type=BLOCKTYPE_BEACON chainlength=5 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  760b0d2d8869aca57bcf127c431d9ec61fd77bab7514d47432534b87a215aef6 height=21 type=BLOCKTYPE_BEACON chainlength=21 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  7b1509c4ff9e557c7afcaf85b2adb59bc47213fdc11e37b911af5ea37ec61c3b height=3 type=BLOCKTYPE_BEACON chainlength=3 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  8ba1513ebd954ced4aa6dbbe5ab2afaa6d1658a16bba4d098297c180e1b3f436 height=12 type=BLOCKTYPE_BEACON chainlength=12 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  9213f8fd7ffa36780b4f68661317c0def0f8ba4a09b34609592b1d99fc04fc6c height=13 type=BLOCKTYPE_BEACON chainlength=13 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  96796cbee269308e9806166e1af64bc34055cc5adb387528d95ba4d2f9a72f30 height=24 type=BLOCKTYPE_BEACON chainlength=24 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  99ea473e0f615071f0ab8d41083df468189647197823af7e63fee57f0091bee3 height=10 type=BLOCKTYPE_BEACON chainlength=10 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  a4e5934105cdde9f06f15b27813f0cbe33d4361c1f38161a98679c8ac3a77af4 height=22 type=BLOCKTYPE_BEACON chainlength=22 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  a711afe7eba56e91909e08f254badbbcd3c5d04e2d075f72b464e2ebe6701c32 height=17 type=BLOCKTYPE_BEACON chainlength=17 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  bf7509eb11478f8e403fdb714cd3ee97028988a14a96edbd572d71b95e1e3e0f height=23 type=BLOCKTYPE_BEACON chainlength=23 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  c22c2fd27f40ab58ee8177e302c99e7c2ee6a26346197dea428c2f3b1d371bbf height=2 type=BLOCKTYPE_BEACON chainlength=2 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  d4325084231ec487b46fb4bd6847289094d7e17ba3c3ca7f2ccb2cfb6d15aa24 height=4 type=BLOCKTYPE_BEACON chainlength=4 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  d8c08c868bd3f9313563bba302bf8a30f3e98997a0a9114ab280fed704c0d3ed height=7 type=BLOCKTYPE_BEACON chainlength=7 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  f17c7f3bccd2bb3c8ff3f446fcaafa5938652dcd5ed990145d70c8e04729ad8f height=11 type=BLOCKTYPE_BEACON chainlength=11 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  f2acec7961bf9eb57563ea07664f7103ba7fb2f57a58870104c453d04723039c height=25 type=BLOCKTYPE_BEACON chainlength=25 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  f518d1d7ffab4ce25401d8caaf19bdbbada4db1b85b8ffd5bfb97eb00afee06e height=19 type=BLOCKTYPE_BEACON chainlength=19 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+info_order: OFFENDING=7
+DB info_order offending=7
+  124485ba3865d5e2d091c9e5335864290f8ea43f49888e065854b8e6a102e539 height=1 type=BLOCKTYPE_BEACON chainlength=1 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  14282ae7a188743acbd606a9d72604ac24aab9f145ba7ee9722602c1a4ab51f2 height=7 type=BLOCKTYPE_BEACON chainlength=7 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  3293d6e803063d5248d5fdd48117a8bd87e3c88d505fefdc38210332d8ce9c17 height=5 type=BLOCKTYPE_BEACON chainlength=5 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  b3e9392fabc3d6cac9469f53a8660c631a68d9bc8435dc18e5894132eaaef77b height=3 type=BLOCKTYPE_BEACON chainlength=3 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  c9ba263393e92a47a251901734bcfdf8f573f55b773ed96adc1264f76e03e838 height=2 type=BLOCKTYPE_BEACON chainlength=2 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  cf4497b06aae2c2cd95581bdb43db85d38bacc2b84a81de8e5546a2b609b941e height=6 type=BLOCKTYPE_BEACON chainlength=6 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  fda0a0181f7dbfea31c76f34c15782ea58c0cd9407a14caa3c93ef2d54b4843d height=4 type=BLOCKTYPE_BEACON chainlength=4 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+info_social: OFFENDING=2
+DB info_social offending=2
+  1191ed8eacadf1759dc9da550a689a85685f78e06dc3f0b4e7958afd568c5223 height=2 type=BLOCKTYPE_BEACON chainlength=1 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+  dfd0c18459b4d388f0e9d486547e842142b91fed1c9f6cc42cccaf2c0e970784 height=4 type=BLOCKTYPE_BEACON chainlength=2 confirmed=true | current block parser rejects stored bytes: beacon header merkle root does not match its transactions
+payment: CLEAN
+ordermatch: CLEAN

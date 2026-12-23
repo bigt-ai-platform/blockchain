@@ -1,0 +1,244 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-social-server                                                   [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] --------------------< net.bigtai:l1-social-server >---------------------
+[INFO] Building l1-social-server 0.6.120                                  [5/5]
+[INFO]   from l1-social-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-social-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ l1-social-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-social-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-social-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.l1.social.UserdataL1Test
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::               (v3.5.16)
+
+2026-12-22T19:43:59,397 INFO  [main] o.s.b.StartupInfoLogger: Starting UserdataL1Test using Java 25.0.5.1 with PID 16955 (started by jcui in /home/jcui/git/blockchain/l1-social-server)
+2026-12-22T19:43:59,407 DEBUG [main] o.s.b.StartupInfoLogger: Running with Spring Boot v3.5.16, Spring v6.2.19
+2026-12-22T19:43:59,410 INFO  [main] o.s.b.SpringApplication: No active profile set, falling back to 1 default profile: "default"
+2026-12-22T19:44:01,378 DEBUG [main] n.b.s.c.DBStoreConfiguration: jdbc:postgresql://localhost:5432/payment
+2026-12-22T19:44:01,385 WARN  [main] c.z.h.HikariConfig: HikariPool-1 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-22T19:44:01,508 INFO  [main] n.b.l.s.SocialGroupStore: social group tables ready
+2026-12-22T19:44:01,521 DEBUG [main] n.b.s.BeforeStartup: server config: ServerConfiguration [requester=, port=0, net=Test, serverurl=null, permissioned=false, permissionadmin=, myserverblockOnly=false, maxsearchblocks=5000, serviceReady=false, createtable=true, runKafkaStream=false]
+2026-12-22T19:44:01,538 INFO  [main] n.b.s.DatabaseFullBlockStoreBase: setting table   Exists
+2026-12-22T19:44:01,701 DEBUG [main] n.b.s.c.DBStoreConfiguration: jdbc:postgresql://localhost:5432/payment
+2026-12-22T19:44:01,702 WARN  [main] c.z.h.HikariConfig: HikariPool-2 - leakDetectionThreshold is less than 2000ms or more than maxLifetime, disabling it.
+2026-12-22T19:44:01,787 INFO  [main] n.b.k.KafkaMessageProducer: Kafka disabled (server.runKafkaStream=false) — producer not started
+2026-12-22T19:44:01,793 INFO  [main] n.b.s.s.GossipProtocol: GossipProtocol started on port 9093
+2026-12-22T19:44:01,840 INFO  [main] n.b.s.s.SlotService: SlotService: single-proposer election = false (chain=SOCIAL)
+2026-12-22T19:44:01,868 INFO  [main] n.b.p.DiscoveryService: DiscoveryService listening on UDP 30303
+2026-12-22T19:44:01,869 INFO  [main] n.b.p.PeerManager: No DNS seeds configured, skipping DNS bootstrap
+2026-12-22T19:44:01,870 INFO  [main] n.b.p.PeerManager: PeerManager started, nodeId=092faeb9ebb2b0f0872f29bc7ff6ad64b656e2be2cafa1d66dfe9b9b4dc140e1
+2026-12-22T19:44:01,874 INFO  [main] n.b.s.s.RequesterSeedDiscovery: Requester discovery: 1 endpoint(s) known
+2026-12-22T19:44:01,940 INFO  [main] n.b.s.s.P2PRelayService: P2P relay disabled (p2p.enabled=false)
+2026-12-22T19:44:01,942 DEBUG [seed-registry-register] n.b.s.s.SeedRegistryRegistrar: no server.serverurl set; skipping registry registration
+2026-12-22T19:44:01,951 INFO  [main] n.b.s.s.s.UpdateChainService: UpdateChainService driver started (cadence 10000 ms)
+2026-12-22T19:44:02,017 WARN  [main] c.h.l.StandardLoggerFactory$StandardLogger: Hazelcast is starting in a Java modular environment (Java 9 and newer) but without proper access to required Java packages. Use additional Java arguments to provide Hazelcast access to Java internal API. The internal API access is used to get the best performance results. Arguments to be used:
+ --add-modules java.se --add-exports java.base/jdk.internal.ref=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED --add-opens java.management/sun.management=ALL-UNNAMED --add-opens jdk.management/com.sun.management.internal=ALL-UNNAMED
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.hazelcast.shaded.org.jctools.util.UnsafeAccess (file:/home/jcui/.m2/repository/com/hazelcast/hazelcast/5.7.0/hazelcast-5.7.0.jar)
+WARNING: Please consider reporting this to the maintainers of class com.hazelcast.shaded.org.jctools.util.UnsafeAccess
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+2026-12-22T19:44:02,728 WARN  [main] c.h.l.StandardLoggerFactory$StandardLogger: [127.0.0.1]:5702 [dev] [5.7.0] No join method is enabled! Starting standalone.
+2026-12-22T19:44:02,730 WARN  [main] c.h.l.StandardLoggerFactory$StandardLogger: [127.0.0.1]:5702 [dev] [5.7.0] Config seed port is 5701 and cluster size is 1. Some of the ports seem occupied!
+2026-12-22T19:44:03,363 INFO  [main] o.s.b.StartupInfoLogger: Started UserdataL1Test in 4.289 seconds (process running for 5.77)
+2026-12-22T19:44:04,279 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T19:44:04,280 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T19:44:04,280 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T19:44:04,387 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:04,530 INFO  [pool-3-thread-1] n.b.s.DispatcherController: social-submit: dcn=UserSettingDataInfo dataLen=112 memo=null
+2026-12-22T19:44:04,570 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getOutputs
+2026-12-22T19:44:04,612 DEBUG [SimpleAsyncTaskExecutor-15] n.b.s.BlockStoreService: addNonChain hash=8fc687bbc9791234de764098c974e5c49446036985d4f7a7318b0eea19fa692b
+2026-12-22T19:44:04,675 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:04,677 DEBUG [SimpleAsyncTaskExecutor-15] n.b.s.s.s.BlockBatchService: Micro-batched 1 transactions
+2026-12-22T19:44:04,717 INFO  [pool-3-thread-3] n.b.s.DispatcherController: social-submit: dcn=null dataLen=-1 memo=present
+2026-12-22T19:44:04,744 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=e79eccece12579b95a7ffc89638fc66c289052e04d43e66deb975a8ad3b32f6f
+2026-12-22T19:44:04,829 INFO  [main] n.b.s.s.b.ServiceBaseConfirmation: rehabilitateInvalidBlocks: reset 2 invalid non-chain block(s) above cutoff 0
+2026-12-22T19:44:04,834 INFO  [main] n.b.s.s.b.ServiceBaseConfirmation: addAllUnconfirmedBlocks: scanned=2 refs=2 skipped=0 query=2ms load=3ms conflict=1ms prefetch=0ms loop=0ms grouping=0ms total=5ms
+2026-12-22T19:44:04,835 INFO  [main] n.b.s.s.b.ServiceBaseConfirmation: addAllUnconfirmedBlocks breakdown: scanned=2 added=1 skipExisting=1 skipConfirmed=0 skipNullWrap=0 skipType=0 skipConflict=0 skipChain=0 skipMissing=0 skipTransient=0 skipInvalid=0 skipUnproven=0 lastBeaconReprocess=0
+2026-12-22T19:44:04,858 DEBUG [main] n.b.s.t.RewardService: prepare Reward time 52 ms.
+2026-12-22T19:44:04,892 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T19:44:05,024 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=1ms dep=6ms
+2026-12-22T19:44:05,123 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=17ms slotData=10ms dep=2ms
+2026-12-22T19:44:05,197 INFO  [main] n.b.s.s.StakeService: C6: seeded the bond set from 0 STAKE block(s)
+2026-12-22T19:44:05,201 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=3 slotService=true
+2026-12-22T19:44:05,203 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS beacon=01df6455209b115165b6966990ec96176ed4527578385e980690c309b5156a5b cl=1 slotData=true
+2026-12-22T19:44:05,214 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 322 ms.
+2026-12-22T19:44:05,223 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getUserData
+2026-12-22T19:44:05,240 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:05,283 INFO  [pool-3-thread-5] n.b.s.DispatcherController: social-submit: dcn=UserSettingDataInfo dataLen=12 memo=null
+2026-12-22T19:44:05,288 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getOutputs
+2026-12-22T19:44:05,305 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:05,348 INFO  [pool-3-thread-7] n.b.s.DispatcherController: social-submit: dcn=null dataLen=-1 memo=present
+2026-12-22T19:44:05,366 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=3132e98eee21775f668235adecfe11b51873440b4f5c9780f1a4a361866c0258
+2026-12-22T19:44:05,396 INFO  [main] n.b.s.s.b.ServiceBaseConfirmation: rehabilitateInvalidBlocks: reset 1 invalid non-chain block(s) above cutoff 0
+2026-12-22T19:44:05,400 DEBUG [main] n.b.s.t.RewardService: prepare Reward time 9 ms.
+2026-12-22T19:44:05,421 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T19:44:05,523 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=0ms dep=4ms
+2026-12-22T19:44:05,573 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=14ms slotData=11ms dep=3ms
+2026-12-22T19:44:05,604 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=true
+2026-12-22T19:44:05,604 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS beacon=c2f617250bcba73209fe72b5cf17d4fda79bf409199cb45cf29c2f5025b85a3c cl=2 slotData=true
+2026-12-22T19:44:05,614 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 192 ms.
+2026-12-22T19:44:05,618 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getUserData
+=== UserdataL1Test op timing ===
+  setUp                               948ms
+  makeRewardBlock                     645ms
+2026-12-22T19:44:06,322 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T19:44:06,322 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T19:44:06,324 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T19:44:06,355 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:06,397 INFO  [pool-3-thread-9] n.b.s.DispatcherController: social-submit: dcn=UserSettingDataInfo dataLen=112 memo=null
+2026-12-22T19:44:06,403 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getOutputs
+2026-12-22T19:44:06,412 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:06,454 INFO  [pool-3-thread-11] n.b.s.DispatcherController: social-submit: dcn=null dataLen=-1 memo=present
+2026-12-22T19:44:06,468 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=1323a6fa4805f7d383466be188c6433dcfc13fcb163279c3c303a7e7579f2905
+2026-12-22T19:44:06,496 INFO  [main] n.b.s.s.b.ServiceBaseConfirmation: rehabilitateInvalidBlocks: reset 1 invalid non-chain block(s) above cutoff 0
+2026-12-22T19:44:06,508 DEBUG [main] n.b.s.t.RewardService: prepare Reward time 16 ms.
+2026-12-22T19:44:06,528 INFO  [main] n.b.s.BlockStoreService: selectChainblockqueue with size  1
+2026-12-22T19:44:06,570 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=1ms slotData=0ms dep=2ms
+2026-12-22T19:44:06,615 INFO  [main] n.b.s.s.b.ServiceBaseCheck: rewardSolidity split: sig=8ms slotData=22ms dep=1ms
+2026-12-22T19:44:06,634 INFO  [main] n.b.s.s.StakeService: C6: seeded the bond set from 0 STAKE block(s)
+2026-12-22T19:44:06,635 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=true
+2026-12-22T19:44:06,635 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS beacon=d0cb651c45c2efcc0e13c44b1a5ed804ca4fab1217a3ce3d4f7884dfedbf6412 cl=1 slotData=true
+2026-12-22T19:44:06,646 INFO  [main] n.b.s.BlockStoreService: saveChainConnected time 117 ms.
+2026-12-22T19:44:06,650 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getUserData
+=== UserdataL1Test op timing ===
+  setUp                               718ms
+  makeRewardBlock                     160ms
+2026-12-22T19:44:07,345 DEBUG [main] n.b.s.s.CacheBlockService: evictOutputs
+2026-12-22T19:44:07,345 DEBUG [main] n.b.s.s.CacheBlockService: evictBlock
+2026-12-22T19:44:07,345 DEBUG [main] n.b.s.s.CacheBlockService: evictAccountBalance
+2026-12-22T19:44:07,365 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:07,407 INFO  [pool-3-thread-13] n.b.s.DispatcherController: social-submit: dcn=SERVERURL dataLen=105 memo=null
+2026-12-22T19:44:07,412 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/getOutputs
+2026-12-22T19:44:07,418 DEBUG [main] n.b.u.OkHttp3Util: start:  http://localhost:41669/submitTransaction
+2026-12-22T19:44:07,428 DEBUG [SimpleAsyncTaskExecutor-43] n.b.s.BlockStoreService: addNonChain hash=1995707e3a6f54ed746fface2f8b28124c97d99eaeb55f4663e3f9eb0cbc1287
+2026-12-22T19:44:07,435 DEBUG [SimpleAsyncTaskExecutor-43] n.b.s.s.s.BlockBatchService: Micro-batched 1 transactions
+2026-12-22T19:44:07,459 INFO  [pool-3-thread-15] n.b.s.DispatcherController: social-submit: dcn=null dataLen=-1 memo=present
+2026-12-22T19:44:07,472 DEBUG [main] n.b.s.BlockStoreService: addNonChain hash=8e4c19f935f43f7d75ee8c6f7f6e27a71d6ef12deb11b9bc8e9b3f7ed32d1f6b
+=== UserdataL1Test op timing ===
+  setUp                               701ms
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 9.204 s -- in net.bigtai.l1.social.UserdataL1Test
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.040 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.714 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  0.248 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.045 s]
+[INFO] l1-social-server ................................... SUCCESS [ 14.569 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  15.909 s
+[INFO] Finished at: 2026-12-22T19:44:11+01:00
+[INFO] ------------------------------------------------------------------------
+EXIT=0

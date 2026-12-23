@@ -116,7 +116,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         putOnBoth(stake, 1L, false);
 
         Block parent = beacon(genesis, genesis.getHash(), parentChainlength, Set.of(stake.getHash()),
-                nowSeconds() - 50L);
+                nowSeconds());
         putOnBoth(parent, parentChainlength, false);
         putRewardOnBoth(parent, genesis.getHash(), parentChainlength, false);
 
@@ -202,7 +202,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         }
         long parentChainlength = 10L * spe;
         Block parent = beacon(fixture.ancestor, fixture.ancestor.getHash(), parentChainlength,
-                Set.of(), nowSeconds() - 50L);
+                Set.of(), nowSeconds());
         putOnBoth(parent, parentChainlength, false);
         putRewardOnBoth(parent, fixture.ancestor.getHash(), parentChainlength, false);
         Block child = epochStartBeacon(parent, seedKey, parentChainlength, parentChainlength + 1L,
@@ -236,7 +236,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         putOnBoth(topUp, 2L, false);
         long parentChainlength = 10L * spe;
         Block parent = beacon(fixture.ancestor, fixture.ancestor.getHash(), parentChainlength,
-                Set.of(topUp.getHash()), nowSeconds() - 50L);
+                Set.of(topUp.getHash()), nowSeconds());
         putOnBoth(parent, parentChainlength, false);
         putRewardOnBoth(parent, fixture.ancestor.getHash(), parentChainlength, false);
         Block child = epochStartBeacon(parent, seedKey, parentChainlength, parentChainlength + 1L,
@@ -271,7 +271,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         putOnBoth(replacement, 1L, false);
         long firstChainlength = 4L * spe;
         Block first = beacon(genesis, genesis.getHash(), firstChainlength,
-                Set.of(replacement.getHash()), nowSeconds() - 200L);
+                Set.of(replacement.getHash()), nowSeconds());
         putOnBoth(first, firstChainlength, false);
         putRewardOnBoth(first, genesis.getHash(), firstChainlength, false);
         Block firstChild = epochStartBeacon(first, seedKey, firstChainlength,
@@ -300,7 +300,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         putOnBoth(exit, 2L, false);
         long secondChainlength = 6L * spe;
         Block second = beacon(first, first.getHash(), secondChainlength,
-                Set.of(exit.getHash()), nowSeconds() - 100L);
+                Set.of(exit.getHash()), nowSeconds());
         putOnBoth(second, secondChainlength, false);
         putRewardOnBoth(second, first.getHash(), secondChainlength, false);
         confirmBeaconOnY(second, List.of(exit), secondChainlength / spe);
@@ -339,7 +339,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         }
         long parentChainlength = 2L * params.getSlotsPerEpoch();
         Block parent = beacon(genesis, genesis.getHash(), parentChainlength,
-                Set.of(stake.getHash()), nowSeconds() - 50L);
+                Set.of(stake.getHash()), nowSeconds());
         putOnBoth(parent, parentChainlength, false);
         putRewardOnBoth(parent, genesis.getHash(), parentChainlength, false);
 
@@ -380,7 +380,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
                 "precondition: the active validator is in the baseline active set");
 
         Block parent = beacon(fixture.ancestor, fixture.ancestor.getHash(), parentChainlength,
-                Set.of(offence.getHash()), nowSeconds() - 50L);
+                Set.of(offence.getHash()), nowSeconds());
         putOnBoth(parent, parentChainlength, false);
         putRewardOnBoth(parent, fixture.ancestor.getHash(), parentChainlength, false);
 
@@ -426,7 +426,7 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         Block stake = stakeBlock(genesis, validator, StakeService.MIN_STAKE, 1L, false);
         putOnBoth(stake, 1L, false);
         Block ancestor = beacon(genesis, genesis.getHash(), ancestorChainlength,
-                Set.of(stake.getHash()), nowSeconds() - 200L);
+                Set.of(stake.getHash()), nowSeconds());
         putOnBoth(ancestor, ancestorChainlength, false);
         putRewardOnBoth(ancestor, genesis.getHash(), ancestorChainlength, false);
 
@@ -614,6 +614,11 @@ public class UnconfirmedParentLifecycleActiveSetDbTest {
         Transaction tx = new Transaction(params);
         tx.setData(new RewardInfo(prevReward, new HashSet<>(refs), chainlength).toByteArray());
         block.addTransaction(tx);
+        long slot = Math.max(0L, chainlength - 1L);
+        SlotData sd = new SlotData(slot, slot / params.getSlotsPerEpoch(), 0, parent.getHash());
+        sd.setAttestations(new ArrayList<>());
+        sd.setAttestationRoot(CasperService.computeAttestationRoot(new ArrayList<>()));
+        block.addTransaction(SlotDataCodec.toTransaction(params, sd));
         block.invalidateTransactionHashes();
         return block;
     }

@@ -1005,6 +1005,16 @@ public class ConsensusPhase0HarnessIT extends AbstractIntegrationTest {
         store.updateBlockEvaluationConfirmed(block.getHash(), true);
         // Confirmation stamps the confirming beacon's chainlength on the block.
         store.updateBlockEvaluationChainlength(block.getHash(), height);
+        if (block.getBlockType() == BlockType.BLOCKTYPE_SLASHING) {
+            // The live confirmation path records durable confirming-beacon
+            // provenance for non-reward blocks (canonical confirmation reads it).
+            TXReward confirmedTip = cacheBlockService.getMaxConfirmedReward(store);
+            if (confirmedTip != null && confirmedTip.getBlockHash() != null) {
+                store.updateBlockEvaluationConfirmedBatch(
+                        List.of(block.getHash()), List.of(height),
+                        List.of(confirmedTip.getBlockHash()));
+            }
+        }
     }
 
     /**

@@ -66,6 +66,13 @@ class SettlementReferencesTest {
         return store;
     }
 
+    private static void canonicalConfirmed(BlockStoreInterface store, Sha256Hash hash, long chainlength)
+            throws Exception {
+        when(store.getRewardChainLength(hash)).thenReturn(chainlength);
+        when(store.getRewardConfirmedAtHeight(chainlength)).thenReturn(
+                new net.bigtai.core.TXReward(hash, true, false, Sha256Hash.ZERO_HASH, null, chainlength));
+    }
+
     /**
      * R-4 (2026-12-15 review): {C} spends an output of X, but X is neither in
      * the declared set nor confirmed on the beacon's ancestry. Confirming C
@@ -283,6 +290,7 @@ class SettlementReferencesTest {
         BlockStoreInterface store = storeForOrder(orderBlock, order, params);
         when(store.getBlockEvaluationsByhashs(dep))
                 .thenReturn(BlockEvaluation.build(dep, 1, BEACON - 1, 0, 0, 2, true));
+        canonicalConfirmed(store, dep, BEACON - 1);
 
         assertEquals(List.of(order), SettlementReferences.select(Set.of(order), store, BEACON));
     }
@@ -332,6 +340,7 @@ class SettlementReferencesTest {
         // deferred; otherwise the two stages disagree.
         when(store.getBlockEvaluationsByhashs(dep))
                 .thenReturn(BlockEvaluation.build(dep, 1, BEACON, 0, 0, 2, true));
+        canonicalConfirmed(store, dep, BEACON);
 
         assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
     }
@@ -409,6 +418,7 @@ class SettlementReferencesTest {
                 new BlockWrap(transferBlock, BlockEvaluation.build(transfer, 1, -1, 0, 0, 0, false), params));
         when(store.getBlockEvaluationsByhashs(anchor))
                 .thenReturn(BlockEvaluation.build(anchor, 1, BEACON - 9, 0, 0, 2, true));
+        canonicalConfirmed(store, anchor, BEACON - 9);
 
         Set<Sha256Hash> refs = new LinkedHashSet<>();
         List<Sha256Hash> orders = new ArrayList<>();
@@ -444,6 +454,7 @@ class SettlementReferencesTest {
         // outputs are now eligible and fill the set.
         when(store.getBlockEvaluationsByhashs(transfer))
                 .thenReturn(BlockEvaluation.build(transfer, 1, BEACON, 0, 0, 2, true));
+        canonicalConfirmed(store, transfer, BEACON);
         List<Sha256Hash> next = SettlementReferences.select(refs, store, BEACON + 1);
         assertEquals(40, next.size());
         assertTrue(next.containsAll(orders), "all 40 orders backed by T become eligible");
@@ -499,6 +510,7 @@ class SettlementReferencesTest {
 
         when(store.getBlockEvaluationsByhashs(source))
                 .thenReturn(BlockEvaluation.build(source, 1, BEACON, 0, 0, 2, true));
+        canonicalConfirmed(store, source, BEACON);
         assertEquals(List.of(transfer), SettlementReferences.select(Set.of(transfer), store, BEACON + 1),
                 "once the source is confirmed earlier, the transfer is eligible");
     }
@@ -529,6 +541,7 @@ class SettlementReferencesTest {
 
         when(store.getBlockEvaluationsByhashs(fee))
                 .thenReturn(BlockEvaluation.build(fee, 1, BEACON, 0, 0, 2, true));
+        canonicalConfirmed(store, fee, BEACON);
         assertEquals(List.of(hash), SettlementReferences.select(Set.of(hash), store, BEACON + 1));
     }
 
@@ -558,6 +571,7 @@ class SettlementReferencesTest {
 
         when(store.getBlockEvaluationsByhashs(source))
                 .thenReturn(BlockEvaluation.build(source, 1, BEACON, 0, 0, 2, true));
+        canonicalConfirmed(store, source, BEACON);
         assertEquals(List.of(crossHash), SettlementReferences.select(Set.of(crossHash), store, BEACON + 1));
     }
 
@@ -602,8 +616,10 @@ class SettlementReferencesTest {
                 new BlockWrap(orderBlock, BlockEvaluation.build(order, 0, -1, 0, 0, 0, false), params));
         when(store.getBlockEvaluationsByhashs(anchor))
                 .thenReturn(BlockEvaluation.build(anchor, 1, 1, 0, 0, 2, true));
+        canonicalConfirmed(store, anchor, 1);
         when(store.getBlockEvaluationsByhashs(dep))
                 .thenReturn(BlockEvaluation.build(dep, 1, BEACON - 1, 0, 0, 2, true));
+        canonicalConfirmed(store, dep, BEACON - 1);
 
         assertEquals(List.of(order), SettlementReferences.select(Set.of(order, dep), store, BEACON),
                 "the confirmed transfer is historical, the dependent order is the new work");

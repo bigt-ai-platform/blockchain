@@ -39,18 +39,19 @@ public class BeforeStartup {
 					+ "will be rejected until the production keys are pinned.");
 		}
 
-		// set false in test
-		if (serverConfiguration.getCreatetable()) {
-			BlockStoreInterface store = new CorePostgreSQLFullBlockStore(networkParameters, dataSource.getConnection());
-			try {
+		BlockStoreInterface store = new CorePostgreSQLFullBlockStore(networkParameters, dataSource.getConnection());
+		try {
+			if (serverConfiguration.getCreatetable()) {
 				store.create();
-				// update tables to new version after initial setup
 				store.updateDatabse();
-			} finally {
-				store.close();
 			}
+			// C4: refuse to start on a surviving chain whose stored history
+			// the current parser or transaction-size rule rejects on replay.
+			net.bigtai.server.service.ConsensusHistoryPreflight
+					.assertReplayCompatible(store, networkParameters);
+		} finally {
+			store.close();
 		}
-
 	}
 
 	@Autowired

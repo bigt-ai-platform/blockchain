@@ -103,4 +103,24 @@ class AddrManTest {
         assertFalse(addrMan.add(NetAddress.unspecified()));
         assertEquals(0, addrMan.size());
     }
+    @Test
+    void nonRoutableAddressesAreRejectedByAddAndMarkTried() {
+        AddrMan addrMan = new AddrMan(8, 4, 8);
+        String[] bad = {
+                "0.0.0.0", "127.0.0.1", "169.254.1.1", "224.0.0.1", "239.1.2.3",
+                "192.0.0.8", "198.18.0.1", "::", "::1", "ff02::1", "fe80::1"
+        };
+        for (String host : bad) {
+            NetAddress a = NetAddress.fromHost(host, 30318);
+            assertFalse(AddrMan.isRoutable(a), host + " must not be routable");
+            assertFalse(addrMan.add(a), host + " must not enter the new table");
+            addrMan.markTried(a);
+            assertFalse(addrMan.contains(a), host + " must not enter the tried table");
+        }
+        assertEquals(0, addrMan.size());
+        // Private RFC1918 space stays allowed: production meshes use private networks.
+        assertTrue(AddrMan.isRoutable(NetAddress.fromHost("10.1.2.3", 30318)));
+        assertTrue(AddrMan.isRoutable(NetAddress.fromHost("192.168.1.2", 30318)));
+        assertTrue(AddrMan.isRoutable(NetAddress.fromHost("fd00::1", 30318)));
+    }
 }

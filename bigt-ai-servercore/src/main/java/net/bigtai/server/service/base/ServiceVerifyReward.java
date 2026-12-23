@@ -31,6 +31,7 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.server.data.OrderMatchingResult;
 import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
 import net.bigtai.server.service.CacheBlockService;
@@ -299,40 +300,32 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (sd == null || sd.getSlot() < 0) {
 			return null; // genesis — no slot to key on
 		}
-		byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + sd.getSlot());
 		Sha256Hash mine = beacon.getHash();
-		if (raw == null || raw.length == 0) {
+		// F-2 (2026-12-23 review): the canonical confirmed reward row at the
+		// candidate's own reward chainlength is the source of truth. The
+		// node-local slotmap alias is only a cache: a missing alias must not
+		// accept a second confirmed sibling at the slot/height.
+		long candidateChainlength = beaconRewardChainlengthForGate(beacon);
+		Sha256Hash marker = canonicalSlotMarker(beacon, sd.getSlot(), candidateChainlength, store);
+		if (marker == null) {
 			return mine;
 		}
-		Sha256Hash marker = Sha256Hash.wrap(raw);
 		if (marker.equals(mine)) {
 			return null; // already recorded — idempotent
 		}
-		// A marker is live only when the canonical confirmed reward row at its
-		// OWN reward chainlength names it. The per-block txreward.confirmed flag
-		// is node-local mutable state; the unique confirmed-at-height index is
-		// the chain's canonical position. A reorg rewind leaves the stale marker
-		// row behind, but the canonical lookup at that height moves to the new
-		// beacon, so the slot still reopens.
-		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, -1L);
 		net.bigtai.server.service.GhostService.AdoptDecision slotDecision =
-				siblingDecision(beacon, marker, markerConfirmed, false, store);
+				siblingDecision(beacon, marker, true, false, store);
 		if (slotDecision == net.bigtai.server.service.GhostService.AdoptDecision.KEEP) {
-			if (markerConfirmed) {
-				throw new VerificationException.ForkChoiceLossException(" .sameSlot is failed: beacon " + mine
-						+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
-			}
-			return null;
+			throw new VerificationException.ForkChoiceLossException(" .sameSlot is failed: beacon " + mine
+					+ " loses slot " + sd.getSlot() + " to confirmed " + marker);
 		}
 		if (slotDecision != net.bigtai.server.service.GhostService.AdoptDecision.ADOPT) {
 			throw new VerificationException.MissingDependencyException(
 					" .sameSlot is undecided for slot " + sd.getSlot());
 		}
-		if (markerConfirmed) {
-			// Supersede the confirmed marker in the SAME batch as our confirm:
-			// never leave two confirmed rows for one slot across a commit.
-			unconfirmBeaconAndInterval(store, marker);
-		}
+		// Supersede the confirmed marker in the SAME batch as our confirm:
+		// never leave two confirmed rows for one slot across a commit.
+		unconfirmBeaconAndInterval(store, marker);
 		return mine;
 	}
 	/**
@@ -374,34 +367,163 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 */
 	private boolean rewardConfirmedOnCanonicalChain(BlockStoreInterface store, Sha256Hash hash,
 			long chainlengthHint) throws BlockStoreException {
-		if (store == null || hash == null) {
-			return false;
+		return net.bigtai.server.service.CanonicalConfirmation.isConfirmed(
+				hash, store, chainlengthHint);
+	}
+
+	/**
+	 * F-2: derive the confirmed beacon occupying {@code slot} from canonical
+	 * state. The canonical row at the candidate's own reward height is checked
+	 * first; a remaining different-height sibling is located through the
+	 * canonically-verified local alias or a bounded walk of the confirmed reward
+	 * chain. Missing chain state defers rather than opening the slot.
+	 */
+	private Sha256Hash canonicalSlotMarker(Block beacon, long slot, long candidateChainlength,
+			BlockStoreInterface store) throws BlockStoreException {
+		if (slot < 0 || store == null) {
+			return null;
 		}
-		long chainlength = chainlengthHint;
-		if (chainlength < 0) {
-			Block block = store.get(hash);
-			if (block == null) {
-				return false;
-			}
-			if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-				chainlength = 0L;
-			} else if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-				try {
-					RewardInfo ri = getRewardInfo(block);
-					chainlength = ri == null ? -1L : ri.getChainlength();
-				} catch (net.bigtai.server.data.TransientCheckException e) {
-					throw e;
-				} catch (Exception e) {
-					throw new net.bigtai.server.data.TransientCheckException(
-							"canonical marker position is unreadable for " + hash, e);
+		if (candidateChainlength >= 0) {
+			Sha256Hash sameHeight = canonicalGateMarker(store, candidateChainlength);
+			if (sameHeight != null) {
+				Block atHeight = store.get(sameHeight);
+				net.bigtai.core.SlotData sd = null;
+				if (atHeight != null) {
+					try {
+						sd = net.bigtai.core.SlotDataCodec.of(atHeight);
+					} catch (java.io.IOException ignored) {
+						// unreadable slot data: do not treat this height as a slot match
+					}
+				}
+				if (sd != null && sd.getSlot() == slot) {
+					return sameHeight;
 				}
 			}
 		}
-		if (chainlength < 0) {
-			return false;
+		// Local slotmap alias is only a locator/cache; its marker is accepted
+		// only when the canonical confirmed row at the marker's own height names it.
+		byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + slot);
+		if (raw != null && raw.length == 32) {
+			try {
+				Sha256Hash hint = Sha256Hash.wrap(raw);
+				if (rewardConfirmedOnCanonicalChain(store, hint, -1L)) {
+					return hint;
+				}
+			} catch (IllegalArgumentException malformed) {
+				// malformed alias: ignore and derive from chain facts
+			}
 		}
-		TXReward confirmed = store.getRewardConfirmedAtHeight(chainlength);
-		return confirmed != null && hash.equals(confirmed.getBlockHash());
+		// Locate the confirmed same-slot beacon by walking the confirmed reward
+		// chain. Slots strictly increase along the reward chain, so the walk stops
+		// as soon as it passes below the target slot. Incomplete state defers.
+		TXReward tip;
+		try {
+			tip = store.getMaxConfirmedReward();
+		} catch (TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new TransientCheckException("confirmed reward tip is unreadable while locating slot "
+					+ slot, e);
+		}
+		if (tip == null || tip.getBlockHash() == null) {
+			return null;
+		}
+		Sha256Hash cursor = tip.getBlockHash();
+		int steps = 0;
+		while (cursor != null) {
+			if (steps++ >= MAX_SLOT_MARKER_WALK) {
+				throw new TransientCheckException(
+						"confirmed reward walk exceeded bound while locating slot " + slot);
+			}
+			Block block;
+			try {
+				block = store.get(cursor);
+			} catch (TransientCheckException e) {
+				throw e;
+			} catch (Exception e) {
+				throw new TransientCheckException(
+						"confirmed reward block is unreadable while locating slot " + slot, e);
+			}
+			if (block == null) {
+				if (store.isBlockPruned(cursor)) {
+					return null;
+				}
+				throw new TransientCheckException(
+						"confirmed reward block is missing while locating slot " + slot);
+			}
+			if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+				return null;
+			}
+			net.bigtai.core.SlotData bsd;
+			try {
+				bsd = net.bigtai.core.SlotDataCodec.of(block);
+			} catch (Exception e) {
+				throw new TransientCheckException(
+						"confirmed reward SlotData is unreadable while locating slot " + slot, e);
+			}
+			if (bsd != null) {
+				if (bsd.getSlot() == slot) {
+					return cursor.equals(beacon.getHash()) ? null : cursor;
+				}
+				if (bsd.getSlot() < slot) {
+					return null;
+				}
+			}
+			RewardInfo ri;
+			try {
+				ri = new RewardInfo().parseChecked(block.getTransactions().get(0).getData());
+			} catch (Exception e) {
+				throw new TransientCheckException(
+						"confirmed reward header is unreadable while locating slot " + slot, e);
+			}
+			if (ri == null || ri.getPrevRewardHash() == null
+					|| ri.getPrevRewardHash().equals(cursor)) {
+				return null;
+			}
+			cursor = ri.getPrevRewardHash();
+		}
+		return null;
+	}
+
+	private static final int MAX_SLOT_MARKER_WALK = 4096;
+
+	/**
+	 * F-2: the canonical confirmed block at {@code chainlength}, or null when no
+	 * confirmed row occupies the height. Read failures defer (transient), never
+	 * look like an empty height that would admit a second sibling.
+	 */
+	private Sha256Hash canonicalGateMarker(BlockStoreInterface store, long chainlength)
+			throws BlockStoreException {
+		if (store == null || chainlength < 0) {
+			return null;
+		}
+		TXReward row;
+		try {
+			row = store.getRewardConfirmedAtHeight(chainlength);
+		} catch (net.bigtai.server.data.TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new net.bigtai.server.data.TransientCheckException(
+					"canonical confirmed reward row is unreadable at chainlength " + chainlength, e);
+		}
+		return row == null ? null : row.getBlockHash();
+	}
+
+	/** Reward chainlength declared by a beacon's own canonical RewardInfo, or -1. */
+	private long beaconRewardChainlengthForGate(Block beacon) {
+		if (beacon == null || beacon.getTransactions() == null
+				|| beacon.getTransactions().isEmpty()
+				|| beacon.getTransactions().get(0) == null
+				|| beacon.getTransactions().get(0).getData() == null) {
+			return -1L;
+		}
+		try {
+			RewardInfo ri = new RewardInfo()
+					.parseChecked(beacon.getTransactions().get(0).getData());
+			return ri == null ? -1L : ri.getChainlength();
+		} catch (Exception e) {
+			return -1L;
+		}
 	}
 
 	/** pos_state service holding the one-confirmed-beacon-per-chainlength markers. */
@@ -455,18 +577,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (chainlength <= 0) {
 			return null; // genesis / heightless (non-chain) beacon — no height to key on
 		}
-		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
 		Sha256Hash mine = beacon.getHash();
-		if (raw == null || raw.length == 0) {
+		// F-2: derive the one-confirmed-beacon-per-chainlength marker from the
+		// canonical confirmed row, never the node-local cache alias.
+		Sha256Hash marker = canonicalGateMarker(store, chainlength);
+		if (marker == null) {
 			return mine;
 		}
-		Sha256Hash marker = Sha256Hash.wrap(raw);
 		if (marker.equals(mine)) {
 			return null; // HEIGHT_GATE_IDEMPOTENT
-		}
-		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, chainlength);
-		if (!markerConfirmed) {
-			return mine;
 		}
 		net.bigtai.server.service.GhostService.AdoptDecision heightDecision =
 				siblingDecision(beacon, marker, true, false, store);
@@ -501,16 +620,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (beacon.getBlockType() != BlockType.BLOCKTYPE_BEACON || chainlength <= 0) {
 			return false;
 		}
-		byte[] raw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + chainlength);
-		if (raw == null || raw.length == 0) {
-			return false;
-		}
-		Sha256Hash marker = Sha256Hash.wrap(raw);
-		if (marker.equals(beacon.getHash())) {
-			return false;
-		}
-		boolean markerConfirmed = rewardConfirmedOnCanonicalChain(store, marker, chainlength);
-		if (!markerConfirmed) {
+		Sha256Hash marker = canonicalGateMarker(store, chainlength);
+		if (marker == null || marker.equals(beacon.getHash())) {
 			return false;
 		}
 		// A local reconnect optimization may only skip a proven loser. An
@@ -2008,19 +2119,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (wsd == null || wsd.getSlot() < 0) {
 					continue;
 				}
-				byte[] raw = store.getPosState(SLOTMAP_SERVICE, "beacon_" + wsd.getSlot());
-				if (raw == null || raw.length == 0) {
+				long winningChainlength = beaconRewardChainlengthForGate(winning);
+				if (winningChainlength < 0) {
 					continue;
 				}
-				Sha256Hash marker = Sha256Hash.wrap(raw);
+				Sha256Hash marker = canonicalGateMarker(store, winningChainlength);
+				if (marker == null) {
+					continue;
+				}
 				if (marker.equals(winning.getHash())) {
 					continue; // this very block is the marker — idempotent
-				}
-				if (!rewardConfirmedOnCanonicalChain(store, marker, -1L)) {
-					continue; // stale/unconfirmed marker — slot reopens at the gate
-					// (confirmed flag, not chainlength: unconfirm leaves
-					// txreward.chainlength intact, so getRewardChainLength >= 0
-					// is not a confirmation test after a reorg rewind)
 				}
 				if (oldHashes.contains(marker)) {
 					continue; // the unwind below unconfirms it — stale rule applies
@@ -2046,21 +2154,16 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				if (winning.getHash().equals(UtilGeneseBlock.createGenesis(networkParameters).getHash())) {
 					continue;
 				}
-				net.bigtai.core.RewardInfo wri = getRewardInfo(winning);
-				long wcl = wri != null ? wri.getChainlength() : -1L;
+				long wcl = beaconRewardChainlengthForGate(winning);
 				if (wcl <= 0) {
 					continue;
 				}
-				byte[] craw = store.getPosState(CHAINLENMAP_SERVICE, CHAINLEN_KEY_PREFIX + wcl);
-				if (craw == null || craw.length == 0) {
+				Sha256Hash clMarker = canonicalGateMarker(store, wcl);
+				if (clMarker == null) {
 					continue;
 				}
-				Sha256Hash clMarker = Sha256Hash.wrap(craw);
 				if (clMarker.equals(winning.getHash())) {
 					continue; // this very block is the marker — idempotent
-				}
-				if (!rewardConfirmedOnCanonicalChain(store, clMarker, wcl)) {
-					continue; // stale/unconfirmed marker — height reopens at the gate
 				}
 				if (oldHashes.contains(clMarker)) {
 					continue; // the unwind below unconfirms it — stale rule applies

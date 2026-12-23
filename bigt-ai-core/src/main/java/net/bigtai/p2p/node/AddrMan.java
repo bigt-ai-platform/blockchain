@@ -70,7 +70,8 @@ public final class AddrMan {
     }
 
     public synchronized boolean add(NetAddress address, String sourceGroup) {
-        if (address == null || address.port() == NetAddress.UNSPECIFIED_PORT) {
+        if (address == null || address.port() == NetAddress.UNSPECIFIED_PORT
+                || !isRoutable(address)) {
             return false;
         }
         String key = key(address);
@@ -90,7 +91,7 @@ public final class AddrMan {
     }
 
     public synchronized void markTried(NetAddress address) {
-        if (address == null) {
+        if (address == null || !isRoutable(address)) {
             return;
         }
         String key = key(address);
@@ -244,6 +245,74 @@ public final class AddrMan {
             }
         }
         return added;
+    }
+
+    /**
+     * Bitcoin's routability filter: loopback, unspecified, link-local, multicast
+     * and reserved ranges must never enter the peer table from gossip (they
+     * point at the node itself or an unbindable/relay-target range). Private
+     * RFC1918/ULA space stays allowed because production meshes also live on a
+     * private network.
+     */
+    public static boolean isRoutable(NetAddress address) {
+        if (address == null) {
+            return false;
+        }
+        byte[] ip = address.ip();
+        boolean ipv4Mapped = true;
+        for (int i = 0; i < 10; i++) {
+            if (ip[i] != 0) {
+                ipv4Mapped = false;
+                break;
+            }
+        }
+        if (ipv4Mapped && ip[10] == (byte) 0xff && ip[11] == (byte) 0xff) {
+            int a = ip[12] & 0xff;
+            int b = ip[13] & 0xff;
+            if (a == 0 || a == 127 || a >= 224) {
+                return false; // unspecified/loopback/multicast+reserved
+            }
+            if (a == 169 && b == 254) {
+                return false; // link-local
+            }
+            if (a == 192 && b == 0 && (ip[14] & 0xff) == 0) {
+                return false; // 192.0.0.0/24 IETF protocol assignments
+            }
+            if (a == 198 && (b == 18 || b == 19)) {
+                return false; // benchmarking
+            }
+            return true;
+        }
+        boolean allZero = true;
+        for (byte b : ip) {
+            if (b != 0) {
+                allZero = false;
+                break;
+            }
+        }
+        if (allZero) {
+            return false; // ::
+        }
+        // ::1 loopback
+        boolean loopback = true;
+        for (int i = 0; i < 15; i++) {
+            if (ip[i] != 0) {
+                loopback = false;
+                break;
+            }
+        }
+        if (loopback && ip[15] == 1) {
+            return false;
+        }
+        int first = ip[0] & 0xff;
+        if (first == 0xff) {
+            return false; // multicast ff00::/8
+        }
+        // fe80::/10 link-local
+        if (first == 0xfe && (ip[1] & 0xc0) == 0x80) {
+            return false;
+        }
+        return true;
     }
 
     private static int bucketFor(NetAddress address, String sourceGroup, int buckets, int tableSalt) {

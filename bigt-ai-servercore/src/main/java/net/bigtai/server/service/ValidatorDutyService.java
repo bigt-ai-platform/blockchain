@@ -450,7 +450,7 @@ public class ValidatorDutyService {
                 if (store.isBlockPruned(cursor)) {
                     return new DutyHistory(latest, false, "pruned reward block " + cursor);
                 }
-                if (!store.getRewardConfirmed(cursor)) {
+                if (!CanonicalConfirmation.isConfirmed(cursor, store)) {
                     return new DutyHistory(latest, false, "unconfirmed reward block " + cursor);
                 }
                 throw new net.bigtai.exception.BlockStoreException(

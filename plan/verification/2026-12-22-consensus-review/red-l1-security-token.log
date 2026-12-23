@@ -1,0 +1,182 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/5]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 3.440 s <<< FAILURE! -- in net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest
+[ERROR] net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest.aBranchConfirmedTokenAuthorizesEvenWhenTheLocalFlagIsClear -- Time elapsed: 2.062 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a branch-confirmed token authorizes an action even when Token.confirmed is false ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest.aBranchConfirmedTokenAuthorizesEvenWhenTheLocalFlagIsClear(SecurityTokenBranchConfirmationDbTest.java:131)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest.aStaleLocalConfirmedTokenCannotAuthorizeAnAction -- Time elapsed: 1.351 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: 
+a raw store's node-local Token.confirmed flag must not be a consensus authorization ==> expected: <null> but was: <Token 
+ [tokenid=050101010a2066abf38c4a39abf7729179f6aedcdca0d1185458933acfb95696490a380ec0e9071e0425d05bdd861ca73c382ecd1168b2c275fa7532dc5bf470dc16484afb4392b7b78c74d0f9fce67f1c382be4a1bb6cc1443126a6c89078e1a24c3b4d6d6c84b4fc8c1183478d79669ded3b01e7daef7cda80ad9e450187c4aaf55bcb01c065b5d375be6e514b67b0c5d3f3bf0a02e97dc0f0fb5d21c61a9dd47ed761561d37322f3cfd2d624923335dd51d6b3781b5228544dc6afeb8d654a28e42352faf4065b27fc76f22f77c26fe3dd6491a60ca92739eaf8affe573ea17d335542005700ba56b165501567a8e46fdf27758812fd70353be362ffb35828c8715c61cf8a037b6100fb2bb88a70820565db8457c7aa747cdbd22929d3faaa6f36aa1fa43e8f55590c6098c81d4738ba398e70ad09825d69ae37ee4c234a88cdeabe03231e628094662441bf21ad6f0da120bdb39b8b8bd997c9256790c5d55198c93ecf7dbe371d4fd6c74435a91d2a1f74f2d6f8323cbb9e3ee136b8a4d58d0496197a0a3e5d0c75ed97e0d9af81ce5c0cc8de1c0c8bbc25974e7ef1c9068b21e81405ab72d5b742f430f9d556a5726124084929825917468d55e9dcecf1dd261ea017452f35760de15597a31f602d48cbd8270e9bc9abd9be4a178747ee407edbf8cf6ff7d82787644d8a7f567a1dddb57390402074a0729d655c0c3dfab959db95638ffd6487d2dd07b2c547fe81382487569380c5f09ded5131bdd077c16d0c4b809108a8c4f72eab95eb173bd80f62ecdfa34483be8ca4fd4218b7942c730a3805e39922e46bb399b761d4f0488e1fe9edf1b5d43a334792440fae17c0736e2d6ce5858082978ca6cea8e9d2810c040e4185109bb9ef93fe243e29a8cffdd42c6a35c47a053a47ae5369a4e78e475ae0fa9b09fe462753b63942bc0141916dce4efcb7e2b6f7618e288cbfb55b54ff530b8f543f95d1a1be1e8316beebea7113308057f002f4fe6fc52abf2ec20f2446d5e8493bf1c31229ad0b12a9e92f4ee5b83d7baaed3bd351e7356f078db1f0cc4e0d8240118c873937c00c9e7631f6d1d80b94b91fdfc8f1bf0d7d8adfb285a82a30c1b3d45e3280bd6a576566f712dcb3920a09c2566d9ee7bd28ca389ab7f8fb508109aa648225cfc51e85498c1e884ce44730c293ca691f2ab9d6df689de879c02a79a5409d34fcae6431fe77f7760ebb0baa7390f807380c89a8dc06f84b7ffb6461301e5533874cae5f8927c7892d12cdcdfe0bac267846299565ef2c85eaf45bb6e2fb140e7c8422c674a0f02c72d823406500c2a47279184c7a86b3553c22df793568b8d12fa3dc1f4517cde5e5c8b4440978827f8309c6dddf155a0a03dcfbf0bf7655bb2cf1e6f23f5db7e27b0dcac1f6f0f6dccf5892fdf23d0a8fd91583b7c7c561398554755d6a885b4d57782c40f9e1c898d787cbe552f9bf7fb38438fca269ea73a1ef4183ed2ce5c3ea5533bcf11a7e225028984db97468ef6076815f4fdc57befcd2ee769dedd790b0327b5efd300ea21bb566648517c1a01e414d08837e295c8778eb8aacb9a636d49f56bbb487da3df4c3eaf570eb1e4f315f5660ab4a0b02d8057f66203e616b0dfa053ab516986144195d1df17353afee52b01336c10049eea32ebf1a7c777e4dcf553b270c6dc33ef7081b9b5f292e4966590dd2b450d84a33acc04632c3e327bc6d19c3b14c8c2120b9c5e2c0553f3d497ab1bcba8a59b62ed895efc45ee30d046931ae7f040078319bce62361e3785237438f5eb5a6ea5532d2315cc31878919b69a3a571003af6993ca3c42c8dd9f1adc778df41f34eed93e48bdc1e9241af52e37db958a1bcba8a5a69341c135b555c3fd04e349a6e650cd635650992d6b284ff7b1591c4fb5dc038d9528f781a77a8e763dee9424ec75fdf973649e320d07235c0209db2b5c8fd4779f4d00c2ea7f32c3f605b52307594cd1f624e2741a2cdaa623039cd8a1acc748b4807ac539869e06f7a32839c2a344708aa22745e65596a8d1cd238219b425210b026fa39ea944ec9088110b3daafb278dd23dd213ee39cb6a1e0d2904c874bb6277ac2060ad7dff1c10f3cab3bcc1d032e9440e3fd1f6e3cc04b15cdf378a262f9c3e6ca498c8f888896faf50a291d1edb8fbf760e7c011663af1d9a05076236e4ce2d0265ba2fbcb127a4ca7da0f0430b8638b572cfdb628be4d05bc361ff070d7fb799170fc1570dad28884103fee578bbcfd4dac4d3e69831f7dabee23e1ae5638c10e3d1e6ea124e6f238ade0f11969b6395a6b36840346240249aad349c54605b6f6932e665946226a668ef054c5679a9ad0aba24c22d652b7ebd4a4540caad1861ff70528d9eefe5b9d82c07063213c550592f273ceb59e696620424b7c915880c9548c717e2b0b196524b4946914c0bd8c7d30c572ab785970750842a3dbcf90fda17ce20702151a9147cc439363b4ba0d8b9bc3882d4b75c311323b5a20f8c00e7b91213b05e64700b0adae02b2649cdb52f773eccc8b4893641c5319da2ae6f8f065a370530772f2a262e71821abca6d64ff2c4052f491f4b0a193ac0cad996f8583108d965c4fedc0b5f4c26b346ed6501223e876ab8ebf2be7bde2398b0c894c7fb84114d8b57c1544cbea0dfd0f0963d27f490f3c735ef454f59fba6542e0df37af9f0c8cf829adf5ae2671d9dab9b5f1a6fcff5c6ab107f1f69c868c910bd6f9403ad3ccd100052e5f6e66fcbce7744e626c4829ca6fa14ce83d8549fdc47b7922d80bc7f88aaf763de62d6a0b9b75a284de631e8ad99b0b17bcc05a1ee736eb44b90424e02dac353cad4d93827a58faf059f6931740eb1cf002f5a7f7198ba49dfc6e8c0bed6adc2d4d0be62b1f6f27963e2d28afb97853fa7f73d04d70fe8c4c652b66c78e564b53c3c1515358c72bbdddbf7ed5ef82a42d8822a5bf1016de71cdf25a15df12f53fbff1b49e498a070f8de623d80ca3e936c57701a8e617104f57338fdfbfe520c5288d9a74bd7f0c7264c5e5e5049e0cbfcda464829923e88fb19c450f4698a43df49cf66b8d5c3ea584b580a1664a522f9418da2558a5896a0ab70d3a7764d02149599c6646a8e0812a98baa09da88fe3f02c112a60f8bd73264a8c8e8aa784835fcd9acac10c1cb207abeafa8157f72c0ad7d2b73d3c3410e714f8643309b5a988a9c139a9077489792ba86adb5bf13de3ccaa725606e637493fe0d13cb4c0e5094a3cb717bd71699159d7b74b354bc82ca2758322f7b1453fd7f36c58fc12a7f69912ecaa4eeccf45308ee5af1adb825fc876e8e6e9e7122bb54941d4ae4a86b6119ec0b53d04bca54cda7398fba07d5477ec482829a3f064228738813d411414794cbb7fe38534183789258347f79f200c7186838921e19147c475f694534b80dd7beabbc64dc8ced0aeae501c34d7c9b9875ba3d9903d2d8af00fe2b3302d454d972c63462fb457f617920f96734000665f9460472cd0ad56c9140492dcabc346932654b63d2b68ec55f2aa9057a126f9c955ce9874040c9737af88d70327de96d220a04a055d310cfcdadbcfae93ca5284a9af16d0837bee8967d176be704dae74eb80367dd89ae9307fe22a488073ac2328ef87973a3443dd305a99e6b873582840b93, tokenindex=0, tokenname=ACME 
+ , description=null, domainName=null, domainNameBlockHash=domain-prev 
+ , signnumber=1, tokentype=0, tokenstop=false
+ , prevblockhash=null, amount=1000000, decimals=0 
+ , classification=null, language=null, revoked=false]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertNull.failNotNull(AssertNull.java:50)
+	at org.junit.jupiter.api.AssertNull.assertNull(AssertNull.java:35)
+	at org.junit.jupiter.api.Assertions.assertNull(Assertions.java:287)
+	at net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest.aStaleLocalConfirmedTokenCannotAuthorizeAnAction(SecurityTokenBranchConfirmationDbTest.java:116)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   SecurityTokenBranchConfirmationDbTest.aBranchConfirmedTokenAuthorizesEvenWhenTheLocalFlagIsClear:131 a branch-confirmed token authorizes an action even when Token.confirmed is false ==> expected: <true> but was: <false>
+[ERROR]   SecurityTokenBranchConfirmationDbTest.aStaleLocalConfirmedTokenCannotAuthorizeAnAction:116 a raw store's node-local Token.confirmed flag must not be a consensus authorization ==> expected: <null> but was: <Token 
+ [tokenid=050101010a2066abf38c4a39abf7729179f6aedcdca0d1185458933acfb95696490a380ec0e9071e0425d05bdd861ca73c382ecd1168b2c275fa7532dc5bf470dc16484afb4392b7b78c74d0f9fce67f1c382be4a1bb6cc1443126a6c89078e1a24c3b4d6d6c84b4fc8c1183478d79669ded3b01e7daef7cda80ad9e450187c4aaf55bcb01c065b5d375be6e514b67b0c5d3f3bf0a02e97dc0f0fb5d21c61a9dd47ed761561d37322f3cfd2d624923335dd51d6b3781b5228544dc6afeb8d654a28e42352faf4065b27fc76f22f77c26fe3dd6491a60ca92739eaf8affe573ea17d335542005700ba56b165501567a8e46fdf27758812fd70353be362ffb35828c8715c61cf8a037b6100fb2bb88a70820565db8457c7aa747cdbd22929d3faaa6f36aa1fa43e8f55590c6098c81d4738ba398e70ad09825d69ae37ee4c234a88cdeabe03231e628094662441bf21ad6f0da120bdb39b8b8bd997c9256790c5d55198c93ecf7dbe371d4fd6c74435a91d2a1f74f2d6f8323cbb9e3ee136b8a4d58d0496197a0a3e5d0c75ed97e0d9af81ce5c0cc8de1c0c8bbc25974e7ef1c9068b21e81405ab72d5b742f430f9d556a5726124084929825917468d55e9dcecf1dd261ea017452f35760de15597a31f602d48cbd8270e9bc9abd9be4a178747ee407edbf8cf6ff7d82787644d8a7f567a1dddb57390402074a0729d655c0c3dfab959db95638ffd6487d2dd07b2c547fe81382487569380c5f09ded5131bdd077c16d0c4b809108a8c4f72eab95eb173bd80f62ecdfa34483be8ca4fd4218b7942c730a3805e39922e46bb399b761d4f0488e1fe9edf1b5d43a334792440fae17c0736e2d6ce5858082978ca6cea8e9d2810c040e4185109bb9ef93fe243e29a8cffdd42c6a35c47a053a47ae5369a4e78e475ae0fa9b09fe462753b63942bc0141916dce4efcb7e2b6f7618e288cbfb55b54ff530b8f543f95d1a1be1e8316beebea7113308057f002f4fe6fc52abf2ec20f2446d5e8493bf1c31229ad0b12a9e92f4ee5b83d7baaed3bd351e7356f078db1f0cc4e0d8240118c873937c00c9e7631f6d1d80b94b91fdfc8f1bf0d7d8adfb285a82a30c1b3d45e3280bd6a576566f712dcb3920a09c2566d9ee7bd28ca389ab7f8fb508109aa648225cfc51e85498c1e884ce44730c293ca691f2ab9d6df689de879c02a79a5409d34fcae6431fe77f7760ebb0baa7390f807380c89a8dc06f84b7ffb6461301e5533874cae5f8927c7892d12cdcdfe0bac267846299565ef2c85eaf45bb6e2fb140e7c8422c674a0f02c72d823406500c2a47279184c7a86b3553c22df793568b8d12fa3dc1f4517cde5e5c8b4440978827f8309c6dddf155a0a03dcfbf0bf7655bb2cf1e6f23f5db7e27b0dcac1f6f0f6dccf5892fdf23d0a8fd91583b7c7c561398554755d6a885b4d57782c40f9e1c898d787cbe552f9bf7fb38438fca269ea73a1ef4183ed2ce5c3ea5533bcf11a7e225028984db97468ef6076815f4fdc57befcd2ee769dedd790b0327b5efd300ea21bb566648517c1a01e414d08837e295c8778eb8aacb9a636d49f56bbb487da3df4c3eaf570eb1e4f315f5660ab4a0b02d8057f66203e616b0dfa053ab516986144195d1df17353afee52b01336c10049eea32ebf1a7c777e4dcf553b270c6dc33ef7081b9b5f292e4966590dd2b450d84a33acc04632c3e327bc6d19c3b14c8c2120b9c5e2c0553f3d497ab1bcba8a59b62ed895efc45ee30d046931ae7f040078319bce62361e3785237438f5eb5a6ea5532d2315cc31878919b69a3a571003af6993ca3c42c8dd9f1adc778df41f34eed93e48bdc1e9241af52e37db958a1bcba8a5a69341c135b555c3fd04e349a6e650cd635650992d6b284ff7b1591c4fb5dc038d9528f781a77a8e763dee9424ec75fdf973649e320d07235c0209db2b5c8fd4779f4d00c2ea7f32c3f605b52307594cd1f624e2741a2cdaa623039cd8a1acc748b4807ac539869e06f7a32839c2a344708aa22745e65596a8d1cd238219b425210b026fa39ea944ec9088110b3daafb278dd23dd213ee39cb6a1e0d2904c874bb6277ac2060ad7dff1c10f3cab3bcc1d032e9440e3fd1f6e3cc04b15cdf378a262f9c3e6ca498c8f888896faf50a291d1edb8fbf760e7c011663af1d9a05076236e4ce2d0265ba2fbcb127a4ca7da0f0430b8638b572cfdb628be4d05bc361ff070d7fb799170fc1570dad28884103fee578bbcfd4dac4d3e69831f7dabee23e1ae5638c10e3d1e6ea124e6f238ade0f11969b6395a6b36840346240249aad349c54605b6f6932e665946226a668ef054c5679a9ad0aba24c22d652b7ebd4a4540caad1861ff70528d9eefe5b9d82c07063213c550592f273ceb59e696620424b7c915880c9548c717e2b0b196524b4946914c0bd8c7d30c572ab785970750842a3dbcf90fda17ce20702151a9147cc439363b4ba0d8b9bc3882d4b75c311323b5a20f8c00e7b91213b05e64700b0adae02b2649cdb52f773eccc8b4893641c5319da2ae6f8f065a370530772f2a262e71821abca6d64ff2c4052f491f4b0a193ac0cad996f8583108d965c4fedc0b5f4c26b346ed6501223e876ab8ebf2be7bde2398b0c894c7fb84114d8b57c1544cbea0dfd0f0963d27f490f3c735ef454f59fba6542e0df37af9f0c8cf829adf5ae2671d9dab9b5f1a6fcff5c6ab107f1f69c868c910bd6f9403ad3ccd100052e5f6e66fcbce7744e626c4829ca6fa14ce83d8549fdc47b7922d80bc7f88aaf763de62d6a0b9b75a284de631e8ad99b0b17bcc05a1ee736eb44b90424e02dac353cad4d93827a58faf059f6931740eb1cf002f5a7f7198ba49dfc6e8c0bed6adc2d4d0be62b1f6f27963e2d28afb97853fa7f73d04d70fe8c4c652b66c78e564b53c3c1515358c72bbdddbf7ed5ef82a42d8822a5bf1016de71cdf25a15df12f53fbff1b49e498a070f8de623d80ca3e936c57701a8e617104f57338fdfbfe520c5288d9a74bd7f0c7264c5e5e5049e0cbfcda464829923e88fb19c450f4698a43df49cf66b8d5c3ea584b580a1664a522f9418da2558a5896a0ab70d3a7764d02149599c6646a8e0812a98baa09da88fe3f02c112a60f8bd73264a8c8e8aa784835fcd9acac10c1cb207abeafa8157f72c0ad7d2b73d3c3410e714f8643309b5a988a9c139a9077489792ba86adb5bf13de3ccaa725606e637493fe0d13cb4c0e5094a3cb717bd71699159d7b74b354bc82ca2758322f7b1453fd7f36c58fc12a7f69912ecaa4eeccf45308ee5af1adb825fc876e8e6e9e7122bb54941d4ae4a86b6119ec0b53d04bca54cda7398fba07d5477ec482829a3f064228738813d411414794cbb7fe38534183789258347f79f200c7186838921e19147c475f694534b80dd7beabbc64dc8ced0aeae501c34d7c9b9875ba3d9903d2d8af00fe2b3302d454d972c63462fb457f617920f96734000665f9460472cd0ad56c9140492dcabc346932654b63d2b68ec55f2aa9057a126f9c955ce9874040c9737af88d70327de96d220a04a055d310cfcdadbcfae93ca5284a9af16d0837bee8967d176be704dae74eb80367dd89ae9307fe22a488073ac2328ef87973a3443dd305a99e6b873582840b93, tokenindex=0, tokenname=ACME 
+ , description=null, domainName=null, domainNameBlockHash=domain-prev 
+ , signnumber=1, tokentype=0, tokenstop=false
+ , prevblockhash=null, amount=1000000, decimals=0 
+ , classification=null, language=null, revoked=false]>
+[INFO] 
+[ERROR] Tests run: 2, Failures: 2, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.049 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.655 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [  0.208 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.765 s]
+[INFO] l1-order-server .................................... FAILURE [  8.811 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  10.799 s
+[INFO] Finished at: 2026-12-22T19:08:19+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project l1-order-server: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/l1-order-server/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :l1-order-server
+EXIT=1

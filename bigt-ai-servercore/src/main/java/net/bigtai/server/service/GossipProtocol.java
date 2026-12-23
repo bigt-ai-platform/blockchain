@@ -45,10 +45,10 @@ public class GossipProtocol implements DisposableBean {
     private String gossipPeers;
 
     private static final int MAGIC = 0x42474C31;
-    private static final int MSG_BLOCK = 1;
-    private static final int MSG_TRANSACTION = 2;
+    static final int MSG_BLOCK = 1;
+    static final int MSG_TRANSACTION = 2;
     /** Advertises this node's Kafka bootstrap endpoints so peers can discover brokers without DNS. */
-    private static final int MSG_KAFKA_ADVERT = 3;
+    static final int MSG_KAFKA_ADVERT = 3;
     /** Per-peer outbound frame queue cap. Frames are dropped (best-effort gossip)
      *  when a slow peer cannot keep up, instead of blocking the submit path. */
     private static final int GOSSIP_QUEUE_CAPACITY = 100_000;
@@ -66,6 +66,13 @@ public class GossipProtocol implements DisposableBean {
      * list).
      */
     private static final int GOSSIP_MAX_FRAME_BYTES = net.bigtai.params.NetworkParameters.MAX_REWARD_BLOCK_SIZE;
+    /** Per-message frame caps and an aggregate in-flight byte budget (R-1). */
+    private static final int GOSSIP_MAX_ADVERT_BYTES = Integer.getInteger("gossip.maxAdvertBytes", 16 * 1024);
+    private static final int GOSSIP_MAX_TRANSACTION_BYTES = Integer.getInteger("gossip.maxTransactionBytes",
+            NetworkParameters.MAX_DEFAULT_BLOCK_SIZE);
+    private static final long GOSSIP_MAX_INFLIGHT_FRAME_BYTES =
+            Long.getLong("gossip.maxInflightFrameBytes", 128L * 1024 * 1024);
+
     @Autowired
     private NetworkParameters networkParameters;
 
@@ -90,6 +97,68 @@ public class GossipProtocol implements DisposableBean {
     private final Map<String, Socket> peers = new ConcurrentHashMap<>();
     private final Map<String, BlockingQueue<byte[]>> sendQueues = new ConcurrentHashMap<>();
     private volatile boolean running;
+
+    private volatile long maxInflightFrameBytes = GOSSIP_MAX_INFLIGHT_FRAME_BYTES;
+    private final java.util.concurrent.atomic.AtomicLong inflightFrameBytes =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Largest legal frame for a message type, or {@code -1} for an unknown type. */
+    static int maxFrameBytesFor(int type) {
+        return switch (type) {
+            case MSG_BLOCK -> GOSSIP_MAX_FRAME_BYTES;
+            case MSG_TRANSACTION -> Math.min(GOSSIP_MAX_FRAME_BYTES, GOSSIP_MAX_TRANSACTION_BYTES);
+            // An advert is a short JSON list; cap it long before the JSON
+            // parser sees a single byte of an unauthenticated payload.
+            case MSG_KAFKA_ADVERT -> GOSSIP_MAX_ADVERT_BYTES;
+            default -> -1;
+        };
+    }
+
+    static boolean frameLengthAllowed(int type, int len) {
+        int max = maxFrameBytesFor(type);
+        return max > 0 && len > 0 && len <= max;
+    }
+
+    void setMaxInflightFrameBytes(long max) {
+        this.maxInflightFrameBytes = max;
+    }
+
+    long inflightFrameBytes() {
+        return inflightFrameBytes.get();
+    }
+
+    /**
+     * Reserve {@code len} bytes of the aggregate in-flight frame budget before
+     * the reader allocates the frame body. Every connection shares the same
+     * budget, so 256 peers announcing a maximum-size frame cannot turn into
+     * gigabytes of unauthenticated heap.
+     */
+    boolean acquireFrameBudget(int len) {
+        if (len <= 0) {
+            return true;
+        }
+        long cap = maxInflightFrameBytes;
+        while (true) {
+            long current = inflightFrameBytes.get();
+            if (len > cap - current) {
+                return false;
+            }
+            if (inflightFrameBytes.compareAndSet(current, current + len)) {
+                return true;
+            }
+        }
+    }
+
+    void releaseFrameBudget(int len) {
+        if (len <= 0) {
+            return;
+        }
+        long after = inflightFrameBytes.addAndGet(-len);
+        if (after < 0) {
+            // Defensive: never let a double release make the budget negative.
+            inflightFrameBytes.set(0);
+        }
+    }
 
     @PostConstruct
     public void start() {
@@ -202,20 +271,30 @@ public class GossipProtocol implements DisposableBean {
                 if (magic != MAGIC) continue;
                 int type = in.readInt();
                 int len = in.readInt();
-                if (len <= 0 || len > GOSSIP_MAX_FRAME_BYTES) {
+                int maxFrame = maxFrameBytesFor(type);
+                if (!frameLengthAllowed(type, len)) {
                     // Unauthenticated peer announced an impossible frame: drop the
                     // connection instead of allocating what it asked for.
-                    log.warn("Gossip frame rejected: len={} (max={}) from {}", len, GOSSIP_MAX_FRAME_BYTES,
-                            sock.getRemoteSocketAddress());
+                    log.warn("Gossip frame rejected: type={} len={} (max={}) from {}", type, len,
+                            maxFrame, sock.getRemoteSocketAddress());
                     return;
                 }
-                byte[] data = new byte[len];
-                if (!readFrameWithinDeadline(in, data)) {
-                    log.warn("Gossip frame body missed the deadline from {}",
-                            sock.getRemoteSocketAddress());
+                if (!acquireFrameBudget(len)) {
+                    log.warn("Gossip in-flight frame budget exhausted: type={} len={} (budget={}) from {}",
+                            type, len, maxInflightFrameBytes, sock.getRemoteSocketAddress());
                     return;
                 }
-                dispatch(type, data);
+                try {
+                    byte[] data = new byte[len];
+                    if (!readFrameWithinDeadline(in, data)) {
+                        log.warn("Gossip frame body missed the deadline from {}",
+                                sock.getRemoteSocketAddress());
+                        return;
+                    }
+                    dispatch(type, data);
+                } finally {
+                    releaseFrameBudget(len);
+                }
             }
         } catch (Exception e) {
             // connection closed
@@ -255,6 +334,9 @@ public class GossipProtocol implements DisposableBean {
                     mempoolService.submitTransaction(tx);
                 }
                 case MSG_KAFKA_ADVERT -> {
+                    if (data.length > GOSSIP_MAX_ADVERT_BYTES) {
+                        return; // defence in depth: never hand an oversized advert to JSON
+                    }
                     // Merge the peer's broker endpoints into our live bootstrap
                     // set — decentralised discovery without DNS.
                     @SuppressWarnings("unchecked")

@@ -75,6 +75,17 @@ public final class ReferenceVerdicts {
     }
 
     /**
+     * Branch-scoped facts carried by an effects overlay: the ancestry anchor
+     * the overlay was built for and the confirmation position of a block
+     * accepted in the current ordered pass. Consensus helpers read these
+     * instead of inferring branch position from node-local rows.
+     */
+    private interface BranchScoped {
+        Sha256Hash branchAnchor();
+        long effectChainlength(Sha256Hash hash);
+    }
+
+    /**
      * Marker for call-scoped strict confirmation stores. The public
      * ServiceBaseCheck entry points auto-wrap a plain store in a validation
      * view; a strict view opts out so confirmation-time checks never derive
@@ -170,6 +181,24 @@ public final class ReferenceVerdicts {
     /** The plain store underneath a validation view, or {@code store} itself. */
     public static BlockStoreInterface rawStore(BlockStoreInterface store) {
         return store instanceof ValidationView view ? view.rawStore() : store;
+    }
+
+    /** The ancestry anchor an effects overlay was built for, or null. */
+    public static Sha256Hash branchAnchorOf(BlockStoreInterface store) {
+        return store instanceof BranchScoped scoped ? scoped.branchAnchor() : null;
+    }
+
+    /**
+     * Confirmation chainlength of a block accepted earlier in the current
+     * ordered branch-effects pass, or {@code -1}. Cumulative ancestor effects
+     * are indistinguishable here from current-pass effects, so callers must
+     * consult the ancestry summaries first when an anchor is available.
+     */
+    public static long effectConfirmationChainlength(BlockStoreInterface store, Sha256Hash hash) {
+        if (store instanceof BranchScoped scoped && hash != null) {
+            return scoped.effectChainlength(hash);
+        }
+        return -1L;
     }
 
     /** Public marker query for readers outside this class. */
@@ -650,7 +679,7 @@ public final class ReferenceVerdicts {
             }
             boolean confirmed;
             try {
-                confirmed = store.getRewardConfirmed(cursor);
+                confirmed = net.bigtai.server.service.CanonicalConfirmation.isConfirmed(cursor, store);
             } catch (Exception e) {
                 throw new TransientCheckException(
                         "reference branch parent confirmation is unreadable at " + cursor, e);
@@ -1022,7 +1051,7 @@ public final class ReferenceVerdicts {
             return true;
         }
         try {
-            return store.getRewardConfirmed(rewardParent);
+            return net.bigtai.server.service.CanonicalConfirmation.isConfirmed(rewardParent, store);
         } catch (Exception e) {
             throw new TransientCheckException(
                     "reference branch parent confirmation is unreadable at " + rewardParent, e);
@@ -1165,7 +1194,8 @@ public final class ReferenceVerdicts {
             if (allowUnconfirmedParent && beacon != null) {
                 boolean confirmed;
                 try {
-                    confirmed = store.getRewardConfirmed(beaconHash);
+                    confirmed = net.bigtai.server.service.CanonicalConfirmation
+                            .isConfirmed(beaconHash, store);
                 } catch (Exception e) {
                     throw new TransientCheckException(
                             "reference branch beacon confirmation is unreadable at " + beaconHash, e);
@@ -2093,7 +2123,8 @@ public final class ReferenceVerdicts {
         final Map<Sha256Hash, Long> derivedPositions = new HashMap<>();
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
-                new Class<?>[] { BlockStoreInterface.class, ValidationView.class, EffectsOverlay.class },
+                new Class<?>[] { BlockStoreInterface.class, ValidationView.class, EffectsOverlay.class,
+                        BranchScoped.class },
                 (proxy, method, args) -> {
                     if (method.getDeclaringClass() == ValidationView.class) {
                         if ("validationBase".equals(method.getName())) {
@@ -2104,6 +2135,16 @@ public final class ReferenceVerdicts {
                             // Preserve the effects overlay if a caller rewraps
                             // this proxy for validation-mode reads.
                             return proxy;
+                        }
+                    }
+                    if (method.getDeclaringClass() == BranchScoped.class) {
+                        if ("branchAnchor".equals(method.getName())) {
+                            return branchAnchor;
+                        }
+                        if ("effectChainlength".equals(method.getName())) {
+                            Sha256Hash hash = (Sha256Hash) args[0];
+                            Boolean verdict = effects.verdict(hash);
+                            return verdict != null && verdict ? effects.beaconChainlength : -1L;
                         }
                     }
                     String name = method.getName();

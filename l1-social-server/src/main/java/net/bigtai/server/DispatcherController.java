@@ -169,6 +169,15 @@ public class DispatcherController extends BaseDispatcherController {
 			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 			return true;
 		}
+		case activateValidator: {
+			String reqStr = new String(bodyByte, java.nio.charset.StandardCharsets.UTF_8);
+			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+			String pubkeyHex = (String) request.get("pubkey");
+			long epoch = Long.parseLong(request.getOrDefault("epoch", "0").toString());
+			stakeService.activateValidator(Utils.HEX.decode(pubkeyHex), epoch, store);
+			this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+			return true;
+		}
 		case submitAttestation: {
 			net.bigtai.core.AttestationData att = Json.jsonmapper().readValue(
 					new String(bodyByte, java.nio.charset.StandardCharsets.UTF_8),

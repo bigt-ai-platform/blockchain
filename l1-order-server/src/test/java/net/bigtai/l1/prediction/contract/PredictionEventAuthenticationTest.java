@@ -39,6 +39,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
 import net.bigtai.core.TokenKeyValues;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
 import net.bigtai.layer1.params.OrderMatchL1Params;
@@ -366,8 +367,15 @@ class PredictionEventAuthenticationTest {
     @Test
     void stablecoinCollateralAndOutcomeTokensAreRejected() throws Exception {
         Token collateral = stablecoinToken("coll-token");
+        Sha256Hash tokenBlock = Sha256Hash.of("coll-token-block".getBytes(StandardCharsets.UTF_8));
+        collateral.setBlockHash(tokenBlock);
+        Sha256Hash beacon = Sha256Hash.of("coll-token-beacon".getBytes(StandardCharsets.UTF_8));
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID("coll-token")).thenReturn(List.of(collateral));
+        when(store.getConfirmingBeacon(tokenBlock)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(1L);
+        when(store.getRewardConfirmedAtHeight(1L))
+                .thenReturn(new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 1L));
 
         assertThrows(IllegalStateException.class, () -> executor.enforceCollateralPolicy(store, cfg, 10, params));
 

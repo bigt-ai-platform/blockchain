@@ -1,0 +1,21 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[30m2026-12-22T23:17:54,291[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: no inactivity-leak owner row for beacon a81681eaeb708f9d6f767b49bdcd0e4c4c19aa5dfbc19a9d62895256871b37a5; nothing to revert
+[30m2026-12-22T23:17:56,464[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: dropping malformed inactivity-leak owner row owner_3ba6c781bcb59d32915a095413c7cfaf213355b4ed8db533b93e02ab577c40dc: not-a-number
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[30m2026-12-22T23:18:06,805[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+[30m2026-12-22T23:18:06,881[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+[30m2026-12-22T23:18:10,017[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+[30m2026-12-22T23:18:10,079[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+[30m2026-12-22T23:18:20,186[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 0 (beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6)
+[30m2026-12-22T23:18:20,230[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 0 (beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6)
+[30m2026-12-22T23:18:23,211[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: keeping inactivity leak for epoch 0 (another confirmed beacon owns it)
+[30m2026-12-22T23:18:23,218[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: keeping inactivity leak for epoch 0 (another confirmed beacon owns it)
+[30m2026-12-22T23:18:24,841[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: no inactivity-leak owner row for beacon 55b47933728fbeb6b5ef5987bad6953a69106e3fd98e2ae1d5b6d21cdc441916; nothing to revert

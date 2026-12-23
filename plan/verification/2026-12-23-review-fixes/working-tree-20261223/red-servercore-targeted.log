@@ -1,0 +1,128 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m4[m, [1;31mFailures: [0;1;31m2[m, Errors: 0, Skipped: 0, Time elapsed: 5.639 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.base.[1mBeaconTimeWindowBoundaryDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.base.BeaconTimeWindowBoundaryDbTest.onlyTheFirstBeaconAfterGenesisSkipsTheSignedSlotAnchor -- Time elapsed: 1.274 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: a non-genesis parent without SlotData is not a valid unchecked anchor ==> expected: <false> but was: <true>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertFalse.failNotFalse(AssertFalse.java:63)
+	at org.junit.jupiter.api.AssertFalse.assertFalse(AssertFalse.java:36)
+	at org.junit.jupiter.api.Assertions.assertFalse(Assertions.java:239)
+	at net.bigtai.server.service.base.BeaconTimeWindowBoundaryDbTest.onlyTheFirstBeaconAfterGenesisSkipsTheSignedSlotAnchor(BeaconTimeWindowBoundaryDbTest.java:121)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.base.BeaconTimeWindowBoundaryDbTest.missingParentDefersExplicitlyInsteadOfFailingOpen -- Time elapsed: 0.972 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: Expected java.lang.reflect.InvocationTargetException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:35)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3128)
+	at net.bigtai.server.service.base.BeaconTimeWindowBoundaryDbTest.missingParentDefersExplicitlyInsteadOfFailingOpen(BeaconTimeWindowBoundaryDbTest.java:107)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m2[m, [1;31mFailures: [0;1;31m1[m, [1;31mErrors: [0;1;31m1[m, Skipped: 0, Time elapsed: 5.210 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.base.[1mSlotChainlengthMarkerDerivedDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling -- Time elapsed: 2.308 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: the candidate with the branch majority vote must win the gate ==> expected: <66e7eb206ffdac91bdc390dfa7a409c81a35bec0c668083831714b24bb37eebb> but was: <null>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertEquals.failNotEqual(AssertEquals.java:197)
+	at org.junit.jupiter.api.AssertEquals.assertEquals(AssertEquals.java:182)
+	at org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1156)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.assertSameOutcomeAndCanonicalCleanup(SlotChainlengthMarkerDerivedDbTest.java:206)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling(SlotChainlengthMarkerDerivedDbTest.java:190)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling -- Time elapsed: 2.897 s <<< ERROR!
+net.bigtai.server.data.TransientCheckException: embedded attestation key lookup failed
+	at net.bigtai.server.service.GhostService.embeddedAttestationsOf(GhostService.java:2036)
+	at net.bigtai.server.service.GhostService.latestEmbeddedVotes(GhostService.java:1988)
+	at net.bigtai.server.service.GhostService.decideAdoptBranch(GhostService.java:1068)
+	at net.bigtai.server.service.GhostService.decideSiblingPreference(GhostService.java:1041)
+	at net.bigtai.server.service.base.ServiceVerifyReward.siblingDecision(ServiceVerifyReward.java:540)
+	at net.bigtai.server.service.base.ServiceVerifyReward.sameChainlengthGateEntry(ServiceVerifyReward.java:446)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.invoke(SlotChainlengthMarkerDerivedDbTest.java:219)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.assertSameOutcomeAndCanonicalCleanup(SlotChainlengthMarkerDerivedDbTest.java:202)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling(SlotChainlengthMarkerDerivedDbTest.java:185)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+Caused by: net.bigtai.core.PubkeyLookupException: attester key not indexed yet: a86a64e2d9d7313c54224996be851f16d3595cb0
+	at net.bigtai.core.SlotDataCodec.decodeCompact(SlotDataCodec.java:400)
+	at net.bigtai.core.SlotDataCodec.decode(SlotDataCodec.java:42)
+	at net.bigtai.server.service.GhostService.embeddedAttestationsOf(GhostService.java:2027)
+	... 13 more
+
+[30m2026-12-22T23:11:23,798[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: Bootstrap proposer check capped at 1024 deposits; beacon 590ff43d50f96aae4671aa30721a0a1d7838489297d673f04ce0d7ff0f7a898a not authenticated in this pass
+[30m2026-12-22T23:11:23,801[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.b.ServiceBaseCheck[m: Bootstrap-window beacon verification failed (slot=3235, block=590ff43d50f96aae4671aa30721a0a1d7838489297d673f04ce0d7ff0f7a898a): proposer signature matches no local deposit — will retry while local state replays
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m1[m, [1;31mFailures: [0;1;31m1[m, Errors: 0, Skipped: 0, Time elapsed: 11.93 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.base.[1mBootstrapProposerCapDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.base.BootstrapProposerCapDbTest.beaconSignedByTheLastSortedElectedValidatorIsAcceptedBeyondTheCap -- Time elapsed: 11.93 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: the chain-elected proposer after sorted index 1024 must authenticate in bootstrap ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.server.service.base.BootstrapProposerCapDbTest.beaconSignedByTheLastSortedElectedValidatorIsAcceptedBeyondTheCap(BootstrapProposerCapDbTest.java:139)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[30m2026-12-22T23:11:25,769[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 0 (beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6)
+[30m2026-12-22T23:11:28,563[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: keeping inactivity leak for epoch 0 (another confirmed beacon owns it)
+[[1;31mERROR[m] [1;31mTests [0;1mrun: [0;1m2[m, Failures: 0, [1;31mErrors: [0;1;31m2[m, Skipped: 0, Time elapsed: 4.764 s[1;31m <<< FAILURE![m -- in net.bigtai.server.service.[1mLeakOwnerBranchDeterminismDbTest[m
+[[1;31mERROR[m] net.bigtai.server.service.LeakOwnerBranchDeterminismDbTest.missingOwnerAliasRevertsIdenticallyDespiteOrphanSiblingOwnerRow -- Time elapsed: 1.964 s <<< ERROR!
+net.bigtai.server.data.TransientCheckException: inactivity-leak owner row is missing for beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6 while durable leak state exists
+	at net.bigtai.server.service.CasperService.revertInactivityLeak(CasperService.java:6281)
+	at net.bigtai.server.service.LeakOwnerBranchDeterminismDbTest.missingOwnerAliasRevertsIdenticallyDespiteOrphanSiblingOwnerRow(LeakOwnerBranchDeterminismDbTest.java:112)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] net.bigtai.server.service.LeakOwnerBranchDeterminismDbTest.canonicallyConfirmedSiblingKeepsLeakOnBothStoresWithoutOwnerAlias -- Time elapsed: 2.799 s <<< ERROR!
+net.bigtai.server.data.TransientCheckException: inactivity-leak owner row is missing for beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6 while durable leak state exists
+	at net.bigtai.server.service.CasperService.revertInactivityLeak(CasperService.java:6281)
+	at net.bigtai.server.service.LeakOwnerBranchDeterminismDbTest.canonicallyConfirmedSiblingKeepsLeakOnBothStoresWithoutOwnerAlias(LeakOwnerBranchDeterminismDbTest.java:133)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[[1;31mERROR[m] [1;31mFailures: [m
+[[1;31mERROR[m] [1;31m  BeaconTimeWindowBoundaryDbTest.missingParentDefersExplicitlyInsteadOfFailingOpen:107 Expected java.lang.reflect.InvocationTargetException to be thrown, but nothing was thrown.[m
+[[1;31mERROR[m] [1;31m  BeaconTimeWindowBoundaryDbTest.onlyTheFirstBeaconAfterGenesisSkipsTheSignedSlotAnchor:121 a non-genesis parent without SlotData is not a valid unchecked anchor ==> expected: <false> but was: <true>[m
+[[1;31mERROR[m] [1;31m  BootstrapProposerCapDbTest.beaconSignedByTheLastSortedElectedValidatorIsAcceptedBeyondTheCap:139 the chain-elected proposer after sorted index 1024 must authenticate in bootstrap ==> expected: <true> but was: <false>[m
+[[1;31mERROR[m] [1;31m  SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling:190->assertSameOutcomeAndCanonicalCleanup:206 the candidate with the branch majority vote must win the gate ==> expected: <66e7eb206ffdac91bdc390dfa7a409c81a35bec0c668083831714b24bb37eebb> but was: <null>[m
+[[1;31mERROR[m] [1;31mErrors: [m
+[[1;31mERROR[m] [1;31m  LeakOwnerBranchDeterminismDbTest.canonicallyConfirmedSiblingKeepsLeakOnBothStoresWithoutOwnerAlias:133 » TransientCheck inactivity-leak owner row is missing for beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6 while durable leak state exists[m
+[[1;31mERROR[m] [1;31m  LeakOwnerBranchDeterminismDbTest.missingOwnerAliasRevertsIdenticallyDespiteOrphanSiblingOwnerRow:112 » TransientCheck inactivity-leak owner row is missing for beacon b3f3c89ba80e889e6d691b80e50c764acbb020c300d9ed61f19a7abf5f1cf2e6 while durable leak state exists[m
+[[1;31mERROR[m] [1;31m  SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling:185->assertSameOutcomeAndCanonicalCleanup:202->invoke:219 » TransientCheck embedded attestation key lookup failed[m
+[[1;31mERROR[m] [1;31mTests run: 9, Failures: 4, Errors: 3, Skipped: 0[m
+[[1;31mERROR[m] Failed to execute goal [32morg.apache.maven.plugins:maven-surefire-plugin:3.2.3:test[m [1m(default-test)[m on project [36mbigt-ai-servercore[m: [1;31mThere are test failures.[m
+[[1;31mERROR[m] [1;31m[m
+[[1;31mERROR[m] [1;31mPlease refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.[m
+[[1;31mERROR[m] [1;31mPlease refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.[m
+[[1;31mERROR[m] -> [1m[Help 1][m
+[[1;31mERROR[m] 
+[[1;31mERROR[m] To see the full stack trace of the errors, re-run Maven with the [1m-e[m switch.
+[[1;31mERROR[m] Re-run Maven using the [1m-X[m switch to enable full debug logging.
+[[1;31mERROR[m] 
+[[1;31mERROR[m] For more information about the errors and possible solutions, please read the following articles:
+[[1;31mERROR[m] [1m[Help 1][m http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[[1;31mERROR[m] 
+[[1;31mERROR[m] After correcting the problems, you can resume the build with the command
+[[1;31mERROR[m]   [1mmvn <args> -rf :bigt-ai-servercore[m

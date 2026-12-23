@@ -94,6 +94,8 @@ public class ElectionSeedIndependentIT {
         byte[] seedB = RandaoService.seedForAncestry(anchorB, slot, spe, store);
         assertArrayEquals(seedA, seedB,
                 "changing the candidate/boundary block and its parent above the fixed window must not move the seed");
+        assertArrayEquals(seedA, RandaoService.seedForAncestry(prefixTip, slot, spe, store),
+                "the anchor at the exact end of the boundary epoch must select the same fixed seed");
 
         // Varying the anchor chainlength offset within the same chain epoch
         // (boundary offsets 0, 1 and 2) must not select another seed, on either
@@ -137,6 +139,8 @@ public class ElectionSeedIndependentIT {
         Block anchorB = extend(prefixTip, top + 1, 6L * spe, 606);
         long slot = 6L * spe + 1L;
         byte[] seed = RandaoService.seedForAncestry(anchorA, slot, spe, store);
+        assertArrayEquals(seed, RandaoService.seedForAncestry(prefixTip, slot, spe, store),
+                "the exact epoch-edge anchor must select the same no-commitment fallback seed");
         for (long offset = 0; offset <= 2; offset++) {
             long anchorCl = top + 1L + offset;
             Block offsetA = store.get(findAt(anchorA, anchorCl).getHash());

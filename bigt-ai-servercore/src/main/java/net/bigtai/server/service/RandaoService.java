@@ -723,13 +723,21 @@ public class RandaoService {
             }
             return null;
         }
-        // The commit/reveal epoch is fixed on the CHAIN axis (the anchor's
-        // chain epoch), capped by the requested slot's epoch so a lagging
-        // node's earlier slot uses the same historical seed, and never read
-        // from a slot-selected boundary block's chainlength.
+        // The commit/reveal epoch is fixed on the CHAIN axis, capped by the
+        // requested slot's epoch so a lagging node's earlier slot uses the
+        // same historical seed, and never read from a slot-selected boundary
+        // block's chainlength.
+        //
+        // H1: the highest boundary epoch whose whole reveal window
+        // [B*S, (B+1)*S) is available on this ancestry is:
+        //     max B = floor((anchorChainlength + 1) / S) - 1
+        // At the last position of a chain epoch (anchorChainlength = (B+1)*S-1)
+        // the old `anchorChainlength / S` term dropped the epoch and picked
+        // B-1, so a boundary-offset shift at that exact edge changed the seed.
         long anchorEpoch = anchorChainlength / slotsPerEpoch;
         long slotEpoch = slot >= 0 ? slot / slotsPerEpoch : anchorEpoch + 1L;
-        long commitRevealEpoch = Math.min(slotEpoch, anchorEpoch + 1L) - 2L;
+        long availableBoundaryEpoch = Math.floorDiv(anchorChainlength + 1L, slotsPerEpoch) - 1L;
+        long commitRevealEpoch = Math.min(slotEpoch - 2L, availableBoundaryEpoch);
         long voteAnchorChainlength = commitRevealEpoch >= 0
                 ? safeMultiply(commitRevealEpoch + 1L, slotsPerEpoch) : -1L;
         long checkpointChainlength = commitRevealEpoch >= 0

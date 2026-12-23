@@ -1,0 +1,219 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[[1;34mINFO[m] Scanning for projects...
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1mReactor Build Order:[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] bigt-ai                                                            [pom]
+[[1;34mINFO[m] bigt-ai-core                                                       [jar]
+[[1;34mINFO[m] bigt-ai-servercore                                                 [jar]
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m-------------------------< [0;36mnet.bigtai:bigt-ai[0;1m >-------------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai 0.6.120                                           [1/3][m
+[[1;34mINFO[m]   from pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ pom ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m----------------------< [0;36mnet.bigtai:bigt-ai-core[0;1m >-----------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai-core 0.6.120                                      [2/3][m
+[[1;34mINFO[m]   from bigt-ai-core/pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ jar ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:resources[m [1m(default-resources)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/main/java to target/classes
+[[1;34mINFO[m] Copying 1 resource from src/main/resources to target/classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:compile[m [1m(default-compile)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:testResources[m [1m(default-testResources)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/test/java to target/test-classes
+[[1;34mINFO[m] Copying 1 resource from src/main/resources to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:testCompile[m [1m(default-testCompile)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32msurefire:3.2.3:test[m [1m(default-test)[m @ [36mbigt-ai-core[0;1m ---[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m-------------------< [0;36mnet.bigtai:bigt-ai-servercore[0;1m >--------------------[m
+[[1;34mINFO[m] [1mBuilding bigt-ai-servercore 0.6.120                                [3/3][m
+[[1;34mINFO[m]   from bigt-ai-servercore/pom.xml
+[[1;34mINFO[m] [1m--------------------------------[ jar ]---------------------------------[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:resources[m [1m(default-resources)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/main/java to target/classes
+[[1;34mINFO[m] Copying 2 resources from src/main/resources to target/classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:compile[m [1m(default-compile)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Nothing to compile - all classes are up to date.
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mresources:3.3.1:testResources[m [1m(default-testResources)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Copying 0 resource from src/test/java to target/test-classes
+[[1;34mINFO[m] Copying 2 resources from src/main/resources to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32mcompiler:3.13.0:testCompile[m [1m(default-testCompile)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m--- [0;32msurefire:3.2.3:test[m [1m(default-test)[m @ [36mbigt-ai-servercore[0;1m ---[m
+[[1;34mINFO[m] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[[1;34mINFO[m] 
+[[1;34mINFO[m] -------------------------------------------------------
+[[1;34mINFO[m]  T E S T S
+[[1;34mINFO[m] -------------------------------------------------------
+[[1;34mINFO[m] Running net.bigtai.store.[1mStakeActivationFactDbTest[m
+[30m2026-12-22T12:43:56,633[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: C6: seeded the bond set from 0 STAKE block(s)
+[30m2026-12-22T12:43:56,667[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: Applied chain-derived stake deposit (bond set) for pubkey=050101010a20652956c5d8ae7bce91902c7747ef7e7302ef448fe9488d6f7ccaabd26a46c6036766023faba8dfb7549891031bb69664eed57399f86fd0f9b5a36967e4698b43c072d080e4d69e79a1ff73b1bb50492dda9f4e34cadc248b111d48cafd161c95e432ce8cdf2f99867ed68d68bd5ab37bb05e6affc44c350cd43d16b5ce454ba83cc35ea2104192681696a110f097e8bfe822515a6a3a269dc0c70fe15c6e63a7a066064590e7f2b26af94a34bfabedc6a805755077282e3da1dbc1c448e05e4cbebfe34c82793593c9621823c3eebdf07dc5d1cbcc7f0268b947211fac7c9c64587b36389ceb7596610f8c5d05953ae89dc7caeac3878b39c3effb8caf7458d67557e57cc996f4fc8d32838163357e78aaa99cdc5711a6551a2e9bc0f0498cdc427658aaee615b486d25a96a81d2729fdf38515527d0fe8b4512196dfe0c869eb1d56dde3b9328e5df3ea52bcdc5234a711c10f7448e1f01272f6aa90fb9732b1f11e8a5f74763ea3315584971b659969b4321815a64583af4241e31958e165b04efd8f1dec651d87935788a4a2d93193d0bdb34c3ecfb305e54a270885022ac752049d75acc1bf5d1e65d6cac8bb3f2f1c922e6896afd171b986c6fb5d95d316e791c8b4a982a174f5ef7467905a2f23a5c41b23267684a35c0da2047ccfc6ec63d6c76d4a88a62557b83e20b8f260a4e9320d2a5b8c1af83910f23ba49bd32c79e4e35627ef98044e9c36d590a35b0c550343a0c4e1d7fdc04b4e1157c8868c7152c2ed9864c0db620404f7c94ea8edbc4b13c57c7ef2a62c8ff47da9e299c3baed84645b435eda399f855a74568913c7667ee1cd5ac6d7782f5abd95b653a0d515e429dfd1d2a16e8fdd96b9066046e2ad1b5dc56df96dcd932def46a07cabd23c18758778eb2429bb184132027a94e7188904f732f336cd01cc8e6af1579f75f093660a66e6d8478c671cea730e78fd82e045e9ac7e754c559caef98af56113465a9c0206f28913bf336dc1f04d4cf55e37095a9887565bc9d59db2da587178e3000f6112a5677f399770329eeacb5e62b58e238abe72b33fb740634c2090069adf1ce66d1d6773b4c4e77e9b5cb621dc9aec5a56e64c16b19a4bb9bc2ead5cd81ba181ab587ad984de36733e560f9d37a2d1db9cfe730a3209a2faa18289a55c90bfce66d725a3c8f317bbc7d3c0faacf504a813f0c8392611a0d257df99a6e4d9befc5b235b0d4233f887ba9d6d6e442eca5b0459492955efccd21b190df01ab5762f9e42561ac31daa9c5d824aa123e9c5dcce906833197e24b4b93ad37e243b727c4c08a0f1abfb260dc3ee582d152415a7d5eaecb42ee55036380dd3a7e38e93f4cc467e5bb92ebc2846a4a212da9435dd60bbace3d1f9187dbdb2e25fb2557d453391ff0db938687b267a0457267b7b0339082f59ca5f31b4afa0277b365983f0d4c50a8282c0432bafe294bb6d5dbf7a6c0e430445f10306a23900ecd68e1cc41cc6a727b867a8568f0a944f009dcd926109790ad5372dfc0738e90311c0e09ed5f4810d73727593d10968fc97f74e7b0298642dcef7196d3c2340b036d5d1011234ae55e19957800169ab0a203225ee542b804990346239583eeb00f945da448797b5857b8cb8a4967cc8ae60e72d7df883a86bc5464926243931594e6aa0eb47e48616542680ea14fc9f030e7f3bf6ed3df54d7a52a382677a08f91ec3f0c547c65b1bb552fc853960a8c38c25b76f1df795c8fb719acecbf00b9d1f939c09408776e343688ab0e4f776a9325078885e1edb0962f0d0dec101361618994fad70f553c32243941824372cae0577dee6e5bbe72299716cf0a8f034f5d41b8d9f5b2d6b7190ea9b7061118ec3df8314dcb0a4aa9fc309e57bcf22679b00195c22d2bf83d16787c7c234d1cfe646fca8e682e143a02281346b684f008c7356f62ba5f9771e4965bc5cbce6c26bb43c76a32ca7b1d45ff81b09af1cecf44619f564f86f64bde08d73bdc2189c36368fb51669b1b7b3f02f44cce75461c719d876a155afb7571722c268acc74ef9a2ac71c31714c8ee172a03791573d7164dc7446e3bf2ca1077f512b1bd5e4d5bb89a508c5e7e62f43a873acf6e7b74a3e7a5794703270593504c5133af7894e5967a2ab303972dc14655ebbb1e8aa3312de6ff279ebcaff770c7e726d219ebeb98757aa7ad9e91dc20362d4a9507302e1cdb074a85ffc05f4dfc78c09b7c70911edd4df4b2de7fda6247c97cc659eca7e64c5d47c034e50011ff29642ca4e9d8d39864ae9d7837226039443f0ba339239e6e1d17e0543fb14970cf62addc5f8b042a09ce73e40b8b036f096d3b8f9e78293470f6770fe0edc1fb80ea51850790957e19bf4e1a94e3a8f5a7931778b323295395ee8853d5aedaa5ca35157e47796bc17d38a429276a8651304dd3efb72ff1c69b40ac51c593fa94ef9e2325bb55381ca647adc9466fe3f1716201f6f2d617e54d15f8a54ce1b979bcb33f9da43d30dd5722ef46fd785d9801050207a4d32ec5cb65684e3b4f7d22d2c513378a64ba3187de19b50d22161b4cef535aaf62f3f8b9f9f28fd9c5dae1d448fe9040b8acf0498c943b91528995111d17673cb2b72e7ec5d28f63aa5b6519231db7bc34221fe73aa57cf55ab2549a11b385dc9bcdf73ce2ad367e5fe9b4974b2bc87f66d7b8d2f4d6ffa97d0326228624be4ff9ccb3eb7cd5462b479c9b259bbbd58f8b0c97e9a6f7913234f3900b6a49b85663b743c69c44035d03b0ac9dc94e3e45b452dd8bb8daf69eb3e013daf036b88065d3461a9a9d8bb0209dcb5eb97d47f547d9fc905118d8dda896bcf170a49f8f0a389d3882d3e4e0b8171aa0cb341a7874ddb33fecdbf140f24d1d3f0abf9b3f463aa5f3f7371d2cda578b5074a25eea8d7b7adf9016489db8620673e38c3b3f1b125c60df3e575f5211e5fbeeee11c565265c7c6dff6baca1afe555079671b4ccc33fd3fa8b9d282ed5ee369775990ca7c14d1d0afd7cb8fb76659580d51d87481ead5c2dcc80441dce8c7a40505dcfce4c480a72013c194759a8da903c886b3b1000ab6ca081e2b5b2c8870802199d8584a514792db89c479a15afefedbb1acbcae66b39232e4446d1d8076ef45c4b2f0a7d151f944c994a094da8f0847b5bd8a07a7127788e36e43a9766fb20643ee474eae0c0212c32fae67929abd426f85bf9805dd008ec7bd558d2ed0bed4410e1149e49c60f183807aa616d3096d27bde397d6bba92cb20120324100796c5ea820cc5ecfcedba3f25a46a16dbdf1f36b329a5f2d31fc5b85a5e90b2b00528da587ea985f8edd08118db11889d2b53c7d872c1f1320a1fab065e2d71e162945587583bd6892ee28dd1df7dbc9d5fe564d6f636dbce93da97fab78b9d77d764668c866ddb402e81c87d83d9e4b078335fb28acadc976f2155f851a3eb8db292ae2ea23a9380bb5708cc7ba607b9b6a900b2e1ab9c02d5a4df15163c1cf0159668c7fad23f5c7afbbd4a177b935210c4505c19d65b54640f2b5f39d651fb507aa81c35e9158b324f28b01230e51e1a93478484538ca74c7c0fb03a06745ca7840a201d9fbe96b012a8c0679557776a4b4865ab1173ba909a0297cfe92a42a6c299281a56400af8713f1bbd493bb907aed amount=32000000000 block=63b28ecdae1bfe85ae34efa982545c15fcd1ad712affcdb058f4ee28aaca952b
+[30m2026-12-22T12:43:57,886[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: C6: seeded the bond set from 0 STAKE block(s)
+[30m2026-12-22T12:43:57,914[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: Applied chain-derived stake deposit (bond set) for pubkey=050101010a20b3df7b43f9dac4788a0a653b4b2cdcae916bc3cc8d8a59368b232cd8a2e76660ae17c8fddaabc97bd88986582de941d7a9f442fafb90511116fe67fa67ec3e6c38595030ceab337921b4dc68e75d49ec1775e8007a09ad1ddcc6d21d7b9c6138b88075f0368575a08ac601636218a27ecf759b8825fedcb31ddaf8b83f413c85a9f28f876135c28e86259b614baf1cdf2e72ddd2a2c1a595238084101a15a6c805ba7770b784509c6283b9641582c20d1135427637d131f363bb50f2cedd12c9f4194e718ae53c41cd3aa58a27fc130599a10b028e3e2ecbf8c1be3640e212897cf75443a393b2ef2072d96817f0317f795de269f62936022ad4f9cf3711ed51563b96f90975336b3f261f1aaea54bf11b56983ca6444a0d6dc3b88ecd52078d07435314280966e89e9098411fe7207de311b271a40594bf3ccdace8e615ad0d9c1e512b1b2de4eda3ca3b40b41997d5b65d9dc3a714512c73361ddea0f3cdb9628d92b6832655bb9aa756df95306e2304b94029cec2d73485ec3dfb8145e887670c55bb4ec0c6ba0817183da3ecd13324ff1f8d3b4100696cb866e84710a1c0066f1533628167d05f5af70e2197238e9aaf8a540e0553d5c406b27a89156bb58d3ee1a9a8a4c44845699346199503c39736a495a5dc6f833acd53ff608598cea3e2331e1c777928c75934c775907aac9ce6a3011a57dba22727bb44d739839c764da158920bbb3a3b5bd1d994cc32b53b816bedfeeeecf7221431f364ffdcc57b3d070b7901a71b94b9618b4cf53785cc7eb13dac764dfdc7a5a55369b83e1256d08ba4bd95d91ad759b413f498e8267ce4c8de712069ed9c9c07ed99497b80adf844bb6cc1a117eea81fca7294f8b2e950cf772fbae4521390d11063916db0e2c548998ffe427d691f7160807faf7ec89820c7559e9702793256e4dd035ad772ae7f30f2a40ceb85c33e92e3fe77050d0d6c7444ecf7f5cc8b65188e144caf424caf655cd134072b7fc26e634582f945408349ae2a15a7c9c4a77a2c8780440d31ae83ce1075223e75ea2aa729f9b2169c2023d32738f5e1ecb40ecfe3092c885cec1d1153474fa062079589b178c9b6af63dd495a577405881a22363ca2af69b96f5732ddd5aacf003c5ad17529063ad361966e6b8a557143832672f59f5da8b4853c757a65f36c45c1cef970a4950aea864739fba553c0d4896489ff0c7739dfd92506a603a9197efd9f753ddbbda7eed0e017fc7336b90714f35ff661a11d20157d03cb4c34138047f900a6aca370707bb38f9ff340e099c35e4ff6ff7d09a5e80856e86ed1ff1e9de18aea762387a23a9fb0e1923e30dcae4c0223f936605f2229bb1c32941c804c18a58c61b7d83ffb5e0149fe38fd39bcc37770a6ab331d198f9437c6d2823aad2edc699dba3b19d77e9ec0b8803427374d3e0585fd2287eca90c76abef517f746c6eac1130057f717b17c9a8936f3b88dff231178dfcab6fa5b1e142dc7d6ed69533c2a61a297659a94688fee65d4e8b5a065609c33c053f2c33996514b6b11d84299588ec9aebe4beed3d93f6dd182b41d968420d1c8f9e8831a65cddde3bca4a3510b10ffba820e2f40bee5536a8ea3c295efc1b2261a93ca3f964ba41697a3e4b709a46973469be7aa63f163ec8178c8a3843e807196fa83f46c2f294fced51789881362f9efb3b9e3cc634a7f8a6b0ff20f62ca6b3e84ba2e2959d17239776dee37c3e5951093dfcf8ff20cac479c8b428da513fe7ced5fe88598a0c439bb7472ed8f2add6e4be621444df284075a394d2df2636eb4a0b0e2c4ff669c77e5776bdf6e0a32047f1a7bcc881e671103264d83da1cda476ddcfb89989c4c316e7f3a3c6a22c3024baf4c06f6725bf88199f249f25e1d4e1ca7d91da9177c4237c0192f9f80bb5ab652832904e44c97d0bce5ecd6aed2e3ffcddcc7e0ca6c91e12a3ee5e699c5e164abdc0580aa7fc96c6f7bebf8710edb90847d7aeb2ca5f9752f025cb47830e26efb58164a4c537e0959725261e1ab8fed256de97807fca558d8a7b4c0f7223b12b7a9fc06250e66d139375b851885cf94468b096bee91552d67b6ba3b7139cb09bef530658a06db1b04f31230dc5bb62c4eece987dcd873c91f109468aae55c75fa743140da856bba42ba75024cd6e9eaa37903d3044578545d4c33d1309947d74cb1ff96abcb60f7202ae162080bce3e49fc6b344563bb9e834db97b8ed1135e93216a2464c966c7a767c98ca74919948c838e72e34e77f163ad25d93d5006e4ce5df942dd52d37ba4024bdc3d28cde0eed2a1eac9929232871fc7edf7c889b45b1be753fca8fb49faaedc0e972de4616ee1b1b6874ea9b8f87257837970f7bd46fa9633ecfde40458aeb3aa8803476540c5de4142431d478fe4334541e73d63f19634defa966ed76de281b8836015e8b0f15078c485f4478ee08ee1236187cc0a4edcbfb8e1b10d16f4b2a5676973ef396f52d97014338268eeb62e864f901095f2c2f34c936482948df720f3de973ec595a257d8cbc6fce9d26a82fb54debeb2846c3668c9102883a0e6662f8a3ca53ca54cccaf258c1248dee5c35ea6f14d19aeb86b2ae5c923865e466fafe2442360fd208935fa9850c1815620f5eceb67430f98994511a09895cdd63f9d3921726d30da7e4b0d60648d3a12e06165b8434b2d9c4b02a7b2f5485b068551b80f146ffe5691da8d097be00566138039a178b9f16a6b851a64287a81bf2062d3f96bc86d6f0c691960c6aae642682ea3292aa3fe8a6e17cbc254a692f6f2cd91f92c0dfda023d791796753cc92eaa0ef17a6c886b177b21fc5a942aec24334a9fb49c148b67be1362527500db99b1ce5a138d537596ed0905d290307b837eeacbca88f239951c100fe0ccd281b796692c868e2c973d4881c6c9b4b85791f774d6ac74de46015168844252642921a4e6dc5f89bcfd37f08893b491d039ddd0fdb0cab4baafd3aa07c2124a2b856d1a22626979a333d01c29ba2fc61914a23c14ea2b7cae27ec04a52c7fa938e165fc63f5b5bddda3675aea7000f516beeba03ac8fda8bbfc61331aed547abb0c5bbfd675e359fd6e630237d51dc795f2205ba1e30c16cc9538e100c06d37366ee74cbe6bde4c8381a3550c67a59d4d3be898e9d994da1b90106762a40b137edd138a6e9de3aeb11ebd75ce25f8f6548bc7c90933b3b25d3f52004771eee776506d21021eeea2eff652e61f84e34d617999f5479d1f6546ad2d761c7d62adfa9480baf915e755ca2a3e5bfa099cf877f2eca70e3cdb0ad92c470dd011431a4f0a6076508afeed63fa597c98421d349923c2c003e2da88b65021986c586c7046194054af32a5ce43c52404358e7aaeedd4033b7464e963d03cf8158582e17909b73f9abf0ede220005becf41f01f07bfc2c79d4ef7c2f785e1d8394d24872dcf0fa92f5e0a6857eed8213e77c271c09ef8a8fab9f7d31253b53af54f1cedd147a73cd4d25c7410c871cdef4a9981886e90899ec082806701401d87b9ec17b4dd2e5c3c058d9e2592b774e535e9558d6137fa442db36a8fa4b0aada103ac44706da75a5b62f6447d5d62181bd5e8b946304db188d63f1e829274bc050c771c94f238c030baa79061864bb192cab6438b2d43cf4 amount=32000000000 block=3523f710a8d2acd9870a435e8870b1815aad870bd7180b8ed8ee7b11d2e3781f
+[30m2026-12-22T12:43:57,938[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.PosTransitionService[m: Churn cap reached at epoch 2; deferring c623fc2c85f07c7b46427dad564a281ea479aa19073fd364a3835a129eba356b to epoch 3
+[30m2026-12-22T12:43:57,962[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: Applied chain-derived stake deposit (bond set) for pubkey=050101010a20e92f93c07a33432061cf81cb9db8d428f83333dc87c4ea95f6030ae19d3d9804009beb189341c66c995f731bc37102cb70aeb5a447b2076a545167b59833633094ccac9e7e8ed38a836c8325bb9548860534158acb97af92c862cda13a0ba5f7d2dce602a6489898616ec2e6935e1b27bec8c016a3141c503201cb9c849fcf1c8c5318a38479e7bbfdb3b5799231faecb8099c4b7e76445419443f352796cf734d8cb6ec8c73ec91c60fa6d47aa89faffb3d18d4e0b53371b53ee7bd3d8ee2e8839ac5d14f1b339ee65e185c55f847951c09974ed05ebe92749049a5de44a1af3222241e9890fb6fa1ebccab60baa84977e12dadbf884ace1d5d69908455bb77d3a567a6885f1f6244466c28e039f72369f3dbd643f48f40b59242ea1f457cc8050ffc516cc3919531e6b8f11c4f2c89d61401cbd999059135675457b6340e23bca1d6e231942be942cda1ba1ae61cf1c462c18b7793008e6a655fb18dd2a031ee3d1ab3835664cc1cf8391d18a49e0df7231d94cbee80841faebe2e3ddf3d20529df493259530e7831ad566eac11d5c60062802ef81116cb567aa1722f3d24e97130cc8e4a8c6aae3ab5f962a2c1f4942743d736bc0739ee1dc8a4e0e23bbcae81526cabbb0c0e774bb0540b2373b759c8862da44503331efbce76f5c916db2d46e106d81adef5ae67fc46d7470be43a89899da25a3cf1b0212c2cd3b32d47decb68cd02d9907a5b189efe20bf5fd93f8b545131946bb7d94056acdebb8f26ddb0b9910f53b2ca46be843223ffd4f4bc021369ca885935df4cc3375eda8bf8c260e53490d5ef8b734d2b514b92b7f6b4c8672e3245cabb43b44dde705cde212a265518e9360d594df8368f43586adad39d306ea4d5121ac9098d568e463d2224146937a565e8e7ef4e73390e00ce8157deeea869486554da624734819d36191401546e20be717751e9e30e9578f647c1cecc84b229c4afc11f675628ff24c4cae787e024549b8d6d0b301b69f97177fb5a700da986d0486eede2a1a269667cd5c2efd3c0e00319bcaa93ecca653ec348d1cc57b56ce8f0046fcb88d1202bb86cdddbdbbb77d9c4c0a8f6e31bd39b23ac90a3a8afdfe0a8e728ca6b6a5efef1444599f834bf230129cd8033e777b4522937ced28eb0331f6f7dbfa125063c10fca5ffc23dccf004c28618c7c5ad73da5b26d83f8dff39f16b558107df4452c4e5f146052e1717c2a89b49fe2476832b1ef23aa79de57e24040eb78006bdb7ce62310437f9cdc98406c54945f1cf4d5ccc42342edd2610133e9d9f398f0d2826171adfef014771881167b10543c44901c92d8e1a87bf05ced900677dcc02ba46e06d1a2a20865d42e78f84a2ff21ca899e681bda900ba1bbdc58f6c629108af4613ab97ecc5496319a7d1c203591bf22a790bb8e8f9c4bd443f173a395bec417f01c8832c886a28b04810a3372be85097fe4c1125ae0003f93c0c25b3fa3a925005474a5f34ec34d210a2bd6c704f9fda196d8767c3b91bd74b4e18a710eb83151bd53485e9d7f22c02b4aefc792f9a54bdbd868f267f55eda3dd7e1568c5add70f7c4d4c0b6e5abc2c5af29c31f8bde4be7a76c2384d66ca4503d3b176dd6b01c4250fce33609ef96a82977e487f1f614985152460fd5985af54267d93dfcf25c922c3523f8dc985c1a03826e9a91b8648a4d2216cd1a0f15b496ac7a148aa5722c279d308d8bccc4632530dfbb91dc418dc34205802e64bae6b9474c1985392c96ad1089f6431d16e21907204794a10407d8dc7811348cc35d89d50d3043939809db6445f5d18b3158c2c852159c4b6c03ecee1453457c39710ccd07232298cbc610621f7732c285d9bde155e63674e24413a4c08d35988478e868080d33bdb13ef59acc5d4798f8ff6e529656fc30fbd6219f36b9e440654f553479895e65c0d5b06f0babc5f614574ea91c4a548ccd1655d30c1ce18ac886d60b09d4fa500fd0a32b39c04cf044e9ee4ff2750e498f505986fc871e03901933b3205661a61756b07b76b39b694ea95685256b45e3b31649d5d8f6e8460461747ed80467ffd15849e71fbcee186ad0770ff65fea9306c1db96a02d381ef0ca27e1a98f0706810f428741c4b8d14c7d4f0dc8d2593359bc8b002a98c2470067c4da133cbba562830c54df3e10fbd47c26c9bf87088ff19bacb9cce97b8e9f1a5bbee657b0741676645bf6c9e6e8ff275981691c2235654cc6ab78d00a790dd14240b6847cca15952bd3445da352b312e626f96b18636e01d4c3ef8be26f9674a8bbe4d0ec7caea5e95c1bf0ed07d1ad84a93e0f45c5029224499c506ea8d7897ae95a2ba75c07b9478779a69b3e184dee96f49a293bf0f03ab1eadc60c51711cedfbbe8343896bcb12d7f93a26a6d70d072bba7402f1064e87214b989c348574f89e3f131325e130f7a2ae9882d8d3cfc7ad75071c5e42ff5bab73376182e96f44dce1f167670d3dc2679c6552e6caf658f4406f75a9f3d6f79dbe32aa92a3159f11d153782a55d2c3a4342b89ee225b2dd3f87683338df822a55d549e5c69fab8588b2780936008afe9488b764da652239b96acb0ddc0787325a1eb6ae56f09312977359b6cb4a26fa318c141897bada600a840a838fa32a94a73b05c9abf9da3a8d81a545b72e9554f3164dd4048642ca3ad18f1ae1a84b91a13ac1c138c38f1a2bbced873f85a61b7d8f28e79da2b9fc120d8aa74f91a572a51818942b199684025362c776f05b6d4fea8ad957f183899641e59ef7b9bc4325a07f74e32327fa2f1db4a8d10efd34ab47e44f834d372834d1fb7d832d30a51ef6dd7f12f9f5c6e9d6f9a4ba0bc693c337dd0f41572901bd461493f4ebf85d577bf63e292547da3a816e6be08484a6b5ef8a3114cc314f55932a4b4bbbdad6f658de3476869c37c239d6abe21edbfadca16457d195054af205ec3525e93ddeb8f5de0e27a51df57bf17335ca9c79ec92d02699817536d1a0edc8fdd81f29923be8216c642e74c93c288362d98fae42494ce37481ad5c2533a700d65229a8382795303eb9fc71d658c0459831de675aa351ae66a1f7dcbc027455523510d8100ac748f25455e55e4e9eb6266fa856704c3217f4053220f4bcc081fdb643b9b6d7ee0f37fffb0c6304f725c748884428db9a698614c349b0d2ff20be2cb83e03f242a3aa4fd5ea320fd7356c8f41c8276c3b98eb3e31af96a3f60a41818414f4a45e42d25c9d23ae3b16560cf40e2aa1e920b23cfc701cd016df6fa7e828b9df9e096b43679e0c8a4552400c4101d74d1dcf7b87dd355ec18e3f6850bdcc4917ebca35833d01b61671312abbd36a2094c81ccde16ed42e637db4ed9d89f720335ae23aadc878fa09352753a5823f33b70eac59b42bb75f981e6b93b3bc7960e6e1a031d53c86160b717fd1fa2111fd07b4f8b8f1dce780c878e9e593556493a974eb8da0e270a4e591da1a57f3a376ae9d0062315b0ff2d9af7eefa17d70f604f22bebb71775a19b5f9abf6f7a93c67eb5ecff55a88931ecddf457b047085314948e9a745bfcd7d3a5705057c7087d5c539a24ba58276bc2daa3e6c999b176aec7ffce86241bb058c0f94c5ec93773ccc052ec822074452671a646e9e35041d91019f692842b9afecd40d5152 amount=32000000000 block=c623fc2c85f07c7b46427dad564a281ea479aa19073fd364a3835a129eba356b
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m2[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.335 s -- in net.bigtai.store.[1mStakeActivationFactDbTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.base.[1mSiblingDecisionUnknownOnUnreadableCountTest[m
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m4[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.901 s -- in net.bigtai.server.service.base.[1mSiblingDecisionUnknownOnUnreadableCountTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.base.[1mUnconfirmBeaconIntervalProvenanceTest[m
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m1[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in net.bigtai.server.service.base.[1mUnconfirmBeaconIntervalProvenanceTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.[1mConsensusReadFailureTest[m
+[30m2026-12-22T12:43:58,964[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Failed to compute leaked total stake
+net.bigtai.exception.BlockStoreException: injected active-set read failure
+	at net.bigtai.server.service.ConsensusReadFailureTest$Store.invoke(ConsensusReadFailureTest.java:377)
+	at jdk.proxy2/jdk.proxy2.$Proxy79.getActiveStakeDepositsOnAncestry(Unknown Source)
+	at net.bigtai.server.service.CasperService.checkpointStakeSet(CasperService.java:3217)
+	at net.bigtai.server.service.CasperService.leakedTotalStake(CasperService.java:3190)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at net.bigtai.server.service.ConsensusReadFailureTest.lambda$leakedTotalStakeDefersOnAStoreFailure$0(ConsensusReadFailureTest.java:151)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:53)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:35)
+	at org.junit.jupiter.api.Assertions.assertThrows(Assertions.java:3128)
+	at net.bigtai.server.service.ConsensusReadFailureTest.leakedTotalStakeDefersOnAStoreFailure(ConsensusReadFailureTest.java:150)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:104)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at org.junit.platform.commons.util.ReflectionUtils.invokeMethod(ReflectionUtils.java:775)
+	at org.junit.platform.commons.support.ReflectionSupport.invokeMethod(ReflectionSupport.java:479)
+	at org.junit.jupiter.engine.execution.MethodInvocation.proceed(MethodInvocation.java:60)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$ValidatingInvocation.proceed(InvocationInterceptorChain.java:131)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.intercept(TimeoutExtension.java:161)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestableMethod(TimeoutExtension.java:152)
+	at org.junit.jupiter.engine.extension.TimeoutExtension.interceptTestMethod(TimeoutExtension.java:91)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker$ReflectiveInterceptorCall.lambda$ofVoidMethod$0(InterceptingExecutableInvoker.java:112)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.lambda$invoke$0(InterceptingExecutableInvoker.java:94)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain$InterceptedInvocation.proceed(InvocationInterceptorChain.java:106)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.proceed(InvocationInterceptorChain.java:64)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.chainAndInvoke(InvocationInterceptorChain.java:45)
+	at org.junit.jupiter.engine.execution.InvocationInterceptorChain.invoke(InvocationInterceptorChain.java:37)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:93)
+	at org.junit.jupiter.engine.execution.InterceptingExecutableInvoker.invoke(InterceptingExecutableInvoker.java:87)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.lambda$invokeTestMethod$7(TestMethodTestDescriptor.java:216)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.invokeTestMethod(TestMethodTestDescriptor.java:212)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:137)
+	at org.junit.jupiter.engine.descriptor.TestMethodTestDescriptor.execute(TestMethodTestDescriptor.java:69)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:156)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.invokeAll(SameThreadHierarchicalTestExecutorService.java:41)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$6(NodeTestTask.java:160)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$8(NodeTestTask.java:146)
+	at org.junit.platform.engine.support.hierarchical.Node.around(Node.java:137)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.lambda$executeRecursively$9(NodeTestTask.java:144)
+	at org.junit.platform.engine.support.hierarchical.ThrowableCollector.execute(ThrowableCollector.java:73)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.executeRecursively(NodeTestTask.java:143)
+	at org.junit.platform.engine.support.hierarchical.NodeTestTask.execute(NodeTestTask.java:100)
+	at org.junit.platform.engine.support.hierarchical.SameThreadHierarchicalTestExecutorService.submit(SameThreadHierarchicalTestExecutorService.java:35)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestExecutor.execute(HierarchicalTestExecutor.java:57)
+	at org.junit.platform.engine.support.hierarchical.HierarchicalTestEngine.execute(HierarchicalTestEngine.java:54)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:201)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:170)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:94)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.lambda$execute$0(EngineExecutionOrchestrator.java:59)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.withInterceptedStreams(EngineExecutionOrchestrator.java:142)
+	at org.junit.platform.launcher.core.EngineExecutionOrchestrator.execute(EngineExecutionOrchestrator.java:58)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:103)
+	at org.junit.platform.launcher.core.DefaultLauncher.execute(DefaultLauncher.java:85)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.junit.platform.launcher.core.InterceptingLauncher.lambda$execute$1(InterceptingLauncher.java:39)
+	at org.junit.platform.launcher.core.ClasspathAlignmentCheckingLauncherInterceptor.intercept(ClasspathAlignmentCheckingLauncherInterceptor.java:25)
+	at org.junit.platform.launcher.core.InterceptingLauncher.execute(InterceptingLauncher.java:38)
+	at org.junit.platform.launcher.core.DelegatingLauncher.execute(DelegatingLauncher.java:47)
+	at org.apache.maven.surefire.junitplatform.LazyLauncher.execute(LazyLauncher.java:56)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.execute(JUnitPlatformProvider.java:184)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invokeAllTests(JUnitPlatformProvider.java:148)
+	at org.apache.maven.surefire.junitplatform.JUnitPlatformProvider.invoke(JUnitPlatformProvider.java:122)
+	at org.apache.maven.surefire.booter.ForkedBooter.runSuitesInProcess(ForkedBooter.java:385)
+	at org.apache.maven.surefire.booter.ForkedBooter.execute(ForkedBooter.java:162)
+	at org.apache.maven.surefire.booter.ForkedBooter.run(ForkedBooter.java:507)
+	at org.apache.maven.surefire.booter.ForkedBooter.main(ForkedBooter.java:495)
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m14[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.073 s -- in net.bigtai.server.service.[1mConsensusReadFailureTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.[1mCanonicalConfirmationConsensusDbTest[m
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m5[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.122 s -- in net.bigtai.server.service.[1mCanonicalConfirmationConsensusDbTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.[1mForkChoiceFinalityStillSafeTest[m
+[30m2026-12-22T12:44:05,501[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=33ae8395c9c9afd5f9342e0ec7ada55ddaf5a474c453cc18a7fb6e6de9495f07 does not descend from the finalized checkpoint → adopt=false
+[30m2026-12-22T12:44:05,531[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=2 current=1 total=3 candStake=200/201 curStake=1/201 forkOrder=false → adopt=true
+[30m2026-12-22T12:44:05,536[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.GhostService[m: branch reconciliation check: candidate=1354ee4bdd02bca7254342e647a1b4079bbe1b45fa6a908695ef5c93c1253ee5 does not descend from the finalized checkpoint → adopt=false
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m3[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.386 s -- in net.bigtai.server.service.[1mForkChoiceFinalityStillSafeTest[m
+[[1;34mINFO[m] Running net.bigtai.server.service.[1mLeakTopUpSlashTest[m
+[30m2026-12-22T12:44:05,557[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 100000 -> 0 (applied 100000) (no bonded value)
+[30m2026-12-22T12:44:05,559[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e)
+[30m2026-12-22T12:44:05,566[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak epoch 10 deferred: inclusion walk unavailable (anchored-attestation walk failed from 6053f7dcd5c38c0bc48c25325e7f15850e3c88afb32f6f9b5f60f1091c274735)
+[30m2026-12-22T12:44:05,566[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak for epoch 10 deferred: finality is not a chain fact yet
+[30m2026-12-22T12:44:05,567[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon 063206b4dde55618a495fc61357b01225f2e7c18d78b339553beeb44ac2f3859)
+[30m2026-12-22T12:44:05,573[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e)
+[30m2026-12-22T12:44:05,580[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 1000000 -> 390243 (applied 609757) (no bonded value)
+[30m2026-12-22T12:44:05,582[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: keeping inactivity leak for epoch 10 (another confirmed beacon owns it)
+[30m2026-12-22T12:44:05,583[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon 063206b4dde55618a495fc61357b01225f2e7c18d78b339553beeb44ac2f3859)
+[30m2026-12-22T12:44:05,587[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 1000000 -> 390243 (applied 609757) (no bonded value)
+[30m2026-12-22T12:44:05,592[m [33mWARN  [m[[1;34mmain[m] [1;33mn.b.s.s.PosTransitionService[m: Bond-set seeding failed (will retry): getStakeBlocksAbove
+[30m2026-12-22T12:44:05,594[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 1000000 -> 390243 (applied 609757) (no bonded value)
+[30m2026-12-22T12:44:05,596[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.PosTransitionService[m: transition enumeration unsupported for d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e
+[30m2026-12-22T12:44:05,596[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e)
+[30m2026-12-22T12:44:05,597[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: stake confirmation ledger enumeration unsupported for beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e
+[30m2026-12-22T12:44:05,597[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: branch ledger delete unsupported for posslash
+[30m2026-12-22T12:44:05,597[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.StakeService[m: branch ledger delete unsupported for posexit
+[30m2026-12-22T12:44:05,602[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak epoch 10 deferred: inclusion walk unavailable (anchored-attestation walk failed from 6053f7dcd5c38c0bc48c25325e7f15850e3c88afb32f6f9b5f60f1091c274735)
+[30m2026-12-22T12:44:05,602[m [36mDEBUG [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak for epoch 10 deferred: finality is not a chain fact yet
+[30m2026-12-22T12:44:05,605[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 1000000 -> 390243 (applied 609757) (no bonded value)
+[30m2026-12-22T12:44:05,610[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e)
+[30m2026-12-22T12:44:05,617[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Inactivity leak: epoch=10 reduced stake of 070707 1000000 -> 390243 (applied 609757) (no bonded value)
+[30m2026-12-22T12:44:05,617[m [32mINFO  [m[[1;34mmain[m] [1;33mn.b.s.s.CasperService[m: Reorg: reverted inactivity leak for epoch 10 (beacon d9b4c3ee9179cbfa4265ff03a98a8b9f7aefed2fae3042cbf12219976af86f2e)
+[[1;34mINFO[m] [1;32mTests run: [0;1;32m11[m, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.079 s -- in net.bigtai.server.service.[1mLeakTopUpSlashTest[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] Results:
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1;32mTests run: 40, Failures: 0, Errors: 0, Skipped: 0[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1mReactor Summary for bigt-ai 0.6.120:[m
+[[1;34mINFO[m] 
+[[1;34mINFO[m] bigt-ai ............................................ [1;32mSUCCESS[m [  0.066 s]
+[[1;34mINFO[m] bigt-ai-core ....................................... [1;32mSUCCESS[m [  0.605 s]
+[[1;34mINFO[m] bigt-ai-servercore ................................. [1;32mSUCCESS[m [ 12.950 s]
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] [1;32mBUILD SUCCESS[m
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m
+[[1;34mINFO[m] Total time:  13.927 s
+[[1;34mINFO[m] Finished at: 2026-12-22T12:44:05+01:00
+[[1;34mINFO[m] [1m------------------------------------------------------------------------[m

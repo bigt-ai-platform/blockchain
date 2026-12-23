@@ -564,24 +564,11 @@ public final class SettlementReferences {
             return true;
         }
 
-        // 2. Derive the fact from the anchor's own recorded beacon sets,
-        //    bounded at the source position so this stays O(window).
-        long fundingPosition = -1L;
+        // 2. Derive the fact from the anchor's own recorded beacon sets. The
+        //    source position is itself a branch fact; never bound the walk
+        //    with a node-local BlockEvaluation.chainlength.
         try {
-            if (source != null && source.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-                fundingPosition = beaconRewardChainlength(sourceHash, store);
-            } else if (source != null) {
-                net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(sourceHash);
-                if (eval != null) {
-                    fundingPosition = eval.getChainlength();
-                }
-            }
-        } catch (Exception ignored) {
-            fundingPosition = -1L;
-        }
-        try {
-            if (confirmedOnAncestry(sourceHash, anchorHash,
-                    fundingPosition >= 0 ? fundingPosition : -1L, store, base,
+            if (confirmedOnAncestry(sourceHash, anchorHash, -1L, store, base,
                     allowUnconfirmedParent)) {
                 return true;
             }
@@ -977,17 +964,8 @@ public final class SettlementReferences {
                     "burn branch identity is missing for " + outpoint);
         }
         for (Sha256Hash burnedBy : net.bigtai.server.service.StakeService.burnAncestry(bond, store)) {
-            // H4: bound the walk at the burning block's own chain position.
-            long burnChainlength = -1L;
-            try {
-                net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(burnedBy);
-                if (eval != null) {
-                    burnChainlength = eval.getChainlength();
-                }
-            } catch (Exception ignore) {
-                burnChainlength = -1L;
-            }
-            if (burnedBy.equals(anchor) || beaconOnAncestry(burnedBy, anchor, burnChainlength, store)) {
+            if (burnedBy != null && (burnedBy.equals(anchor)
+                    || confirmedOnAncestry(burnedBy, anchor, store))) {
                 return true;
             }
         }
@@ -1110,8 +1088,7 @@ public final class SettlementReferences {
         if (ancestry != null) {
             return ancestry.isConfirmed(hash);
         }
-        BlockEvaluation evaluation = evaluation(hash, store, caches);
-        return evaluation != null && evaluation.isConfirmed();
+        return net.bigtai.server.service.CanonicalConfirmation.confirmedChainlength(hash, store) >= 0;
     }
 
     /** Confirmed by a beacon with a strictly lower reward chainlength. */
@@ -1120,19 +1097,9 @@ public final class SettlementReferences {
         if (ancestry != null) {
             return ancestry.confirmedEarlier(hash, beaconChainlength);
         }
-        BlockEvaluation evaluation = evaluation(hash, store, caches);
-        return evaluation != null && evaluation.isConfirmed() && evaluation.getChainlength() >= 0
-                && evaluation.getChainlength() < beaconChainlength;
-    }
-
-    private static BlockEvaluation evaluation(Sha256Hash hash, BlockStoreInterface store, Caches caches)
-            throws BlockStoreException {
-        if (caches.evaluations.containsKey(hash)) {
-            return caches.evaluations.get(hash);
-        }
-        BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
-        caches.evaluations.put(hash, evaluation);
-        return evaluation;
+        long confirmedAt = net.bigtai.server.service.CanonicalConfirmation
+                .confirmedChainlength(hash, store);
+        return confirmedAt >= 0 && confirmedAt < beaconChainlength;
     }
 
     /**
@@ -1260,7 +1227,6 @@ public final class SettlementReferences {
     /** Per-selection read caches: one DB read per hash, never a re-rank. */
     private static final class Caches {
         final Map<Sha256Hash, List<Sha256Hash>> dependencies = new HashMap<>();
-        final Map<Sha256Hash, BlockEvaluation> evaluations = new HashMap<>();
     }
 
     /**

@@ -1,0 +1,7 @@
+bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-exec.jar
+bigt-ai-servercore/target/bigt-ai-servercore-0.6.120.jar
+bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-tests.jar
+l1-order-server/target/l1-order-server-0.6.120-exec.jar
+l1-order-server/target/l1-order-server-0.6.120.jar
+layer0-server/target/layer0-server-0.6.120-exec.jar
+layer0-server/target/layer0-server-0.6.120.jar

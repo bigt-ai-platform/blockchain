@@ -75,6 +75,25 @@ final class BootstrapWindowTestSupport {
         StakeRecord r = new StakeRecord(key.getPubKey(), BigInteger.valueOf(amount), key.getPubKeyHash());
         r.setActivatedEpoch(0);
         activeSet.add(r);
+        // C2: the bootstrap seed set is derived from the immutable genesis
+        // configuration, never local row presence. Register the test seed in
+        // that configuration (the test extension restores the property after
+        // each test).
+        StringBuilder expected = new StringBuilder();
+        for (net.bigtai.store.GenesisValidatorSeeds.Seed seed
+                : net.bigtai.store.GenesisValidatorSeeds.configured()) {
+            if (expected.length() > 0) {
+                expected.append(',');
+            }
+            expected.append(Utils.HEX.encode(seed.pubkey)).append(':').append(seed.amount);
+        }
+        String entry = Utils.HEX.encode(key.getPubKey()) + ":" + amount;
+        if (!expected.toString().contains(entry)) {
+            String configured = net.bigtai.store.GenesisValidatorSeeds.configuredRaw();
+            String combined = configured == null || configured.trim().isEmpty()
+                    ? entry : configured.trim() + "," + entry;
+            System.setProperty(net.bigtai.store.GenesisValidatorSeeds.PROPERTY, combined);
+        }
         return r;
     }
 
@@ -479,6 +498,10 @@ final class BootstrapWindowTestSupport {
                 }
                 case "getRewardConfirmed":
                     return false;
+                case "getRewardConfirmedAtHeight":
+                    return null;
+                case "getConfirmingBeacon":
+                    return null;
                 case "getMaxConfirmedReward":
                     return null;
                 case "toString":

@@ -187,9 +187,11 @@ class LeakTopUpSlashTest {
         assertNotNull(store.pos.get(pendingBasis));
 
         // A sibling beacon of the same epoch owns the revert, while the deferred
-        // anchor is still recorded under a different hash.
+        // anchor is still recorded under a different hash. The canonical epoch
+        // boundary row must name this sibling, not another confirmed beacon.
         Block sibling = Block.createBlock(params, boundary, boundary);
         store.put(sibling);
+        store.setConfirmed(boundary, false);
         store.pos.put(CasperService.LEAK_SERVICE + "/owner_" + sibling.getHashAsString(),
                 String.valueOf(epoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         store.pos.remove(CasperService.LEAK_SERVICE + "/owner_" + pendingAnchor.getHashAsString());
@@ -244,6 +246,9 @@ class LeakTopUpSlashTest {
         Block sibling = Block.createBlock(params, boundary, boundary);
         store.put(boundary);
         store.put(sibling);
+        store.setChainlength(boundary, boundary.getTransactions().isEmpty() ? 0L
+                : new RewardInfo().parseChecked(boundary.getTransactions().get(0).getData()).getChainlength());
+        store.setChainlength(sibling, (epoch + 1L) * params.getSlotsPerEpoch());
 
         casper.applyInactivityLeak(epoch, boundary, store.proxy());
         BigInteger leaked = store.byPubkey().getAmount();
@@ -366,6 +371,7 @@ class LeakTopUpSlashTest {
 
         String ownerKey = CasperService.LEAK_SERVICE + "/owner_" + later.getHashAsString();
         String appliedKey = CasperService.LEAK_SERVICE + "/applied_epoch_" + epoch;
+        store.setConfirmed(boundary, false);
         store.pos.put(ownerKey, String.valueOf(epoch)
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         store.pos.put(appliedKey, "x".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -499,6 +505,23 @@ class LeakTopUpSlashTest {
                     // This fixture has no txreward rows; descent is parsed from
                     // the beacon headers, which is the same chain fact.
                     return false;
+                case "getRewardChainLength":
+                    return rewardChainlength((Block) blocks.get(arguments[0]));
+                case "getRewardConfirmedAtHeight": {
+                    long requested = (Long) arguments[0];
+                    for (Map.Entry<Sha256Hash, net.bigtai.core.BlockEvaluation> e
+                            : evaluations.entrySet()) {
+                        if (e.getValue() == null || !e.getValue().isConfirmed()) {
+                            continue;
+                        }
+                        Block b = blocks.get(e.getKey());
+                        if (b != null && rewardChainlength(b) == requested) {
+                            return new net.bigtai.core.TXReward(e.getKey(), true, false,
+                                    Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, requested);
+                        }
+                    }
+                    return null;
+                }
                 case "toString":
                     return "FakeStore";
                 case "hashCode":
@@ -508,6 +531,28 @@ class LeakTopUpSlashTest {
                 default:
                     throw new UnsupportedOperationException(method.getName());
             }
+        }
+
+        private long rewardChainlength(Block block) {
+            if (block == null) {
+                return -1L;
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return 0L;
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    && block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                try {
+                    RewardInfo ri = new RewardInfo().parseChecked(
+                            block.getTransactions().get(0).getData());
+                    if (ri != null) {
+                        return ri.getChainlength();
+                    }
+                } catch (Exception malformed) {
+                    // fall through to the evaluation row
+                }
+            }
+            return evaluation(block).getChainlength();
         }
     }
 }

@@ -2,6 +2,7 @@ package net.bigtai.server.stablecoin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -44,6 +45,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.response.MultiSignByRequest;
 import net.bigtai.script.Script;
 import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.BranchFactTestSupport;
 import net.bigtai.server.service.ConsensusConfirmTestSupport;
 import net.bigtai.server.service.base.ReferenceVerdicts;
@@ -150,7 +152,10 @@ public class StablecoinPolicyDelayContinuityDbTest {
         kv.setKey(StablecoinPolicySupport.ASSET_CLASS_KEY);
         kv.setValue(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
         values.addKeyvalue(kv);
-        store.insertToken(tokenBlockHash, true, tokenid, 0L, BigInteger.valueOf(1_000_000),
+        // The token issuance is confirmed by an earlier beacon B0 on the
+        // reward ancestry (chainlength 1). The local token row flag stays
+        // clear so only the branch-derived confirmation counts.
+        store.insertToken(tokenBlockHash, false, tokenid, 0L, BigInteger.valueOf(1_000_000),
                 "HKD-X", null, null, 1, TokenType.currency.ordinal(), false, Sha256Hash.ZERO_HASH,
                 values.toByteArray(), false, null, null, 2, "domain-prev");
         MultiSignAddress multiSign = new MultiSignAddress(tokenid, "",
@@ -158,21 +163,31 @@ public class StablecoinPolicyDelayContinuityDbTest {
         multiSign.setBlockhash(tokenBlockHash);
         store.insertMultiSignAddress(multiSign);
 
+        Block b0 = beacon(genesis, 1L, Set.of(tokenBlockHash), 1_700_000_060L);
+        store.put(b0);
+        store.updateBlockEvaluationChainlength(b0.getHash(), 1L);
+        store.updateBlockEvaluationSolid(b0.getHash(), 2L);
+        store.insertReward(b0.getHash(), genesis.getHash(), 1L);
+        store.updateRewardConfirmed(b0.getHash(), true);
+        BranchFactTestSupport.recordConfirmed(b0, List.of(tokenBlock), store);
+
         // v1: DENYLIST owner; confirmed at chainlength 4 on beacon B1.
         StablecoinPolicy v1 = policy(tokenBlockHash, 1, null, true, ownerBase58);
         Block v1Block = policyBlock(v1);
         store.put(v1Block);
 
-        Block b1 = beacon(genesis, 4L, Set.of(v1Block.getHash()), 1_700_000_100L);
+        Block b1 = beacon(b0, 4L, Set.of(v1Block.getHash()), 1_700_000_100L);
         store.put(b1);
         store.updateBlockEvaluationChainlength(b1.getHash(), 4L);
         store.updateBlockEvaluationSolid(b1.getHash(), 2L);
-        store.insertReward(b1.getHash(), genesis.getHash(), 4L);
+        store.insertReward(b1.getHash(), b0.getHash(), 4L);
         store.updateRewardConfirmed(b1.getHash(), true);
         BranchFactTestSupport.recordConfirmed(b1, List.of(v1Block), store);
         store.updateBlockEvaluationChainlength(v1Block.getHash(), 4L);
         store.updateBlockEvaluationConfirmed(v1Block.getHash(), true);
         store.updateBlockEvaluationSolid(v1Block.getHash(), 2L);
+        store.updateBlockEvaluationConfirmedBatch(List.of(v1Block.getHash()), List.of(4L),
+                List.of(b1.getHash()));
         confirmPolicy(v1Block, v1, 4L);
 
         // v2: previous = v1, empty denylist (allows everyone).
@@ -183,6 +198,12 @@ public class StablecoinPolicyDelayContinuityDbTest {
         // At beacon chainlength 5, delay 4 means the binding limit is 1: v1 is
         // NOT binding yet. Continuity is still against v1 on the ancestry.
         SolidityContext ctx = ctx(v2Block, 5L, b1.getHash());
+        assertNotNull(StablecoinPolicySupport.latestTokenOnAncestry(store, v2.getTokenid(),
+                        b1.getHash()),
+                "the token issuance must be confirmed on B1's reward ancestry, not by a local flag");
+        assertEquals(SolidityState.State.Success,
+                new StablecoinPolicyHandler().checkFull(ctx).getState(),
+                "real full validation must accept v2 with the token confirmed on the branch");
         assertTrue(new StablecoinPolicyHandler().checkPreConfirm(ctx),
                 "v2 naming the confirmed v1 predecessor must pass even while v1 is not yet binding");
 

@@ -322,6 +322,15 @@ class AdoptAnchorTest {
                     return blocks.get(args[0]);
                 case "getRewardConfirmed":
                     return confirmed.contains(args[0]);
+                case "getRewardConfirmedAtHeight": {
+                    long cl = ((Number) args[0]).longValue();
+                    Sha256Hash h = byChainlength.get(cl);
+                    return h == null || !confirmed.contains(h) ? null
+                            : new TXReward(h, true, false, Sha256Hash.ZERO_HASH,
+                                    Sha256Hash.ZERO_HASH, cl);
+                }
+                case "getConfirmingBeacon":
+                    return null;
                 case "getActiveStakeDepositsOnAncestry":
                 case "getActiveStakeDepositsOnAncestryAtPosition": {
                     List<StakeRecord> active = new ArrayList<>();

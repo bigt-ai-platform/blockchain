@@ -22,6 +22,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeBond;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.TXReward;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
@@ -103,8 +104,7 @@ class SlashingPositionRulesTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
                 .thenReturn(container.getBytes());
-        when(store.getBlockEvaluationsByhashs(eq(container)))
-                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+        markCanonical(store, container, true);
         assertTrue(StakeService.isEvidenceApplied(evidence, store),
                 "SX-6: the durable applied marker is the duplicate check");
 
@@ -119,13 +119,11 @@ class SlashingPositionRulesTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
                 .thenReturn(container.getBytes());
-        when(store.getBlockEvaluationsByhashs(eq(container)))
-                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, false));
+        markCanonical(store, container, false);
         assertFalse(StakeService.isEvidenceApplied(evidence, store),
                 "S2: a marker whose container is unconfirmed must not block re-proposal");
 
-        when(store.getBlockEvaluationsByhashs(eq(container)))
-                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+        markCanonical(store, container, true);
         assertTrue(StakeService.isEvidenceApplied(evidence, store),
                 "a confirmed container means the offence is already applied");
     }
@@ -152,10 +150,22 @@ class SlashingPositionRulesTest {
         Sha256Hash container = Sha256Hash.of("container-w".getBytes());
         when(store.getPosState(eq(StakeService.SLASH_EVIDENCE_SERVICE), anyString()))
                 .thenReturn(container.getBytes());
-        when(store.getBlockEvaluationsByhashs(eq(container)))
-                .thenReturn(net.bigtai.core.BlockEvaluation.build(container, 1, 1, 0, 0, 0, true));
+        markCanonical(store, container, true);
 
         service.submitSlashing(a, b, store);
+    }
+
+    private static void markCanonical(BlockStoreInterface store, Sha256Hash block, boolean confirmed)
+            throws Exception {
+        if (confirmed) {
+            when(store.getRewardChainLength(eq(block))).thenReturn(1L);
+            when(store.getRewardConfirmedAtHeight(1L)).thenReturn(
+                    new TXReward(block, true, false, Sha256Hash.ZERO_HASH,
+                            Sha256Hash.ZERO_HASH, 1L));
+        } else {
+            when(store.getRewardChainLength(eq(block))).thenReturn(1L);
+            when(store.getRewardConfirmedAtHeight(1L)).thenReturn(null);
+        }
     }
 
     private static void set(Object target, String name, Object value) throws Exception {

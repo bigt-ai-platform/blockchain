@@ -1,0 +1,125 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.4.0:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/classes
+[INFO] 
+[INFO] --- resources:3.4.0:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 2 resources from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+2026-12-23T09:10:47,608 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+2026-12-23T09:10:47,660 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+2026-12-23T09:10:47,694 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=1 slotService=false
+2026-12-23T09:10:47,710 WARN  [main] n.b.s.DatabaseFullBlockStore: Confirmed reward chain already has a block at this chainlength; deferring 3eaffcc440285c16d545931c41409457fcb2f6a7743ad0c78ffec5c472ab7b77
+2026-12-23T09:10:47,711 DEBUG [main] n.b.s.DatabaseFullBlockStoreBase: Rollback database batch write with connection: org.postgresql.jdbc.PgConnection@67332b1e
+2026-12-23T09:10:50,715 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+2026-12-23T09:10:53,572 INFO  [main] n.b.s.s.GhostService: branch reconciliation check: candidate=1 current=0 total=1 candStake=32000000000/32000000000 curStake=0/32000000000 forkOrder=false → adopt=true
+[ERROR] Tests run: 3, Failures: 2, Errors: 1, Skipped: 0, Time elapsed: 10.84 s <<< FAILURE! -- in net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest
+[ERROR] net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.realConfirmEntryReachesTheSameSupersedeOutcomeWithoutLocalMarkers -- Time elapsed: 4.961 s <<< ERROR!
+net.bigtai.server.data.TransientCheckException: another confirmed reward row occupies this chainlength
+	at net.bigtai.store.DatabaseFullBlockStore.updateRewardConfirmed(DatabaseFullBlockStore.java:551)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest$2.confirmBlocksSorted(SlotChainlengthMarkerDerivedDbTest.java:289)
+	at net.bigtai.server.service.base.ServiceBaseConfirmation.confirmBlocksSortedWithContext(ServiceBaseConfirmation.java:3307)
+	at net.bigtai.server.service.base.ServiceVerifyReward.verifyRewardChainConfirmReferencedBody(ServiceVerifyReward.java:1255)
+	at net.bigtai.server.service.base.ServiceVerifyReward.verifyRewardChainConfirmReferenced(ServiceVerifyReward.java:891)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.realConfirmEntryReachesTheSameSupersedeOutcomeWithoutLocalMarkers(SlotChainlengthMarkerDerivedDbTest.java:215)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+Caused by: org.postgresql.util.PSQLException: ERROR: duplicate key value violates unique constraint "txreward_chainlength_confirmed_uniq"
+  Detail: Key (chainlength)=(2) already exists.
+	at org.postgresql.core.v3.QueryExecutorImpl.receiveErrorResponse(QueryExecutorImpl.java:2993)
+	at org.postgresql.core.v3.QueryExecutorImpl.processResults(QueryExecutorImpl.java:2656)
+	at org.postgresql.core.v3.QueryExecutorImpl.execute(QueryExecutorImpl.java:446)
+	at org.postgresql.jdbc.PgStatement.executeInternal(PgStatement.java:533)
+	at org.postgresql.jdbc.PgStatement.execute(PgStatement.java:449)
+	at org.postgresql.jdbc.PgPreparedStatement.executeWithFlags(PgPreparedStatement.java:197)
+	at org.postgresql.jdbc.PgPreparedStatement.executeUpdate(PgPreparedStatement.java:158)
+	at net.bigtai.store.DatabaseFullBlockStore.updateRewardConfirmed(DatabaseFullBlockStore.java:540)
+	... 8 more
+
+[ERROR] net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling -- Time elapsed: 2.990 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: 
+a store that lost its local marker must still unconfirm the confirmed sibling ==> expected: <null> but was: <TXReward [prevBlockHash=02bfe48fd6b672989c132c63fbdf5d673f6ad3047aea64f5ec5e634625e52a69, 
+ chainLength=2]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertNull.failNotNull(AssertNull.java:50)
+	at org.junit.jupiter.api.AssertNull.assertNull(AssertNull.java:35)
+	at org.junit.jupiter.api.Assertions.assertNull(Assertions.java:287)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.assertSameOutcomeAndCanonicalCleanup(SlotChainlengthMarkerDerivedDbTest.java:312)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling(SlotChainlengthMarkerDerivedDbTest.java:209)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[ERROR] net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling -- Time elapsed: 2.841 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: 
+a store that lost its local marker must still unconfirm the confirmed sibling ==> expected: <null> but was: <TXReward [prevBlockHash=02bfe48fd6b672989c132c63fbdf5d673f6ad3047aea64f5ec5e634625e52a69, 
+ chainLength=2]>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertNull.failNotNull(AssertNull.java:50)
+	at org.junit.jupiter.api.AssertNull.assertNull(AssertNull.java:35)
+	at org.junit.jupiter.api.Assertions.assertNull(Assertions.java:287)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.assertSameOutcomeAndCanonicalCleanup(SlotChainlengthMarkerDerivedDbTest.java:312)
+	at net.bigtai.server.service.base.SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling(SlotChainlengthMarkerDerivedDbTest.java:204)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   SlotChainlengthMarkerDerivedDbTest.deletedChainlengthMarkerStillSupersedesConfirmedSibling:204->assertSameOutcomeAndCanonicalCleanup:312 a store that lost its local marker must still unconfirm the confirmed sibling ==> expected: <null> but was: <TXReward [prevBlockHash=02bfe48fd6b672989c132c63fbdf5d673f6ad3047aea64f5ec5e634625e52a69, 
+ chainLength=2]>
+[ERROR]   SlotChainlengthMarkerDerivedDbTest.deletedSlotMarkerStillSupersedesConfirmedSibling:209->assertSameOutcomeAndCanonicalCleanup:312 a store that lost its local marker must still unconfirm the confirmed sibling ==> expected: <null> but was: <TXReward [prevBlockHash=02bfe48fd6b672989c132c63fbdf5d673f6ad3047aea64f5ec5e634625e52a69, 
+ chainLength=2]>
+[ERROR] Errors: 
+[ERROR]   SlotChainlengthMarkerDerivedDbTest.realConfirmEntryReachesTheSameSupersedeOutcomeWithoutLocalMarkers:215 » TransientCheck another confirmed reward row occupies this chainlength
+[INFO] 
+[ERROR] Tests run: 3, Failures: 2, Errors: 1, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  14.108 s
+[INFO] Finished at: 2026-12-23T09:10:53+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException

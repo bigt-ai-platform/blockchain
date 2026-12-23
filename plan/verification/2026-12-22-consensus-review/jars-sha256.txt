@@ -1,0 +1,12 @@
+# SHA-256 of jars built by the passing full reactor verify (2026-12-22)
+57528b96c9f7271dc8768ca89fc52e27376627eb62ddd94c64def26c457d45fe  ../../../bigt-ai-core/target/bigt-ai-core-0.6.120.jar
+0886069239104eb46e571bd887f81be445d04df9fa140d9e0938f707796ff58c  ../../../bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-exec.jar
+c67d8d626dbdea33e001e6afb52418d8e6257a5d199b7d7c0579e812d0da9b58  ../../../bigt-ai-servercore/target/bigt-ai-servercore-0.6.120.jar
+f87f0e176bba480193999f644a4207a332628d6464384a8ce31a9eac14a9901a  ../../../bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-tests.jar
+ced2915ab53e2cfee164e8a4d0e494e353569682e36b9b4dd512ac51be333289  ../../../bigt-ai-bridge/target/bigt-ai-bridge-0.6.120.jar
+627fa428541300e61dcb49fbbbc6b02c792e914bae2a2de4fa6f9ec9c240464c  ../../../layer0-server/target/layer0-server-0.6.120-exec.jar
+ddcc4fc4123799559cb9799a03d8c9fbb04165214db5efc9d4fa51619192e3f3  ../../../layer0-server/target/layer0-server-0.6.120.jar
+4d2a641e3aac6394cf63c99af8b71d0191519ea1062868c866bb802885188fb6  ../../../l1-order-server/target/l1-order-server-0.6.120-exec.jar
+81f2363f221138e3c374fe859de3e1fba8b1b46df5d01614d1f7529acf98a09b  ../../../l1-order-server/target/l1-order-server-0.6.120.jar
+9523bd018b47478e87dba92c2390bb02584356733356eb362fa6715fcef604b2  ../../../l1-payment-server/target/l1-payment-server-0.6.120.jar
+1efa463a4607300bd1db14a7e4f0f6459697ff92a46350aa10ae6b237141a7c3  ../../../l1-social-server/target/l1-social-server-0.6.120.jar

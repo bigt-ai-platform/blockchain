@@ -37,6 +37,7 @@ import net.bigtai.core.Token;
 import net.bigtai.core.TokenKeyValues;
 import net.bigtai.core.TokenType;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
@@ -86,6 +87,20 @@ class SecurityHandlerTest {
         values.addKeyvalue(kv);
         token.setTokenKeyValues(values);
         return token;
+    }
+
+    /**
+     * Token confirmation for these mocked-store tests is branch/canonical, not
+     * the node-local {@code Token.confirmed} flag used by earlier fixtures.
+     */
+    private static void confirmToken(BlockStoreInterface store, Sha256Hash tokenBlockHash) throws Exception {
+        Sha256Hash beacon = Sha256Hash.of(("token-beacon-" + tokenBlockHash)
+                .getBytes(StandardCharsets.UTF_8));
+        when(store.getRewardChainLength(tokenBlockHash)).thenReturn(-1L);
+        when(store.getConfirmingBeacon(tokenBlockHash)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(5L);
+        when(store.getRewardConfirmedAtHeight(5L))
+                .thenReturn(new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 5L));
     }
 
     private SecurityActionInfo action(String tokenid, long sequence) {
@@ -258,6 +273,11 @@ class SecurityHandlerTest {
         when(store.getUserDataListWithBlocktypePubKeyList(
                 eq(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal()), anyList())).thenReturn(List.of(policyRow));
         when(store.getBlockEvaluationsByhashs(policyHash)).thenReturn(eval);
+        Sha256Hash beacon = Sha256Hash.of("policy-beacon".getBytes(StandardCharsets.UTF_8));
+        when(store.getConfirmingBeacon(policyHash)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(1L);
+        when(store.getRewardConfirmedAtHeight(1L))
+                .thenReturn(new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 1L));
     }
 
     private static final class ClaimScenario {
@@ -324,6 +344,7 @@ class SecurityHandlerTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        confirmToken(store, tokenBlockHash);
         when(store.isBlockConfirmed(actionBlockHash)).thenReturn(true);
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal()))
                 .thenReturn(List.of(actionRow));
@@ -351,6 +372,7 @@ class SecurityHandlerTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        confirmToken(store, tokenBlockHash);
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
         when(store.getUserDataListByBlocktype(anyInt())).thenReturn(List.of());
@@ -371,6 +393,7 @@ class SecurityHandlerTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        confirmToken(store, tokenBlockHash);
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
         when(store.getUserDataListByBlocktype(anyInt())).thenReturn(List.of());
@@ -390,6 +413,7 @@ class SecurityHandlerTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        confirmToken(store, tokenBlockHash);
         when(store.getMultiSignAddressListByTokenidAndBlockHashHex(eq(tokenid), eq(tokenBlockHash)))
                 .thenReturn(List.of(new MultiSignAddress(tokenid, "", Utils.HEX.encode(issuer.getPubKey()))));
         when(store.getUserDataListByBlocktype(anyInt())).thenReturn(List.of());
@@ -454,6 +478,7 @@ class SecurityHandlerTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
+        confirmToken(store, tokenBlockHash);
         when(store.isBlockConfirmed(actionBlockHash)).thenReturn(true);
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal()))
                 .thenReturn(List.of(actionRow));

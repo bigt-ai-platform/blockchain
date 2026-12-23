@@ -225,15 +225,30 @@ public abstract class AbstractStreamHandler {
      * producers) are accepted.
      */
     protected boolean foreignChainRecord(String key) {
-        // A null key carries no chain stamp and cannot be routed — drop it.
-        // Without this guard a single null-keyed record (trivial for anyone
-        // with produce access to post) NPEs the stream thread and permanently
-        // disables that consumer: the failed offset never commits and the
-        // thread is never replaced.
+        // A null/unstamped key carries no chain identity and cannot be routed:
+        // drop it. Accepting unprefixed keys let a record from another chain
+        // (or a forged producer that omitted the stamp) bypass the isolation
+        // check entirely. Without the null guard a null-keyed record also NPEs
+        // the stream thread and permanently disables the consumer.
         if (key == null)
             return true;
         int i = key.indexOf(':');
-        return i > 0 && !networkParameters.getChainId().equals(key.substring(0, i));
+        if (i <= 0)
+            return true;
+        return !networkParameters.getChainId().equals(key.substring(0, i));
+    }
+
+    /**
+     * Maximum Kafka record payload accepted from a chain topic. Sized to the
+     * largest legal block envelope; nothing on these topics can legitimately
+     * exceed it, and an attacker must not be able to hand the consumer a
+     * record that OOMs a node before validation.
+     */
+    protected static final int MAX_KAFKA_RECORD_BYTES =
+            net.bigtai.params.NetworkParameters.MAX_REWARD_BLOCK_SIZE;
+
+    protected static boolean recordWithinBound(byte[] bytes) {
+        return bytes != null && bytes.length > 0 && bytes.length <= MAX_KAFKA_RECORD_BYTES;
     }
 
     /** The payload key without the chain-id stamp (null stays null). */

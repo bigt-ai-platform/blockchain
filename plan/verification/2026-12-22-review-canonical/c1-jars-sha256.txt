@@ -1,0 +1,4 @@
+6d794b85f1dcb8b5193f405f00c8bedf96eff945b5781c0d235f9c8ea5a05ba7  bigt-ai-servercore/target/bigt-ai-servercore-0.6.120.jar
+09c36c941254f039b6cccf3ad0eb5480f7cacd8daa652742efe06a3c2a8bf0ae  bigt-ai-servercore/target/bigt-ai-servercore-0.6.120-exec.jar
+ddcc4fc4123799559cb9799a03d8c9fbb04165214db5efc9d4fa51619192e3f3  layer0-server/target/layer0-server-0.6.120.jar
+8989a2f71bf1d10da4b34cc71ef837aab068a8e48e6dddc6c355ba32904e3b46  layer0-server/target/layer0-server-0.6.120-exec.jar

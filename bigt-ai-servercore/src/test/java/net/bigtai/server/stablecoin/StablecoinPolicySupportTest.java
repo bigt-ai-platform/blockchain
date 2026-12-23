@@ -14,17 +14,22 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.KeyValue;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StablecoinPolicy;
 import net.bigtai.core.StablecoinPolicyMode;
 import net.bigtai.core.Token;
 import net.bigtai.core.TokenKeyValues;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.UserData;
 import net.bigtai.layer0.params.Layer0Params;
 import net.bigtai.layer0.params.Layer0TestParams;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 
 class StablecoinPolicySupportTest {
@@ -84,6 +89,14 @@ class StablecoinPolicySupportTest {
         return token;
     }
 
+    private static void confirmedByBeacon(BlockStoreInterface store, Sha256Hash blockHash,
+            Sha256Hash beaconHash, long chainlength) throws Exception {
+        when(store.getConfirmingBeacon(blockHash)).thenReturn(beaconHash);
+        when(store.getRewardChainLength(beaconHash)).thenReturn(chainlength);
+        when(store.getRewardConfirmedAtHeight(chainlength)).thenReturn(
+                new TXReward(beaconHash, true, false, Sha256Hash.ZERO_HASH, null, chainlength));
+    }
+
     @Test
     void stablecoinClassificationIsFrozenAtTheConfirmedFirstIssuance() throws Exception {
         Token first = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
@@ -99,6 +112,9 @@ class StablecoinPolicySupportTest {
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID("token")).thenReturn(List.of(reissue, first));
+        Sha256Hash beacon = Sha256Hash.of("token-beacon".getBytes());
+        confirmedByBeacon(store, first.getBlockHash(), beacon, 1L);
+        confirmedByBeacon(store, reissue.getBlockHash(), beacon, 1L);
         assertTrue(StablecoinPolicySupport.isStablecoinTokenId(store, "token"));
         assertEquals(first, StablecoinPolicySupport.firstIssuanceToken(store, "token"));
         assertEquals(reissue, StablecoinPolicySupport.latestToken(store, "token"));
@@ -114,6 +130,123 @@ class StablecoinPolicySupportTest {
         when(store.getTokenID("token")).thenReturn(List.of(first));
         assertNull(StablecoinPolicySupport.firstIssuanceToken(store, "token"));
         assertFalse(StablecoinPolicySupport.isStablecoinTokenId(store, "token"));
+    }
+
+    @Test
+    void staleLocalTokenConfirmedFlagDoesNotActivateClassification() throws Exception {
+        Token first = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
+        first.setTokenindex(0);
+        first.setConfirmed(true);
+        Sha256Hash blockHash = Sha256Hash.of("locally-flagged-token".getBytes());
+        first.setBlockHash(blockHash);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("token")).thenReturn(List.of(first));
+        when(store.getBlockEvaluationsByhashs(blockHash))
+                .thenReturn(BlockEvaluation.build(blockHash, 0, 4, 0, 0, 2, true));
+
+        assertNull(StablecoinPolicySupport.firstIssuanceToken(store, "token"),
+                "the local Token.confirmed flag is not a branch confirmation");
+        assertNull(StablecoinPolicySupport.latestToken(store, "token"));
+        assertFalse(StablecoinPolicySupport.isStablecoinTokenId(store, "token"));
+    }
+
+    @Test
+    void branchAncestryConfirmsTokenEvenWhenTheLocalRowFlagIsClear() throws Exception {
+        Token token = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
+        token.setTokenindex(0);
+        token.setConfirmed(false);
+        Sha256Hash tokenHash = Sha256Hash.of("branch-token".getBytes());
+        token.setBlockHash(tokenHash);
+
+        TestParams params = new TestParams();
+        Block anchor = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        net.bigtai.core.Transaction rewardTx = new net.bigtai.core.Transaction(params);
+        rewardTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH, new java.util.HashSet<>(List.of(tokenHash)), 7L)
+                .toByteArray());
+        anchor.addTransaction(rewardTx);
+        anchor.invalidateTransactionHashes();
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("token")).thenReturn(List.of(token));
+        when(store.get(anchor.getHash())).thenReturn(anchor);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq(ReferenceVerdicts.OUTCOME_SERVICE),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(
+                        anchor.getHash().getBytes()))))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\nA|" + tokenHash + "\n"));
+
+        assertEquals(token, StablecoinPolicySupport.latestTokenOnAncestry(store, "token", anchor.getHash()));
+        assertEquals(token, StablecoinPolicySupport.firstIssuanceTokenOnAncestry(store, "token",
+                anchor.getHash()));
+        assertTrue(StablecoinPolicySupport.isStablecoinTokenIdOnAncestry(store, "token", anchor.getHash()));
+    }
+
+    @Test
+    void staleLocalPolicyRowFlagsAreNotABranchConfirmation() throws Exception {
+        String tokenid = "policy-token";
+        Sha256Hash policyHash = Sha256Hash.of("locally-confirmed-policy".getBytes());
+        StablecoinPolicy policy = policy(StablecoinPolicyMode.DENYLIST, List.of());
+        policy.setTokenid(tokenid);
+        policy.setTokenBlockHash(Sha256Hash.of("policy-token-block".getBytes()));
+        policy.setPolicyversion(1L);
+        UserData row = new UserData();
+        row.setBlockhash(policyHash);
+        row.setData(policy.toByteArray());
+        row.setPubKey(tokenid);
+        row.setDataclassname(StablecoinPolicy.DATA_CLASS_NAME);
+        row.setBlocktype(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList()))
+                .thenReturn(List.of(row));
+        when(store.getBlockEvaluationsByhashs(policyHash))
+                .thenReturn(BlockEvaluation.build(policyHash, 0, 4, 0, 0, 4, true));
+
+        assertNull(StablecoinPolicySupport.confirmedPolicyOnAncestry(store, tokenid, 1L, null),
+                "a local BlockEvaluation confirmed flag is not a canonical policy confirmation");
+        assertNull(StablecoinPolicySupport.activePolicyOnAncestry(store, tokenid, null, 10L, null));
+    }
+
+    @Test
+    void branchAncestryPositionsAConfirmedPolicyAtTheBeaconsChainlength() throws Exception {
+        String tokenid = "policy-token";
+        Sha256Hash policyHash = Sha256Hash.of("branch-policy".getBytes());
+        StablecoinPolicy policy = policy(StablecoinPolicyMode.DENYLIST, List.of());
+        policy.setTokenid(tokenid);
+        policy.setTokenBlockHash(Sha256Hash.of("branch-policy-token".getBytes()));
+        policy.setPolicyversion(1L);
+        UserData row = new UserData();
+        row.setBlockhash(policyHash);
+        row.setData(policy.toByteArray());
+        row.setPubKey(tokenid);
+        row.setDataclassname(StablecoinPolicy.DATA_CLASS_NAME);
+        row.setBlocktype(BlockType.BLOCKTYPE_STABLECOIN_POLICY.ordinal());
+
+        TestParams params = new TestParams();
+        Block anchor = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        net.bigtai.core.Transaction rewardTx = new net.bigtai.core.Transaction(params);
+        rewardTx.setData(new RewardInfo(Sha256Hash.ZERO_HASH,
+                new java.util.HashSet<>(List.of(policyHash)), 7L).toByteArray());
+        anchor.addTransaction(rewardTx);
+        anchor.invalidateTransactionHashes();
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getUserDataListWithBlocktypePubKeyList(anyInt(), anyList()))
+                .thenReturn(List.of(row));
+        when(store.get(anchor.getHash())).thenReturn(anchor);
+        when(store.getPosState(org.mockito.ArgumentMatchers.eq(ReferenceVerdicts.OUTCOME_SERVICE),
+                org.mockito.ArgumentMatchers.eq("sum|" + net.bigtai.core.Utils.HEX.encode(
+                        anchor.getHash().getBytes()))))
+                .thenReturn(ReferenceVerdicts.frameSummary("B|1\nA|" + policyHash + "\n"));
+
+        StablecoinPolicySupport.ActivePolicy active = StablecoinPolicySupport
+                .activePolicyOnAncestry(store, tokenid, anchor.getHash(), 7L, null);
+        assertNotNull(active);
+        assertEquals(policyHash, active.blockHash);
+        assertEquals(7L, active.chainlength);
+        assertNull(StablecoinPolicySupport.activePolicyOnAncestry(store, tokenid,
+                anchor.getHash(), 6L, null),
+                "a policy confirmed at chainlength 7 must not bind at limit 6");
     }
 
     @Test

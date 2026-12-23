@@ -1,0 +1,145 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Compiling 5 source files with javac [debug parameters release 25] to target/classes
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java uses or overrides a deprecated API.
+[INFO] /home/jcui/git/blockchain/bigt-ai-servercore/src/main/java/net/bigtai/server/service/CasperService.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.LeakRevertClassificationDbTest
+2026-12-22T19:10:30,514 DEBUG [main] n.b.s.s.CasperService: Reorg: no inactivity-leak owner row for beacon c247e7f65b59126541f65c7724ba114090355a320fa305988bf6157bfdb7012c; nothing to revert
+2026-12-22T19:10:31,530 WARN  [main] n.b.s.s.CasperService: Reorg: dropping malformed inactivity-leak owner row owner_86fb4ecd4edfbad1e0afa877036aafb7d66ec3981d006ba9e0dd064139b33784: not-a-number
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.053 s -- in net.bigtai.server.service.LeakRevertClassificationDbTest
+[INFO] Running net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.715 s -- in net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+[INFO] Running net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[ERROR] Tests run: 3, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 8.074 s <<< FAILURE! -- in net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[ERROR] net.bigtai.server.service.RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet -- Time elapsed: 3.011 s <<< ERROR!
+net.bigtai.server.data.TransientCheckException: justification stake read failed at epoch 4
+	at net.bigtai.server.service.CasperService.loadStakeWeights(CasperService.java:4850)
+	at net.bigtai.server.service.CasperService.stakeSnapshotAtEpochEnd(CasperService.java:4841)
+	at net.bigtai.server.service.CasperService.foldVotes(CasperService.java:4753)
+	at net.bigtai.server.service.CasperService.chainJustificationFold(CasperService.java:4972)
+	at net.bigtai.server.service.CasperService.voteFoldOnAncestry(CasperService.java:4297)
+	at net.bigtai.server.service.CasperService.votersForEpoch(CasperService.java:6558)
+	at net.bigtai.server.service.SlotService.rewardVotersFor(SlotService.java:769)
+	at net.bigtai.server.service.RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet(RewardVoterPrunedParentDbTest.java:135)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+Caused by: net.bigtai.server.data.TransientCheckException: stake ancestry anchor is not available: 78183ab4ec3af00385d72c8a146bdceb559bdad651b490ba8b930f0c9492d6aa
+	at net.bigtai.store.DatabaseFullBlockStore.activeStakeDepositsOnAncestry(DatabaseFullBlockStore.java:4035)
+	at net.bigtai.store.DatabaseFullBlockStore.getActiveStakeDepositsOnAncestryAtPosition(DatabaseFullBlockStore.java:4003)
+	at net.bigtai.store.DatabaseFullBlockStore.getActiveStakeDepositsOnAncestry(DatabaseFullBlockStore.java:3997)
+	at net.bigtai.server.service.CasperService.loadStakeWeights(CasperService.java:4848)
+	... 10 more
+
+[INFO] Running net.bigtai.server.service.GossipFrameBudgetTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in net.bigtai.server.service.GossipFrameBudgetTest
+[INFO] Running net.bigtai.server.service.LeakFinalityKeyFailureTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.007 s -- in net.bigtai.server.service.LeakFinalityKeyFailureTest
+[INFO] Running net.bigtai.server.HttpRequestBodyBoundTest
+2026-12-22T19:10:41,563 WARN  [main] n.b.s.RequestBodyLimitFilter: Rejected oversized request body from null
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.227 s -- in net.bigtai.server.HttpRequestBodyBoundTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Errors: 
+[ERROR]   RewardVoterPrunedParentDbTest.fullAndPrunedStoresReturnTheSameNonEmptyVoterSet:135 » TransientCheck justification stake read failed at epoch 4
+[INFO] 
+[ERROR] Tests run: 16, Failures: 0, Errors: 1, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.058 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.640 s]
+[INFO] bigt-ai-servercore ................................. FAILURE [ 16.517 s]
+[INFO] bigt-ai-bridge ..................................... SKIPPED
+[INFO] l1-order-server .................................... SKIPPED
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  17.493 s
+[INFO] Finished at: 2026-12-22T19:10:41+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: 
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :bigt-ai-servercore
+EXIT=1

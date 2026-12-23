@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -45,10 +46,16 @@ class StablecoinTransferFundingTest {
     }
 
     private boolean preConfirm(Block block, BlockStoreInterface store, TestParams params) throws Exception {
+        return preConfirm(block, store, params, null);
+    }
+
+    private boolean preConfirm(Block block, BlockStoreInterface store, TestParams params,
+            Set<Sha256Hash> rejectedReferences) throws Exception {
         ServiceBase base = mock(ServiceBase.class);
         when(base.getNetworkParameters()).thenReturn(params);
         SolidityContext ctx = SolidityContext.builder().block(block).store(store).chainlength(10)
-                .confirmation(true).blockHash(block.getHash()).base(base).build();
+                .confirmation(true).blockHash(block.getHash()).base(base)
+                .rejectedReferences(rejectedReferences).build();
         return new StablecoinTransferHandler().checkPreConfirm(ctx);
     }
 
@@ -61,7 +68,7 @@ class StablecoinTransferFundingTest {
         when(store.getBlockEvaluationsByhashs(source))
                 .thenReturn(BlockEvaluation.build(source, 1, -1, 0, 0, -1, false));
 
-        assertFalse(preConfirm(transfer, store, params),
+        assertFalse(preConfirm(transfer, store, params, Set.of(source)),
                 "a vetoed source must not be laundered through a confirmed transfer");
     }
 
@@ -79,6 +86,19 @@ class StablecoinTransferFundingTest {
         // instead (see aTransferWithAPendingSourceIsDeferredUntilItConfirms);
         // this predicate is the deterministic veto backstop.
         assertTrue(preConfirm(transfer, store, params));
+    }
+
+    @Test
+    void aStaleLocalParkedFlagDoesNotVetoABranchAcceptedSource() throws Exception {
+        OrderParams params = new OrderParams();
+        Sha256Hash source = Sha256Hash.of("parked-source".getBytes(StandardCharsets.UTF_8));
+        Block transfer = transfer(params, source);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockEvaluationsByhashs(source))
+                .thenReturn(BlockEvaluation.build(source, 1, -1, 0, 0, -1, false));
+
+        assertTrue(preConfirm(transfer, store, params, Set.of()),
+                "the local solid<0 parking flag is not a branch veto");
     }
 
     @Test

@@ -1,0 +1,191 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] bigt-ai-bridge                                                     [jar]
+[INFO] l1-order-server                                                    [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/5]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/5]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/5]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.LeakRevertClassificationDbTest
+2026-12-22T19:13:24,731 DEBUG [main] n.b.s.s.CasperService: Reorg: no inactivity-leak owner row for beacon e3121183398cdd5f7ad439af54d9189a63d5dd24c07ffa4517efc336321e9e18; nothing to revert
+2026-12-22T19:13:25,914 WARN  [main] n.b.s.s.CasperService: Reorg: dropping malformed inactivity-leak owner row owner_a4096dfd892e2f199bc88d73e81f5ba7c6ef1d83967457638418cbcdc6256f20: not-a-number
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.388 s -- in net.bigtai.server.service.LeakRevertClassificationDbTest
+[INFO] Running net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.806 s -- in net.bigtai.server.service.base.BeaconTimeWindowMalformedParentTest
+[INFO] Running net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.712 s -- in net.bigtai.server.service.RewardVoterPrunedParentDbTest
+[INFO] Running net.bigtai.server.service.GossipFrameBudgetTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.010 s -- in net.bigtai.server.service.GossipFrameBudgetTest
+[INFO] Running net.bigtai.server.service.LeakFinalityKeyFailureTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.013 s -- in net.bigtai.server.service.LeakFinalityKeyFailureTest
+[INFO] Running net.bigtai.server.HttpRequestBodyBoundTest
+2026-12-22T19:13:35,906 WARN  [main] n.b.s.RequestBodyLimitFilter: Rejected oversized request body from null
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.284 s -- in net.bigtai.server.HttpRequestBodyBoundTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 16, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] 
+[INFO] ---------------------< net.bigtai:bigt-ai-bridge >----------------------
+[INFO] Building bigt-ai-bridge 0.6.120                                    [4/5]
+[INFO]   from bigt-ai-bridge/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-bridge ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] skip non existing resourceDirectory /home/jcui/git/blockchain/bigt-ai-bridge/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-bridge ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-bridge ---
+[INFO] 
+[INFO] ---------------------< net.bigtai:l1-order-server >---------------------
+[INFO] Building l1-order-server 0.6.120                                   [5/5]
+[INFO]   from l1-order-server/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 3 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ l1-order-server ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ l1-order-server ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 3 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ l1-order-server ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ l1-order-server ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T19:13:40,901 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+2026-12-22T19:13:41,002 INFO  [main] n.b.l.o.s.SecurityClaimHandler: security claim confirmed action=d050222263b2b42a8753d1e620708d8c0affa6de861f1902d88e4b3f2d55fe98 addressHash=c444c63589a2f48a2d123e66c82e5ac9a60addcd45a1e9a19dce0f40aa32add3 claimType=DIVIDEND amount=100 chainlength=2
+2026-12-22T19:13:41,010 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.054 s -- in net.bigtai.l1.order.security.SecurityClaimPayChainlengthZeroDbTest
+[INFO] Running net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T19:13:46,225 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+2026-12-22T19:13:46,267 DEBUG [main] n.b.s.s.b.ServiceVerifyReward: PCC-POS called blocks=2 slotService=false
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.749 s -- in net.bigtai.l1.order.security.SecurityUnconfirmedTokenPreConfirmDbTest
+[INFO] Running net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.942 s -- in net.bigtai.l1.order.security.SecurityTokenBranchConfirmationDbTest
+[INFO] Running net.bigtai.l1.order.security.SecurityHandlerTest
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build as described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org.mockito/org/mockito/Mockito.html#0.3
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (/home/jcui/.m2/repository/net/bytebuddy/byte-buddy-agent/1.17.8/byte-buddy-agent-1.17.8.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-12-22T19:13:52,937 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a20270bb862028280e6cdc53dbf29087488747e18d9ceac4ba84658bdafe13ac6384d0d8ada8e9894c0d2afed92f72b413733a513731514f0914b2b552a2b0acf1480029926a1d0ba8a97366f6b79393511affb93c9e4ba3e590ea936efeb88d6d7543b0d3586a9dba48fd4ebc3994aee9549446f5718667a775e65a8c38eb263dce7154539a1543ca3ae3cae7b0f5c837dcf729a5b8e7a0daa81dfae88e54cbb6e6667fb5e3b8952307d487e5b6691d36c1168556e1f16181e34d2cbaa6ddb3fbb389ae851ad3d91d2d6a42f18cb38d74c79aa58f9b5b952218025c4f1fe96f583bf616cd5bf8c21779899c876c0507bf7d5478c810b6ff34a96304bbc424e6a6e3175335e5b866944a01b40a7604a4ae6c60f9d67743fa04d0f2d8a3f4e22c60eb0671ec0e60720e6241c72e0f61670c67d4becb600ebeccced7aed6fd71dc02e43664f5075dfc6be11d0fbb27c4f91402c8480ead153ddd9eb82d26678867febee4c654aeaafd9318dc378de62d9579e7152b7a901e4aa8455435718b529612ed9ca9e5664b32dacc984800b67681bdd2ab5ff22a597c40eb7eebc57a6bd1b7880cab359a651cc2de07c6ff9052c6dde13c4a81d51a9f3497e285447c984636fb133118d859d21030405993944e0239f2e15456b4368709c2e0d163e79f7d9df3bf90f8b653bb30e2f808d9ab6301a441f2bb3c822a53b711953f776631558aa087dca564bde377e05dee69f6a10b7de8c48471905e5861d6aef78bde6e48c6346a153585498a7949ee54733291a39e7ec100fdb78fe47778154a135fb5b3f2b4b9118950ef7a3ec3536c230833bdd1206b244d530e6c5b2bdec5f2d8791f91262030210f38040a9f82b8bcec2b2c4ab918ed16a62b320c13f0924498ec46da0dc8314f9407f5b71be78ba5c127a6f5d7b7ed5c838099772118db7ae85c583f195694e2c1890e42f772aafd6face5df2c7d2c189579b8772ebac71194ba130a2b429eed87ce8933579a76aad2ca6b0266bdeda91a3fdf4675c17afe6e37cba1325b58fad25f2886d3769c225ab9f4609f3d7ba2bb7c0741bf4a7e172eb5ab17717e4765cf4429a35cf27686a9f02468c6dcf1cf60498c9bad711d0cdc3588d428979317d5c0f0f7c2da83ef64397242e848c48f203b5cb97e2c06538cfd03bfbc39b2adc0ab33b11d7e2c4293564719b3fb0b92a7f1b049af1b0958329e2a77288495612569b5e4b3f293485ea98bdc2f5bfa356cbca16de73599e490341fe1e122df534a28cf54419c86d6cd69edd0366259f3fa44e407595c4e3fc138a98dade952ad0ad1b98133c6781df09ad149162c916be24abab0fa4d10f52aac12da7b2803e76b91a298e1b4f5adbef76cbcd586e3f803669f2c1b5d02246016bb869d1c104b92bf11eb5d6ea0c2694aac0ba911163502e85907ae0a858255312fdf91c613c062cc5fee5c30317a0f4dbce760c1a960925a8750c9a8b88d0ba4277cd5067c74bc100ff19b19e4e982267f679eee97fba934823f502c8341a95a0d3079ffa7ceaf9c5bb992ad2acd8f6228fda6864a75c9f46c16fb520e2352d34d509464301d815c12220f1c78711339874bbe56e55d2ccf11b8611a7ca21a430da082538225f53b1d7112f5dec88c484eb077f68c364cf9d64a073daf8f8556c9a3db7ff7aac40558356bbe8937bd53bc70d0fd3b52a38e2dac2ac2476a8bbbfe0cb100dc3eebfe2a0aa2f2be411006420b041cb2d727a275e72d046b4559e4b967a3222202c0b535b29796ec3633514b3ebfb0ab413c0ebf407a119b93257b12a01a9db5fe81d255a80e2b50c7f51f20a1b9534548f97a9dee37c13f6a426968385269bf68c8fa559e0585747f2da90544548eb75f3ab8e8956cc961359f35f2237982c4d8e4d57519dda54348282ca98b29906e319ce2909ff1d183d217ffca07ab1affec2aa45ddd6cd288288241a7daea4d2d4aee32a552f88d912de966bf07acc85025610f519d1f2ddf416de4a98f75d6903ed18a75804c05e68e3864cfe7e4d0a54ea12281656b2904ead307974f0c6fb838cc533a4a626f1963683698045d466ba2fff02d8eda9b5949ba577fad4ad47267256f51cd744cc305901d98e12d2f4ec171faf5fb00a4fc110bec94bb9e1f54168b7732b9349feb33836077433763b753dc35de9f36be99dd497f2cbe0f16606ac07e6585da8709da187828c0db9e841089fa571819f1d4ecd33f346aa2ebc2ccaaa14b3464976efddd7de119db67685988fa4c4fcf0c3bc5aeea0b24d5b1946fc08f0cca7859a861602f27a1dbf1d652122bd4745f966485234cca050aca3a8b3480732888deae37a90a67f8891814b16c29ca1a609f9fec10d7d86c6769d10b3d15a1bf208e6b7f2fc235e9e34a7293ce178b5b4a553583bc354086077ab9c6af41e84ddd84b651def0fcf48cb3288e5db2725348781c5751081ea8295975981448427c6f204e1bb4ef2c4838cca169ac8b887b726c448bfa3a610f7592310669eb9c95f0c9ae9c733a75416a789b19ff4ef7df9ac7dcd6815210b015137355ab314478ea36b2f28fd2940fcd5a3b68f011c4a37f5435374048ee3805460395a7321ab22ffba33a3f87caa1fa2697c44288b89abe22476a2dfd83e904f6e5520b5cdf8e7f9e461deb0b1d0b96c958a41b5b1288182b71f7f7bf11972fe5b2731a7ade494678f8bbf47bddea20824f9aa546e7ceed220491dcd4b6c8152eed70bca14884ec6af811fd352b36c665b7e458f7fbee15a5e02331586a1fe28b9cd75b9fa967e7c6aa758d90dd6052ccecfeaa137491869b7ac7daa94671474cfc33d608ee35f9a52765263e2945507ce2a348bb8c49ac05cdeb5068db25e2e977595a41ff2ff8f51727c5cca2553cdf7795b240018c8432bdc20773142e956b71196383768e161739b1f6267cc48c39340757e7691b02e3d8f32941c51e5cc1ca15e7917eebc603671461d9ae7271441d46fe5a91ac40b429981dd6b7435cb5529e2a8411398447039a72d37d6aa18053108ee95089ecee3f555db11255b65f99442547de22b4b5532e26f39346e238321af393a5419df41e3eff6b92a101c73db9ef70f204d2a0bf0895050e5cacc412d49bab15179407dd5633975431c85b8606977f25512600268daea62ddb0547c52f8c0c8c0c04c7a962af8137a15b9fd2ab49793439a814dc3bc9b69c13e2a7a1d0dfd2c564309c85b18957f5ceb23398e98808591e25b14d5f888da592c0de2b96ac62fc74ac340332cbbc4d6f8caab9ea2f325711cfe7aae27405b8e9ea3e5cdfbdde144adce059000c2c000b57388027e477b965fac41f3986341e9ead5e8bbb3c0a1937f3db390b3c19c8a9aec236b9deec946c392a4f63f633be88a9cd955694f6fd8a977ca98519733da56e409c6ebe81c33cd6b035209c73a2ea9ae0c5662c6e96857181e0c64eefb4bdf346ca59533e06d08e2bcebc498126b0ed9c28a211445450c406ab337349d9f3b5d4d5bd62f1acec6559a3cca4854d3707a95e11d434cc91371aa4f07dc8c7dfeaa150345ae2c6ccfc693e51f32fd20ecb47b61983a13398f6fd536c85d762a6643f2a38633e7b654176a5a2bcf7e36175ce0ab597dc70557209e9cf1309664b3a2a37fcc5d3fadb724d22a6dcf57a8c0 input address muoCsWE4dzb385yiYEitMnjRMwdfa4V4Hf mode DENYLIST entries 1
+2026-12-22T19:13:53,196 DEBUG [main] n.b.s.s.StablecoinTransferHandler: stablecoin transfer rejected: token 050101010a2044ffb8ace4167a586e2e6d2eb1aab778aefc3973323fb3e7f194fdc7b2b19ed84b1ebc901386dfa68eae8c411f5f608b0b5c6fcaaa0580d8f6b61f5c24df5d3f6c056a9387703c6cd8fdf8c2e561c229ca4164286b63691075ad58b3f4c62e7f542f3d9b57f16ec37dfad05f0aef50236ad1f73e8e6b9c4453b2d70178edee959b118ccc7a6c26075340c7a4aa2591d07ce42336fbfd002d0d56ac534773bd0b7c93b2a98f5b58707b7d8ab2c335afafb544b85a0e3d7cf6030f070d65b57aa63d60e4ab55ecd858d801582ba2d330953db961f21479f45a2c21ab21953bb5cd8e93d7ae9137b1fee94812bb5f4bdc17be67341f4d68a65b898f06d5d22f37061ded65b473ecd36505ec6edaadc18da2b1da6ea262474a582753956d4970e9d20ba7d836247f20e46e30fa58116dc2eb349e03765b2579d8a0c4b8e6c77ce31710afd6a272a0c1e2fbfa4e6d41e6f2318f67c2f3b4953739c8b39a5c47ee31da5a65c239ac433060e6e5a383ead8869ed1a3cdd4fa5ffdc1cdd10766573756ea11c1384d8d92fb345da34b8e5fd88c9c9b65e063e635b76ef1fa9340e515aee833aae1f31a41d28cc8920a32b0d75b81cace13b8636cf8b2e22f2cff52fd255fde38fc94e17d375214d7d07805817699e709182cd66a9941f2ab21d67e5ba1703b0fc08d66111f94b481eaa73a0654359f6378c4bedff21f3e5f7d8e220c8ad9e5ccdd01e45b4298ac4211a25c30f793e00b3885cbd5b96fc8cbade466d0eefbec90b2665955df058460ff35db8f96aec1f49493bf3c971e715382de868e6db03d8c220bb2302386fdf6307df3ba49d36c8359feafb3cab043b9ba42ee20e67991e2a0ab59ab447a66b9acdd3539ed7e58178d39b163039676d370d02673cf71ca18b4534133fa00a22d3e6f73336e14ed6362791de7a85b62c1844c58419609a90a8656e8fe3335e40d532500e770f104b0b36927de3dbe63a061f41d38c9afbe4ea7447114c70de61cd8143388042abaf431df42780909b8d48b04ba0b0ba710c53edeced35424f06538091df4903efa3327d768605b66a2cb9a3ef53e64764514fda68f748d756818acc6316c5171d5f6055fecfb919fcee608863072312fe6179e2efb95125f31b13e7af73934ee9f7e7ceea0b6f1e7e498e4ab25ab5207b40f2580932d845915cd9f7a9c212b200fe4bcadbc621084d7232af05f07747759238cb60ad42277b607ed7e3647801c07ab37e2525c1cbd1a6b18908bffe9811d441b40e805db4a99f51998a9fff47e29b6e3f4a09046b154edb70485c24b7095e0081075f569311c33b53facd6c9c54a98a7401ffc42e51baad4c9368f2282103948c4780b7ff7abed9dbd402bc484f5e41d06f6b629f879f8e91229d978f0eb59d4270500ba78584d5ac3eebb887c721caf632f534b76f1d6fba55c22f75f676229e8d85edddffbad4f061093caa7f35e00fddb7b76e797e1ec83d370b79fb23a4ec82d7faefefa8905beeeb9ec455150a6e3b184bdd73bf3799c05b5494720d9fbfa46da49ae585f9cb539e21a92b0c148b647e2eff472edbcfcb8785c25a45a972838bb6be2e0ce9b7b1beb91f0fbac73ee9d48682adaa88dc31e309a4f2e437940149bbb31294330354fe2148e1b28e02e21babb2c31a4df9dcfcce5d1f149ac1e5a978a341fd40e3a594e55d5e62246cf2a6bea11e39f44ec481a6ed3053ec64d74074197015b4872e83a4ce9b6c240a544694230cf14cefd946ee8f7d67af64a0d366e33b6ce6bbc2f1299d33be4877f2372bdc1a97ed70bc73d5fc0fd3b411622e297e866da29bacdf4a6c55126b38dab18f8e7432f980eb6e38f5a879f83710e6e41133356276f606d180165362172ad0dd7dc23a6dd33c715396146c15687b448b76d26caa16a4cce5b4de514befe0a9d531edca27175f06085d2c8b38cfeb9af84bea6f56ee9a100d17d1137c4377bea611be74b57633275de48cc7434c1374ad92b087e22bcbbc79041583c05d5fc0e2f8f883d368a1e0ade58cbcf3edf81b9e71ddd5d13f61b4d978552a7792273abfba35730cf40b368a9bc8c6f6c9ed33e6a4b2ce73319e654d8a1b6eac5894feb464cd6496429d76bdd6997a55d9205280c12fd863a00af9b0765ea650e01c43e30b8946fc956886a8697e031c93f5bb12a0102b8c799de31bb8631d7a9c59978cdb942de10d0884cc2e1c1c451d9c8a10d73d2289c7a7307734da22d7fce744115e437b7b33cf88058241f62e85af0949a630ace066158a5f2ec9f8ebe3660eaed2c1a8a10439f9e712be798d3ef706faa00cc297bb39b72c36e5cfea22288f50909f9f2b94f6ee5f13e37fa23ee4635eb168f53972fd8bffbff31d4d388acc5b486cc6e465635e5ed876b75893da0e13c6ec6496ad44478ce427d55f3c371516cfbf5fa303244904911b92ee1f2359e06ad371e21cc8e9b62fb543ea600c473ab5a613c583d020a6df077ecfe0a4fc87b08740ef6ce442ee9b2470ed300450822d38412b48f55ff0658511e18880a2d4641f3617474d992c5bd509a2fd7db5e75ab591bb667a5bdbf4237c25599f8b76275f27eea1036da8d9852029d4d66c14e1e824a3b6fb2cd1b809a778c211df49b4657db3d15b367f35f04dddf2e37b9790498457ac829dc56e57c5991ee6de7542663599e8492d3bba02255c078b2c65ca4b40f9b54ed203b71e66fb72c2f4e50f3daec1267dfdceca9afaa2551187f6439125dafb1427bac38c0959b87089e7011d036e3bd9af9deaa23f57a3302327bb2f4f25dbb5eb9978c73bd52ded456e6858ecc921458259966ae4446850ede023d92968e89a3799e3db6522841a469949f434555397cfd7c44f12f7128a24fa3f262e8f77c2da9a3995e9601d1e5a05974f509559165f58e3536583ea363fddccef2ccc8be03310f8c2df91d60c77de6783e25c69b986b5c606d766537170412fefcd46fcda32f8d437062e008c70e303bdba9f41268ff4d52233696dbbb7d12a2a4e9b0c3b5c1142364f7a5dddd0e2201c61a87024ca05a9b63d70e0f0798fa0ae4bfad4bd6fd39bb36a664730fb6e90dc638fb1203de16709b16bd0fe7fdca129025d7e5d770fa2a782fb8fbd1d88104e31dd5dbd79813afda5e01e8b68c3d99d296cd45f81734e649e968a6d2c3c8b8096dea6ac56786c497e61c59a379a5a3fcc4dba2017318377ea6fc518b057ac25544d062aa1cd21cd8ca18316c31e1c1113a0e8d354c7a70ba924207e07a07ffeeba5cf7788b76a24c1ca2f1a9924d14aaf1b58db7d0bb84a4fee82e92077d9b2886e630aab206a36bd50e77c0216a71c39ee71974c44e4aecc1826bda4c2a04a663754c86a1388774661ccde10bd619dcd80f34152101f06482caf36eb8941f0a752c6bc939ff9dd17a4f1e0c1286cbe20fcaf315876a4b4d3c1399438492a0fe6f9d8fc5257e6067184cdd9ea934bfbabd18f9db92c19f50ef0f420406910c51ffa4c7fc71d486e2993bb740ff638c827336d3e5ba8ee71ca9dc9e1bcd16278ab1da5d4af23da447c5355c82358fe4f08d5d54f5fcacefb5a0599c8c3386bf99fdffdbf27eb73b21714df7dc9e76dd546e32f512aeb25175cbc34b893befb62179393b8d8054fb074ba9fa0557f451e9075fe2b0358149 input address mqWDynXhz2ez9JY1R1q5mXptC6YQsXzCvM mode DENYLIST entries 1
+[INFO] Tests run: 9, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.951 s -- in net.bigtai.l1.order.security.SecurityHandlerTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.034 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  0.638 s]
+[INFO] bigt-ai-servercore ................................. SUCCESS [ 14.112 s]
+[INFO] bigt-ai-bridge ..................................... SUCCESS [  0.074 s]
+[INFO] l1-order-server .................................... SUCCESS [ 17.214 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  32.337 s
+[INFO] Finished at: 2026-12-22T19:13:53+01:00
+[INFO] ------------------------------------------------------------------------
+EXIT=0

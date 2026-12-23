@@ -252,3 +252,84 @@ this host. They must run on one coordinated image containing these final jars
 before deployment. The all-zero DNS placeholder removal means operators that
 need DNS discovery must configure `peer.dnsSeeds` or chain DNS seeds on every
 node; no shipped placeholder seed remains.
+
+## Consensus review F-1 through F-5 - 2026-12-22
+
+Implemented in the working tree on `main`; evidence is in
+`working-tree-20261223/`. No activation epoch, activation height, or legacy
+fallback was added. F-1 through F-5 are genesis-correct changes: every node
+must run one coordinated image, and Docker-only acceptance gates remain open.
+
+| Item | Implementation | Regression tests | Evidence |
+|---|---|---|---|
+| F-1 (>1024-validator bootstrap cap) | `ServiceBaseCheck.bootstrapProposerOk` verifies the chain-elected proposer before the deterministic 1024-entry scan, electing from the same set as the proposer/non-bootstrap verifier (snapshot when present); transient seed failures defer. The capped scan remains as the bootstrap fallback. | `BootstrapProposerCapDbTest` (1025 deposits, last sorted key elected), `BootstrapElectionSetTest` (snapshot-vs-anchor election, unavailable seed deferral) | `red-bootstrap-election.log`, `green-bootstrap-election.log`, `red-servercore-targeted.log` (red assertion), `green-targeted-all.log.gz` |
+| F-2 (node-local slot/chainlength markers) | `ServiceVerifyReward` derives the chainlength marker from `getRewardConfirmedAtHeight`; the slot marker checks the canonical same-slot row, accepts a `pos_state` alias only as a canonically-verified hint, and otherwise walks the confirmed reward chain with transient deferral on incomplete state. | `SlotChainlengthMarkerDerivedDbTest` (including the real `verifyRewardChainConfirmReferenced` entry), `SiblingDecisionUnknownOnUnreadableCountTest`, `ParallelBranchReconcileTest` | `red-slot-marker-realpath.log`, `green-review-followup.log`, `red-servercore-targeted.log`, `green-targeted-all.log.gz`, `green-f2-layer0.log.gz` |
+| F-3 (zero-digest P2P handshake fail-open) | `P2PHandshake` rejects zero local/expected digests; `P2PNodeConfig` rejects zero consensus digests and legacy constructors/defaults fail closed. | `P2PConsensusDigestFailClosedTest` (zero local, zero peer from a legacy peer, mismatched non-zero, legacy config), `P2PHandshakeTest`, `P2PHandshakeConsensusTest`, `P2PNodeTest` | `red-f3-p2p.log`, `green-f3-p2p.log` |
+| F-4 (inactivity-leak owner determinism) | `CasperService.revertInactivityLeak` derives the epoch from the beacon when the local `owner_` alias is missing, checks durable state instead of silently no-oping, and resolves another confirmed owner from the canonical epoch-boundary reward row. Unreadable state defers. Existing fixtures were aligned to canonical ownership. | `LeakOwnerBranchDeterminismDbTest`, `LeakRevertMissingStakeRowDbTest`, `LeakRevertClassificationDbTest`, `LeakRevertMissingOwnerRowDbTest`, `LeakTopUpSlashTest` | `red-servercore-targeted.log`, `green-targeted-all.log.gz`, `green-fixtures-followup.log.gz` |
+| F-5 (beacon time-window fail-open boundaries) | `ServiceBaseCheck.beaconTimeWindowValid` throws `TransientCheckException` for a missing reward parent and rejects a non-INITIAL parent without `SlotData`; boundary tests cover offsets 0/1/2 and local slot settings below/at/above the consensus maximum. Existing DB fixtures now carry signed-slot parent timelines. | `BeaconTimeWindowBoundaryDbTest`, `BeaconTimeWindowMalformedParentTest`, updated `UnconfirmedParent*` lifecycle/reward/validation fixtures | `red-servercore-targeted.log`, `green-targeted-all.log.gz`, `green-fixtures-followup.log.gz` |
+
+Verification evidence:
+
+- Targeted regression run: `green-targeted-all.log.gz`, exit 0; includes all
+  five new finding tests plus the affected lifecycle and leak suites.
+- Layer0 F-2 cross-check: `green-f2-layer0.log.gz`, exit 0;
+  `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` passes.
+- Core full suite: `green-core-full.log.gz`, exit 0.
+- `mvn -q -DskipTests package`: exit 0 (`package.log`, `package.exit`).
+- `mvn -B -ntp -Pcontract -DskipTests package`: BUILD SUCCESS, exit 0
+  (`package-contract.log`, `package-contract.exit`).
+- `mvn -B -ntp verify`: **BUILD SUCCESS**, exit 0, 30:18 min, all 8 default
+  reactor modules (`mvn-verify.log.gz`, `mvn-verify.exit`).
+- `helper/check-layer-deps.sh`: `layer-dependency guard: OK`, exit 0
+  (`layer-deps.log`).
+- Final jar SHA-256 values are in `jar-sha256.txt`; servercore exec
+  `2a0effd427edbe246cd357882c026fd6568f8f68325ce3b4f34418ca8f608030`,
+  layer0 exec `62bd52fe4bdcf217138f71ccbf0487aee9aaa696aa8cddb5f8825e88b75ec626`,
+  contract exec `fea4d54224abd52ae75128de8fb540ebe94c8cc7548343450d71e5936b1d74de`.
+- Earlier failed full runs are retained for transparency
+  (`failed-full-verify-f3-fixture.log.gz`, `failed-full-verify-f4-f5-fixture.log.gz`,
+  `failed-full-verify-core-classload.log.gz`, `failed-full-verify-layer0-slot-gate.log.gz`);
+  the red logs also exposed fixture gaps (validator index registration, F-4 owner
+  fixtures, and F-5 parent timelines) which were corrected before the green runs.
+- Docker acceptance gates (`helper/fulltest/run-tests.sh`, `fault-drill-5.sh`,
+  `seed-outage-drill.sh`, `leak-drill-5.sh`) were **not run**: Docker CLI is
+  installed but the daemon is unavailable (`/var/run/docker.sock` missing;
+  `docker-unavailable.log`, `.exit`). The coordinated-image and host/`/app/app.jar`
+  SHA-256 cut gate therefore remains open.
+
+## Review follow-up pass - 2026-12-23
+
+The post-implementation review findings F-1 (high), F-2 (medium) and the
+real-entry test gaps for F-2/F-4/F-5 were addressed on the same working tree;
+no activation epoch, height or legacy fallback was added.
+
+| Finding | Follow-up change | Regression test / evidence |
+|---|---|---|
+| F-1 election-set mismatch | `ServiceBaseCheck.bootstrapProposerOk` now receives the election set already computed by `validatorsForEpoch` (boundary snapshot when one exists, anchor active set otherwise) and elects from it, instead of recomputing the anchor active set and checking the wrong elected validator first. | `BootstrapElectionSetTest.snapshotElectionWinsOverTheAnchorActiveSetInAnOpenBootstrapWindow`; red `red-bootstrap-election.log`, green `green-bootstrap-election.log` / `green-review-followup.log`. |
+| F-1/F-2 transient seed failure | A `TransientCheckException` from `RandaoService.seedForAncestry` (or a transient seed read) inside `bootstrapProposerOk` is rethrown so the beacon defers; it no longer falls through to the capped scan that could reject a signer sorting past 1024. | `BootstrapElectionSetTest.bootstrapProposerDefersWhenTheSeedAncestryIsUnavailableBeyondTheCap`; red `red-bootstrap-election.log` (returns false), green `green-bootstrap-election.log` (defers). |
+| F-2 marker real confirm path | `SlotChainlengthMarkerDerivedDbTest` now also drives `verifyRewardChainConfirmReferenced` on a marker-bearing and a marker-less store, asserting the candidate confirms, the confirmed sibling is unconfirmed, and only the candidate holds the canonical height row (no duplicate confirmed row). | `realConfirmEntryReachesTheSameSupersedeOutcomeWithoutLocalMarkers`; red `red-slot-marker-realpath.log` (unique constraint/duplicate confirmed row and sibling not superseded), green `green-review-followup.log`. |
+| F-4 real unwind entry | `LeakOwnerBranchDeterminismDbTest` now also drives `PosTransitionService.applyUnconfirmed` (the ordered unwind leg called by `ServiceVerifyReward.unconfirmBlocks`), including a deferral case on an unreadable stake row that leaves every leak `pos_state`/stake byte intact and retries cleanly. | `realUnwindEntryRevertsIdenticallyAndDefersLeavingLeakStateByteForByteIntact`; green `green-real-path-db.log` / `green-review-followup.log`. |
+| F-5 real beacon verification | `BeaconTimeWindowBoundaryDbTest` now also calls the public `verifyBeaconSlotData` entry: a non-INITIAL parent without `SlotData` is rejected and an unreadable parent timeline defers with `TransientCheckException`. | `realBeaconSlotDataVerificationRejectsNonAnchorParentsAndDefersOnUnreadableParent`; green `green-real-path-db.log` / `green-review-followup.log`. |
+
+Follow-up verification evidence in `working-tree-20261223/`:
+
+- `green-servercore-followup-full.log.gz`: full servercore suite `mvn -B -ntp
+  -pl bigt-ai-servercore test` with PostgreSQL, 1264 tests, 0 failures/errors,
+  BUILD SUCCESS, exit 0 (10:45 min).
+- `green-review-followup.log`: 14 tests, 0 failures/errors
+  (`BootstrapElectionSetTest` 2, `BootstrapProposerCapDbTest` 1,
+  `SlotChainlengthMarkerDerivedDbTest` 3, `LeakOwnerBranchDeterminismDbTest` 3,
+  `BeaconTimeWindowBoundaryDbTest` 5), exit 0.
+- `green-real-path-db.log`: real-entry DB subset (beacon 5, leak 3), exit 0.
+- `green-bootstrap-election.log`: F-1/F-2 cap + follow-up tests, exit 0.
+- `mvn -q -DskipTests package`: exit 0 (`package-followup.log`);
+  `helper/check-layer-deps.sh`: `layer-dependency guard: OK`, exit 0
+  (`layer-deps-followup.log`).
+- Red evidence: `red-bootstrap-election.log` (both new F-1/F-2 tests fail on the
+  pre-fix election-set/transient-catch behaviour) and
+  `red-slot-marker-realpath.log` (alias-only marker derivation fails both
+  directions, including the real confirm entry hitting the duplicate confirmed
+  reward-row constraint).
+
+The Docker acceptance gates listed above were not run for this follow-up either;
+they and the coordinated image/`/app/app.jar` SHA-256 cut gate remain open.

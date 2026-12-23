@@ -1,0 +1,113 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper (file:/usr/share/maven/lib/guava.jar)
+WARNING: Please consider reporting this to the maintainers of class com.google.common.util.concurrent.AbstractFuture$UnsafeAtomicHelper
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] bigt-ai                                                            [pom]
+[INFO] bigt-ai-core                                                       [jar]
+[INFO] bigt-ai-servercore                                                 [jar]
+[INFO] 
+[INFO] -------------------------< net.bigtai:bigt-ai >-------------------------
+[INFO] Building bigt-ai 0.6.120                                           [1/3]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] ----------------------< net.bigtai:bigt-ai-core >-----------------------
+[INFO] Building bigt-ai-core 0.6.120                                      [2/3]
+[INFO]   from bigt-ai-core/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 1 resource from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-core ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 1 resource from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-core ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-core ---
+[INFO] 
+[INFO] -------------------< net.bigtai:bigt-ai-servercore >--------------------
+[INFO] Building bigt-ai-servercore 0.6.120                                [3/3]
+[INFO]   from bigt-ai-servercore/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/main/java to target/classes
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ bigt-ai-servercore ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ bigt-ai-servercore ---
+[INFO] Copying 0 resource from src/test/java to target/test-classes
+[INFO] Copying 2 resources from src/main/resources to target/test-classes
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ bigt-ai-servercore ---
+[INFO] Compiling 1 source file with javac [debug parameters release 25] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.3:test (default-test) @ bigt-ai-servercore ---
+[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider
+[INFO] 
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running net.bigtai.server.service.SlashContainerOwnershipDbTest
+2026-12-22T14:20:43,563 INFO  [main] n.b.s.s.StakeService: Better SLASHING container bedf4bcb65c964634b13030658cf8f7c9587e1ed11bc7bdfcf6459c3c82a706e owns evidence 3171e7cadf518dd4da79e39af1dfc9091fef6a654e614dcddece8b58e2a9e61d (no in-place undo)
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 3.030 s <<< FAILURE! -- in net.bigtai.server.service.SlashContainerOwnershipDbTest
+[ERROR] net.bigtai.server.service.SlashContainerOwnershipDbTest.aBetterContainerCopiesTheRecordedOutcomeWhenThePreviousBodyIsPruned -- Time elapsed: 2.984 s <<< FAILURE!
+org.opentest4j.AssertionFailedError: the promoted container must copy the applied outcome from the recorded row, not invent a no-op because the previous body is pruned: noop|050101010a20144312aa1e5f5f30db71b87332e5a4fc46ac73553b714c0f7bca1b1dafffe943810c99de6992a5666c41caf134fd07b0f2584f1aac4c0418a4a4c6c89e47270fef648f2e0a511dbfefcfe96783463551def0b2317daabf206ccd04548f3aa4aedb71e5c142cc02d6f54717acb3127ec4029b0b3232ddb97a3d582f06b476aea1efaf7aae7731cc25af3e03632d126f3229fa7c36ecb8b8a7711d6f4ef766c5bd1ecd829b5e6d45d396ec7d37c3e8b928aa2c171511f1ae4a1359217b0c39fe61410d4d3e95352bf24bc82c3e4cbc16c381b9daad18e063f5e675699cb2c8626b87ec84122d97c3977754b0892880ec0db44554b39d1c00832a76d711543cd56a4d7ea1d5e23ffd93131dda400e48a80dc67ccda48820288cdba0a4f5f216cb07275046db9f52073fd22bcfa8990ad875a8e63133c75f4c707a1717f89923e1c3271b69c003d4287bebc5602522546cc72e8035bff7f1fe6e34fcfdba5fe7576cbe51343271593e731f7a5e72480b1b8968d9d35e6f0be8c50ec7df5b6b36777b26d18060ec1038146e512a443c9cdd46ea22ce4aebf066ded004e1a11f6d5419e0b74bfb2c1d169685a06b4f9f9f0e2e8e3bd3040698e8a59ff3e7631c2e2839bad265258cec7fe64b1f2ffad44c5cd1a6fa77fa828075ee7ee90d3af53986b25546ee285284ccc47c90e55d0224392241ae34cd9f205b8d713806655b11778e20400faf05d145eb975ad1e9e1f5ef20b72dabf35719af7585b9a796615ece2f61a7f7f633891a14cd79a3dbf5857947b0bbf491395e9668fc3c6545e76877de65cdfc7989d60f247d39ac16d44b8ed8dec79f299d6fb0a9239e9b80f69cedec5647e6560775fcc2effdb983206d5103eab1f5d6748cf349e5e252a8c29e5871a3b8086ee8c3c267f96962f76f8ab41e7b7e03c409e200d30cdb4773c968d8d6a1c3c0c1792eef9e44fb57a6f53a4408f4c12cc98c67c701314ca5524f925b69b2db88a8f7120b69f44c357a49424d1b7ae0566d166b65459328f193bf1efde120d54eb96975f5285c535905052f6e8cc7ab25beeb659a660a325de0a1b98dc866ab2e4d854ea0d33e47e3871a37fc44200a38360838b334d68156636276751c151f670ff90368c6325d02ed7d799936eb1faafcf2592e7188984c44c37ba3bd286da4a6bf09414b3ab76e0d4d301c0f06a3220e642ec23bf00bdcd277a3a5ade0da9cb1a295cc7696bea9ac46938f3b7ffacd24d8ec6adeeef981d08dc1ed9e423284af320d9335002d630db15b680164d5961fe5b59a75bea9c99d951571ad7bed5c4ce01584a3c4110c5c187905a3267aad27860c910c8f80aa03e7b41fc8eb491327256f4ba2e72fa73e3b1310a2a8a4ed74886f203d923d0cd885d30701aae8d2a446179c496e70b44c72c5b8c6ede50e6e9faeb4364b31e801caaca205e64b5874a7a54d79152ca08a07eb72352d9971e5c1b8c0983db6a5cdc83d4426dba76d43cdb496f60dc1d9c57cd0cf4228af45db9709c9175987d1789977f2b46f2fba7dbabdca9347cea9c2d794791c9fcf11d965dd1b49c58eef40943dbd49ea012a5cc7c8b90f6979f082f8f24b298cbfee1a984b808e043136045891c528c889ad355a888243357d7978fae9e1f5d68926021f735601bc4a08cd5bcac18917530e702df681cbc8e14918209e09f4da030ca4d6b8c6da83ca772ff7ab012ec1188805fd7722c42638df7fe1f1bdbe81cf00d0c1e89de5218df610ef65b5469d998347948068360739d766a5719c8dd11259466ba6906917079be61b89c3c747cabf58dd40863cb9829ebf09b5ebcb77b63f4304241361494462a78adec830a13c1c4383a65ddcbf74831178315df2aeccaedcbc9657111af3cdc2bc838b81677b0e95d599395176b62a6d419fcfc96a7dde58716ab597c3c207eee3ca456db266c1dd17d31507c3bdcf878390c1be4d62df92a5d5d782d0c02127617d8052269f3c4f1b0b16378a3e64c02b9f6eda255d808c95791903b21bd56d330bee1819f628482c0cb2a6f786954e2e73d977e62490d594929ab6c00b0bf85380f980d570d2f90cee102a9daea68ff3d333651d3a95fca598770064e979f4548d6c4a3abc6a9ef01c39a7e4f17f144ec9f2a63d80bb325af9e3b46123cfd28fc715c5dd762e5b345e04cb50bd63e706ed185c844713377745079325ef3c31d457007c600ea37331eb60b8d2439427f24af417971832760d80d46992d011f7115035c1209690e8607f1665f4ccbe965a5a3231edd4e6e58a15dfbe98ef190a528b875a533499271a0287190ab149c700df1312d68984653cdf4477dbeb734cc52c82b8df744a95fcc0030288487dd2359e4630b6dcb243d5636e3ba08be6b7b308153b8a165f4dd2c5bbfcc6a95a1e6f4b1d5c7873fa324832d8f146f4c7e713e9660ec32b46d7abbec136c1fa1574c77f431103ce477f907ea852b74b34592cdf23bf826d22e8ad30f038e989eeda4e1ef22b26058389384901d0bcb319b52c994207cdad33df898da0d92f8fd8a341a0afdcb3fb026fa66ad2389d6ad2f6c96c532951349206d988499be8f7a2a60bb1decf07fdeea8b8e33169710bd8a3bd3b0382d0b43ccd60d806d04ff76ebffb02b54654adaf7827b902399c31844dd1cd570a3e5be9268a37fad14d5b76d360e2157834a9943a488a157ce5778c4197f504c3d676d4a23f25d1c7cdc6444d5b30449ce1d60e9e35046e415a0807d75d6c6876a13e093516b3c900e30e87050d6f843cdbd1a20d6b784dd532f604073e1683fcefb5a0146bf2e44e4b93a9ce42fef1e3295d8d4c1af2bd100619711108b83ae1943e472a8ab361958c67818be90fb42263cf9931e646479f9e555f7ed0ca353b815667784d57ac7bb232da7ad3f2105bc6ef56922a4890356505f1d2c4c92db4a028ab00f248825858db0bc6d833064c1fce13d4cbec01f0196a0b84e1f651faeca18c5dbf576431cb7eafb34bd304a97437ba0abd3be42a7efd185366404b42c25288d2ba83db34ed6a8b9a9dd8c592d538aebdd61be5142bf44c2b59ddf943ca255bf98c058e527ab48f30f3cfe918e9a6ee9a70700b379e11424bd2540574875f8cb7ddc186828cd37fae95f6bd0adcfaf26ddbcd0cc8fe6f7d40cb01b73c30288c89e61f9fd8ac85147eeaf05811b3cc689d27fb3cdebe94a3cf3fc5c134d72c4250e0ad0b9d3b13929f21bc6ea7fe053a59394a2ee589b311b1de0801a09b4f479c666a269e8113f1979b3995bbba2bee10baaf70c547030ab13b34611e83a84cc48d12deddd463b52f0653869a92a5ef22121d6234465be45d1b01cd516814fe2516425ef960abd5c4427df2691321ae17390e54d3a24eba4d6063a8fc3847541aa15f87d6556ce2c1a6b0dfc7eef1b688e99c1192d9ae8de7adff9a2274035d15164c48cf33eea171e0006b657eefb03dc7c20eea974765b56befab468fdfb1c093001b116ef9cb67caa3d9669effd1914d75d0c0ec38fa8f03c5e9ac80fd5758aaab8309130b40bee4b2e747bfff091ce5b56b969e4e91e9016c22443c7716897771f43519a8316d31ad3c8d35a6f5c77731cf76c345305caf2410a02f0d668c13ae6e37ddb34df5254fcae9222ec6d9d8e321b9eedf04d630781a0d|-|0|-|-1|-1|false|false|-|0|0|false|-1|-1|-1|0|0|20047033e761fdfbe4f273919d33a82e81962f05a23fecbb3a79b8665bf3004a|bedf4bcb65c964634b13030658cf8f7c9587e1ed11bc7bdfcf6459c3c82a706e ==> expected: <true> but was: <false>
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	at org.junit.jupiter.api.AssertTrue.failNotTrue(AssertTrue.java:63)
+	at org.junit.jupiter.api.AssertTrue.assertTrue(AssertTrue.java:36)
+	at org.junit.jupiter.api.Assertions.assertTrue(Assertions.java:214)
+	at net.bigtai.server.service.SlashContainerOwnershipDbTest.aBetterContainerCopiesTheRecordedOutcomeWhenThePreviousBodyIsPruned(SlashContainerOwnershipDbTest.java:194)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+
+[INFO] 
+[INFO] Results:
+[INFO] 
+[ERROR] Failures: 
+[ERROR]   SlashContainerOwnershipDbTest.aBetterContainerCopiesTheRecordedOutcomeWhenThePreviousBodyIsPruned:194 the promoted container must copy the applied outcome from the recorded row, not invent a no-op because the previous body is pruned: noop|050101010a20144312aa1e5f5f30db71b87332e5a4fc46ac73553b714c0f7bca1b1dafffe943810c99de6992a5666c41caf134fd07b0f2584f1aac4c0418a4a4c6c89e47270fef648f2e0a511dbfefcfe96783463551def0b2317daabf206ccd04548f3aa4aedb71e5c142cc02d6f54717acb3127ec4029b0b3232ddb97a3d582f06b476aea1efaf7aae7731cc25af3e03632d126f3229fa7c36ecb8b8a7711d6f4ef766c5bd1ecd829b5e6d45d396ec7d37c3e8b928aa2c171511f1ae4a1359217b0c39fe61410d4d3e95352bf24bc82c3e4cbc16c381b9daad18e063f5e675699cb2c8626b87ec84122d97c3977754b0892880ec0db44554b39d1c00832a76d711543cd56a4d7ea1d5e23ffd93131dda400e48a80dc67ccda48820288cdba0a4f5f216cb07275046db9f52073fd22bcfa8990ad875a8e63133c75f4c707a1717f89923e1c3271b69c003d4287bebc5602522546cc72e8035bff7f1fe6e34fcfdba5fe7576cbe51343271593e731f7a5e72480b1b8968d9d35e6f0be8c50ec7df5b6b36777b26d18060ec1038146e512a443c9cdd46ea22ce4aebf066ded004e1a11f6d5419e0b74bfb2c1d169685a06b4f9f9f0e2e8e3bd3040698e8a59ff3e7631c2e2839bad265258cec7fe64b1f2ffad44c5cd1a6fa77fa828075ee7ee90d3af53986b25546ee285284ccc47c90e55d0224392241ae34cd9f205b8d713806655b11778e20400faf05d145eb975ad1e9e1f5ef20b72dabf35719af7585b9a796615ece2f61a7f7f633891a14cd79a3dbf5857947b0bbf491395e9668fc3c6545e76877de65cdfc7989d60f247d39ac16d44b8ed8dec79f299d6fb0a9239e9b80f69cedec5647e6560775fcc2effdb983206d5103eab1f5d6748cf349e5e252a8c29e5871a3b8086ee8c3c267f96962f76f8ab41e7b7e03c409e200d30cdb4773c968d8d6a1c3c0c1792eef9e44fb57a6f53a4408f4c12cc98c67c701314ca5524f925b69b2db88a8f7120b69f44c357a49424d1b7ae0566d166b65459328f193bf1efde120d54eb96975f5285c535905052f6e8cc7ab25beeb659a660a325de0a1b98dc866ab2e4d854ea0d33e47e3871a37fc44200a38360838b334d68156636276751c151f670ff90368c6325d02ed7d799936eb1faafcf2592e7188984c44c37ba3bd286da4a6bf09414b3ab76e0d4d301c0f06a3220e642ec23bf00bdcd277a3a5ade0da9cb1a295cc7696bea9ac46938f3b7ffacd24d8ec6adeeef981d08dc1ed9e423284af320d9335002d630db15b680164d5961fe5b59a75bea9c99d951571ad7bed5c4ce01584a3c4110c5c187905a3267aad27860c910c8f80aa03e7b41fc8eb491327256f4ba2e72fa73e3b1310a2a8a4ed74886f203d923d0cd885d30701aae8d2a446179c496e70b44c72c5b8c6ede50e6e9faeb4364b31e801caaca205e64b5874a7a54d79152ca08a07eb72352d9971e5c1b8c0983db6a5cdc83d4426dba76d43cdb496f60dc1d9c57cd0cf4228af45db9709c9175987d1789977f2b46f2fba7dbabdca9347cea9c2d794791c9fcf11d965dd1b49c58eef40943dbd49ea012a5cc7c8b90f6979f082f8f24b298cbfee1a984b808e043136045891c528c889ad355a888243357d7978fae9e1f5d68926021f735601bc4a08cd5bcac18917530e702df681cbc8e14918209e09f4da030ca4d6b8c6da83ca772ff7ab012ec1188805fd7722c42638df7fe1f1bdbe81cf00d0c1e89de5218df610ef65b5469d998347948068360739d766a5719c8dd11259466ba6906917079be61b89c3c747cabf58dd40863cb9829ebf09b5ebcb77b63f4304241361494462a78adec830a13c1c4383a65ddcbf74831178315df2aeccaedcbc9657111af3cdc2bc838b81677b0e95d599395176b62a6d419fcfc96a7dde58716ab597c3c207eee3ca456db266c1dd17d31507c3bdcf878390c1be4d62df92a5d5d782d0c02127617d8052269f3c4f1b0b16378a3e64c02b9f6eda255d808c95791903b21bd56d330bee1819f628482c0cb2a6f786954e2e73d977e62490d594929ab6c00b0bf85380f980d570d2f90cee102a9daea68ff3d333651d3a95fca598770064e979f4548d6c4a3abc6a9ef01c39a7e4f17f144ec9f2a63d80bb325af9e3b46123cfd28fc715c5dd762e5b345e04cb50bd63e706ed185c844713377745079325ef3c31d457007c600ea37331eb60b8d2439427f24af417971832760d80d46992d011f7115035c1209690e8607f1665f4ccbe965a5a3231edd4e6e58a15dfbe98ef190a528b875a533499271a0287190ab149c700df1312d68984653cdf4477dbeb734cc52c82b8df744a95fcc0030288487dd2359e4630b6dcb243d5636e3ba08be6b7b308153b8a165f4dd2c5bbfcc6a95a1e6f4b1d5c7873fa324832d8f146f4c7e713e9660ec32b46d7abbec136c1fa1574c77f431103ce477f907ea852b74b34592cdf23bf826d22e8ad30f038e989eeda4e1ef22b26058389384901d0bcb319b52c994207cdad33df898da0d92f8fd8a341a0afdcb3fb026fa66ad2389d6ad2f6c96c532951349206d988499be8f7a2a60bb1decf07fdeea8b8e33169710bd8a3bd3b0382d0b43ccd60d806d04ff76ebffb02b54654adaf7827b902399c31844dd1cd570a3e5be9268a37fad14d5b76d360e2157834a9943a488a157ce5778c4197f504c3d676d4a23f25d1c7cdc6444d5b30449ce1d60e9e35046e415a0807d75d6c6876a13e093516b3c900e30e87050d6f843cdbd1a20d6b784dd532f604073e1683fcefb5a0146bf2e44e4b93a9ce42fef1e3295d8d4c1af2bd100619711108b83ae1943e472a8ab361958c67818be90fb42263cf9931e646479f9e555f7ed0ca353b815667784d57ac7bb232da7ad3f2105bc6ef56922a4890356505f1d2c4c92db4a028ab00f248825858db0bc6d833064c1fce13d4cbec01f0196a0b84e1f651faeca18c5dbf576431cb7eafb34bd304a97437ba0abd3be42a7efd185366404b42c25288d2ba83db34ed6a8b9a9dd8c592d538aebdd61be5142bf44c2b59ddf943ca255bf98c058e527ab48f30f3cfe918e9a6ee9a70700b379e11424bd2540574875f8cb7ddc186828cd37fae95f6bd0adcfaf26ddbcd0cc8fe6f7d40cb01b73c30288c89e61f9fd8ac85147eeaf05811b3cc689d27fb3cdebe94a3cf3fc5c134d72c4250e0ad0b9d3b13929f21bc6ea7fe053a59394a2ee589b311b1de0801a09b4f479c666a269e8113f1979b3995bbba2bee10baaf70c547030ab13b34611e83a84cc48d12deddd463b52f0653869a92a5ef22121d6234465be45d1b01cd516814fe2516425ef960abd5c4427df2691321ae17390e54d3a24eba4d6063a8fc3847541aa15f87d6556ce2c1a6b0dfc7eef1b688e99c1192d9ae8de7adff9a2274035d15164c48cf33eea171e0006b657eefb03dc7c20eea974765b56befab468fdfb1c093001b116ef9cb67caa3d9669effd1914d75d0c0ec38fa8f03c5e9ac80fd5758aaab8309130b40bee4b2e747bfff091ce5b56b969e4e91e9016c22443c7716897771f43519a8316d31ad3c8d35a6f5c77731cf76c345305caf2410a02f0d668c13ae6e37ddb34df5254fcae9222ec6d9d8e321b9eedf04d630781a0d|-|0|-|-1|-1|false|false|-|0|0|false|-1|-1|-1|0|0|20047033e761fdfbe4f273919d33a82e81962f05a23fecbb3a79b8665bf3004a|bedf4bcb65c964634b13030658cf8f7c9587e1ed11bc7bdfcf6459c3c82a706e ==> expected: <true> but was: <false>
+[INFO] 
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] 
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for bigt-ai 0.6.120:
+[INFO] 
+[INFO] bigt-ai ............................................ SUCCESS [  0.051 s]
+[INFO] bigt-ai-core ....................................... SUCCESS [  1.073 s]
+[INFO] bigt-ai-servercore ................................. FAILURE [  6.603 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  8.286 s
+[INFO] Finished at: 2026-12-22T14:20:43+01:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.2.3:test (default-test) on project bigt-ai-servercore: There are test failures.
+[ERROR] 
+[ERROR] Please refer to /home/jcui/git/blockchain/bigt-ai-servercore/target/surefire-reports for the individual test results.
+[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.
+[ERROR] -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+[ERROR] 
+[ERROR] After correcting the problems, you can resume the build with the command
+[ERROR]   mvn <args> -rf :bigt-ai-servercore
+exit=1

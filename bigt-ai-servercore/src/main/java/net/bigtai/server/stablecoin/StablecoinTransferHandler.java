@@ -18,7 +18,9 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.BlockStoreInterface;
@@ -69,6 +71,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
             return true;
         }
         NetworkParameters params = ctx.base().getNetworkParameters();
+        final net.bigtai.core.Sha256Hash branchAnchor = StablecoinPolicySupport.branchAnchorFor(ctx, store);
         // ORDER chains: a transfer may not confirm value from a block the chain
         // has already rejected. A confirmed transfer is treated as accepted
         // funding (an anchor), so a child of a vetoed block must not become
@@ -99,17 +102,29 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                                 ctx.blockHash(), sourceHash);
                         return false;
                     }
-                    // In the shared verdict path ctx.store() is the ordered
-                    // effects overlay: vetoed references (including funding
-                    // sources not named explicitly in this beacon) carry
-                    // solid < 0 and node-local parking is normalized away.
+                    if (ctx.rejectedReferences() == null && ctx.referenceVerdict() != null
+                            && (ctx.referenceVerdict().isVetoed(sourceHash)
+                                || ctx.referenceVerdict().branchVetoed().contains(sourceHash))) {
+                        return false;
+                    }
+                    // Direct/legacy handler calls have no shared rejected set.
+                    // Read the branch-recorded vetoes at the resolved anchor;
+                    // never read the node-local solid < 0 parking flag.
                     if (ctx.rejectedReferences() == null) {
-                        net.bigtai.core.BlockEvaluation source = store
-                                .getBlockEvaluationsByhashs(sourceHash);
-                        if (source != null && source.getSolid() < 0) {
-                            log.debug("funding pre-confirm veto: transfer {} spends vetoed {}",
-                                    ctx.blockHash(), sourceHash);
-                            return false;
+                        if (branchAnchor != null) {
+                            boolean vetoed;
+                            try {
+                                vetoed = ReferenceVerdicts.recordedOnBranch(store, branchAnchor)
+                                        .isVetoed(sourceHash);
+                            } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+                                throw new TransientCheckException(
+                                        "funding branch veto is not derivable for " + sourceHash, e);
+                            }
+                            if (vetoed) {
+                                log.debug("funding pre-confirm veto: transfer {} spends vetoed {}",
+                                        ctx.blockHash(), sourceHash);
+                                return false;
+                            }
                         }
                     }
                 }
@@ -127,7 +142,7 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                 return policyCache.get(tokenid);
             }
             StablecoinPolicySupport.ActivePolicy active =
-                    StablecoinPolicySupport.activePolicy(store, tokenid, limit);
+                    StablecoinPolicySupport.activePolicyOnAncestry(store, tokenid, branchAnchor, limit, null);
             StablecoinPolicy policy = active == null ? null : active.policy;
             policyCache.put(tokenid, policy);
             return policy;
@@ -180,6 +195,12 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
      */
     public static boolean isTransactionEligibleAt(Transaction tx, BlockStoreInterface store,
             NetworkParameters params, long maxChainlength) throws BlockStoreException {
+        return isTransactionEligibleAt(tx, store, params, maxChainlength, null);
+    }
+
+    public static boolean isTransactionEligibleAt(Transaction tx, BlockStoreInterface store,
+            NetworkParameters params, long maxChainlength, net.bigtai.core.Sha256Hash branchAnchor)
+            throws BlockStoreException {
         if (tx == null || store == null) {
             return true;
         }
@@ -192,7 +213,8 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                 return policyCache.get(tokenid);
             }
             StablecoinPolicySupport.ActivePolicy active =
-                    StablecoinPolicySupport.activePolicy(store, tokenid, maxChainlength);
+                    StablecoinPolicySupport.activePolicyOnAncestry(store, tokenid, branchAnchor,
+                            maxChainlength, null);
             StablecoinPolicy policy = active == null ? null : active.policy;
             policyCache.put(tokenid, policy);
             return policy;
@@ -208,6 +230,12 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
      */
     public static boolean mintOutputsEligible(Block block, BlockStoreInterface store,
             NetworkParameters params, long maxChainlength) throws BlockStoreException {
+        return mintOutputsEligible(block, store, params, maxChainlength, null);
+    }
+
+    public static boolean mintOutputsEligible(Block block, BlockStoreInterface store,
+            NetworkParameters params, long maxChainlength, net.bigtai.core.Sha256Hash branchAnchor)
+            throws BlockStoreException {
         if (block == null || store == null) {
             return true;
         }
@@ -226,7 +254,8 @@ public class StablecoinTransferHandler implements BlockTypeHandler {
                     policy = policyCache.get(tokenid);
                 } else {
                     StablecoinPolicySupport.ActivePolicy active =
-                            StablecoinPolicySupport.activePolicy(store, tokenid, maxChainlength);
+                            StablecoinPolicySupport.activePolicyOnAncestry(store, tokenid, branchAnchor,
+                                    maxChainlength, null);
                     policy = active == null ? null : active.policy;
                     policyCache.put(tokenid, policy);
                 }
