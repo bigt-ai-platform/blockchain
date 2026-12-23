@@ -542,6 +542,17 @@ SELECT line FROM (
   FROM tokens t
   WHERE t.confirmed = true
     AND t.tokenid IS NOT NULL AND t.tokenid <> '' AND t.tokenid <> 'bc'
+  UNION ALL
+  SELECT 'M|' || m.tokenid || '|' || encode(m.blockhash, 'hex')
+         || '|' || COALESCE(m.address, '')
+         || '|' || COALESCE(m.pubkeyhex, '')
+         || '|' || COALESCE(m.posindex, 0)::text
+         || '|' || COALESCE(m.tokenholder, 0)::text AS line
+  FROM multisignaddress m
+  WHERE EXISTS (
+      SELECT 1 FROM tokens t
+      WHERE t.blockhash = m.blockhash AND t.confirmed = true
+  )
 ) s
 ORDER BY line;
 SQL
@@ -791,7 +802,7 @@ preflight_tokens() { # $1=snapshot dir
 }
 
 # ── post-reset helpers ────────────────────────────────────────────────────
-fetch_new_genesis() { # writes new_genesis.txt into SNAP_DIR
+read_live_genesis() {
     local h="" i err
     err="$(mktemp)"
     for i in $(seq 1 30); do
@@ -802,12 +813,28 @@ fetch_new_genesis() { # writes new_genesis.txt into SNAP_DIR
     if [ -z "$h" ]; then
         [ -s "$err" ] && sed -n '1,10p' "$err" >&2
         rm -f "$err"
-        die "cannot read the new ${CHAIN_LABEL} genesis hash from ${HOSTS[0]} ${DBNS[0]}"
+        return 1
     fi
     rm -f "$err"
+    printf '%s' "$h"
+}
+
+fetch_new_genesis() { # writes new_genesis.txt into SNAP_DIR
+    local h
+    h="$(read_live_genesis)" || die "cannot read the new ${CHAIN_LABEL} genesis hash from ${HOSTS[0]} ${DBNS[0]}"
     NEW_GENESIS_HASH="$h"
     printf '%s\n' "$h" > "$SNAP_DIR/new_genesis.txt"
     log "new ${CHAIN_LABEL} genesis: ${h}"
+}
+
+ensure_new_genesis_current() { # fail when a recorded new_genesis.txt belongs to another reset
+    local live recorded
+    [ -f "$SNAP_DIR/new_genesis.txt" ] || { fetch_new_genesis; return 0; }
+    recorded="$(tr -d '[:space:]' < "$SNAP_DIR/new_genesis.txt")"
+    live="$(read_live_genesis)" || die "cannot read the live ${CHAIN_LABEL} genesis hash from ${HOSTS[0]} ${DBNS[0]}"
+    [ "$live" = "$recorded" ] \
+        || die "snapshot new_genesis.txt (${recorded}) does not match the live ${CHAIN_LABEL} genesis (${live}) — this snapshot belongs to a different reset; take a fresh snapshot before carryover"
+    NEW_GENESIS_HASH="$live"
 }
 
 topology_matches_genesis5() {
@@ -996,7 +1023,18 @@ snapshot_l0() { # $1=snapshot dir
     chmod 700 "$dir" 2>/dev/null || true
     log "snapshot: reading old L0 chain state from node0 (${HOSTS[0]} ${DBNS[0]}) -> ${dir}"
     snapshot_big_ledger "$dir"
-    token_rows="$(token_state_rows_sql | psql_node 0 2>/dev/null | sed '/^[[:space:]]*$/d' || true)"
+    local terr token_rows
+    terr="$(mktemp)"
+    if ! token_rows="$(token_state_rows_sql | psql_node 0 2>"$terr" | sed '/^[[:space:]]*$/d')"; then
+        if grep -qiE 'does not exist|no such (table|database)' "$terr"; then
+            token_rows=""
+        else
+            sed -n '1,10p' "$terr" >&2
+            rm -f "$terr"
+            die "cannot verify that L0 has no non-BIG token state — refusing reset"
+        fi
+    fi
+    rm -f "$terr"
     if [ -n "$token_rows" ]; then
         die "L0 has non-BIG token state; an L0 genesis carry-over can encode only BIG (no tokens) — refusing"
     fi
@@ -1424,7 +1462,7 @@ cmd_reset_l1_order() {
 
 cmd_carryover() {
     ensure_snapshot_arg
-    [ -f "$SNAP_DIR/new_genesis.txt" ] || fetch_new_genesis
+    ensure_new_genesis_current
     wait_for_active_chain || return 1
     if [ "$CHAIN" = "l0" ]; then
         log "carryover: L0 has no token recreation; the genesis CSV already carried BIG"
