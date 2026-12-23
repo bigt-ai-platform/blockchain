@@ -241,6 +241,17 @@ SELECT line FROM (
   FROM tokens t
   WHERE t.confirmed = true
     AND t.tokenid IS NOT NULL AND t.tokenid <> '' AND t.tokenid <> 'bc'
+  UNION ALL
+  SELECT 'M|' || m.tokenid || '|' || encode(m.blockhash, 'hex')
+         || '|' || COALESCE(m.address, '')
+         || '|' || COALESCE(m.pubkeyhex, '')
+         || '|' || COALESCE(m.posindex, 0)::text
+         || '|' || COALESCE(m.tokenholder, 0)::text AS line
+  FROM multisignaddress m
+  WHERE EXISTS (
+      SELECT 1 FROM tokens t
+      WHERE t.blockhash = m.blockhash AND t.confirmed = true
+  )
 ) s
 ORDER BY line;
 SQL
@@ -480,17 +491,34 @@ preflight_tokens() { # $1=snapshot dir
 }
 
 # ── post-reset helpers ────────────────────────────────────────────────────
-fetch_new_genesis() { # writes new_genesis.txt into SNAP_DIR
+read_live_genesis() {
     local h="" i
     for i in $(seq 1 30); do
         h="$(genesis_sql | psql_node 0 2>/dev/null | sed '/^$/d' | head -n 1 | tr -d '[:space:]' || true)"
         [ -n "$h" ] && break
         sleep 2
     done
+    printf '%s' "$h"
+}
+
+fetch_new_genesis() { # writes new_genesis.txt into SNAP_DIR
+    local h
+    h="$(read_live_genesis)"
     [ -n "$h" ] || die "cannot read the new ORDER genesis hash from ${HOSTS[0]} ${DBNS[0]}"
     NEW_GENESIS_HASH="$h"
     printf '%s\n' "$h" > "$SNAP_DIR/new_genesis.txt"
     log "new ORDER genesis: ${h}"
+}
+
+ensure_new_genesis_current() { # fail when a recorded new_genesis.txt is from another reset
+    local live recorded
+    [ -f "$SNAP_DIR/new_genesis.txt" ] || { fetch_new_genesis; return 0; }
+    recorded="$(tr -d '[:space:]' < "$SNAP_DIR/new_genesis.txt")"
+    live="$(read_live_genesis)"
+    [ -n "$live" ] || die "cannot read the live ORDER genesis hash from ${HOSTS[0]} ${DBNS[0]}"
+    [ "$live" = "$recorded" ] \
+        || die "snapshot new_genesis.txt (${recorded}) does not match the live ORDER genesis (${live}) — this snapshot belongs to a different reset; take a fresh snapshot before carryover"
+    NEW_GENESIS_HASH="$live"
 }
 
 topology_matches_genesis5() {
@@ -684,7 +712,7 @@ cmd_reset() {
 
 cmd_carryover() {
     ensure_snapshot_arg
-    [ -f "$SNAP_DIR/new_genesis.txt" ] || fetch_new_genesis
+    ensure_new_genesis_current
     wait_for_active_chain || return 1
     local ntok nutxo
     ntok="$(tok_count_from_file "$SNAP_DIR")"
