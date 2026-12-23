@@ -7,6 +7,7 @@ package net.bigtangle.store;
 
 import java.math.BigInteger;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -119,6 +120,19 @@ public interface BlockStoreInterface {
 	}
 
 	List<UTXO> getOpenAllOutputs(String tokenid) throws UTXOProviderException;
+
+	/**
+	 * One bounded page of open outputs for a token. Stores should override this
+	 * with a SQL LIMIT/OFFSET query; the default slices the full list for
+	 * in-memory/test stores.
+	 */
+	default List<UTXO> getOpenAllOutputs(String tokenid, int offset, int limit) throws UTXOProviderException {
+		List<UTXO> all = getOpenAllOutputs(tokenid);
+		if (offset < 0 || offset >= all.size() || limit <= 0) {
+			return new ArrayList<>();
+		}
+		return new ArrayList<>(all.subList(offset, Math.min(all.size(), offset + limit)));
+	}
 
 	/** Confirmed outputs of a token that were unspent as of a reward chainlength. */
 	List<UTXO> getOutputsAsOf(String tokenid, long chainlength) throws UTXOProviderException;
@@ -281,6 +295,18 @@ public interface BlockStoreInterface {
 	TXReward getMaxConfirmedReward() throws BlockStoreException;
 
 	List<TXReward> getAllConfirmedReward() throws BlockStoreException;
+
+	/**
+	 * One bounded page of confirmed rewards in (chainlength, blockhash) order.
+	 * Stores should override this with a SQL LIMIT/OFFSET query.
+	 */
+	default List<TXReward> getAllConfirmedReward(int offset, int limit) throws BlockStoreException {
+		List<TXReward> all = getAllConfirmedReward();
+		if (offset < 0 || offset >= all.size() || limit <= 0) {
+			return new ArrayList<>();
+		}
+		return new ArrayList<>(all.subList(offset, Math.min(all.size(), offset + limit)));
+	}
 
 	boolean getRewardConfirmed(Sha256Hash hash) throws BlockStoreException;
 

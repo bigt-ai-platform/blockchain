@@ -1,7 +1,5 @@
 package net.bigtangle.server;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -160,8 +158,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			logger.debug(" process  Timeout  ");
 			handler.cancel(true);
 			AbstractResponse resp = ErrorResponse.create(100);
-			StringWriter sw = new StringWriter();
-			resp.setMessage(sw.toString());
+			resp.setMessage("request timed out");
 			writeJsonResponse(httpServletResponse, resp, reqCmd);
 		} catch (java.util.concurrent.ExecutionException e) {
 			logger.error("ERROR ExecutionException reqCmd={} cause={}", reqCmd,
@@ -353,8 +350,11 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case outputsOfTokenid: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				int offset = intParam(request, "offset", 0, 0, Integer.MAX_VALUE);
+				int count = intParam(request, "count", OutputService.OUTPUT_PAGE_DEFAULT, 1,
+						OutputService.OUTPUT_PAGE_MAX);
 				AbstractResponse response = walletService.getOpenAllOutputsResponse((String) request.get("tokenid"),
-						store);
+						offset, count, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -667,8 +667,11 @@ public abstract class BaseDispatcherController implements DisposableBean {
 
 			case getAllConfirmedReward: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
-				Json.jsonmapper().readValue(reqStr, Map.class);
-				AbstractResponse response = blockService.getAllConfirmedReward(store);
+				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				int offset = intParam(request, "offset", 0, 0, Integer.MAX_VALUE);
+				int count = intParam(request, "count", BlockService.REWARD_PAGE_DEFAULT, 1,
+						BlockService.REWARD_PAGE_MAX);
+				AbstractResponse response = blockService.getAllConfirmedReward(store, offset, count);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -753,9 +756,10 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			logger.error("reqCmd : {}, reqHex : {}, {},error.", reqCmd, bodyByte.length, remoteAddr(httprequest),
 					exception);
 			AbstractResponse resp = ErrorResponse.create(100);
-			StringWriter sw = new StringWriter();
-			exception.printStackTrace(new PrintWriter(sw));
-			resp.setMessage(sw.toString());
+			// Never return a Java stack trace (package/class names and source
+			// lines) to an unauthenticated JSON-RPC caller; the full error is
+			// logged above for the operator.
+			resp.setMessage("internal server error");
 			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		} finally {
 			store.close();
@@ -961,6 +965,25 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			}
 		}
 		return remoteAddr;
+	}
+
+	/**
+	 * Reads a bounded integer request field. JSON numbers and numeric strings
+	 * are accepted; an absent/invalid value falls back to {@code defaultValue}.
+	 */
+	private static int intParam(Map<String, Object> request, String key, int defaultValue, int min, int max) {
+		Object value = request == null ? null : request.get(key);
+		int parsed;
+		if (value instanceof Number) {
+			parsed = ((Number) value).intValue();
+		} else {
+			try {
+				parsed = value == null ? defaultValue : Integer.parseInt(value.toString().trim());
+			} catch (NumberFormatException e) {
+				parsed = defaultValue;
+			}
+		}
+		return Math.max(min, Math.min(parsed, max));
 	}
 
 	/** Best-effort: record MEMPOOL status for a user-submitted transaction. */

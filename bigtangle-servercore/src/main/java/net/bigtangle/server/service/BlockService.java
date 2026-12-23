@@ -76,6 +76,10 @@ public class BlockService {
 
 	private static final Logger logger = LoggerFactory.getLogger(BlockService.class);
 
+	/** Public getAllConfirmedReward page bounds. */
+	public static final int REWARD_PAGE_DEFAULT = 200;
+	public static final int REWARD_PAGE_MAX = 1000;
+
 	public Block getBlock(Sha256Hash blockhash, BlockStoreInterface store) throws BlockStoreException {
 		ServiceBaseConnect serviceBase = new ServiceBaseConnect(serverConfiguration, networkParameters,
 				cacheBlockService, jsonmapper);
@@ -438,7 +442,20 @@ public class BlockService {
 
 	public GetTXRewardListResponse getAllConfirmedReward(BlockStoreInterface store) throws BlockStoreException {
 
-		return GetTXRewardListResponse.create(store.getAllConfirmedReward());
+		return getAllConfirmedReward(store, 0, REWARD_PAGE_DEFAULT);
+	}
+
+	public GetTXRewardListResponse getAllConfirmedReward(BlockStoreInterface store, int offset, int count)
+			throws BlockStoreException {
+		int safeOffset = Math.max(0, offset);
+		int safeCount = Math.max(1, Math.min(count, REWARD_PAGE_MAX));
+		List<net.bigtangle.core.TXReward> fetched = store.getAllConfirmedReward(safeOffset, safeCount + 1);
+		boolean hasMore = fetched.size() > safeCount;
+		List<net.bigtangle.core.TXReward> page = hasMore ? fetched.subList(0, safeCount) : fetched;
+		GetTXRewardListResponse response = GetTXRewardListResponse.create(page);
+		response.setHasMore(hasMore);
+		response.setNextOffset((long) safeOffset + page.size());
+		return response;
 
 	}
 }

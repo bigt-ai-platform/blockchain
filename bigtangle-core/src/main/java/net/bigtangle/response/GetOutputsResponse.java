@@ -15,6 +15,11 @@ public class GetOutputsResponse extends AbstractResponse {
     private List<UTXO> outputs;
 
     private Map<String, Token> tokennames;
+
+    /** Paging metadata for the bounded outputsOfTokenid handler. */
+    private Boolean hasMore;
+
+    private Long nextOffset;
     
     public static GetOutputsResponse create(List<UTXO> outputs, Map<String, Token> tokennames) {
         GetOutputsResponse res = new GetOutputsResponse();
@@ -37,6 +42,22 @@ public class GetOutputsResponse extends AbstractResponse {
 
     public void setOutputs(List<UTXO> outputs) {
         this.outputs = outputs;
+    }
+
+    public Boolean getHasMore() {
+        return hasMore;
+    }
+
+    public void setHasMore(Boolean hasMore) {
+        this.hasMore = hasMore;
+    }
+
+    public Long getNextOffset() {
+        return nextOffset;
+    }
+
+    public void setNextOffset(Long nextOffset) {
+        this.nextOffset = nextOffset;
     }
     
 }

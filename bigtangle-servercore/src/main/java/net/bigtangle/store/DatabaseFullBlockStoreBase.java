@@ -1790,6 +1790,38 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	}
 
 	@Override
+	public List<UTXO> getOpenAllOutputs(String tokenid, int offset, int limit) throws UTXOProviderException {
+		if (offset < 0 || limit <= 0) {
+			return new ArrayList<>();
+		}
+		PreparedStatement s = null;
+		List<UTXO> outputs = new ArrayList<>();
+		try {
+			// Must be sorted for hash checkpoint and stable paging.
+			s = getConnection().prepareStatement(
+					SELECT_ALL_OUTPUTS_TOKEN_SQL + " order by hash, outputindex limit ? offset ?");
+			s.setString(1, tokenid);
+			s.setInt(2, limit);
+			s.setInt(3, offset);
+			ResultSet results = s.executeQuery();
+			while (results.next()) {
+				outputs.add(
+						setUTXO(Sha256Hash.wrap(results.getBytes("hash")), results.getLong("outputindex"), results));
+			}
+			return outputs;
+		} catch (SQLException ex) {
+			throw new UTXOProviderException(ex);
+		} finally {
+			if (s != null)
+				try {
+					s.close();
+				} catch (SQLException e) {
+					//
+				}
+		}
+	}
+
+	@Override
 	public List<UTXO> getOutputsAsOf(String tokenid, long chainlength) throws UTXOProviderException {
 		List<UTXO> outputs = new ArrayList<>();
 		String sql = "SELECT outputs.hash, coinvalue, scriptbytes, outputs.outputindex, coinbase, "
