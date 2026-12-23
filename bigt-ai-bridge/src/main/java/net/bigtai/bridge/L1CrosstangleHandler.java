@@ -62,13 +62,18 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     public static final String ISSUE_WRAPPED_TOKEN_DATA_CLASS = "IssueWrappedToken";
 
     /** Data keys carried by a wrapped issuance (the mint MUST match them exactly). */
+    public static final String LOCK_BLOCK_HASH_KEY = "lockBlockHash";
+    public static final String LOCK_INDEX_KEY = "lockIndex";
     public static final String LOCK_AMOUNT_KEY = "lockAmount";
     public static final String LOCK_TOKEN_ID_KEY = "lockTokenId";
     public static final String LOCK_BENEFICIARY_KEY = "lockBeneficiary";
 
     /** Chain-derived issued-lock table (pos_state): a lock may be issued at most once. */
-    private static final String ISSUED_LOCK_SERVICE = "pos";
-    private static final String ISSUED_LOCK_PREFIX = "issuedlock_";
+    public static final String ISSUED_LOCK_SERVICE = "pos";
+    public static final String ISSUED_LOCK_PREFIX = "issuedlock_";
+
+    private static final java.util.regex.Pattern LOCK_BLOCK_HASH_PATTERN =
+            java.util.regex.Pattern.compile("[0-9a-fA-F]{64}");
 
     private static final Logger logger = LoggerFactory.getLogger(L1CrosstangleHandler.class);
 
@@ -262,13 +267,94 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 if (existing == null) {
                     ctx.store().savePosState(ISSUED_LOCK_SERVICE, key, ctx.blockHash().getBytes());
                 }
+                recordIssuedVaultMarker(ctx, tx, ctx.store());
             } else {
                 byte[] existing = ctx.store().getPosState(ISSUED_LOCK_SERVICE, key);
                 if (existing != null && java.util.Arrays.equals(existing, ctx.blockHash().getBytes())) {
                     ctx.store().deletePosState(ISSUED_LOCK_SERVICE, key);
                 }
+                removeIssuedVaultMarker(ctx, tx, ctx.store());
             }
         }
+    }
+
+    /**
+     * C-2: the node-local "issued" marker is written ONLY when the issuance
+     * confirms, and is keyed to the confirming issuance block so a reorg can
+     * remove exactly the marker that block wrote. Before confirmation there is
+     * no marker; the next poll retries the mint.
+     */
+    private void recordIssuedVaultMarker(SolidityContext ctx, Transaction tx, BlockStoreInterface store)
+            throws BlockStoreException {
+        IssuanceRef ref = issuanceRef(tx);
+        if (ref == null || ctx.blockHash() == null) {
+            return;
+        }
+        Map<String, Object> data = readIssuanceData(tx);
+        Long amount = positiveLong(data != null ? data.get(LOCK_AMOUNT_KEY) : null);
+        Object token = data != null ? data.get(LOCK_TOKEN_ID_KEY) : null;
+        Object beneficiary = data != null ? data.get(LOCK_BENEFICIARY_KEY) : null;
+        if (amount == null || token == null || beneficiary == null) {
+            return;
+        }
+        Sha256Hash lockHash = Sha256Hash.wrap(ref.lockBlockHash());
+        net.bigtai.server.data.VaultRecord existing =
+                findVaultRecord(store, ref.chainId(), lockHash, ref.lockIndex());
+        if (existing != null) {
+            if (ctx.blockHash().equals(existing.getPegInBlockHash())) {
+                return; // already recorded by this issuance block
+            }
+            if (existing.getPegInBlockHash() != null) {
+                return; // another block owns the marker (pre-confirm guard should precede)
+            }
+            // Legacy row written before confirmation rollback existed: replace
+            // its identity with the confirming block so unconfirm can remove it.
+            store.deleteVaultUTXO(ref.chainId(), lockHash, ref.lockIndex());
+        }
+        net.bigtai.server.data.VaultRecord marker = new net.bigtai.server.data.VaultRecord(
+                ref.chainId(), lockHash, ref.lockIndex(), ctx.blockHash(), amount,
+                token.toString(), beneficiary.toString(), true);
+        store.saveVaultUTXO(marker);
+    }
+
+    /**
+     * Removes the issued marker only when it was written by this exact
+     * unconfirmed block. A marker owned by another (still confirmed) block is
+     * never deleted by a reorg of a competing issuance.
+     */
+    private void removeIssuedVaultMarker(SolidityContext ctx, Transaction tx, BlockStoreInterface store)
+            throws BlockStoreException {
+        IssuanceRef ref = issuanceRef(tx);
+        if (ref == null || ctx.blockHash() == null) {
+            return;
+        }
+        Sha256Hash lockHash = Sha256Hash.wrap(ref.lockBlockHash());
+        net.bigtai.server.data.VaultRecord existing =
+                findVaultRecord(store, ref.chainId(), lockHash, ref.lockIndex());
+        if (existing != null && ctx.blockHash().equals(existing.getPegInBlockHash())) {
+            store.deleteVaultUTXO(ref.chainId(), lockHash, ref.lockIndex());
+        }
+    }
+
+    private static net.bigtai.server.data.VaultRecord findVaultRecord(BlockStoreInterface store,
+            String chainId, Sha256Hash utxoBlockHash, long utxoIndex) throws BlockStoreException {
+        if (store == null) {
+            return null;
+        }
+        for (boolean spent : new boolean[] { false, true }) {
+            java.util.List<net.bigtai.server.data.VaultRecord> rows =
+                    store.getVaultUTXOsByChainId(chainId, spent);
+            if (rows == null) {
+                continue;
+            }
+            for (net.bigtai.server.data.VaultRecord v : rows) {
+                if (v != null && utxoBlockHash.equals(v.getUtxoBlockHash())
+                        && v.getUtxoIndex() == utxoIndex) {
+                    return v;
+                }
+            }
+        }
+        return null;
     }
 
     private void validateCrosstangle(Block block, BlockStoreInterface store) throws Exception {
@@ -338,6 +424,13 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      */
     private void validateIssuance(Transaction tx) throws Exception {
         if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
+            // A data-only transaction is not a mint, but a zero-output
+            // IssueWrappedToken is a malformed issuance: reject it explicitly
+            // so it can never be mistaken for a lock-backed mint.
+            if (ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE issuance must have exactly one output (the lock-backed mint)");
+            }
             return;
         }
         if (!ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
@@ -381,20 +474,36 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         // Without this, an issuance-key holder could mint wrapped BIG out of thin
         // air (a fabricated or oversized lock reference) and then burn it to drain
         // a real BIG vault on L0.
+        Object lockBlockHash = data.get(LOCK_BLOCK_HASH_KEY);
+        Object lockIndex = data.get(LOCK_INDEX_KEY);
         Object lockAmount = data.get(LOCK_AMOUNT_KEY);
         Object lockTokenId = data.get(LOCK_TOKEN_ID_KEY);
         Object lockBeneficiary = data.get(LOCK_BENEFICIARY_KEY);
-        if (lockAmount == null || lockTokenId == null || lockBeneficiary == null) {
+        if (lockBlockHash == null || lockIndex == null || lockAmount == null || lockTokenId == null
+                || lockBeneficiary == null) {
             throw new BlockInvalidException(
-                    "L1 CROSSTANGLE issuance must declare lockAmount, lockTokenId and lockBeneficiary "
-                            + "(the L0 vault lock it claims to back)");
+                    "L1 CROSSTANGLE issuance must declare lockBlockHash, lockIndex, lockAmount, "
+                            + "lockTokenId and lockBeneficiary (the L0 vault lock it claims to back)");
+        }
+        if (canonicalLockBlockHash(lockBlockHash) == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE issuance lockBlockHash is not a canonical 64-hex hash: "
+                            + lockBlockHash);
+        }
+        if (canonicalLockIndex(lockIndex) == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE issuance lockIndex must be a non-negative integer: " + lockIndex);
+        }
+        Long declaredAmount = positiveLong(lockAmount);
+        if (declaredAmount == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE issuance lockAmount must be a positive integer: " + lockAmount);
         }
         if (tx.getOutputs().size() != 1) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance must have exactly one output (the lock-backed mint)");
         }
         TransactionOutput out = tx.getOutput(0);
-        long declaredAmount = ((Number) lockAmount).longValue();
         if (out.getValue().getValue().compareTo(java.math.BigInteger.valueOf(declaredAmount)) != 0) {
             throw new BlockInvalidException("L1 CROSSTANGLE issuance mint amount " + out.getValue().getValue()
                     + " does not match the declared lock amount " + declaredAmount);
@@ -409,6 +518,10 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance mint recipient does not match the declared lock beneficiary "
                             + lockBeneficiary);
+        }
+        if (issuanceLock(tx) == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE issuance has no canonical lock reference");
         }
     }
 
@@ -471,7 +584,37 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * a forger cannot alter the declared lock reference.
      */
     public static String issuanceLock(Transaction tx) {
+        IssuanceRef ref = issuanceRef(tx);
+        if (ref == null) {
+            return null;
+        }
+        return issuedLockKey(ref.chainId(), Sha256Hash.wrap(ref.lockBlockHash()), ref.lockIndex());
+    }
+
+    /**
+     * The single canonical lock identity used by validation, pre-confirm and
+     * reference-conflict resolution: {@code chainId:lowercase64hex:index}.
+     */
+    public static String issuedLockKey(String chainId, Sha256Hash lockBlockHash, long lockIndex) {
+        if (chainId == null || lockBlockHash == null || lockIndex < 0) {
+            return null;
+        }
+        return chainId + ":" + lockBlockHash.toString().toLowerCase(java.util.Locale.ROOT) + ":" + lockIndex;
+    }
+
+    /** Parsed lock reference shared by validation and replay identity. */
+    record IssuanceRef(String chainId, String lockBlockHash, long lockIndex) {
+    }
+
+    private static IssuanceRef issuanceRef(Transaction tx) {
         if (tx.getInputs() != null && !tx.getInputs().isEmpty()) {
+            return null;
+        }
+        // A lock-backed issuance is a MINT: it must create at least one output
+        // (validation requires exactly one). A zero-output data message must
+        // never reserve an L0 lock identity, or an unsigned poison message
+        // could veto the legitimate issuance for that lock forever.
+        if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
             return null;
         }
         if (!ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
@@ -481,15 +624,69 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             @SuppressWarnings("unchecked")
             Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
             Object chainId = data.get("chainId");
-            Object lockBlockHash = data.get("lockBlockHash");
-            Object lockIndex = data.get("lockIndex");
+            String lockBlockHash = canonicalLockBlockHash(data.get(LOCK_BLOCK_HASH_KEY));
+            Long lockIndex = canonicalLockIndex(data.get(LOCK_INDEX_KEY));
             if (chainId == null || lockBlockHash == null || lockIndex == null) {
                 return null;
             }
-            return chainId + ":" + lockBlockHash + ":" + lockIndex;
+            return new IssuanceRef(chainId.toString(), lockBlockHash, lockIndex);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> readIssuanceData(Transaction tx) {
+        if (tx == null || tx.getData() == null) {
+            return null;
+        }
+        try {
+            return Json.jsonmapper().readValue(tx.getData(), Map.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String canonicalLockBlockHash(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        String value = raw.toString().trim();
+        if (!LOCK_BLOCK_HASH_PATTERN.matcher(value).matches()) {
+            return null;
+        }
+        return value.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    static Long canonicalLockIndex(Object raw) {
+        Long value = integralLong(raw);
+        return value != null && value >= 0 ? value : null;
+    }
+
+    static Long positiveLong(Object raw) {
+        Long value = integralLong(raw);
+        return value != null && value > 0 ? value : null;
+    }
+
+    private static Long integralLong(Object raw) {
+        if (raw instanceof Integer || raw instanceof Long || raw instanceof Short || raw instanceof Byte) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof java.math.BigInteger) {
+            java.math.BigInteger value = (java.math.BigInteger) raw;
+            if (value.bitLength() > 63) {
+                return null;
+            }
+            return value.longValue();
+        }
+        if (raw instanceof java.math.BigDecimal) {
+            try {
+                return ((java.math.BigDecimal) raw).longValueExact();
+            } catch (ArithmeticException nonIntegral) {
+                return null;
+            }
+        }
+        return null;
     }
 
     /**

@@ -257,7 +257,9 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
 
         // The vault is keyed on the SOURCE outpoint, so find it that way —
         // getVaultUTXOsByChainId does not guarantee insertion order.
-        return vaultBySource(source.getBlockHash(), source.getIndex());
+        VaultRecord recorded = vaultBySource(source.getBlockHash(), source.getIndex());
+        confirmVaultBlock(recorded);
+        return recorded;
     }
 
     /**
@@ -283,7 +285,20 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
                 net.bigtai.script.ScriptBuilder.createInputScriptForPQ(userKey.sign(sighash), userKey));
         bridgeService.processPegIn(tx, store);
 
-        return vaultBySource(source.getBlockHash(), source.getIndex());
+        VaultRecord recorded = vaultBySource(source.getBlockHash(), source.getIndex());
+        confirmVaultBlock(recorded);
+        return recorded;
+    }
+
+    /**
+     * The vault row is live only while its peg-in block is confirmed (F5).
+     * The integration harness does not run a beacon that would confirm the
+     * CROSSTANGLE block, so mark it explicitly after processPegIn.
+     */
+    private void confirmVaultBlock(VaultRecord vault) throws Exception {
+        if (vault != null && vault.getPegInBlockHash() != null) {
+            store.updateBlockEvaluationConfirmed(vault.getPegInBlockHash(), true);
+        }
     }
 
     /** The (unspent) vault record keyed on the given source UTXO outpoint. */

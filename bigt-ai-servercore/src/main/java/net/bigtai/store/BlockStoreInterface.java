@@ -910,6 +910,18 @@ public interface BlockStoreInterface {
 
 	List<AnchorRecord> getAnchorsByChainId(String chainId, long sinceHeight, int limit) throws BlockStoreException;
 
+	/**
+	 * Deterministic anchor paging cursor: rows strictly after
+	 * {@code (sinceHeight, sinceBlockHash)} in {@code (l1Height, blockHash)}
+	 * order. When {@code sinceBlockHash} is null/blank this is the legacy
+	 * {@code l1Height >= sinceHeight} query. Additive and read-only; the old
+	 * method keeps its inclusive floor semantics.
+	 */
+	default List<AnchorRecord> getAnchorsByChainId(String chainId, long sinceHeight, String sinceBlockHash,
+			int limit) throws BlockStoreException {
+		return getAnchorsByChainId(chainId, sinceHeight, limit);
+	}
+
 	AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException;
 
 	/** Highest CONFIRMED anchor row; local observed/posted rows are excluded. */
@@ -935,6 +947,17 @@ public interface BlockStoreInterface {
 
 	List<VaultRecord> getVaultUTXOsByChainId(String chainId, boolean spent) throws BlockStoreException;
 
+	/** Removes one vault row by its primary key. Idempotent (reorg rollback). */
+	void deleteVaultUTXO(String chainId, Sha256Hash utxoBlockHash, long utxoIndex) throws BlockStoreException;
+
+	/**
+	 * Removes every vault row whose peg-in/issuance lock block is
+	 * {@code pegInBlockHash}. Idempotent; used when that block is unconfirmed on
+	 * a reorg so a stale row cannot block a legitimate re-lock or be returned by
+	 * a later peg-out lookup.
+	 */
+	void deleteVaultUTXOsByPegInBlockHash(Sha256Hash pegInBlockHash) throws BlockStoreException;
+
 	/**
 	 * V3 (2026-12-17 review): true when {@code (blockHash, index)} is a bridge
 	 * peg-in vault output. The release spends {@code pegInBlockHash:0}; the fee
@@ -946,6 +969,14 @@ public interface BlockStoreInterface {
 	}
 
 	void markVaultUTXOSpent(String chainId, Sha256Hash utxoBlockHash, long utxoIndex) throws BlockStoreException;
+
+	/**
+	 * Sets the spent flag of a vault row explicitly. Used by the bridge reorg
+	 * unwind to clear the marker when a vault-release block is unconfirmed so
+	 * the still-valid burn can be retried.
+	 */
+	void setVaultUTXOSpent(String chainId, Sha256Hash utxoBlockHash, long utxoIndex, boolean spent)
+			throws BlockStoreException;
 
 	void saveStakeDeposit(StakeRecord stake) throws BlockStoreException;
 

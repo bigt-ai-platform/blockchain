@@ -216,6 +216,55 @@ public class BridgeService {
     }
 
     /**
+     * C-4: one signing-capacity predicate shared by the peg-out builder and the
+     * retry scheduler. A single-key vault needs {@code vaultPriKeyHex}; an
+     * M-of-N vault needs at least {@code vaultM} private keys whose public keys
+     * actually match the sorted redeem script. The retry loop must not disable
+     * itself just because the legacy single key is empty.
+     */
+    public boolean canSignVaultRelease() {
+        if (bridgeConfiguration == null) {
+            return false;
+        }
+        try {
+            if (isMultisigVault()) {
+                int required = bridgeConfiguration.getVaultM();
+                if (required <= 0) {
+                    return false;
+                }
+                java.util.Set<String> authorized = new HashSet<>();
+                for (PQKey pub : redeemPubKeysSorted()) {
+                    authorized.add(Utils.HEX.encode(pub.getPublicKeyBytes()).toLowerCase(Locale.ROOT));
+                }
+                java.util.Set<String> matched = new HashSet<>();
+                List<String> keys = bridgeConfiguration.getVaultPriKeyHexList();
+                if (keys != null) {
+                    for (String hex : keys) {
+                        if (hex == null || hex.isEmpty()) {
+                            continue;
+                        }
+                        PQKey key = PQKey.fromPrivateKeyHex(hex);
+                        String pubHex = Utils.HEX.encode(key.getPublicKeyBytes()).toLowerCase(Locale.ROOT);
+                        if (authorized.contains(pubHex)) {
+                            matched.add(pubHex);
+                        }
+                    }
+                }
+                return matched.size() >= required;
+            }
+            String single = bridgeConfiguration.getVaultPriKeyHex();
+            if (single == null || single.isEmpty()) {
+                return false;
+            }
+            PQKey.fromPrivateKeyHex(single);
+            return true;
+        } catch (Exception e) {
+            logger.warn("Invalid vault signing configuration: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
      * Signs the first input of {@code tx} so it spends the vault script.
      * Returns false (and logs) when the configured keys cannot satisfy the
      * vault script, so {@code processPegOut} can skip the release instead of
@@ -230,6 +279,10 @@ public class BridgeService {
      * </ul>
      */
     private boolean signVaultRelease(Transaction tx) throws Exception {
+        if (!canSignVaultRelease()) {
+            logger.warn("Peg-out vault release cannot be signed with the configured keys; skipping");
+            return false;
+        }
         if (isMultisigVault()) {
             Script redeem = vaultRedeemScript();
             List<PQKey> sortedPubkeys = redeemPubKeysSorted();
@@ -296,7 +349,57 @@ public class BridgeService {
         if (!bridgeConfiguration.isActive()) {
             return;
         }
-        if (tx == null || tx.getInputs().isEmpty() || tx.getOutputs().isEmpty()) {
+        PegInLock lock = validatePegIn(tx, store);
+
+        // Replay guard: a source UTXO can only be locked once. 2026-12-20
+        // review item 23: query the L1 DESTINATION id, the same key the record
+        // is saved under. Querying networkParameters.getChainId() (L0's own id)
+        // never found it, so a re-submitted peg-in saved a second competing
+        // fee-free block before the vault insert failed.
+        VaultRecord existing = findVaultRecordBySourceOutpoint(store, lock.chainId(),
+                lock.sourceBlockHash(), lock.sourceIndex());
+        if (existing != null && vaultRecordLive(existing, store)) {
+            logger.warn("Peg-in UTXO {}:{} already locked, skipping",
+                    lock.sourceBlockHash(), lock.sourceIndex());
+            return;
+        }
+        if (existing != null) {
+            // H-2/F5: a row left by a block that never confirmed (or was
+            // reorged out) is stale. Replace it so the still-spendable source
+            // UTXO can be locked again instead of colliding on the vault
+            // primary key.
+            store.deleteVaultUTXO(lock.chainId(), lock.sourceBlockHash(), lock.sourceIndex());
+        }
+
+        Block b = cacheBlockPrototypeService.getBlockPrototype(store);
+        b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        b.addTransaction(tx);
+
+        blockSaveService.saveBlockPermissive(b, store);
+
+        VaultRecord vaultRecord = new VaultRecord(lock.chainId(),
+                lock.sourceBlockHash(), lock.sourceIndex(), b.getHash(),
+                lock.amount(), lock.tokenIdHex(), lock.beneficiaryAddress(), false);
+        store.saveVaultUTXO(vaultRecord);
+
+        logger.info("Peg-in: locked {} of token {} (outpoint {}:{}) to vault on L1 chain {} for beneficiary {}",
+                lock.amount(), lock.tokenIdHex(), lock.sourceBlockHash(), lock.sourceIndex(),
+                lock.chainId(), lock.beneficiaryAddress());
+    }
+
+    /** Parsed, validated peg-in lock shared by save and reconfirm paths. */
+    private record PegInLock(String chainId, Sha256Hash sourceBlockHash, long sourceIndex,
+            long amount, String tokenIdHex, String beneficiaryAddress) {
+    }
+
+    /**
+     * Validates a peg-in transaction (ownership proof, vault payment, 1:1
+     * value conservation, beneficiary and destination chain) and extracts the
+     * lock it creates. Throws IllegalArgumentException for a non-peg-in tx.
+     */
+    private PegInLock validatePegIn(Transaction tx, BlockStoreInterface store) throws Exception {
+        if (tx == null || tx.getInputs() == null || tx.getInputs().isEmpty()
+                || tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
             throw new IllegalArgumentException("peg-in transaction must have inputs and outputs");
         }
         if (tx.getInputs().size() != 1 || tx.getOutputs().size() != 1) {
@@ -355,32 +458,9 @@ public class BridgeService {
             throw new IllegalArgumentException(
                     "peg-in transaction must declare the L1 destination chain id (PegInInfo data)");
         }
-
-        // Replay guard: a source UTXO can only be locked once. 2026-12-20
-        // review item 23: query the L1 DESTINATION id, the same key the record
-        // is saved under. Querying networkParameters.getChainId() (L0's own id)
-        // never found it, so a re-submitted peg-in saved a second competing
-        // fee-free block before the vault insert failed.
-        if (vaultExists(store, l1ChainId, utxo.getBlockHash(), utxo.getIndex())) {
-            logger.warn("Peg-in UTXO {}:{} already locked, skipping", utxo.getBlockHash(), utxo.getIndex());
-            return;
-        }
-
-        Block b = cacheBlockPrototypeService.getBlockPrototype(store);
-        b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
-        b.addTransaction(tx);
-
-        blockSaveService.saveBlockPermissive(b, store);
-
-        VaultRecord vaultRecord = new VaultRecord(l1ChainId,
-                utxo.getBlockHash(), utxo.getIndex(), b.getHash(),
+        return new PegInLock(l1ChainId, utxo.getBlockHash(), utxo.getIndex(),
                 tx.getOutput(0).getValue().getValue().longValue(),
-                Utils.HEX.encode(tx.getOutput(0).getValue().getTokenid()),
-                l1BeneficiaryAddress, false);
-        store.saveVaultUTXO(vaultRecord);
-
-        logger.info("Peg-in: locked {} (outpoint {}:{}) to vault on L1 chain {} for beneficiary {}",
-                utxo.getValue().toString(), utxo.getBlockHash(), utxo.getIndex(), l1ChainId, l1BeneficiaryAddress);
+                Utils.HEX.encode(tx.getOutput(0).getValue().getTokenid()), l1BeneficiaryAddress);
     }
 
     /** The L1 destination chain id declared in the peg-in transaction's PegInInfo data, or null. */
@@ -406,11 +486,83 @@ public class BridgeService {
             throws Exception {
         List<VaultRecord> vaults = store.getVaultUTXOsByChainId(l1ChainId, false);
         for (VaultRecord v : vaults) {
-            if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
+            if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index
+                    && vaultRecordLive(v, store)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * H-2/F5: a vault row is live only while the block that created it is
+     * CONFIRMED. A saved-but-never-confirmed or reorged-out peg-in/issuance
+     * block must not leave a stale row blocking a legitimate re-lock or being
+     * returned by a later peg-out lookup. Legacy rows without a containing
+     * block (test / pre-pegInBlockHash fixtures) stay live.
+     */
+    private boolean vaultRecordLive(VaultRecord v, BlockStoreInterface store) {
+        if (v == null || v.getPegInBlockHash() == null || store == null) {
+            return true;
+        }
+        try {
+            return store.isBlockConfirmed(v.getPegInBlockHash());
+        } catch (Exception e) {
+            // A store read failure is not proof the row is stale; keep it.
+            return true;
+        }
+    }
+
+    /** The vault row for a source outpoint in either spent state, or null. */
+    private VaultRecord findVaultRecordBySourceOutpoint(BlockStoreInterface store, String chainId,
+            Sha256Hash blockHash, long index) throws Exception {
+        if (store == null || chainId == null || blockHash == null) {
+            return null;
+        }
+        for (boolean spent : new boolean[] { false, true }) {
+            List<VaultRecord> vaults = store.getVaultUTXOsByChainId(chainId, spent);
+            if (vaults == null) {
+                continue;
+            }
+            for (VaultRecord v : vaults) {
+                if (v != null && blockHash.equals(v.getUtxoBlockHash()) && v.getUtxoIndex() == index) {
+                    return v;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Resolves a vault reference (canonical peg-in output or legacy source outpoint) in either spent state. */
+    private VaultRecord findVaultRecordByRef(BlockStoreInterface store, String chainId, String vaultRef)
+            throws Exception {
+        if (store == null || chainId == null || vaultRef == null) {
+            return null;
+        }
+        String[] parts = vaultRef.split(":");
+        if (parts.length != 2) {
+            return null;
+        }
+        Sha256Hash blockHash = Sha256Hash.wrap(parts[0]);
+        long index = Long.parseLong(parts[1]);
+        for (boolean spent : new boolean[] { false, true }) {
+            List<VaultRecord> vaults = store.getVaultUTXOsByChainId(chainId, spent);
+            if (vaults == null) {
+                continue;
+            }
+            for (VaultRecord v : vaults) {
+                if (v == null) {
+                    continue;
+                }
+                if (v.getPegInBlockHash() != null && v.getPegInBlockHash().equals(blockHash) && index == 0) {
+                    return v;
+                }
+                if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
+                    return v;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -419,11 +571,20 @@ public class BridgeService {
      * the spent (already-issued) vault set, so a lock observed twice never
      * mints wrapped tokens twice.
      */
-    private boolean vaultOutpointRecorded(BlockStoreInterface store, Sha256Hash blockHash, long index) throws Exception {
+    boolean vaultOutpointRecorded(BlockStoreInterface store, Sha256Hash blockHash, long index) throws Exception {
+        String issuedKey = L1CrosstangleHandler.issuedLockKey(networkParameters.getChainId(), blockHash, index);
+        if (issuedKey != null) {
+            byte[] confirmed = store.getPosState(L1CrosstangleHandler.ISSUED_LOCK_SERVICE,
+                    L1CrosstangleHandler.ISSUED_LOCK_PREFIX + issuedKey);
+            if (confirmed != null) {
+                return true;
+            }
+        }
         for (boolean spent : new boolean[] { false, true }) {
             List<VaultRecord> vaults = store.getVaultUTXOsByChainId(networkParameters.getChainId(), spent);
             for (VaultRecord v : vaults) {
-                if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
+                if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index
+                        && vaultRecordLive(v, store)) {
                     return true;
                 }
             }
@@ -596,7 +757,7 @@ public class BridgeService {
             throws Exception {
         BigInteger sum = BigInteger.ZERO;
         for (VaultRecord v : store.getVaultUTXOsByChainId(chainId, false)) {
-            if (tokenIdHex.equals(v.getTokenIdHex())) {
+            if (tokenIdHex.equals(v.getTokenIdHex()) && vaultRecordLive(v, store)) {
                 sum = sum.add(BigInteger.valueOf(v.getAmount()));
             }
         }
@@ -634,7 +795,7 @@ public class BridgeService {
         }
     }
 
-    private VaultRecord findVault(String chainId, String vaultRef, BlockStoreInterface store) throws Exception {
+    VaultRecord findVault(String chainId, String vaultRef, BlockStoreInterface store) throws Exception {
         String[] parts = vaultRef.split(":");
         if (parts.length != 2) {
             return null;
@@ -643,6 +804,9 @@ public class BridgeService {
         long index = Long.parseLong(parts[1]);
         List<VaultRecord> vaults = store.getVaultUTXOsByChainId(chainId, false);
         for (VaultRecord v : vaults) {
+            if (!vaultRecordLive(v, store)) {
+                continue;
+            }
             // Canonical 2026-12-23 vaultRef is the peg-in block's vault OUTPUT
             // outpoint (<pegInBlockHash>:0). Keep accepting the legacy source
             // outpoint for already-created records/tests.
@@ -654,6 +818,103 @@ public class BridgeService {
             }
         }
         return null;
+    }
+
+    /**
+     * H-2: remove vault rows written by a CROSSTANGLE block that L0 has now
+     * unconfirmed (reorged out). Idempotent; a no-op when the block created no
+     * vault rows. Called from the unconfirm path of the L0 CROSSTANGLE handler.
+     */
+    public void rollbackVaultsForBlock(Block block, BlockStoreInterface store) throws Exception {
+        if (block == null || store == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {
+            return;
+        }
+        store.deleteVaultUTXOsByPegInBlockHash(block.getHash());
+        // H-2/F3: a reorged-out RELEASE block must not leave the vault marked
+        // spent (findVault only returns unspent rows, so the retry service
+        // would never release the still-valid burn). Clear the spend marker so
+        // the release can be retried on the canonical branch.
+        if (block.getTransactions() != null) {
+            for (Transaction tx : block.getTransactions()) {
+                if (tx == null || !VaultReleaseInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+                    continue;
+                }
+                VaultReleaseInfo info;
+                try {
+                    info = VaultReleaseInfo.fromBytes(tx.getData());
+                } catch (Exception malformed) {
+                    continue;
+                }
+                if (info == null || info.getVaultRef() == null) {
+                    continue;
+                }
+                VaultRecord vault = findVaultRecordByRef(store, info.getChainId(), info.getVaultRef());
+                if (vault != null && vault.isSpent()) {
+                    store.setVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                            vault.getUtxoIndex(), false);
+                    logger.info("Cleared spent marker for vault {} rolled back by block {}",
+                            info.getVaultRef(), block.getHashAsString());
+                }
+            }
+        }
+        logger.info("Rolled back vault rows created by reorged CROSSTANGLE block {}",
+                block.getHashAsString());
+    }
+
+    /**
+     * H-2/F2/F3: restores the bridge effects of a CROSSTANGLE block that has
+     * just been CONFIRMED. A peg-in row deleted by an earlier unconfirm (same
+     * block re-confirmed after a reorg back) is recreated from the confirmed
+     * transaction, and a vault-release block re-marks its vault spent.
+     * Idempotent; a no-op for non-bridge transactions.
+     */
+    public void restoreVaultsForBlock(Block block, BlockStoreInterface store) throws Exception {
+        if (block == null || store == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                || block.getTransactions() == null || !isActive()) {
+            return;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (tx == null) {
+                continue;
+            }
+            if (VaultReleaseInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+                VaultReleaseInfo info;
+                try {
+                    info = VaultReleaseInfo.fromBytes(tx.getData());
+                } catch (Exception malformed) {
+                    continue;
+                }
+                if (info == null || info.getVaultRef() == null) {
+                    continue;
+                }
+                VaultRecord vault = findVaultRecordByRef(store, info.getChainId(), info.getVaultRef());
+                if (vault != null && !vault.isSpent()) {
+                    store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                            vault.getUtxoIndex());
+                }
+                continue;
+            }
+            try {
+                PegInLock lock = validatePegIn(tx, store);
+                VaultRecord existing = findVaultRecordBySourceOutpoint(store, lock.chainId(),
+                        lock.sourceBlockHash(), lock.sourceIndex());
+                if (existing != null && block.getHash().equals(existing.getPegInBlockHash())) {
+                    continue; // already recorded by this block
+                }
+                if (existing != null) {
+                    if (vaultRecordLive(existing, store)) {
+                        continue; // a confirmed block already owns this source outpoint
+                    }
+                    store.deleteVaultUTXO(lock.chainId(), lock.sourceBlockHash(), lock.sourceIndex());
+                }
+                store.saveVaultUTXO(new VaultRecord(lock.chainId(), lock.sourceBlockHash(),
+                        lock.sourceIndex(), block.getHash(), lock.amount(), lock.tokenIdHex(),
+                        lock.beneficiaryAddress(), false));
+            } catch (Exception notPegIn) {
+                logger.debug("CROSSTANGLE tx in block {} is not a peg-in: {}",
+                        block.getHashAsString(), notPegIn.getMessage());
+            }
+        }
     }
 
     /**
@@ -689,6 +950,22 @@ public class BridgeService {
         }
         java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
         if (l0Urls.isEmpty()) {
+            return;
+        }
+        // H-1 fail-closed guard: L1 cannot independently verify L0 lock
+        // existence/finality until an on-chain L0 inclusion proof exists, so
+        // the configured L0 endpoint must be explicitly trusted before any
+        // mint. This closes the default requireFinality=true path too: an
+        // operator must opt in, not merely leave defaults alone.
+        if (!bridgeConfiguration.isTrustedL0Source()) {
+            logger.error("Refusing to mint wrapped tokens: bridge.trustedL0Source=true is required "
+                    + "because L1 cannot verify L0 lock existence/finality independently");
+            return;
+        }
+        if (!bridgeConfiguration.isRequireFinality()
+                && !bridgeConfiguration.isAllowUnfinalizedIssuance()) {
+            logger.error("Refusing to mint wrapped tokens: bridge.requireFinality=false without "
+                    + "bridge.allowUnfinalizedIssuance=true (untrusted L0 finality claims)");
             return;
         }
         if ((bridgeConfiguration.getVaultPubKeyHex() == null
@@ -781,15 +1058,14 @@ public class BridgeService {
                 // minted twice (a second mint to the vault key would over-issue
                 // 2x collateral).
                 Address address = Address.fromHash160(networkParameters, toAddressInSubtangle);
-                issueWrappedTokens(address, output.getValue(),
-                        output.getBlockHash(), output.getIndex(), store);
-
-                // Record the issued lock so a later poll cannot mint again.
-                VaultRecord issued = new VaultRecord(networkParameters.getChainId(),
-                        output.getBlockHash(), output.getIndex(), output.getValue().getValue().longValue(),
-                        Utils.HEX.encode(output.getValue().getTokenid()),
-                        address.toBase58(), true);
-                store.saveVaultUTXO(issued);
+                if (!issueWrappedTokens(address, output.getValue(),
+                        output.getBlockHash(), output.getIndex(), store)) {
+                    continue;
+                }
+                // C-2: do NOT write the issued marker before confirmation. The
+                // L1CrosstangleHandler writes it at confirm and removes it on
+                // unconfirm, keyed by the issuance block hash, so a reorged or
+                // rejected issuance is retried on the next poll.
 
                 logger.info("Peg-in from L0: issued wrapped {} to {}",
                         output.getValue().toString(), address);
@@ -905,7 +1181,7 @@ public class BridgeService {
      * before the block is accepted, and the lock is replay-guarded at
      * confirmation (R3).
      */
-    private void issueWrappedTokens(Address address, Coin amount, Sha256Hash lockBlockHash, long lockIndex,
+    private boolean issueWrappedTokens(Address address, Coin amount, Sha256Hash lockBlockHash, long lockIndex,
             BlockStoreInterface store) throws Exception {
         boolean multisig = bridgeConfiguration.getIssuancePubKeyHexList() != null
                 && !bridgeConfiguration.getIssuancePubKeyHexList().isEmpty();
@@ -919,13 +1195,13 @@ public class BridgeService {
             if (signers.size() < bridgeConfiguration.getIssuanceM()) {
                 logger.warn("bridge.issuancePriKeyHexList holds {} signers but issuanceM requires {}; skipping",
                         signers.size(), bridgeConfiguration.getIssuanceM());
-                return;
+                return false;
             }
         } else {
             String issuancePriKeyHex = bridgeConfiguration.getIssuancePriKeyHex();
             if (issuancePriKeyHex == null || issuancePriKeyHex.isEmpty()) {
                 logger.warn("bridge.issuancePriKeyHex not configured; cannot sign wrapped issuance; skipping");
-                return;
+                return false;
             }
             signers.add(PQKey.fromPrivateKeyHex(issuancePriKeyHex));
         }
@@ -962,6 +1238,7 @@ public class BridgeService {
         }
         b.addTransaction(tx);
         blockSaveService.saveBlockPermissive(b, store);
+        return true;
     }
 
     /**

@@ -494,6 +494,18 @@ public class L0AnchorHandler implements BlockTypeHandler {
         try {
             if (ctx.confirmation()) {
                 anchorService.processReceivedAnchor(ctx.block(), ctx.store());
+                if (bridgeService != null) {
+                    // H-2/F2: a block re-confirmed after a reorg may have had
+                    // its vault row deleted by the earlier unconfirm. Restore
+                    // it (and re-mark release spends) from the confirmed tx.
+                    bridgeService.restoreVaultsForBlock(ctx.block(), ctx.store());
+                }
+            } else if (bridgeService != null) {
+                // H-2: a reorged peg-in CROSSTANGLE block must not leave a
+                // stale vault row that blocks a legitimate re-lock or is found
+                // by a later peg-out lookup. A reorged release block must also
+                // clear its vault spend marker so the burn can be retried.
+                bridgeService.rollbackVaultsForBlock(ctx.block(), ctx.store());
             }
             anchorService.confirmAnchor(ctx.block(), ctx.confirmation(), ctx.store());
             if (ctx.confirmation()) {

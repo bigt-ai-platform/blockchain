@@ -151,7 +151,7 @@ public class L1CrosstangleBranchReadDbTest {
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of(
                 "chainId", params.getChainId(),
-                "lockBlockHash", "aa",
+                "lockBlockHash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, 1000L,
                 L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, tokenid,

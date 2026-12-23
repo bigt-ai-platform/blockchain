@@ -50,9 +50,11 @@ public class PegOutRetryService {
                 || !serverConfiguration.checkService()) {
             return;
         }
-        // Only the node holding the vault private key (the peg-out signer) may
-        // release vault funds.
-        if (bridgeConfiguration.getVaultPriKeyHex() == null || bridgeConfiguration.getVaultPriKeyHex().isEmpty()) {
+        // Only a node that can actually satisfy the vault script (single-key or
+        // M-of-N quorum) may attempt a release. The predicate is shared with
+        // BridgeService.signVaultRelease so multi-sig mode is never disabled by
+        // an empty legacy vaultPriKeyHex.
+        if (!bridgeService.canSignVaultRelease()) {
             return;
         }
         BlockStoreInterface store = null;

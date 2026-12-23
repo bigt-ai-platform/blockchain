@@ -217,17 +217,24 @@ public class OkHttp3Util {
     public static void checkResponse(byte[] resp, String url)
             throws JsonParseException, JsonMappingException, IOException {
 
-        if ( resp ==null)
+        if (resp == null || resp.length == 0)
             return;
-        @SuppressWarnings("unchecked")
-        HashMap<String, Object> result2 = Json.jsonmapper().readValue(resp, HashMap.class);
-        if (result2.get("errorcode") != null) {
-            int error = (Integer) result2.get("errorcode");
+        // Anchor/paging endpoints (getAnchors) return a top-level JSON array.
+        // Parsing every response as a HashMap made checkResponse throw on those
+        // valid responses, so the L0 anchor watcher could never fetch a page.
+        com.fasterxml.jackson.databind.JsonNode result2 = Json.jsonmapper().readTree(resp);
+        if (result2 == null || !result2.isObject()) {
+            return;
+        }
+        com.fasterxml.jackson.databind.JsonNode errorNode = result2.get("errorcode");
+        if (errorNode != null && errorNode.canConvertToInt()) {
+            int error = errorNode.asInt();
             if (error > 0) {
                 // 2026-12-23 review item 13: keep the code. Callers must not
                 // match text: this message embeds the request URL.
+                com.fasterxml.jackson.databind.JsonNode message = result2.get("message");
                 throw new net.bigtai.exception.ServerErrorException(error, url,
-                        result2.get("message") == null ? null : String.valueOf(result2.get("message")));
+                        message == null || message.isNull() ? null : message.asText());
             }
         }
     }

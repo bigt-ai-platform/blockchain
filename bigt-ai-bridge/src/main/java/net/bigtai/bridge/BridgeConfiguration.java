@@ -60,6 +60,23 @@ public class BridgeConfiguration {
     private boolean requireFinality = true;
 
     /**
+     * H-1 fail-closed guard: with {@code requireFinality=false} the L0
+     * endpoint's finality claim is not checked at all. Production must never
+     * mint in that mode; dev/test harnesses that do not run Casper finality
+     * must explicitly opt in here. Default false.
+     */
+    private boolean allowUnfinalizedIssuance = false;
+
+    /**
+     * H-1 fail-closed trust boundary: L1 cannot independently prove that an L0
+     * lock exists (no inclusion proof / light-client channel yet). Minting
+     * therefore requires an explicit operator opt-in that the configured L0
+     * endpoint is trusted for lock existence and finality. Default false: fail
+     * closed rather than mint from endpoint-claimed data by accident.
+     */
+    private boolean trustedL0Source = false;
+
+    /**
      * When true, refuse to start if {@code bridge.active} and the vault is
      * single-key (no {@code vaultPubKeyHexList}). Single-key custody means one
      * key controls ALL locked collateral. Default false (warn only) so the
@@ -72,6 +89,14 @@ public class BridgeConfiguration {
 
     public boolean isRequireFinality() { return requireFinality; }
     public void setRequireFinality(boolean requireFinality) { this.requireFinality = requireFinality; }
+
+    public boolean isAllowUnfinalizedIssuance() { return allowUnfinalizedIssuance; }
+    public void setAllowUnfinalizedIssuance(boolean allowUnfinalizedIssuance) {
+        this.allowUnfinalizedIssuance = allowUnfinalizedIssuance;
+    }
+
+    public boolean isTrustedL0Source() { return trustedL0Source; }
+    public void setTrustedL0Source(boolean trustedL0Source) { this.trustedL0Source = trustedL0Source; }
 
     public boolean isRequireMultisigVault() { return requireMultisigVault; }
     public void setRequireMultisigVault(boolean requireMultisigVault) { this.requireMultisigVault = requireMultisigVault; }

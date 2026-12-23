@@ -289,7 +289,10 @@ L1 side (`PegInWatcherService.pollPegIns` → `processPegInFromL0`, every
    **zero-input CROSSTANGLE** issuance block, signed by the dedicated L1
    **issuance key(s)** (`bridge.issuancePriKeyHex`, or an M-of-N set via
    `bridge.issuancePriKeyHexList`/`issuanceM`; the vault key stays on L0).
-5. The lock is recorded as issued (spent vault set) so it is never minted twice.
+5. The issued marker is written only when the issuance block **confirms**
+   (`L1CrosstangleHandler.confirm`, keyed by the confirming block hash) and is
+   removed on unconfirm, so a reorged/rejected issuance is retried on the next
+   poll instead of permanently skipping the lock.
 
 Consensus binding — `L1CrosstangleHandler.validateIssuance`
 (`L1CrosstangleHandler.java:208`):
@@ -299,10 +302,12 @@ Consensus binding — `L1CrosstangleHandler.validateIssuance`
   quorum of `bridge.issuancePubKeyHexList`/`issuanceM` distinct keys), and
   **exactly one output** that matches the declared `lockAmount`, `lockTokenId`
   and `lockBeneficiary` 1:1.
-- **Replay guard (R3)**: at confirmation the lock is recorded in the
-  chain-derived `pos_state` table (`issuedlock_<chain:blockhash:index>`); a
-  different block trying to re-issue the same lock is vetoed. An unconfirm
-  frees the lock.
+- **Replay guard (R3)**: an issuance must carry a canonical 64-hex
+  `lockBlockHash` and a non-negative integral `lockIndex` (shared canonical
+  identity `issuedlock_<chain:blockhash:index>`). At confirmation the lock is
+  recorded in the chain-derived `pos_state` table; a different block trying to
+  re-issue the same lock is vetoed. An unconfirm frees both the pos_state row
+  and the node-local vault marker.
 
 Result: **wrapped supply == locked L0 collateral** for every token.
 
@@ -490,7 +495,7 @@ All 9 remote ITs (`Remote*IT`) pass under this bootstrap.
 | `CHAIN_ID` | env var read by each L1 `NetworkConfiguration` (e.g. `SocialL1NetworkConfiguration` default `SOCIAL`, `PaymentL1NetworkConfiguration` default `PAYMENT`) | the chain's identity; must be unique per chain (§2) |
 | `pos.` | `validatorKey`, `slotIntervalMs`, `warmupSlots`, `dutyEnabled`, `gossipPeers` | per-chain PoS |
 | `anchor.` | `active`, `l0Url`, `priKeyHex`, `priKeyHexList`, `pubKeyHex`, `rewardAmount`, `feePoolPriKeyHex`, `feePoolPubKeyHex`, `postIntervalMs`, `postInterval`, `watchIntervalMs`, `chainSignersRequired`, `chainPubKeys`, `disabledChains` | anchor post/confirm, M-of-N quorum (verify + produce), freeze list |
-| `bridge.` | `active`, `vaultPubKeyHex`, `vaultPriKeyHex`, `vaultPubKeyHexList`, `vaultM`, `vaultPriKeyHexList`, `requireMultisigVault`, `issuancePubKeyHex`, `issuancePriKeyHex`, `issuancePubKeyHexList`, `issuancePriKeyHexList`, `issuanceM`, `requireFinality`, `burnAddress`, `l1Url`, `pegInPollMs`, `pegOutRetryMs` | vault + peg + issuance (single or M-of-N) |
+| `bridge.` | `active`, `vaultPubKeyHex`, `vaultPriKeyHex`, `vaultPubKeyHexList`, `vaultM`, `vaultPriKeyHexList`, `requireMultisigVault`, `issuancePubKeyHex`, `issuancePriKeyHex`, `issuancePubKeyHexList`, `issuancePriKeyHexList`, `issuanceM`, `requireFinality`, `allowUnfinalizedIssuance`, `trustedL0Source`, `burnAddress`, `l1Url`, `pegInPollMs`, `pegOutRetryMs` | vault + peg + issuance (single or M-of-N) |
 | `bigtangle.` | `genesis.csv` | dev/test genesis distribution |
 
 `slotsPerEpoch` is a **consensus code parameter** (`NetworkParameters.setSlotsPerEpoch`,
@@ -550,6 +555,27 @@ threshold — `AnchorPostService` skips posting unless
   checkpoint (`isLockFinalizedOnL0`), so a post-mint L0 reorg cannot unback the
   wrapped supply. L0's finalized length is still peer-advertised (same trust
   model as block sync); the lock block itself is hash-verified.
+- **L0 lock proof is still a trust boundary (H-1).** L1 consensus checks the
+  issuance signature and self-declared lock fields, but cannot independently
+  prove the lock exists on L0; until an L0 finalized-header + inclusion proof
+  channel exists, the issuance-signing node's L0 endpoint is trusted for lock
+  existence and finality. Minting therefore fails closed unless the operator
+  explicitly sets `bridge.trustedL0Source=true` (and, if finality is disabled
+  for a dev/test harness, `bridge.allowUnfinalizedIssuance=true`).
+- **Anchor adoption is reversible (C-3).** The L1 anchor watcher adopts
+  L0-confirmed anchors, and re-scans unconfirmed L0 anchor rows: an anchor that
+  L0 later unconfirms has its local row downgraded and the watcher re-adopts the
+  highest still-confirmed anchor. Locally confirmed anchors below the fetch
+  floor are additionally re-checked by block hash, so a low anchor L0 later
+  unconfirms cannot stay confirmed forever. The local `anchor.confirmed` flag
+  therefore follows L0 rather than remaining permanently true.
+- **L0 vault rows are reconciled on reorg (H-2).** When an L0 CROSSTANGLE
+  block is unconfirmed, vault rows created by that block (`pegInBlockHash`) are
+  deleted, and vault existence/lookup only treats rows as live while their
+  containing block is confirmed (a saved-but-unconfirmed or orphaned peg-in
+  row cannot block a re-lock). Re-confirming the block restores the row from
+  the transaction, and unconfirming a vault-release block clears the vault's
+  spent marker so the still-valid burn can be retried.
 
 ---
 

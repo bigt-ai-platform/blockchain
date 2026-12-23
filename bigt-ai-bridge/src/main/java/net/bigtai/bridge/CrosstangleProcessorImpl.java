@@ -42,16 +42,4 @@ public class CrosstangleProcessorImpl implements CrosstangleProcessor {
         }
     }
 
-    @Override
-    public void onCrosstangleBlockConfirmed(Block block, boolean confirmed, BlockStoreInterface store) {
-        if (block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {
-            return;
-        }
-        try {
-            anchorService.confirmAnchor(block, confirmed, store);
-        } catch (Exception e) {
-            logger.warn("Failed to mirror CROSSTANGLE confirmation for block {}: {}",
-                    block.getHashAsString(), e.getMessage());
-        }
-    }
 }

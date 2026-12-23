@@ -7,7 +7,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.params.TestParams;
 import net.bigtai.server.data.VaultRecord;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -30,6 +33,13 @@ class PegInReplayGuardChainIdTest {
                 (proxy, method, args) -> {
                     if ("getVaultUTXOsByChainId".equals(method.getName())) {
                         return "SOCIAL".equals(args[0]) ? List.of(record) : List.of();
+                    }
+                    if ("get".equals(method.getName())) {
+                        return Block.setBlock7(new TestParams(), lockBlock, lockBlock,
+                                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+                    }
+                    if ("isBlockConfirmed".equals(method.getName())) {
+                        return true;
                     }
                     if ("toString".equals(method.getName())) {
                         return "VaultStore";

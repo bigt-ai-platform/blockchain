@@ -532,7 +532,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String INSERT_ANCHOR_SQL = "INSERT INTO anchor (chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 			+ duplicateInsert();
 	protected final String SELECT_ANCHOR_BY_CHAINID_HEIGHT_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height = ? ORDER BY confirmed DESC, blockHash ASC LIMIT 1";
-	protected final String SELECT_ANCHORS_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height >= ? ORDER BY l1Height ASC";
+	protected final String SELECT_ANCHORS_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND l1Height >= ? ORDER BY l1Height ASC, blockHash ASC";
+	protected final String SELECT_ANCHORS_BY_CHAINID_AFTER_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND (l1Height > ? OR (l1Height = ? AND blockHash > ?)) ORDER BY l1Height ASC, blockHash ASC";
 	protected final String SELECT_LATEST_ANCHOR_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? ORDER BY l1Height DESC LIMIT 1";
 	protected final String SELECT_LATEST_CONFIRMED_ANCHOR_BY_CHAINID_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE chainId = ? AND confirmed = true ORDER BY l1Height DESC LIMIT 1";
 	protected final String SELECT_ANCHOR_BY_BLOCKHASH_SQL = "SELECT chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, signatureHex, signatureHexList, spvProofHex, burnJson, blockHash, confirmed FROM anchor WHERE blockHash = ?";
@@ -543,6 +544,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 	protected final String INSERT_VAULT_SQL = "INSERT INTO vault (chainId, utxoBlockHash, utxoIndex, pegInBlockHash, amount, tokenIdHex, ownerAddress, spent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 	protected final String SELECT_VAULT_BY_CHAINID_SQL = "SELECT chainId, utxoBlockHash, utxoIndex, pegInBlockHash, amount, tokenIdHex, ownerAddress, spent FROM vault WHERE chainId = ? AND spent = ?";
 	protected final String UPDATE_VAULT_SPENT_SQL = "UPDATE vault SET spent = ? WHERE chainId = ? AND utxoBlockHash = ? AND utxoIndex = ?";
+	protected final String DELETE_VAULT_SQL = "DELETE FROM vault WHERE chainId = ? AND utxoBlockHash = ? AND utxoIndex = ?";
+	protected final String DELETE_VAULT_BY_PEG_IN_BLOCK_SQL = "DELETE FROM vault WHERE pegInBlockHash = ?";
 
 	protected NetworkParameters params;
 	protected Connection conn;

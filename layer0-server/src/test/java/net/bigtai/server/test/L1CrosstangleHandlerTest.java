@@ -100,7 +100,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(java.util.Map.of(
                 "chainId", chainId,
-                "lockBlockHash", "aa",
+                "lockBlockHash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, lockAmount,
                 L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, lockTokenHex,
@@ -238,7 +238,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(java.util.Map.of(
                 "chainId", networkParameters.getChainId(),
-                "lockBlockHash", "aa",
+                "lockBlockHash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, 2000L,
                 L1CrosstangleHandler.LOCK_TOKEN_ID_KEY,
@@ -263,7 +263,7 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
      */
     @Test
     public void testSelfConsistentFabricatedLockAccepted() throws Exception {
-        // Lock reference "aa:0" never existed on L0, but the mint is internally
+        // Lock reference "aaaa...aaaa:0" never existed on L0, but the mint is internally
         // consistent (amount/token/beneficiary match), so checkFull accepts it.
         Transaction tx = signedIssuance(issuanceKey, networkParameters.getChainId());
         assertEquals(SolidityState.State.Success, check(crosstangleBlock(tx)).getState(),

@@ -44,7 +44,7 @@ public class ChainIssuanceKeyTest {
         Transaction tx = new Transaction(params);
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", params.getChainId(),
-                "lockBlockHash", "aa", "lockIndex", 0)));
+                "lockBlockHash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "lockIndex", 0)));
         tx.addOutput(Coin.valueOf(1_000, NetworkParameters.BIGT_AI_TOKENID), to);
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block b = Block.createBlock(params, genesis, genesis);

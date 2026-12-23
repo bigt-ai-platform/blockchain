@@ -584,7 +584,7 @@ L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=tr
 # requireFinality=false: the single-validator L0 does not reach Casper finality
 # (its attestations gossip to a production seed), so the issuance/peg-out
 # finality gate would stall the bootstrap. Production defaults the gate ON.
-L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.requireFinality=false -Dbridge.pegInPollMs=2000"
+L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.trustedL0Source=true -Dbridge.requireFinality=false -Dbridge.allowUnfinalizedIssuance=true -Dbridge.pegInPollMs=2000"
 nohup mvn spring-boot:run -pl l1-order-server \
   -Dspring-boot.run.jvmArguments="$L1_DB_ARGS $SCHED_ARGS -Dservice.schedule.syncrate=2000 $L1_PEER_ARGS -Dserver.port=$L1_PORT $L1_POS_ARGS $L1_BRIDGE_ARGS $CORS_ARGS -Dbigtangle.fee.default=${L1_FEE_DEFAULT:-1000}" \
   -Dspring-boot.run.arguments="$L1_ARGS" \

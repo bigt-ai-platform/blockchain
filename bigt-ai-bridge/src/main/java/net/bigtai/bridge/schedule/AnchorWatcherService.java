@@ -103,8 +103,29 @@ public class AnchorWatcherService {
             // newer L0 anchor. The canonical-hash check below decides whether
             // each fetched anchor is already covered.
 
-            List<AnchorRecord> l0Anchors = fetchConfirmedAnchorsFromL0(l0Urls, fetchFromHeight);
+            List<AnchorRecord> l0Anchors = fetchAnchorsFromL0Pages(l0Urls, fetchFromHeight);
+            boolean downgradedLocalAnchor = false;
+            java.util.Set<String> fetchedHashes = new java.util.HashSet<>();
             for (AnchorRecord l0Anchor : l0Anchors) {
+                if (l0Anchor.getBlockHash() != null) {
+                    fetchedHashes.add(l0Anchor.getBlockHash().toString());
+                }
+                if (!l0Anchor.isConfirmed()) {
+                    // C-3: L0 confirmation is optimistic and reversible. When
+                    // L0 unconfirms an anchor, propagate it to the local row
+                    // instead of leaving L1 permanently marked confirmed.
+                    if (l0Anchor.getBlockHash() != null) {
+                        AnchorRecord local = store.getAnchorByBlockHash(l0Anchor.getBlockHash());
+                        if (local != null && local.isConfirmed()) {
+                            store.updateAnchorConfirmedByBlockHash(l0Anchor.getBlockHash(), false);
+                            downgradedLocalAnchor = true;
+                            logger.warn("Local anchor {} for chain {} at height {} was unconfirmed on L0; "
+                                    + "downgraded local confirmation",
+                                    l0Anchor.getBlockHash(), l0Anchor.getChainId(), l0Anchor.getL1Height());
+                        }
+                    }
+                    continue;
+                }
                 // Re-check even the fetch-floor height: a legacy confirmed row
                 // may not have been adopted, and a sibling at that height can
                 // still be the canonical L0 anchor.
@@ -129,6 +150,42 @@ public class AnchorWatcherService {
                 }
                 store.upsertAnchor(l0Anchor);
             }
+            // C-3 (F4): a locally confirmed anchor BELOW the fetch floor is not
+            // returned by the paged scan. If L0 later unconfirms it, it would
+            // stay confirmed forever locally and could keep the floor high.
+            // Re-check those rows by block hash independently of the floor.
+            for (AnchorRecord local : store.getAllAnchors()) {
+                if (local == null || !local.isConfirmed() || local.getBlockHash() == null
+                        || !networkParameters.getChainId().equals(local.getChainId())) {
+                    continue;
+                }
+                if (local.getL1Height() >= fetchFromHeight
+                        || fetchedHashes.contains(local.getBlockHash().toString())) {
+                    continue;
+                }
+                AnchorRecord remote = fetchAnchorByBlockHash(l0Urls, local.getBlockHash());
+                if (remote != null && !remote.isConfirmed()) {
+                    store.updateAnchorConfirmedByBlockHash(local.getBlockHash(), false);
+                    downgradedLocalAnchor = true;
+                    logger.warn("Local anchor {} for chain {} at height {} was unconfirmed on L0 "
+                            + "(below fetch floor {}); downgraded local confirmation",
+                            local.getBlockHash(), local.getChainId(), local.getL1Height(), fetchFromHeight);
+                }
+            }
+            if (downgradedLocalAnchor) {
+                // Re-run the anchored fork-choice adoption for the highest
+                // still-confirmed local anchor. If the unconfirmed anchor was
+                // the one that moved L1 onto its branch, this switches back to
+                // the previous confirmed anchor; if no earlier anchor exists the
+                // local row is still cleared so it is not permanently trusted.
+                AnchorRecord previous = store.getLatestConfirmedAnchorByChainId(networkParameters.getChainId());
+                if (previous != null && !anchorIsCanonical(previous, store)) {
+                    if (!reorgToAnchoredTip(previous, store)) {
+                        logger.warn("Could not re-adopt previous confirmed anchor at height {} yet; will retry",
+                                previous.getL1Height());
+                    }
+                }
+            }
         } catch (Exception e) {
             logger.warn("Anchor watcher failed", e);
         } finally {
@@ -143,46 +200,107 @@ public class AnchorWatcherService {
     }
 
     /**
-     * Fetch confirmed L0 anchors across pages. The L0 query applies its limit
-     * before confirmation is known, so a page full of unconfirmed rows must not
-     * hide a later confirmed anchor forever.
+     * Fetch ALL L0 anchors (confirmed and unconfirmed) across pages using a
+     * deterministic {@code (l1Height, blockHash)} cursor. The L0 query applies
+     * its limit before confirmation is known, so a page boundary inside one
+     * height must not skip the remaining same-height rows (C-5), and an
+     * unconfirmed row must remain visible to unwind a previously adopted
+     * anchor (C-3).
      */
-    private List<AnchorRecord> fetchConfirmedAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight)
+    List<AnchorRecord> fetchAnchorsFromL0Pages(java.util.List<String> l0Urls, long sinceHeight)
             throws Exception {
         final int maxPages = 20;
-        List<AnchorRecord> confirmed = new java.util.ArrayList<>();
-        long from = sinceHeight;
+        List<AnchorRecord> all = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        long fromHeight = sinceHeight;
+        String fromBlockHash = null;
         for (int page = 0; page < maxPages; page++) {
-            List<AnchorRecord> rows = fetchAnchorsFromL0(l0Urls, from);
+            long requestedHeight = fromHeight;
+            String requestedBlockHash = fromBlockHash;
+            List<AnchorRecord> rows = fetchAnchorsFromL0(l0Urls, fromHeight, fromBlockHash);
             if (rows.isEmpty()) {
                 break;
             }
-            long maxHeight = from;
+            long maxHeight = fromHeight;
             for (AnchorRecord row : rows) {
                 if (row.getL1Height() > maxHeight) {
                     maxHeight = row.getL1Height();
                 }
-                if (row.isConfirmed()) {
-                    confirmed.add(row);
+                String identity = row.getBlockHash() != null
+                        ? row.getBlockHash().toString()
+                        : row.getChainId() + ":" + row.getL1Height() + ":" + row.getL1RewardHeadHash();
+                if (seen.add(identity)) {
+                    all.add(row);
                 }
             }
             if (rows.size() < 100) {
                 break;
             }
-            from = maxHeight + 1;
+            AnchorRecord last = rows.get(rows.size() - 1);
+            if (last.getBlockHash() != null) {
+                fromHeight = last.getL1Height();
+                fromBlockHash = last.getBlockHash().toString();
+            } else {
+                fromHeight = maxHeight + 1;
+                fromBlockHash = null;
+            }
+            if (fromHeight == requestedHeight && java.util.Objects.equals(fromBlockHash, requestedBlockHash)) {
+                break;
+            }
+        }
+        return all;
+    }
+
+    /**
+     * Compatibility helper: confirmed rows from the paged cursor scan. Kept
+     * for callers/tests that only need confirmed anchors.
+     */
+    private List<AnchorRecord> fetchConfirmedAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight)
+            throws Exception {
+        List<AnchorRecord> confirmed = new java.util.ArrayList<>();
+        for (AnchorRecord row : fetchAnchorsFromL0Pages(l0Urls, sinceHeight)) {
+            if (row.isConfirmed()) {
+                confirmed.add(row);
+            }
         }
         return confirmed;
     }
 
-    private List<AnchorRecord> fetchAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight) throws Exception {
+    private List<AnchorRecord> fetchAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight,
+            String sinceBlockHash) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("chainId", networkParameters.getChainId());
         params.put("sinceHeight", sinceHeight);
         params.put("limit", 100);
+        if (sinceBlockHash != null && !sinceBlockHash.isBlank()) {
+            params.put("sinceBlockHash", sinceBlockHash);
+        }
         byte[] resp = OkHttp3Util.post(
                 net.bigtai.bridge.AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
                 jsonmapper.writeValueAsString(params).getBytes());
         return jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
+    }
+
+    /** Targeted L0 lookup for one anchor block, used for rows below the fetch floor. */
+    private AnchorRecord fetchAnchorByBlockHash(java.util.List<String> l0Urls, Sha256Hash blockHash)
+            throws Exception {
+        java.util.HashMap<String, Object> params = new java.util.HashMap<>();
+        params.put("chainId", networkParameters.getChainId());
+        params.put("blockHash", blockHash.toString());
+        params.put("limit", 1);
+        byte[] resp = OkHttp3Util.post(
+                net.bigtai.bridge.AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
+                jsonmapper.writeValueAsString(params).getBytes());
+        List<AnchorRecord> rows = jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
+        if (rows == null) {
+            return null;
+        }
+        for (AnchorRecord row : rows) {
+            if (row != null && blockHash.equals(row.getBlockHash())) {
+                return row;
+            }
+        }
+        return null;
     }
 
     boolean reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {

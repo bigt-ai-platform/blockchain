@@ -141,6 +141,19 @@ public class DispatcherController extends BaseDispatcherController {
 		}
 	}
 
+	/**
+	 * Optional deterministic anchor-paging cursor (64-hex block hash). Absent or
+	 * malformed values fall back to the legacy height-only query so old clients
+	 * keep their exact behavior.
+	 */
+	static String parseSinceBlockHash(Object requested) {
+		if (requested == null) {
+			return null;
+		}
+		String value = requested.toString().trim();
+		return value.matches("[0-9a-fA-F]{64}") ? value.toLowerCase(java.util.Locale.ROOT) : null;
+	}
+
 	@Override
 	protected boolean handleLayerSpecific(ReqCmd reqCmd, byte[] bodyByte, HttpServletResponse httpServletResponse,
 			Stopwatch watch, BlockStoreInterface store, String reqCmdName) throws Exception {
@@ -273,9 +286,22 @@ public class DispatcherController extends BaseDispatcherController {
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 			String chainId = (String) request.get("chainId");
 			long sinceHeight = parseSinceHeight(request.get("sinceHeight"));
+			String sinceBlockHash = parseSinceBlockHash(request.get("sinceBlockHash"));
+			String blockHash = parseSinceBlockHash(request.get("blockHash"));
 			int limit = clampAnchorQueryLimit(request.get("limit"));
-			List<AnchorRecord> anchors = store.getAnchorsByChainId(
-					chainId, sinceHeight, limit);
+			List<AnchorRecord> anchors;
+			if (blockHash != null) {
+				// C-3: a targeted lookup lets the L1 watcher re-check a locally
+				// confirmed anchor below its fetch floor after L0 may have
+				// unconfirmed it.
+				AnchorRecord anchor = store.getAnchorByBlockHash(Sha256Hash.wrap(blockHash));
+				anchors = anchor == null || (chainId != null && !chainId.equals(anchor.getChainId()))
+						? List.of() : List.of(anchor);
+			} else if (sinceBlockHash != null) {
+				anchors = store.getAnchorsByChainId(chainId, sinceHeight, sinceBlockHash, limit);
+			} else {
+				anchors = store.getAnchorsByChainId(chainId, sinceHeight, limit);
+			}
 			String json = Json.jsonmapper().writeValueAsString(anchors);
 			httpServletResponse.setCharacterEncoding("UTF-8");
 			httpServletResponse.getOutputStream().write(json.getBytes(StandardCharsets.UTF_8));

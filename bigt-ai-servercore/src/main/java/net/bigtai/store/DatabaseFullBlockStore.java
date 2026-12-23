@@ -3311,6 +3311,31 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	}
 
 	@Override
+	public List<AnchorRecord> getAnchorsByChainId(String chainId, long sinceHeight, String sinceBlockHash,
+			int limit) throws BlockStoreException {
+		if (sinceBlockHash == null || sinceBlockHash.isBlank()) {
+			return getAnchorsByChainId(chainId, sinceHeight, limit);
+		}
+		List<AnchorRecord> result = new ArrayList<>();
+		String sql = SELECT_ANCHORS_BY_CHAINID_AFTER_SQL + " LIMIT ?";
+		try (PreparedStatement s = getConnection().prepareStatement(sql)) {
+			s.setString(1, chainId);
+			s.setLong(2, sinceHeight);
+			s.setLong(3, sinceHeight);
+			s.setString(4, sinceBlockHash);
+			s.setInt(5, limit);
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) {
+					result.add(setAnchorRecord(rs));
+				}
+			}
+			return result;
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public AnchorRecord getLatestAnchorByChainId(String chainId) throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(SELECT_LATEST_ANCHOR_BY_CHAINID_SQL)) {
 			s.setString(1, chainId);
@@ -3456,11 +3481,46 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 
 	@Override
 	public void markVaultUTXOSpent(String chainId, Sha256Hash utxoBlockHash, long utxoIndex) throws BlockStoreException {
+		setVaultUTXOSpent(chainId, utxoBlockHash, utxoIndex, true);
+	}
+
+	@Override
+	public void setVaultUTXOSpent(String chainId, Sha256Hash utxoBlockHash, long utxoIndex, boolean spent)
+			throws BlockStoreException {
 		try (PreparedStatement s = getConnection().prepareStatement(UPDATE_VAULT_SPENT_SQL)) {
-			s.setBoolean(1, true);
+			s.setBoolean(1, spent);
 			s.setString(2, chainId);
 			s.setString(3, utxoBlockHash.toString());
 			s.setLong(4, utxoIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void deleteVaultUTXO(String chainId, Sha256Hash utxoBlockHash, long utxoIndex)
+			throws BlockStoreException {
+		if (chainId == null || utxoBlockHash == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(DELETE_VAULT_SQL)) {
+			s.setString(1, chainId);
+			s.setString(2, utxoBlockHash.toString());
+			s.setLong(3, utxoIndex);
+			s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
+	public void deleteVaultUTXOsByPegInBlockHash(Sha256Hash pegInBlockHash) throws BlockStoreException {
+		if (pegInBlockHash == null) {
+			return;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(DELETE_VAULT_BY_PEG_IN_BLOCK_SQL)) {
+			s.setString(1, pegInBlockHash.toString());
 			s.executeUpdate();
 		} catch (SQLException e) {
 			throw new BlockStoreException(e);

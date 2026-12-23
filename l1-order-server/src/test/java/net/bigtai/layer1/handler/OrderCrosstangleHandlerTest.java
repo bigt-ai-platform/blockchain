@@ -40,7 +40,7 @@ public class OrderCrosstangleHandlerTest {
         Transaction tx = new Transaction(params);
         tx.setDataClassName(L1CrosstangleHandler.ISSUE_WRAPPED_TOKEN_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", params.getChainId(),
-                "lockBlockHash", "aa", "lockIndex", 0,
+                "lockBlockHash", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "lockIndex", 0,
                 L1CrosstangleHandler.LOCK_AMOUNT_KEY, 33_000_000L,
                 L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID),
                 L1CrosstangleHandler.LOCK_BENEFICIARY_KEY, to.toBase58())));
