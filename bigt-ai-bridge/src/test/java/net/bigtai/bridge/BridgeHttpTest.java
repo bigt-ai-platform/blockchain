@@ -1,0 +1,118 @@
+package net.bigtai.bridge;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Regression test for the light-client HTTP framing bug caught by the deployed
+ * L0 + L1 bridge drill: the bridge binary endpoints answer with
+ * {@code {"dataHex":"..."}} (BaseDispatcherController.outPointBinaryArray),
+ * and feeding that envelope to BridgeProofBundle/BridgeLightClientUpdate.parse
+ * failed silently. {@link BridgeHttp} must decode dataHex and fail over.
+ */
+class BridgeHttpTest {
+
+    /** Minimal HTTP server that answers every request with one fixed body. */
+    private static final class OneShotServer implements AutoCloseable {
+        final ServerSocket socket;
+        final AtomicInteger requests = new AtomicInteger();
+
+        OneShotServer(String body) throws IOException {
+            socket = new ServerSocket(0);
+            Thread thread = new Thread(() -> {
+                while (!socket.isClosed()) {
+                    try (Socket s = socket.accept()) {
+                        requests.incrementAndGet();
+                        BufferedReader in = new BufferedReader(
+                                new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+                        String line;
+                        int contentLength = 0;
+                        while ((line = in.readLine()) != null && !line.isEmpty()) {
+                            if (line.toLowerCase().startsWith("content-length:")) {
+                                contentLength = Integer.parseInt(line.split(":", 2)[1].trim());
+                            }
+                        }
+                        for (int i = 0; i < contentLength; i++) {
+                            if (in.read() < 0) {
+                                break;
+                            }
+                        }
+                        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                        String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                + "Content-Length: " + payload.length + "\r\nConnection: close\r\n\r\n";
+                        s.getOutputStream().write(head.getBytes(StandardCharsets.ISO_8859_1));
+                        s.getOutputStream().write(payload);
+                        s.getOutputStream().flush();
+                    } catch (IOException ignored) {
+                        // client closed or server shutting down
+                    }
+                }
+            });
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + socket.getLocalPort();
+        }
+
+        @Override
+        public void close() throws IOException {
+            socket.close();
+        }
+    }
+
+    @Test
+    void decodesDataHexEnvelope() throws Exception {
+        try (OneShotServer server = new OneShotServer("{\"dataHex\":\"deadbeef\"}")) {
+            byte[] out = BridgeHttp.postBinary(List.of(server.base()), "getBridgeState",
+                    Map.of("sourceChainId", "L0"));
+            assertArrayEquals(new byte[] { (byte) 0xde, (byte) 0xad, (byte) 0xbe, (byte) 0xef }, out);
+            assertEquals(1, server.requests.get());
+        }
+    }
+
+    @Test
+    void failsOverToNextEndpointWhenFirstErrors() throws Exception {
+        try (OneShotServer bad = new OneShotServer("{\"errorcode\":404,\"message\":\"missing\"}");
+                OneShotServer good = new OneShotServer("{\"dataHex\":\"00ff\"}")) {
+            byte[] out = BridgeHttp.postBinary(List.of(bad.base(), good.base()), "getBridgeProof",
+                    Map.of("fromEpoch", 0));
+            assertArrayEquals(new byte[] { 0x00, (byte) 0xff }, out);
+            assertTrue(bad.requests.get() >= 1);
+            assertTrue(good.requests.get() >= 1);
+        }
+    }
+
+    @Test
+    void failsOverWhenFirstAnswersWithoutDataHex() throws Exception {
+        try (OneShotServer empty = new OneShotServer("{\"result\":\"ok\"}");
+                OneShotServer good = new OneShotServer("{\"dataHex\":\"cafe\"}")) {
+            byte[] out = BridgeHttp.postBinary(List.of(empty.base(), good.base()), "getBridgeUpdate",
+                    Map.of());
+            assertArrayEquals(new byte[] { (byte) 0xca, (byte) 0xfe }, out);
+        }
+    }
+
+    @Test
+    void failsWhenEveryEndpointFails() throws Exception {
+        try (OneShotServer bad = new OneShotServer("{\"errorcode\":500,\"message\":\"boom\"}")) {
+            assertThrows(IOException.class, () -> BridgeHttp.postBinary(
+                    List.of(bad.base()), "getBridgeUpdate", Map.of()));
+        }
+    }
+}

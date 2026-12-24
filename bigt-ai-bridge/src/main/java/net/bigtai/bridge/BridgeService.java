@@ -1574,9 +1574,9 @@ public class BridgeService {
             request.put("targetEpoch", "latest");
             request.put("lockBlockHash", lockBlockHash.toString());
             request.put("txIndex", txIndex);
-            byte[] raw = OkHttp3Util.post(
-                    AnchorConfiguration.paths(l0Urls, ReqCmd.getBridgeProof.name()),
-                    Json.jsonmapper().writeValueAsBytes(request));
+            // getBridgeProof answers with the dataHex binary envelope; the
+            // shared client decodes it back to the raw bundle.
+            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request);
             net.bigtai.bridge.lightclient.BridgeProofBundle proof =
                     net.bigtai.bridge.lightclient.BridgeProofBundle.parse(raw);
             if (!"L0".equals(proof.getSourceChainId())) {
@@ -1640,9 +1640,9 @@ public class BridgeService {
             request.put("fromEpoch", current.getEpoch());
             request.put("fromCheckpoint", current.getCheckpointHash().toString());
             request.put("targetEpoch", "latest");
-            byte[] raw = OkHttp3Util.post(
-                    AnchorConfiguration.paths(l0Urls, ReqCmd.getBridgeUpdate.name()),
-                    Json.jsonmapper().writeValueAsBytes(request));
+            // getBridgeUpdate answers with the dataHex binary envelope; the
+            // shared client decodes it back to the raw update bytes.
+            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request);
             if (raw == null || raw.length == 0) {
                 return false;
             }

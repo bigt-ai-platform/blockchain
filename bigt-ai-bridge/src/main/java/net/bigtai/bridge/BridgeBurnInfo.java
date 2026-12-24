@@ -24,6 +24,13 @@ public class BridgeBurnInfo {
 
     private static final java.util.regex.Pattern CANONICAL_HASH =
             java.util.regex.Pattern.compile("[0-9a-f]{64}");
+    /**
+     * Token ids are variable-length byte strings: the native BIG token is the
+     * 1-byte id {@code bc} (2 hex chars) while issued tokens are 32 bytes.
+     * Requiring a 64-char id rejected every burn of the wrapped native token.
+     */
+    private static final java.util.regex.Pattern CANONICAL_TOKEN_ID =
+            java.util.regex.Pattern.compile("([0-9a-f]{2}){1,32}");
 
     private String chainId;
     /** Canonical L0 vault output reference {@code <64-lowercase-hex>:0}. */
@@ -123,9 +130,9 @@ public class BridgeBurnInfo {
         if (amount <= 0) {
             throw new BlockInvalidException("BridgeBurnInfo burn amount must be positive");
         }
-        if (tokenIdHex == null || !CANONICAL_HASH.matcher(tokenIdHex).matches()) {
+        if (tokenIdHex == null || !CANONICAL_TOKEN_ID.matcher(tokenIdHex).matches()) {
             throw new BlockInvalidException(
-                    "BridgeBurnInfo tokenIdHex must be a canonical 64-lowercase-hex token id");
+                    "BridgeBurnInfo tokenIdHex must be a canonical lowercase-hex token id (2..64 chars)");
         }
         if (recipient == null || recipient.isEmpty()) {
             throw new BlockInvalidException("BridgeBurnInfo recipient is missing");

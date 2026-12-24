@@ -140,6 +140,29 @@ class L1BridgeBurnValidationTest {
     }
 
     @Test
+    void burnOfTheNativeWrappedBcTokenPasses() throws Exception {
+        TestBridgeStore fake = new TestBridgeStore();
+        Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, "bc", address(),
+                params.getChainId(), true);
+        assertFalse(checkWith(fake, tx).isFailState(),
+                "wrapped bc carries the native 1-byte token id 'bc'");
+    }
+
+    @Test
+    void burnTokenIdMustBeCanonicalLowercaseHex() throws Exception {
+        String recipient = address();
+        for (String bad : new String[] { "BC", "b", "0xbc", "zz", "", null }) {
+            BridgeBurnInfo info = new BridgeBurnInfo(params.getChainId(), VAULT_REF, recipient,
+                    1000, bad);
+            assertThrows(net.bigtai.exception.BlockInvalidException.class,
+                    () -> info.validate(params), "must reject token id " + bad);
+        }
+        new BridgeBurnInfo(params.getChainId(), VAULT_REF, recipient, 1000, "bc").validate(params);
+        new BridgeBurnInfo(params.getChainId(), VAULT_REF, recipient, 1000, TOKEN_HEX)
+                .validate(params);
+    }
+
+    @Test
     void burnWithChangeOutputPasses() throws Exception {
         TestBridgeStore fake = new TestBridgeStore();
         Transaction tx = burnTx(fake, 1000, 400, 600, VAULT_REF, TOKEN_HEX, address(),

@@ -105,6 +105,31 @@ class CrosstangleFeeExemptionTest {
         assertFalse(ServiceBaseCheck.isVaultSpend(pegIn, params, mock(BlockStoreInterface.class)));
     }
 
+    @Test
+    void aSoleLightClientUpdateBlockIsFeeExempt() {
+        TestParams params = new TestParams();
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("BridgeLightClientUpdate");
+        tx.setData(new byte[] { 1, 2, 3 });
+        block.addTransaction(tx);
+        assertTrue(ServiceBaseCheck.isSoleBridgeUpdateMessage(block),
+                "a data-only light-client update has no input to pay a fee from");
+
+        // The same data class carrying value must still pay the normal fee.
+        Block valued = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction valuedTx = new Transaction(params);
+        valuedTx.setDataClassName("BridgeLightClientUpdate");
+        valuedTx.setData(new byte[] { 1, 2, 3 });
+        valuedTx.addInput(Sha256Hash.of("b".getBytes()), Sha256Hash.of("t".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] { 0x51 }));
+        valued.addTransaction(valuedTx);
+        assertFalse(ServiceBaseCheck.isSoleBridgeUpdateMessage(valued),
+                "a value-bearing transaction is not a data-only protocol message");
+    }
+
     private static TestParams params(Map<String, String> vaultScripts) {
         TestParams params = new TestParams();
         params.setBridgeVaultScripts(vaultScripts);

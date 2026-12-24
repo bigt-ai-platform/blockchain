@@ -1,8 +1,10 @@
 package net.bigtai.layer1.params;
 
 import java.util.EnumSet;
+import java.util.Map;
 
 import net.bigtai.core.BlockType;
+import net.bigtai.layer0.params.Layer0TestParams;
 import net.bigtai.params.TestParams;
 
 public class OrderMatchL1TestParams extends TestParams {
@@ -23,6 +25,14 @@ public class OrderMatchL1TestParams extends TestParams {
         setMoneyFormatChainlength(0L);
         setHardeningChainlength(0L);
         OrderMatchL1Params.validateActivationHeights(this);
+        if (Layer0TestParams.bridgeLightClientRequested()) {
+            // Local bridge drill: the light-client mint validator requires the
+            // genesis-fixed vault script for this chain id. The value matches
+            // Layer0TestParams so both sides commit the same harness vault.
+            setBridgeLightClientEnabled(true);
+            setBridgeVaultScripts(Map.of(chainId,
+                    Layer0TestParams.harnessVaultScript()));
+        }
     }
 
     @Override

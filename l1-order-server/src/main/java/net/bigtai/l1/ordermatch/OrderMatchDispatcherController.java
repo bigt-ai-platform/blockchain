@@ -56,6 +56,10 @@ import net.bigtai.utils.Json;
  *   <li>{@code getValidators} — read-only active validator set from this
  *       node's own store (same shape as Layer 0: {@code {"validators": [...]}});
  *       required for post-deploy verification and monitoring</li>
+ *   <li>{@code getBridgeState} — read-only trusted bridge light-client state
+ *       this node holds for a source chain (default {@code L0}), same binary
+ *       {@code dataHex} shape as Layer 0. Used by the deployed L0 + L1 bridge
+ *       drill to prove the L1 view of L0 advanced across an idle gap.</li>
  * </ul>
  */
 @RestController
@@ -341,6 +345,28 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 					net.bigtai.response.GetStringResponse.create(Json.jsonmapper().writeValueAsString(
 							securitySnapshotService.build(OrderBlockStore.of(store), stored.info, stored.blockHash))),
 					watch, reqCmdName);
+			return true;
+		}
+		case getBridgeState: {
+			// Read-only: the trusted L0 light-client state on this L1 node. The
+			// source chain defaults to L0 (the only source an L1 chain tracks).
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = reqStr.trim().isEmpty()
+					? new HashMap<>()
+					: Json.jsonmapper().readValue(reqStr, Map.class);
+			String sourceChainId = request.get("sourceChainId") != null
+					? request.get("sourceChainId").toString()
+					: "L0";
+			try {
+				net.bigtai.bridge.lightclient.BridgeLightClientState state =
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+								sourceChainId, networkParameters, store);
+				this.outPointBinaryArray(httpServletResponse,
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.encode(state),
+						reqCmdName);
+			} catch (Exception e) {
+				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404), watch, reqCmdName);
+			}
 			return true;
 		}
 		default:

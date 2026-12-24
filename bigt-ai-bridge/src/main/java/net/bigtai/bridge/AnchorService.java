@@ -940,10 +940,10 @@ public class AnchorService {
             try {
                 Map<String, Object> request = new HashMap<>();
                 request.put("sourceChainId", sourceChainId);
-                byte[] raw = OkHttp3Util.post(
-                        AnchorConfiguration.paths(java.util.List.of(base),
-                                ReqCmd.getBridgeState.name()),
-                        Json.jsonmapper().writeValueAsBytes(request));
+                // getBridgeState answers with the dataHex binary envelope; the
+                // shared client decodes it back to the raw state bytes.
+                byte[] raw = BridgeHttp.postBinary(java.util.List.of(base),
+                        ReqCmd.getBridgeState.name(), request);
                 return net.bigtai.bridge.lightclient.BridgeLightClientStore.decode(raw);
             } catch (Exception e) {
                 logger.debug("L0 bridge state fetch failed from {}: {}", base, e.getMessage());

@@ -358,25 +358,14 @@ public class AnchorWatcherService {
             request.put("targetEpoch", "latest");
             request.put("lockBlockHash", record.getBlockHash().toString());
             request.put("txIndex", 0);
-            byte[] raw = null;
-            Exception last = null;
-            for (String base : l0Urls) {
-                try {
-                    raw = OkHttp3Util.post(
-                            AnchorConfiguration.paths(java.util.List.of(base),
-                                    ReqCmd.getBridgeProof.name()),
-                            Json.jsonmapper().writeValueAsBytes(request));
-                    if (raw != null && raw.length > 0) {
-                        break;
-                    }
-                } catch (Exception e) {
-                    last = e;
-                }
-            }
-            if (raw == null || raw.length == 0) {
-                if (last != null) {
-                    logger.debug("L0 anchor proof fetch failed: {}", last.getMessage());
-                }
+            byte[] raw;
+            try {
+                // getBridgeProof answers with the dataHex binary envelope; the
+                // shared client decodes it back to the raw bundle.
+                raw = net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
+                        ReqCmd.getBridgeProof.name(), request);
+            } catch (Exception e) {
+                logger.debug("L0 anchor proof fetch failed: {}", e.getMessage());
                 return false;
             }
             net.bigtai.bridge.lightclient.BridgeProofBundle proof =

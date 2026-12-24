@@ -1,0 +1,507 @@
+package net.bigtai.server.remote;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import net.bigtai.bridge.BridgeBurnInfo;
+import net.bigtai.bridge.lightclient.BridgeLightClientState;
+import net.bigtai.bridge.lightclient.BridgeLightClientStore;
+import net.bigtai.core.Address;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UTXO;
+import net.bigtai.core.Utils;
+import net.bigtai.crypto.pq.PQConstants;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.ReqCmd;
+import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.script.Script;
+import net.bigtai.script.ScriptBuilder;
+import net.bigtai.utils.Json;
+import net.bigtai.utils.OkHttp3Util;
+import net.bigtai.wallet.FreeStandingTransactionOutput;
+import net.bigtai.wallet.Wallet;
+
+/**
+ * REAL deployed L0 + L1 bridge drill (opt-in): lock on L0, mint on L1, burn on
+ * L1, anchor to L0, release on L0, with an idle gap (L1 paused) between the
+ * lock and the mint.
+ *
+ * <p>Runs against the local {@code helper/fulltest/remote.sh infra} stack
+ * started with {@code BRIDGE_LIGHT_CLIENT=1} (both chains on the light-client
+ * path, vault script fixed in genesis, bootstrap states supplied). It drives
+ * the full round trip and checks the light-client state actually advanced
+ * across the gap:</p>
+ * <ol>
+ *   <li>lock: {@code processPegIn} locks one whole L0 genesis UTXO to the vault
+ *       for this L1 chain ({@code ordermatch}), beneficiary = the test wallet;</li>
+ *   <li>idle gap: pause the L1 node for {@code bridge.drill.gapEpochs} L0
+ *       finalized epochs while L0 keeps producing, then resume it. On resume
+ *       the L1 node must advance its trusted L0 checkpoint across the missing
+ *       epochs (certificate chain builder) and only then mint;</li>
+ *   <li>mint: the wrapped bc appears on L1 at the wallet key (proof verified
+ *       against the L1 light client);</li>
+ *   <li>burn: a {@code BridgeBurnInfo} transaction destroys exactly the locked
+ *       amount on L1 and confirms;</li>
+ *   <li>anchor: the L1 anchor poster embeds the confirmed burn in an anchor;
+ *       the anchor confirms on L0 and advances L0's light client of L1;</li>
+ *   <li>release: L0's peg-out operator spends the vault UTXO to the declared
+ *       recipient and the released amount confirms back at the wallet key.</li>
+ * </ol>
+ *
+ * <p>Opt-in because it moves funds and pauses the L1 node:</p>
+ * <pre>
+ *   mvn -pl layer0-server -Dtest=RemoteBridgeDrillIT -Dbridge.drill=true \
+ *       -Dserver.url=http://localhost:24089/ -Dl1.url=http://localhost:24086/ test
+ * </pre>
+ *
+ * <p>Properties: {@code bridge.drill.amountSat} (default one 1e14 genesis UTXO),
+ * {@code bridge.drill.gapEpochs} (default 2), {@code bridge.drill.gapMaxSec}
+ * (default 600), {@code bridge.drill.mintTimeoutSec} (default 1800),
+ * {@code bridge.drill.releaseTimeoutSec} (default 1800). Finality lags the
+ * head by about two epochs (a single-validator chain plus the epoch-boundary
+ * reorg abstention), so the mint/anchor waits must span several epochs.</p>
+ */
+public class RemoteBridgeDrillIT extends RemoteTestBase {
+
+    private static final Logger log = LoggerFactory.getLogger(RemoteBridgeDrillIT.class);
+
+    private static final String CHAIN_ID = System.getProperty("bridge.chainId", "ordermatch");
+    private static final BigInteger AMOUNT = BigInteger.valueOf(
+            Long.getLong("bridge.drill.amountSat", 100000000000000L));
+    private static final int GAP_EPOCHS = Math.max(1, Integer.getInteger("bridge.drill.gapEpochs", 2));
+    private static final int GAP_MAX_SEC = Math.max(60, Integer.getInteger("bridge.drill.gapMaxSec", 600));
+    /** The idle-gap leg pauses the L1 node; disable to re-run the round trip quickly. */
+    private static final boolean PAUSE_L1 =
+            Boolean.parseBoolean(System.getProperty("bridge.drill.pauseL1", "true"));
+    private static final int MINT_TIMEOUT_SEC = Math.max(120,
+            Integer.getInteger("bridge.drill.mintTimeoutSec", 1800));
+    private static final int RELEASE_TIMEOUT_SEC = Math.max(120,
+            Integer.getInteger("bridge.drill.releaseTimeoutSec", 1800));
+    /**
+     * An L1 batch is only folded into a CROSSTANGLE block when the L1 light
+     * client of L0 advances, so a burn waits for the next L0 finality epoch.
+     */
+    private static final int BURN_TIMEOUT_SEC = Math.max(120,
+            Integer.getInteger("bridge.drill.burnTimeoutSec", 1800));
+
+    @Test
+    @EnabledIfSystemProperty(named = "bridge.drill", matches = "true")
+    public void testLockMintBurnReleaseAcrossIdleGap() throws Exception {
+        PQKey key = wallet.walletKeys(null).get(0);
+        Wallet l1Wallet = Wallet.fromKeys(networkParameters, key, l1Url);
+
+        // --- Preconditions -------------------------------------------------
+        Map<?, ?> info = json(post(contextRoot + ReqCmd.getBridgeInfo.name(), Map.of()));
+        assertEquals(Boolean.TRUE, info.get("active"), "L0 bridge is not active: " + info);
+        String vaultAddress = String.valueOf(info.get("vaultAddress"));
+        String vaultScriptHex = String.valueOf(info.get("vaultScriptHex"));
+        assertTrue(vaultScriptHex.matches("[0-9a-fA-F]+"), "no vaultScriptHex: " + info);
+        log.info("bridge active: vault={} script={}...", vaultAddress, vaultScriptHex.substring(0, 24));
+
+        BridgeLightClientState l1OfL0 = bridgeState(l1Url, "L0");
+        BridgeLightClientState l0OfL1 = bridgeState(contextRoot, CHAIN_ID);
+        long l0FinalizedBefore = finalizedEpoch(contextRoot);
+        log.info("preconditions: L1 light-client(L0) epoch={} L0 light-client({}) epoch={} "
+                        + "L0 finalizedEpoch={} chainLength={}",
+                l1OfL0.getEpoch(), CHAIN_ID, l0OfL1.getEpoch(), l0FinalizedBefore, chainLength(contextRoot));
+        assertTrue(l0FinalizedBefore >= 1, "L0 has no finalized epoch yet (epoch " + l0FinalizedBefore + ")");
+
+        BigInteger l0Before = confirmedBig(contextRoot, key);
+        BigInteger l1Before = confirmedBig(l1Url, key);
+        log.info("balances before: L0={} L1={}", l0Before, l1Before);
+
+        // --- 1) Lock on L0 -------------------------------------------------
+        UTXO source = null;
+        for (UTXO u : utxos(contextRoot, key, true)) {
+            if (u.getValue().getValue().equals(AMOUNT)) {
+                source = u;
+                break;
+            }
+        }
+        assertNotNull(source, "no confirmed L0 BIG UTXO of " + AMOUNT + " sat");
+        log.info("lock source {}:{} value={}", source.getBlockHash(), source.getIndex(), source.getValue());
+
+        byte[] beneficiary = Utils.sha256hash160(key.getPubKey());
+        Transaction lockTx = new Transaction(networkParameters);
+        lockTx.setVersion(PQConstants.TX_PQ_VERSION);
+        lockTx.setToAddressInSubtangle(beneficiary);
+        lockTx.setDataClassName("PegInInfo");
+        lockTx.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", CHAIN_ID)));
+        FreeStandingTransactionOutput co = new FreeStandingTransactionOutput(networkParameters, source);
+        lockTx.addInput(source.getBlockHash(), co);
+        lockTx.getInputs().get(0).getOutpoint().connectedOutput = co;
+        lockTx.addOutput(source.getValue(), new Script(Utils.HEX.decode(vaultScriptHex)));
+        Sha256Hash sighash = lockTx.hashForSignature(0, source.getScript().getProgram(),
+                Transaction.SigHash.ALL, false);
+        lockTx.getInputs().get(0).setScriptSig(
+                ScriptBuilder.createInputScriptForPQ(key.sign(sighash), key));
+
+        Map<?, ?> lockResp = json(OkHttp3Util.post(contextRoot + ReqCmd.processPegIn.name(),
+                lockTx.bitcoinSerialize()));
+        Object lockCode = lockResp.get("errorcode");
+        assertTrue(lockCode == null || (lockCode instanceof Number
+                        && (((Number) lockCode).intValue() == 0 || ((Number) lockCode).intValue() == 100)),
+                "processPegIn failed: " + lockResp);
+        String lockTxId = lockTx.getHashAsString();
+        log.info("lock submitted: txid={} amount={} -> L1 {}", lockTxId, AMOUNT, CHAIN_ID);
+
+        String vaultRef = waitForVaultOutpoint(vaultAddress, lockTxId, 120);
+        log.info("lock block on L0: vaultRef={} (confirmed={})", vaultRef,
+                isVaultOutpointConfirmed(vaultAddress, lockTxId));
+
+        // --- 2) Idle gap: pause L1 until L0 finality advances --------------
+        long stateEpochBeforePause = bridgeState(l1Url, "L0").getEpoch();
+        long finalizedDuringPause;
+        long pausedSeconds = 0;
+        if (PAUSE_L1) {
+            List<ProcessHandle> l1Processes = l1Processes();
+            assertFalse(l1Processes.isEmpty(), "no L1 server JVM found to pause");
+            log.info("idle gap: pausing {} L1 process(es) at trusted L0 epoch {}",
+                    l1Processes.size(), stateEpochBeforePause);
+            long pauseStart = System.currentTimeMillis();
+            pause(l1Processes, true);
+            try {
+                long deadline = pauseStart + GAP_MAX_SEC * 1000L;
+                finalizedDuringPause = finalizedEpoch(contextRoot);
+                while (System.currentTimeMillis() < deadline
+                        && finalizedDuringPause < stateEpochBeforePause + GAP_EPOCHS) {
+                    Thread.sleep(3000);
+                    finalizedDuringPause = finalizedEpoch(contextRoot);
+                }
+            } finally {
+                pause(l1Processes, false);
+            }
+            pausedSeconds = (System.currentTimeMillis() - pauseStart) / 1000L;
+            log.info("idle gap: L1 paused {}s; L0 finalized epoch {} -> {} (target {})",
+                    pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
+                    stateEpochBeforePause + GAP_EPOCHS);
+            assertTrue(finalizedDuringPause > stateEpochBeforePause,
+                    "L0 finality did not advance during the idle gap (paused " + pausedSeconds + "s)");
+        } else {
+            finalizedDuringPause = finalizedEpoch(contextRoot);
+            log.info("idle gap: skipped (bridge.drill.pauseL1=false); L0 finalized epoch {}",
+                    finalizedDuringPause);
+        }
+
+        // --- 3) Mint on L1 -------------------------------------------------
+        BigInteger expectedMint = l1Before.add(AMOUNT);
+        BigInteger l1AfterMint = waitForBig(l1Url, key, expectedMint, MINT_TIMEOUT_SEC, "L1 mint");
+        log.info("L1 mint confirmed: {} -> {} sat", l1Before, l1AfterMint);
+        assertTrue(l1AfterMint.compareTo(expectedMint) >= 0,
+                "L1 did not mint " + AMOUNT + " sat after the gap: " + l1AfterMint);
+        BridgeLightClientState l1OfL0After = bridgeState(l1Url, "L0");
+        log.info("L1 light-client(L0) epoch {} -> {} (checkpoint {})", stateEpochBeforePause,
+                l1OfL0After.getEpoch(), l1OfL0After.getCheckpointHash());
+        assertTrue(l1OfL0After.getEpoch() > stateEpochBeforePause,
+                "L1 trusted L0 epoch did not advance across the gap: "
+                        + stateEpochBeforePause + " -> " + l1OfL0After.getEpoch());
+
+        // --- 4) Burn on L1 -------------------------------------------------
+        UTXO burnSource = null;
+        for (UTXO u : utxos(l1Url, key, true)) {
+            if (u.getValue().getValue().equals(AMOUNT)) {
+                burnSource = u;
+                break;
+            }
+        }
+        assertNotNull(burnSource, "no confirmed wrapped bc UTXO of " + AMOUNT + " sat on L1");
+        String l0Recipient = Address.fromHash160(networkParameters, key.getPubKeyHash()).toBase58();
+        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
+        Transaction burnTx = new Transaction(networkParameters);
+        burnTx.setVersion(PQConstants.TX_PQ_VERSION);
+        burnTx.setToAddressInSubtangle(key.getPubKeyHash());
+        burnTx.setDataClassName(BridgeBurnInfo.DATA_CLASS);
+        burnTx.setData(new BridgeBurnInfo(CHAIN_ID, vaultRef, l0Recipient,
+                AMOUNT.longValueExact(), tokenIdHex).toBytes());
+        FreeStandingTransactionOutput burnSourceOut =
+                new FreeStandingTransactionOutput(networkParameters, burnSource);
+        burnTx.addInput(burnSource.getBlockHash(), burnSourceOut);
+        burnTx.getInputs().get(0).getOutpoint().connectedOutput = burnSourceOut;
+        Sha256Hash burnSighash = burnTx.hashForSignature(0, burnSource.getScript().getProgram(),
+                Transaction.SigHash.ALL, false);
+        burnTx.getInputs().get(0).setScriptSig(
+                ScriptBuilder.createInputScriptForPQ(key.sign(burnSighash), key));
+        String burnTxId = burnTx.getHashAsString();
+        l1Wallet.submitTransaction(burnTx);
+        log.info("burn submitted on L1: txid={} amount={} vaultRef={} recipient={}",
+                burnTxId, AMOUNT, vaultRef, l0Recipient);
+        String burnStatus = waitForTxStatus(l1Url, burnTxId, "CONFIRMED", BURN_TIMEOUT_SEC);
+        assertEquals("CONFIRMED", burnStatus, "burn transaction did not confirm on L1");
+        log.info("burn confirmed on L1: {}", burnTxId);
+        BigInteger l1AfterBurn = confirmedBig(l1Url, key);
+        log.info("L1 balance after burn: {} (expected {})", l1AfterBurn, l1AfterMint.subtract(AMOUNT));
+        assertEquals(l1AfterMint.subtract(AMOUNT), l1AfterBurn,
+                "L1 wrapped bc was not reduced by exactly the burned amount");
+
+        // --- 5) Anchor to L0 + 6) release on L0 -----------------------------
+        Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
+        log.info("anchor confirmed on L0: block={} l1Height={} burnJson={}",
+                anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
+        BigInteger l0After = waitForBig(contextRoot, key, l0Before, RELEASE_TIMEOUT_SEC, "L0 release");
+        log.info("L0 balance after release: {} (expected {})", l0After, l0Before);
+        assertTrue(l0After.compareTo(l0Before) >= 0,
+                "L0 release did not restore the locked amount: " + l0After + " < " + l0Before);
+        BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
+        log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
+                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
+
+        log.info("BRIDGE DRILL OK: lock={} -> gap {}s (epoch {} -> {}) -> mint {} -> burn {} "
+                        + "-> anchor {} -> release (L0 {} -> {})",
+                lockTxId, pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
+                l1AfterMint, burnTxId, anchor.get("blockHash"), l0Before, l0After);
+    }
+
+    // ---------------------------------------------------------------------
+    // helpers
+    // ---------------------------------------------------------------------
+
+    private byte[] post(String url, Object body) throws Exception {
+        byte[] payload = body instanceof byte[] bytes ? bytes : Json.jsonmapper().writeValueAsBytes(body);
+        return OkHttp3Util.post(url, payload);
+    }
+
+    private Map<?, ?> json(byte[] raw) throws Exception {
+        return Json.jsonmapper().readValue(raw, Map.class);
+    }
+
+    private BridgeLightClientState bridgeState(String baseUrl, String sourceChainId) throws Exception {
+        byte[] raw = post(baseUrl + ReqCmd.getBridgeState.name(), Map.of("sourceChainId", sourceChainId));
+        Map<?, ?> resp = json(raw);
+        Object hex = resp.get("dataHex");
+        if (hex == null) {
+            throw new IllegalStateException("no bridge state from " + baseUrl + " for " + sourceChainId
+                    + ": " + new String(raw, StandardCharsets.UTF_8));
+        }
+        return BridgeLightClientStore.decode(Utils.HEX.decode(hex.toString()));
+    }
+
+    private long finalizedEpoch(String baseUrl) throws Exception {
+        Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
+        Object epoch = resp.get("finalizedEpoch");
+        return epoch instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private long chainLength(String baseUrl) throws Exception {
+        Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
+        Object cl = resp.get("chainLength");
+        return cl instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private List<UTXO> utxos(String baseUrl, PQKey key, boolean confirmedOnly) throws Exception {
+        return utxosByHash160(baseUrl, Utils.HEX.encode(key.getPubKeyHash()), confirmedOnly);
+    }
+
+    private List<UTXO> utxosByHash160(String baseUrl, String hash160Hex, boolean confirmedOnly) throws Exception {
+        byte[] raw = post(baseUrl + ReqCmd.getBalances.name(), List.of(hash160Hex));
+        GetBalancesResponse r = Json.jsonmapper().readValue(raw, GetBalancesResponse.class);
+        List<UTXO> out = new ArrayList<>();
+        if (r != null && r.getOutputs() != null) {
+            for (UTXO u : r.getOutputs()) {
+                if (u == null || u.getValue() == null || u.isSpent()) {
+                    continue;
+                }
+                if (!Arrays.equals(NetworkParameters.BIGT_AI_TOKENID, u.getValue().getTokenid())) {
+                    continue;
+                }
+                if (u.getValue().getValue().signum() <= 0) {
+                    continue;
+                }
+                if (confirmedOnly && !u.isConfirmed()) {
+                    continue;
+                }
+                out.add(u);
+            }
+        }
+        return out;
+    }
+
+    private BigInteger confirmedBig(String baseUrl, PQKey key) throws Exception {
+        BigInteger sum = BigInteger.ZERO;
+        for (UTXO u : utxos(baseUrl, key, true)) {
+            sum = sum.add(u.getValue().getValue());
+        }
+        return sum;
+    }
+
+    private BigInteger waitForBig(String baseUrl, PQKey key, BigInteger atLeast, int timeoutSec, String what)
+            throws Exception {
+        BigInteger last = BigInteger.ZERO;
+        for (int i = 0; i < timeoutSec; i += 2) {
+            last = confirmedBig(baseUrl, key);
+            if (last.compareTo(atLeast) >= 0) {
+                return last;
+            }
+            if (i > 0 && i % 30 == 0) {
+                log.info("still waiting for {}: {} / {} ({}s)", what, last, atLeast, i);
+            }
+            Thread.sleep(2000);
+        }
+        return last;
+    }
+
+    private String waitForVaultOutpoint(String vaultAddress, String txId, int timeoutSec) throws Exception {
+        String hash160Hex = Utils.HEX.encode(
+                Address.fromBase58(networkParameters, vaultAddress).getHash160());
+        for (int i = 0; i < timeoutSec; i += 2) {
+            for (UTXO u : utxosByHash160(contextRoot, hash160Hex, false)) {
+                if (u.getTxHash().toString().equals(txId)) {
+                    return u.getBlockHash().toString() + ":" + u.getIndex();
+                }
+            }
+            Thread.sleep(2000);
+        }
+        throw new IllegalStateException("vault outpoint for lock tx " + txId + " not found");
+    }
+
+    private boolean isVaultOutpointConfirmed(String vaultAddress, String txId) throws Exception {
+        String hash160Hex = Utils.HEX.encode(
+                Address.fromBase58(networkParameters, vaultAddress).getHash160());
+        for (UTXO u : utxosByHash160(contextRoot, hash160Hex, true)) {
+            if (u.getTxHash().toString().equals(txId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String waitForTxStatus(String baseUrl, String txHash, String expected, int timeoutSec)
+            throws Exception {
+        String last = "UNKNOWN";
+        for (int i = 0; i < timeoutSec; i += 2) {
+            Map<String, String> request = new HashMap<>();
+            request.put("txHash", txHash);
+            Map<?, ?> status = json(OkHttp3Util.postString(
+                    baseUrl + ReqCmd.getTransactionStatus.name(),
+                    Json.jsonmapper().writeValueAsString(request)));
+            Object s = status.get("status");
+            last = s == null ? "UNKNOWN" : s.toString();
+            if (expected.equals(last)) {
+                return last;
+            }
+            if ("DROPPED".equals(last)) {
+                return last;
+            }
+            if (i > 0 && i % 60 == 0) {
+                log.info("still waiting for {} {}: {} ({}s)", txHash, expected, last, i);
+            }
+            Thread.sleep(2000);
+        }
+        return last;
+    }
+
+    private Map<?, ?> waitForBurnAnchor(String chainId, String vaultRef, int timeoutSec) throws Exception {
+        for (int i = 0; i < timeoutSec; i += 3) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("chainId", chainId);
+            request.put("sinceHeight", 0);
+            request.put("limit", 100);
+            Object anchors = json(post(contextRoot + ReqCmd.getAnchors.name(), request));
+            if (anchors instanceof List<?> list) {
+                for (Object item : list) {
+                    if (!(item instanceof Map<?, ?> anchor)) {
+                        continue;
+                    }
+                    Object burnJson = anchor.get("burnJson");
+                    Object confirmed = anchor.get("confirmed");
+                    if (Boolean.TRUE.equals(confirmed) && burnJson != null
+                            && burnJson.toString().contains(vaultRef)) {
+                        return anchor;
+                    }
+                }
+            }
+            Thread.sleep(3000);
+        }
+        throw new IllegalStateException("no confirmed anchor with burn " + vaultRef + " after "
+                + timeoutSec + "s");
+    }
+
+    /**
+     * The L1 order server JVM (the forked Spring Boot process, not maven).
+     * Located by the port it listens on: the JVM command line carries the full
+     * validator/vault pubkeys and is far too long for ProcessHandle's
+     * commandLine(), which truncates and hides the main class. Falls back to
+     * pgrep -f on the main class.
+     */
+    private List<ProcessHandle> l1Processes() throws Exception {
+        java.util.Set<Long> pids = new java.util.LinkedHashSet<>();
+        int port = java.net.URI.create(l1Url).getPort();
+        if (port > 0) {
+            Process ss = new ProcessBuilder("ss", "-tlnp").redirectErrorStream(true).start();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(ss.getInputStream()))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (!line.contains(":" + port + " ")) {
+                        continue;
+                    }
+                    java.util.regex.Matcher m =
+                            java.util.regex.Pattern.compile("pid=(\\d+)").matcher(line);
+                    while (m.find()) {
+                        pids.add(Long.parseLong(m.group(1)));
+                    }
+                }
+            }
+            ss.waitFor();
+        }
+        if (pids.isEmpty()) {
+            Process pgrep = new ProcessBuilder("pgrep", "-f", "OrderMatchL1ServerStart")
+                    .redirectErrorStream(true).start();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(pgrep.getInputStream()))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    line = line.trim();
+                    if (line.matches("\\d+")) {
+                        pids.add(Long.parseLong(line));
+                    }
+                }
+            }
+            pgrep.waitFor();
+        }
+        long self = ProcessHandle.current().pid();
+        List<ProcessHandle> out = new ArrayList<>();
+        for (long pid : pids) {
+            if (pid != self) {
+                ProcessHandle.of(pid).ifPresent(out::add);
+            }
+        }
+        return out;
+    }
+
+    /** SIGSTOP / SIGCONT the given processes; CONT must be safe to call twice. */
+    private void pause(List<ProcessHandle> processes, boolean stop) throws Exception {
+        List<String> cmd = new ArrayList<>();
+        cmd.add("/bin/kill");
+        cmd.add(stop ? "-STOP" : "-CONT");
+        for (ProcessHandle p : processes) {
+            if (p.isAlive()) {
+                cmd.add(String.valueOf(p.pid()));
+            }
+        }
+        if (cmd.size() <= 2) {
+            return;
+        }
+        Process kill = new ProcessBuilder(cmd).inheritIO().start();
+        int code = kill.waitFor();
+        if (code != 0) {
+            throw new IllegalStateException("kill " + (stop ? "-STOP" : "-CONT") + " failed: " + cmd);
+        }
+    }
+}

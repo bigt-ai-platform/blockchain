@@ -68,6 +68,13 @@ VAULT_SEED="${VAULT_SEED:-111111111111111111111111111111111111111111111111111111
 ISSUANCE_SEED="${ISSUANCE_SEED:-2222222222222222222222222222222222222222222222222222222222222222}"
 VAULT_PUBKEY="${VAULT_PUBKEY:-}"
 ISSUANCE_PUBKEY="${ISSUANCE_PUBKEY:-}"
+# Decentralized bridge drill: enables the light-client validation on both
+# disposable test chains. Both nodes must set the same value (it is part of the
+# genesis digest), and each node needs the source chain's genesis bootstrap
+# spec (`BRIDGE_BOOTSTRAP_STATES` format: chainId=epoch:hash:setHex).
+BRIDGE_LIGHT_CLIENT="${BRIDGE_LIGHT_CLIENT:-0}"
+L0_BRIDGE_BOOTSTRAP_STATES="${L0_BRIDGE_BOOTSTRAP_STATES:-}"
+L1_BRIDGE_BOOTSTRAP_STATES="${L1_BRIDGE_BOOTSTRAP_STATES:-}"
 
 # The remote tests sign as the L0 genesis wallet (ML-DSA-87 seed 0x01). On a
 # fresh PoS chain the genesis coin is paid out to the configured miner address,
@@ -92,7 +99,15 @@ L1_GENESIS_PUBKEY="${L1_GENESIS_PUBKEY:-}"
 # pile up as siblings on the same DAG tip and only ~1/5 confirms — a ~75%
 # orphan rate that strands test payments. 6000ms lets confirmation keep up
 # (one beacon per slot, ~1 sibling) at the cost of slower confirmations.
-POS_ARGS="-Dpos.slotIntervalMs=${SLOT_INTERVAL_MS:-6000}"
+# Duty-history migration floor: on a fresh chain the genesis-seed validator has
+# no per-key duty row and no prior votes, and the guard fails closed unless the
+# operator supplies an explicit floor (the same flags the 5-node fault-drill
+# mesh sets). Without it the single-validator L0/L1 chains never cast their
+# first attestation and L0 finality never advances — which the light-client
+# bridge drill needs for every proof. Floor 0 allows the first vote (target
+# epoch >= 1) and then the normal guard row takes over.
+DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+POS_ARGS="-Dpos.slotIntervalMs=${SLOT_INTERVAL_MS:-6000} $DUTY_MIGRATE_ARGS"
 
 # Browser clients (the Expo web app on :8081) query the node cross-origin.
 # CORS is disabled by default on the server (server.corsAllowedOrigins empty);
@@ -420,6 +435,12 @@ SERVER_PEER_ARGS="-Dpeer.udpPort=$L0_PEER_UDP -Dpeer.tcpPort=$L0_PEER_TCP -Dgoss
 # Bridge enabled with the vault key: the L1 chain is funded by vault peg-ins
 # (layers.md §5.2), so L0 must accept processPegIn and record VaultRecords.
 L0_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.vaultPriKeyHex=$VAULT_SEED"
+if [ "$BRIDGE_LIGHT_CLIENT" = "1" ]; then
+    L0_BRIDGE_ARGS="$L0_BRIDGE_ARGS -Dbigtangle.test.bridgeLightClient=true"
+    if [ -n "$L0_BRIDGE_BOOTSTRAP_STATES" ]; then
+        L0_BRIDGE_ARGS="$L0_BRIDGE_ARGS -Dbridge.bootstrapStates=$L0_BRIDGE_BOOTSTRAP_STATES"
+    fi
+fi
 nohup mvn spring-boot:run -pl layer0-server \
     -Dspring-boot.run.jvmArguments="$DB_ARGS $SCHED_ARGS $SERVER_PEER_ARGS $L0_POS_ARGS $L0_GENESIS_CSV_ARGS $L0_BRIDGE_ARGS $CORS_ARGS" \
     -Dspring-boot.run.arguments="$L0_ARGS" \
@@ -585,6 +606,12 @@ L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=tr
 # (its attestations gossip to a production seed), so the issuance/peg-out
 # finality gate would stall the bootstrap. Production defaults the gate ON.
 L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.trustedL0Source=true -Dbridge.requireFinality=false -Dbridge.allowUnfinalizedIssuance=true -Dbridge.pegInPollMs=2000"
+if [ "$BRIDGE_LIGHT_CLIENT" = "1" ]; then
+    L1_BRIDGE_ARGS="$L1_BRIDGE_ARGS -Dbigtangle.test.bridgeLightClient=true -Danchor.active=true -Danchor.postInterval=${ANCHOR_POST_INTERVAL:-10}"
+    if [ -n "$L1_BRIDGE_BOOTSTRAP_STATES" ]; then
+        L1_BRIDGE_ARGS="$L1_BRIDGE_ARGS -Dbridge.bootstrapStates=$L1_BRIDGE_BOOTSTRAP_STATES"
+    fi
+fi
 nohup mvn spring-boot:run -pl l1-order-server \
   -Dspring-boot.run.jvmArguments="$L1_DB_ARGS $SCHED_ARGS -Dservice.schedule.syncrate=2000 $L1_PEER_ARGS -Dserver.port=$L1_PORT $L1_POS_ARGS $L1_BRIDGE_ARGS $CORS_ARGS -Dbigtangle.fee.default=${L1_FEE_DEFAULT:-1000}" \
   -Dspring-boot.run.arguments="$L1_ARGS" \

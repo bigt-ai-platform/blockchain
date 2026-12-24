@@ -717,6 +717,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 				crosstangleFeeExempt = (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
 						|| isVaultSpend(block, networkParameters, store)
+						|| isSoleBridgeUpdateMessage(block)
 						|| crossChainMintBlock;
 			}
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
@@ -4811,6 +4812,29 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		}
 		Transaction tx = block.getTransactions().get(0);
 		if (tx == null) {
+			return false;
+		}
+		boolean noInputs = tx.getInputs() == null || tx.getInputs().isEmpty();
+		boolean noOutputs = tx.getOutputs() == null || tx.getOutputs().isEmpty();
+		return noInputs && noOutputs;
+	}
+
+	/**
+	 * 2026-12-24 bridge review (C2): a standalone L1 light-client update
+	 * ({@code BridgeLightClientUpdate}) is a data-only protocol message, like a
+	 * sole LayerAnchor: it has no inputs and no outputs, so the
+	 * crossChainMintBlock exemption (which requires an output) does not cover
+	 * it, yet it has no input to pay a fee from. Its payload is fully validated
+	 * by the bridge's CROSSTANGLE handler on connect, so exempting the block
+	 * from the fee gate cannot make it free spam.
+	 */
+	static boolean isSoleBridgeUpdateMessage(Block block) {
+		if (block == null || block.getTransactions() == null || block.getTransactions().size() != 1) {
+			return false;
+		}
+		Transaction tx = block.getTransactions().get(0);
+		if (tx == null || !"BridgeLightClientUpdate".equals(tx.getDataClassName())
+				|| tx.getData() == null) {
 			return false;
 		}
 		boolean noInputs = tx.getInputs() == null || tx.getInputs().isEmpty();

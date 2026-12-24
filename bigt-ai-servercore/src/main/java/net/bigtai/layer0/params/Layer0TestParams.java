@@ -28,10 +28,26 @@ public class Layer0TestParams extends TestParams {
     private static final String TEST_VAULT_SEED_DEFAULT =
             "1111111111111111111111111111111111111111111111111111111111111111";
 
+    /**
+     * Opt-in for the local L0+L1 bridge drill: enables the decentralized
+     * light-client validation on the disposable test chains. Every node in the
+     * drill must set the same value (it is part of the genesis digest).
+     */
+    public static final String BRIDGE_LIGHT_CLIENT_PROPERTY =
+            "bigtangle.test.bridgeLightClient";
+
+    /** True when the test harness opted into light-client bridge validation. */
+    public static boolean bridgeLightClientRequested() {
+        return Boolean.getBoolean(BRIDGE_LIGHT_CLIENT_PROPERTY);
+    }
+
     public Layer0TestParams() {
         super();
         this.chainId = "L0";
         this.id = ID_UNITTESTNET + "-" + this.chainId;
+        if (bridgeLightClientRequested()) {
+            setBridgeLightClientEnabled(true);
+        }
         // The harness pegs in to the L1 chains by their destination chain id;
         // consensus fee-exempts a peg-in only when the declared chain has a
         // genesis-fixed vault script, so publish the harness vault for them.
@@ -43,7 +59,7 @@ public class Layer0TestParams extends TestParams {
     }
 
     /** P2PKH output script of the harness vault key, hex. */
-    private static String harnessVaultScript() {
+    public static String harnessVaultScript() {
         String seed = System.getProperty(TEST_VAULT_SEED_PROPERTY, TEST_VAULT_SEED_DEFAULT);
         PQKey vaultKey = PQKey.fromPrivateKeyHex(seed.trim());
         Address vault = Address.fromHash160(new TestParams(),
