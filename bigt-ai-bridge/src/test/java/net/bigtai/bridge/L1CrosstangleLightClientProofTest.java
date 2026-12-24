@@ -12,6 +12,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
+import net.bigtai.bridge.lightclient.BridgeLightClientState;
+import net.bigtai.bridge.lightclient.BridgeLightClientStore;
+import net.bigtai.bridge.lightclient.BridgeLightClientUpdate;
 import net.bigtai.bridge.lightclient.BridgeProofBundle;
 import net.bigtai.bridge.lightclient.ValidatorSetSnapshot;
 import net.bigtai.core.Address;
@@ -182,5 +185,26 @@ class L1CrosstangleLightClientProofTest {
         assertTrue(handler.checkFull(SolidityContext.builder().block(wrongAmountBlock)
                 .store(store).throwExceptions(true).build()).isFailState(),
                 "a proof for a different lock amount must not authorize a larger mint");
+
+        // C2: a standalone data-only light-client update advances the L1 view of
+        // L0 without a mint, and a non-advancing replay is rejected.
+        BridgeLightClientUpdate update = new BridgeLightClientUpdate("L0", 1,
+                lockBlockHash, root, List.of(certificate, finalityLink));
+        Block updateBlock = Block.createBlock(params, genesis, genesis);
+        updateBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction updateTx = new Transaction(params);
+        updateTx.setDataClassName(L1CrosstangleHandler.BRIDGE_UPDATE_DATA_CLASS);
+        updateTx.setData(update.toByteArray());
+        updateBlock.addTransaction(updateTx);
+        assertFalse(handler.checkFull(SolidityContext.builder().block(updateBlock)
+                .store(store).throwExceptions(true).build()).isFailState(),
+                "a valid standalone light-client update must be accepted");
+
+        BridgeLightClientStore.apply("L0",
+                new BridgeLightClientState("L0", 2, checkpoint2, root2, set0),
+                Sha256Hash.of("update-confirmed".getBytes()), store);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(updateBlock)
+                .store(store).throwExceptions(true).build()).isFailState(),
+                "a light-client update that does not advance the state must be rejected");
     }
 }

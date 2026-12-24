@@ -61,6 +61,11 @@ import net.bigtai.server.service.base.ServiceBaseConfirmation;
 public class L1CrosstangleHandler implements BlockTypeHandler {
 
     public static final String ISSUE_WRAPPED_TOKEN_DATA_CLASS = "IssueWrappedToken";
+    /**
+     * C2 (latest review): data-only CROSSTANGLE transaction that advances the
+     * L1 light-client state of L0 across an idle gap without a mint.
+     */
+    public static final String BRIDGE_UPDATE_DATA_CLASS = "BridgeLightClientUpdate";
 
     /** Data keys carried by a wrapped issuance (the mint MUST match them exactly). */
     public static final String LOCK_BLOCK_HASH_KEY = "lockBlockHash";
@@ -261,6 +266,10 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 ctx.store());
         boolean hasLightClientProof = false;
         for (Transaction tx : ctx.block().getTransactions()) {
+            if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()
+                    && BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())) {
+                hasLightClientProof = true;
+            }
             String lock = issuanceLock(tx);
             if (lock == null) {
                 continue;
@@ -305,58 +314,106 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             if (!ctx.confirmation()) {
                 java.util.Set<String> rolledBack = new java.util.HashSet<>();
                 for (Transaction tx : ctx.block().getTransactions()) {
-                    if (issuanceLock(tx) == null) {
+                    String sourceChainId = null;
+                    if (issuanceLock(tx) != null) {
+                        Map<String, Object> data = readIssuanceData(tx);
+                        Object rawProof = data == null ? null : data.get(BRIDGE_PROOF_KEY);
+                        if (rawProof != null) {
+                            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                                            Utils.HEX.decode(rawProof.toString()));
+                            sourceChainId = proof == null ? null : proof.getSourceChainId();
+                        }
+                    } else if (BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())
+                            && tx.getData() != null) {
+                        net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                                net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(
+                                        tx.getData());
+                        sourceChainId = update == null ? null : update.getSourceChainId();
+                    }
+                    if (sourceChainId != null && rolledBack.add(sourceChainId)) {
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.rollback(
+                                sourceChainId, ctx.blockHash(), ctx.store());
+                    }
+                }
+                return;
+            }
+            java.util.List<ApplyCandidate> candidates = new java.util.ArrayList<>();
+            for (Transaction tx : ctx.block().getTransactions()) {
+                if (issuanceLock(tx) != null) {
+                    Map<String, Object> data = readIssuanceData(tx);
+                    if (data == null) {
                         continue;
                     }
-                    Map<String, Object> data = readIssuanceData(tx);
-                    Object rawProof = data == null ? null : data.get(BRIDGE_PROOF_KEY);
+                    Object rawProof = data.get(BRIDGE_PROOF_KEY);
                     if (rawProof == null) {
                         continue;
                     }
                     net.bigtai.bridge.lightclient.BridgeProofBundle proof =
                             net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
                                     Utils.HEX.decode(rawProof.toString()));
-                    if (rolledBack.add(proof.getSourceChainId())) {
-                        net.bigtai.bridge.lightclient.BridgeLightClientStore.rollback(
-                                proof.getSourceChainId(), ctx.blockHash(), ctx.store());
+                    if (proof != null) {
+                        candidates.add(new ApplyCandidate(proof.getSourceChainId(),
+                                proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                                proof.getConfirmedRoot(), proof.getCertificates()));
+                    }
+                } else if (BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())
+                        && tx.getData() != null) {
+                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                            net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(
+                                    tx.getData());
+                    if (update != null) {
+                        candidates.add(new ApplyCandidate(update.getSourceChainId(),
+                                update.getCheckpointEpoch(), update.getCheckpointHash(),
+                                update.getConfirmedRoot(), update.getCertificates()));
                     }
                 }
-                return;
             }
-            for (Transaction tx : ctx.block().getTransactions()) {
-                if (issuanceLock(tx) == null) {
-                    continue;
-                }
-                Map<String, Object> data = readIssuanceData(tx);
-                if (data == null) {
-                    continue;
-                }
-                Object rawProof = data.get(BRIDGE_PROOF_KEY);
-                if (rawProof == null) {
-                    continue;
-                }
-                net.bigtai.bridge.lightclient.BridgeProofBundle proof =
-                        net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
-                                Utils.HEX.decode(rawProof.toString()));
+            // Apply older targets first so a block carrying both an update and a
+            // mint (or two updates) reaches the same maximum state in any order.
+            candidates.sort(java.util.Comparator
+                    .comparingLong((ApplyCandidate c) -> c.checkpointEpoch)
+                    .thenComparing(c -> c.checkpointHash == null ? ""
+                            : c.checkpointHash.toString()));
+            for (ApplyCandidate candidate : candidates) {
                 net.bigtai.bridge.lightclient.BridgeLightClientState target =
                         net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
-                                proof.getSourceChainId(), proof.getCertificates(),
-                                proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                                proof.getConfirmedRoot(),
-                                networkParameters, ctx.store());
+                                candidate.sourceChainId, candidate.certificates,
+                                candidate.checkpointEpoch, candidate.checkpointHash,
+                                candidate.confirmedRoot, networkParameters, ctx.store());
                 net.bigtai.bridge.lightclient.BridgeLightClientState current =
                         net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
-                                proof.getSourceChainId(), networkParameters, ctx.store());
+                                candidate.sourceChainId, networkParameters, ctx.store());
                 if (target.getEpoch() < current.getEpoch()
                         || (target.getEpoch() == current.getEpoch()
                                 && target.getCheckpointHash().equals(current.getCheckpointHash()))) {
                     continue; // already at this checkpoint
                 }
                 net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
-                        proof.getSourceChainId(), target, ctx.blockHash(), ctx.store());
+                        candidate.sourceChainId, target, ctx.blockHash(), ctx.store());
             }
         } catch (Exception e) {
             throw new BlockStoreException("cannot apply bridge light-client state", e);
+        }
+    }
+
+    private static final class ApplyCandidate {
+        final String sourceChainId;
+        final long checkpointEpoch;
+        final Sha256Hash checkpointHash;
+        final Sha256Hash confirmedRoot;
+        final java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate>
+                certificates;
+
+        ApplyCandidate(String sourceChainId, long checkpointEpoch, Sha256Hash checkpointHash,
+                Sha256Hash confirmedRoot,
+                java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate>
+                        certificates) {
+            this.sourceChainId = sourceChainId;
+            this.checkpointEpoch = checkpointEpoch;
+            this.checkpointHash = checkpointHash;
+            this.confirmedRoot = confirmedRoot;
+            this.certificates = certificates;
         }
     }
 
@@ -447,6 +504,10 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             // the wrapped value would be created or destroyed.
             rejectStablecoinValue(tx, store);
             if (tx.getInputs() == null || tx.getInputs().isEmpty()) {
+                if (BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())) {
+                    validateLightClientUpdate(tx, store);
+                    continue;
+                }
                 validateIssuance(tx, block, store);
                 String lock = issuanceLock(tx);
                 if (lock != null && !blockLocks.add(lock)) {
@@ -785,6 +846,93 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         if (lockChain == null || !networkParameters.getChainId().equals(lockChain)) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE proven lock declares another destination chain");
+        }
+    }
+
+    /**
+     * C2 (latest review): a standalone light-client update is a data-only
+     * transaction carrying a finality certificate chain for L0. It must
+     * extend a trusted branch state and strictly advance it.
+     */
+    private void validateLightClientUpdate(Transaction tx, BlockStoreInterface store)
+            throws Exception {
+        if (networkParameters == null || !networkParameters.isBridgeLightClientEnabled()) {
+            return;
+        }
+        if (tx.getOutputs() != null && !tx.getOutputs().isEmpty()) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridge update must be a data-only transaction");
+        }
+        net.bigtai.bridge.lightclient.BridgeLightClientUpdate update;
+        try {
+            update = net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(tx.getData());
+        } catch (Exception e) {
+            throw new BlockInvalidException("L1 CROSSTANGLE bridge update is malformed", e);
+        }
+        if (!"L0".equals(update.getSourceChainId())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridge update must originate from the L0 chain");
+        }
+        if (update.getCheckpointEpoch() <= 0) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridge update does not name a finalized checkpoint epoch");
+        }
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates = null;
+        Sha256Hash branchAnchor = ReferenceVerdicts.branchAnchorOf(store);
+        if (branchAnchor != null) {
+            branchStates = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                    .branchIssuanceStates(update.getSourceChainId(), branchAnchor,
+                            networkParameters, store);
+        }
+        try {
+            net.bigtai.bridge.lightclient.BridgeLightClientState target;
+            if (branchStates != null) {
+                net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
+                        update.getCertificates().get(0);
+                net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
+                for (int i = branchStates.size() - 1; i >= 0; i--) {
+                    net.bigtai.bridge.lightclient.BridgeLightClientState candidate =
+                            branchStates.get(i);
+                    if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
+                            && candidate.getCheckpointHash()
+                                    .equals(first.getPreviousCheckpointHash())) {
+                        start = candidate;
+                        break;
+                    }
+                }
+                if (start == null) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE bridge update does not extend any branch checkpoint");
+                }
+                target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
+                        start, update.getCertificates(), update.getCheckpointEpoch(),
+                        update.getCheckpointHash(), update.getConfirmedRoot(),
+                        update.getSourceChainId());
+                net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
+                        branchStates.get(branchStates.size() - 1);
+                if (target.getEpoch() <= branchLatest.getEpoch()) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE bridge update does not advance the branch state");
+                }
+            } else {
+                target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+                        update.getSourceChainId(), update.getCertificates(),
+                        update.getCheckpointEpoch(), update.getCheckpointHash(),
+                        update.getConfirmedRoot(), networkParameters, store);
+                net.bigtai.bridge.lightclient.BridgeLightClientState current =
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+                                update.getSourceChainId(), networkParameters, store);
+                if (target.getEpoch() <= current.getEpoch()) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE bridge update does not advance the light-client state");
+                }
+            }
+        } catch (BlockInvalidException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridge update certificate chain is invalid: "
+                            + e.getMessage(), e);
         }
     }
 

@@ -48,7 +48,7 @@ public class AnchorPostService {
 
     @Scheduled(fixedDelayString = "${anchor.postIntervalMs:30000}")
     public void postAnchor() {
-        if (!anchorConfiguration.isActive() || !scheduleConfiguration.isChainlength_active()
+        if (!scheduleConfiguration.isChainlength_active()
                 || !serverConfiguration.checkService()) {
             return;
         }
@@ -56,11 +56,19 @@ public class AnchorPostService {
         try {
             store = storeService.getStore();
             if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()) {
-                // C2: capture every link that reached supermajority before the
-                // vote log (10-epoch lookback) is pruned, so a quiet gap does
-                // not permanently strand the light client.
-                net.bigtai.bridge.lightclient.BridgeProofService.captureLinkCertificates(
-                        networkParameters.getChainId(), networkParameters, store);
+                // C2 (latest review): capture every link that reached supermajority
+                // before the vote log (10-epoch lookback) is pruned, on EVERY
+                // light-client chain and independent of anchor posting. The
+                // default anchor.active=false otherwise left links uncaptured.
+                try {
+                    net.bigtai.bridge.lightclient.BridgeProofService.captureLinkCertificates(
+                            networkParameters.getChainId(), networkParameters, store);
+                } catch (Exception e) {
+                    logger.warn("Bridge link certificate capture failed", e);
+                }
+            }
+            if (!anchorConfiguration.isActive()) {
+                return;
             }
             TXReward latestReward = cacheBlockService.getMaxConfirmedReward(store);
             Sha256Hash latestRewardHash = latestReward.getBlockHash();

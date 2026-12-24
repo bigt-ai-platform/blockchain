@@ -138,39 +138,37 @@ public class AnchorService {
             // vote log is pruned, so a long gap cannot lose its certificates.
             net.bigtai.bridge.lightclient.BridgeProofService.captureLinkCertificates(
                     networkParameters.getChainId(), networkParameters, store);
-            // C3: if the gap to the finalized checkpoint no longer fits the
-            // proof budget (or an intermediate link is missing), post the
-            // highest reachable finalized checkpoint first. Empty/partial
-            // anchors advance the light-client state; the next cycle continues
-            // and C4 guarantees skipped burns are not lost.
-            net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields chosen = null;
-            long highest = fin.epoch();
-            long lowest = Math.max(1L, l0State.getEpoch());
-            for (long candidate = highest; candidate >= lowest
-                    && highest - candidate <= 64; candidate--) {
-                net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields fields =
-                        net.bigtai.server.service.BridgeLightClientCommitments.fieldsForBoundary(
-                                store, networkParameters, candidate, null);
-                if (fields == null) {
-                    continue;
-                }
-                try {
-                    certificates = net.bigtai.bridge.lightclient.BridgeProofService
-                            .buildCertificateChain(networkParameters.getChainId(),
-                                    l0State.getEpoch(), l0State.getCheckpointHash(), candidate,
-                                    networkParameters, store);
-                    chosen = fields;
-                    break;
-                } catch (Exception e) {
-                    logger.debug("Cannot build bridge certificate chain to epoch {} yet: {}",
-                            candidate, e.getMessage());
-                }
+            // C2/C3 (latest review): choose the furthest finalized checkpoint
+            // reachable from the trusted state within the proof budget. Searching
+            // from the trusted epoch (not only the newest 64) lets a long idle
+            // gap advance in budget-sized anchors instead of stalling forever.
+            net.bigtai.bridge.lightclient.BridgeProofService.FurthestChain furthest = null;
+            try {
+                furthest = net.bigtai.bridge.lightclient.BridgeProofService
+                        .buildFurthestCertificateChain(networkParameters.getChainId(),
+                                l0State.getEpoch(), l0State.getCheckpointHash(), fin.epoch(),
+                                networkParameters, store,
+                                net.bigtai.bridge.lightclient.BridgeProofService
+                                        .MAX_CERTIFICATE_CHAIN_BYTES);
+            } catch (Exception e) {
+                logger.debug("Cannot build bridge certificate update from epoch {} yet: {}",
+                        l0State.getEpoch(), e.getMessage());
             }
-            if (chosen == null) {
+            if (furthest == null) {
                 logger.debug("Cannot build any bridge certificate update from epoch {} yet",
                         l0State.getEpoch());
                 return;
             }
+            net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields chosen =
+                    net.bigtai.server.service.BridgeLightClientCommitments.fieldsForBoundary(
+                            store, networkParameters, furthest.getFinalizedEpoch(),
+                            furthest.getFinalizedCheckpoint());
+            if (chosen == null) {
+                logger.debug("Cannot resolve bridge checkpoint fields at epoch {}",
+                        furthest.getFinalizedEpoch());
+                return;
+            }
+            certificates = furthest.getCertificates();
             targetEpoch = chosen.getEpoch();
             l1RewardHeadHash = chosen.getCheckpointBlock();
             lightClientConfirmedRoot = chosen.getConfirmedBlocksRoot();
@@ -216,13 +214,51 @@ public class AnchorService {
         // L0-confirmed anchor. Multiple burns share this anchor's (chainId,
         // height) conflict identity instead of requiring a colliding separate
         // burn anchor; an anchor with no burns stays a pure periodic anchor.
+        //
+        // C3 (latest review): batch burns by BOTH count and the final serialized
+        // transaction size. Each burn proof embeds its whole source block, so
+        // an unbounded batch (or a 64-burn batch of large blocks) made every
+        // anchor exceed the 1 MiB transaction cap and the backlog never shrank.
         java.util.List<ConfirmedBurn> confirmedBurns =
                 collectConfirmedBurns(store, l1Height, confirmedHashes);
+        int signatureBudget = 0;
+        for (int i = 0; i < signerKeys.size(); i++) {
+            signatureBudget += 8 * 1024;
+        }
+        long anchorBudget = (long) NetworkParameters.MAX_TX_BYTES - 4096L - signatureBudget;
+        java.util.List<LayerAnchor.AnchorBurn> acceptedBurns = new ArrayList<>();
+        java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> acceptedProofs =
+                new ArrayList<>();
         for (ConfirmedBurn burn : confirmedBurns) {
-            anchor.addBurn(burn.burn());
-            if (lightClientMode) {
-                anchor.addBurnProof(burn.proof());
+            if (acceptedBurns.size() >= LayerAnchor.MAX_BURNS) {
+                break;
             }
+            if (lightClientMode && burn.proof() == null) {
+                continue;
+            }
+            java.util.List<LayerAnchor.AnchorBurn> tryBurns =
+                    new ArrayList<>(acceptedBurns);
+            tryBurns.add(burn.burn());
+            java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> tryProofs =
+                    new ArrayList<>(acceptedProofs);
+            if (lightClientMode) {
+                tryProofs.add(burn.proof());
+            }
+            anchor.setBurns(tryBurns);
+            if (lightClientMode) {
+                anchor.setBurnProofs(tryProofs);
+            }
+            if (anchor.toByteArray().length > anchorBudget) {
+                anchor.setBurns(acceptedBurns);
+                if (lightClientMode) {
+                    anchor.setBurnProofs(acceptedProofs);
+                }
+                logger.warn("Skipping confirmed burn {} in anchor: proof exceeds the "
+                        + "transaction budget", burn.burn().getVaultRef());
+                continue;
+            }
+            acceptedBurns = tryBurns;
+            acceptedProofs = tryProofs;
         }
         // Sign with every configured key: the first becomes the primary
         // signature (legacy single-key format), the rest are appended as the

@@ -595,6 +595,17 @@ public class L0AnchorHandler implements BlockTypeHandler {
 							anchor.getChainId(), anchor.getCertificates(),
 							anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
 							anchor.getConfirmedRoot(), params, store);
+			// A later anchor in the same beacon may already have advanced the
+			// state past this (valid) anchor's target. Confirmation order must
+			// not abort the block: an older or already-applied target is a no-op.
+			net.bigtai.bridge.lightclient.BridgeLightClientState current =
+					net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+							anchor.getChainId(), params, store);
+			if (target.getEpoch() < current.getEpoch()
+					|| (target.getEpoch() == current.getEpoch()
+							&& target.getCheckpointHash().equals(current.getCheckpointHash()))) {
+				continue;
+			}
 			net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
 					anchor.getChainId(), target, block.getHash(), store);
 		}

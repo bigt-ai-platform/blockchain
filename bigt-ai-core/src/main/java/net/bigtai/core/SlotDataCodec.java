@@ -18,7 +18,7 @@ public final class SlotDataCodec {
 
     public static final String CLASS_COMPACT = "SlotData2";
 
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
 
     private SlotDataCodec() {
     }
@@ -117,6 +117,7 @@ public final class SlotDataCodec {
             readBytesStrict(in); // signature
             readBytesStrict(in); // randao commitment
             readBytesStrict(in); // randao reveal
+            readBytesStrict(in); // bridge checkpoint sidecar signature
         }
         if (in.available() != 0) {
             throw new IOException("trailing bytes in compact SlotData");
@@ -255,6 +256,7 @@ public final class SlotDataCodec {
             copyBytes(in, canonical, zeroed); // signature
             copyBytes(in, canonical, zeroed); // randao commitment
             copyBytes(in, canonical, zeroed); // randao reveal
+            copyBytes(in, canonical, zeroed); // bridge checkpoint sidecar signature
         }
         if (in.available() != 0) {
             throw new IOException("trailing bytes in compact SlotData");
@@ -338,6 +340,9 @@ public final class SlotDataCodec {
                 // H11 commit–reveal RANDAO carrier (nullable, length-framed).
                 writeBytes(out, a.getRandaoCommitment());
                 writeBytes(out, a.getRandaoReveal());
+                // H1: the vote signature covers the bridge checkpoint sidecar,
+                // so it must survive the compact encoding unchanged.
+                writeBytes(out, a.getBridgeCheckpointSignature());
             }
         }
         out.flush();
@@ -404,6 +409,7 @@ public final class SlotDataCodec {
                 a.setSignature(readBytes(in));
                 a.setRandaoCommitment(readBytes(in));
                 a.setRandaoReveal(readBytes(in));
+                a.setBridgeCheckpointSignature(readBytes(in));
                 atts.add(a);
             }
             sd.setAttestations(atts);

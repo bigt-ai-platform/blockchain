@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
@@ -26,6 +27,7 @@ public final class BridgeLightClientStore {
 
     public static final String SERVICE = "bridge_light_client";
     private static final int FORMAT_VERSION = 1;
+    private static final int JOURNAL_FORMAT_VERSION = 2;
     private static final int MAX_STATE_BYTES = 1 << 20;
 
     private BridgeLightClientStore() {
@@ -251,6 +253,10 @@ public final class BridgeLightClientStore {
                         "certificate source chain does not match " + sourceChainId);
             }
             if (cert.getPreviousEpoch() == finalizedEpoch
+                    // C1: the chain's finality rule (CasperService.isEpochFinalized)
+                    // finalizes E only through a consecutive link E -> E + 1.
+                    // A skipped link E -> E + k justifies but finalizes nothing.
+                    && cert.getEpoch() == finalizedEpoch + 1
                     && finalizedCheckpoint.equals(cert.getPreviousCheckpointHash())
                     && cursor.getEpoch() == finalizedEpoch
                     && cursor.getCheckpointHash().equals(finalizedCheckpoint)) {
@@ -297,7 +303,7 @@ public final class BridgeLightClientStore {
                 .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
         List<Sha256Hash> hashes = new ArrayList<>(confirmed);
         hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
-        List<AnchorCandidate> candidates = new ArrayList<>();
+        List<AnchorUpdate> updates = new ArrayList<>();
         for (Sha256Hash hash : hashes) {
             net.bigtai.core.Block block = store.get(hash);
             if (block == null) {
@@ -320,55 +326,16 @@ public final class BridgeLightClientStore {
                             && anchor.getCheckpointEpoch() >= 0
                             && anchor.getL1RewardHeadHash() != null
                             && anchor.getConfirmedRoot() != null) {
-                        candidates.add(new AnchorCandidate(anchor.getCheckpointEpoch(), hash,
-                                anchor));
+                        updates.add(new AnchorUpdate(anchor.getCheckpointEpoch(),
+                                anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
+                                anchor.getCertificates()));
                     }
                 } catch (Exception ignored) {
                     // malformed anchor payload is handled by block validation
                 }
             }
         }
-        candidates.sort(java.util.Comparator
-                .comparingLong((AnchorCandidate c) -> c.epoch)
-                .thenComparing(c -> c.blockHash.toString()));
-        List<BridgeLightClientState> states = new ArrayList<>();
-        states.add(boot);
-        BridgeLightClientState latest = boot;
-        for (AnchorCandidate candidate : candidates) {
-            if (candidate.epoch <= latest.getEpoch()
-                    || candidate.anchor.getCertificates() == null
-                    || candidate.anchor.getCertificates().isEmpty()) {
-                continue;
-            }
-            BridgeCheckpointCertificate first = candidate.anchor.getCertificates().get(0);
-            BridgeLightClientState start = null;
-            for (int i = states.size() - 1; i >= 0; i--) {
-                BridgeLightClientState candidateStart = states.get(i);
-                if (candidateStart.getEpoch() == first.getPreviousEpoch()
-                        && candidateStart.getCheckpointHash()
-                                .equals(first.getPreviousCheckpointHash())) {
-                    start = candidateStart;
-                    break;
-                }
-            }
-            if (start == null) {
-                continue;
-            }
-            try {
-                BridgeLightClientState next = verifyFinalizedFrom(start,
-                        candidate.anchor.getCertificates(), candidate.epoch,
-                        candidate.anchor.getL1RewardHeadHash(),
-                        candidate.anchor.getConfirmedRoot(), sourceChainId);
-                if (next.getEpoch() > latest.getEpoch()) {
-                    latest = next;
-                    states.add(next);
-                }
-            } catch (BridgeLightClientException invalidAnchor) {
-                // deterministic: an anchor that cannot be verified does not
-                // contribute to the branch light-client state
-            }
-        }
-        return states;
+        return replayFinalizedStates(boot, updates, sourceChainId);
     }
 
     /**
@@ -395,7 +362,7 @@ public final class BridgeLightClientStore {
                 .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
         List<Sha256Hash> hashes = new ArrayList<>(confirmed);
         hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
-        List<BridgeProofBundle> proofs = new ArrayList<>();
+        List<AnchorUpdate> updates = new ArrayList<>();
         for (Sha256Hash hash : hashes) {
             net.bigtai.core.Block block = store.get(hash);
             if (block == null) {
@@ -406,41 +373,100 @@ public final class BridgeLightClientStore {
                 continue;
             }
             for (net.bigtai.core.Transaction tx : block.getTransactions()) {
-                if (tx == null || !net.bigtai.bridge.L1CrosstangleHandler
-                        .ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())
-                        || tx.getData() == null) {
+                if (tx == null || tx.getData() == null) {
                     continue;
                 }
-                try {
-                    @SuppressWarnings("unchecked")
-                    java.util.Map<String, Object> data =
-                            net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(),
-                                    java.util.Map.class);
-                    Object raw = data == null ? null
-                            : data.get(net.bigtai.bridge.L1CrosstangleHandler.BRIDGE_PROOF_KEY);
-                    if (raw == null) {
-                        continue;
+                if (net.bigtai.bridge.L1CrosstangleHandler
+                        .ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())) {
+                    try {
+                        @SuppressWarnings("unchecked")
+                        java.util.Map<String, Object> data =
+                                net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(),
+                                        java.util.Map.class);
+                        Object raw = data == null ? null
+                                : data.get(net.bigtai.bridge.L1CrosstangleHandler.BRIDGE_PROOF_KEY);
+                        if (raw == null) {
+                            continue;
+                        }
+                        BridgeProofBundle proof = BridgeProofBundle.parse(
+                                Utils.HEX.decode(raw.toString()));
+                        if (proof != null && sourceChainId.equals(proof.getSourceChainId())) {
+                            updates.add(new AnchorUpdate(proof.getCheckpointEpoch(),
+                                    proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                                    proof.getCertificates()));
+                        }
+                    } catch (Exception ignored) {
+                        // malformed issuance proof is handled by block validation
                     }
-                    BridgeProofBundle proof = BridgeProofBundle.parse(
-                            Utils.HEX.decode(raw.toString()));
-                    if (proof != null && sourceChainId.equals(proof.getSourceChainId())) {
-                        proofs.add(proof);
+                } else if (net.bigtai.bridge.L1CrosstangleHandler
+                        .BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())) {
+                    try {
+                        BridgeLightClientUpdate update =
+                                BridgeLightClientUpdate.parse(tx.getData());
+                        if (update != null
+                                && sourceChainId.equals(update.getSourceChainId())) {
+                            updates.add(new AnchorUpdate(update.getCheckpointEpoch(),
+                                    update.getCheckpointHash(), update.getConfirmedRoot(),
+                                    update.getCertificates()));
+                        }
+                    } catch (Exception ignored) {
+                        // malformed light-client update is handled by block validation
                     }
-                } catch (Exception ignored) {
-                    // malformed issuance proof is handled by block validation
                 }
             }
         }
+        return replayFinalizedStates(boot, updates, sourceChainId);
+    }
+
+    /** One candidate state transition proven by a certificate chain. */
+    static final class AnchorUpdate {
+        final long checkpointEpoch;
+        final Sha256Hash checkpointHash;
+        final Sha256Hash confirmedRoot;
+        final List<BridgeCheckpointCertificate> certificates;
+
+        AnchorUpdate(long checkpointEpoch, Sha256Hash checkpointHash,
+                Sha256Hash confirmedRoot, List<BridgeCheckpointCertificate> certificates) {
+            this.checkpointEpoch = checkpointEpoch;
+            this.checkpointHash = checkpointHash;
+            this.confirmedRoot = confirmedRoot;
+            this.certificates = certificates;
+        }
+    }
+
+    /**
+     * Replays verified state transitions deterministically from {@code boot}.
+     *
+     * <p>C5 (latest review): a transition is ordered by its finalized
+     * checkpoint epoch, NOT skipped when that checkpoint epoch equals the
+     * latest state epoch. The previous transition's finality link target is
+     * often the next transition's checkpoint epoch (anchor E advances to E+1,
+     * anchor E+1 advances to E+2), so the target epoch must be compared after
+     * verification rather than the input checkpoint epoch before it.</p>
+     */
+    static List<BridgeLightClientState> replayFinalizedStates(BridgeLightClientState boot,
+            List<AnchorUpdate> updates, String sourceChainId) {
+        List<AnchorUpdate> ordered = new ArrayList<>();
+        if (updates != null) {
+            for (AnchorUpdate update : updates) {
+                if (update != null && update.certificates != null
+                        && !update.certificates.isEmpty()) {
+                    ordered.add(update);
+                }
+            }
+        }
+        ordered.sort(java.util.Comparator
+                .comparingLong((AnchorUpdate u) -> u.checkpointEpoch)
+                .thenComparing(u -> u.checkpointHash == null ? "" : u.checkpointHash.toString())
+                .thenComparing(u -> u.confirmedRoot == null ? "" : u.confirmedRoot.toString()));
         List<BridgeLightClientState> states = new ArrayList<>();
         states.add(boot);
         BridgeLightClientState latest = boot;
-        for (BridgeProofBundle proof : proofs) {
-            if (proof.getCheckpointEpoch() <= latest.getEpoch()
-                    || proof.getCertificates() == null
-                    || proof.getCertificates().isEmpty()) {
+        for (AnchorUpdate update : ordered) {
+            BridgeCheckpointCertificate first = update.certificates.get(0);
+            if (first == null) {
                 continue;
             }
-            BridgeCheckpointCertificate first = proof.getCertificates().get(0);
             BridgeLightClientState start = null;
             for (int i = states.size() - 1; i >= 0; i--) {
                 BridgeLightClientState candidate = states.get(i);
@@ -456,30 +482,17 @@ public final class BridgeLightClientStore {
             }
             try {
                 BridgeLightClientState next = verifyFinalizedFrom(start,
-                        proof.getCertificates(), proof.getCheckpointEpoch(),
-                        proof.getCheckpointHash(), proof.getConfirmedRoot(), sourceChainId);
+                        update.certificates, update.checkpointEpoch,
+                        update.checkpointHash, update.confirmedRoot, sourceChainId);
                 if (next.getEpoch() > latest.getEpoch()) {
                     latest = next;
                     states.add(next);
                 }
-            } catch (BridgeLightClientException invalidProof) {
-                // deterministic: an invalid issuance proof contributes nothing
+            } catch (BridgeLightClientException invalidUpdate) {
+                // deterministic: a proof that cannot be verified contributes nothing
             }
         }
         return states;
-    }
-
-    private static final class AnchorCandidate {
-        final long epoch;
-        final Sha256Hash blockHash;
-        final net.bigtai.bridge.LayerAnchor anchor;
-
-        AnchorCandidate(long epoch, Sha256Hash blockHash,
-                net.bigtai.bridge.LayerAnchor anchor) {
-            this.epoch = epoch;
-            this.blockHash = blockHash;
-            this.anchor = anchor;
-        }
     }
 
     /**
@@ -578,7 +591,7 @@ public final class BridgeLightClientStore {
             Journal journal;
             if (existingMarker == null) {
                 journal = new Journal(sourceChainId,
-                        new ArrayList<>(List.of(new Transition(previousRaw, targetRaw))));
+                        new ArrayList<>(List.of(new Transition(previousRaw, targetRaw))), true);
             } else {
                 journal = decodeJournal(existingMarker);
                 if (!sourceChainId.equals(journal.sourceChainId)) {
@@ -586,6 +599,9 @@ public final class BridgeLightClientStore {
                             "bridge light-client journal chain mismatch");
                 }
                 journal.transitions.add(new Transition(previousRaw, targetRaw));
+                // A re-confirmation after an out-of-order rollback reactivates
+                // the same journal row.
+                journal.active = true;
             }
             store.savePosState(SERVICE, journalKey, encodeJournal(journal));
             store.savePosState(SERVICE, currentKey(sourceChainId), targetRaw);
@@ -598,8 +614,11 @@ public final class BridgeLightClientStore {
     }
 
     /**
-     * Restores every state journaled by {@link #apply} for this source chain
-     * and anchor block on a reorg, in reverse transition order.
+     * Restores the state produced by the journals still active after this
+     * anchor block is unconfirmed. Rebuilds from the remaining applied
+     * journals rather than only reverting the latest transition, so an
+     * out-of-order rollback (anchor 1 then anchor 2) ends at the state before
+     * either anchor (M1, latest review).
      */
     public static void rollback(String sourceChainId, Sha256Hash anchorBlockHash,
             BlockStoreInterface store)
@@ -618,29 +637,135 @@ public final class BridgeLightClientStore {
                 throw new BridgeLightClientException(
                         "bridge light-client journal chain mismatch");
             }
-            byte[] currentRaw = store.getPosState(SERVICE, currentKey(sourceChainId));
-            byte[] lastTarget = journal.transitions.get(journal.transitions.size() - 1).targetRaw;
-            if (currentRaw == null || !Arrays.equals(currentRaw, lastTarget)) {
-                // A later transition has advanced the current state past this
-                // journal (out-of-order rollback): leave current and history
-                // intact and keep the journal for a correctly ordered rollback.
+            if (!journal.active) {
                 return;
             }
-            for (int i = journal.transitions.size() - 1; i >= 0; i--) {
-                Transition transition = journal.transitions.get(i);
+            journal.active = false;
+            store.savePosState(SERVICE, appliedKey, encodeJournal(journal));
+            List<JournalRow> rows = allJournals(sourceChainId, store);
+            recomputeCurrentState(sourceChainId, rows, store);
+        } catch (BlockStoreException e) {
+            throw new BridgeLightClientException("cannot roll back bridge light-client state", e);
+        }
+    }
+
+    private static final class JournalRow {
+        final String key;
+        final Journal journal;
+
+        JournalRow(String key, Journal journal) {
+            this.key = key;
+            this.journal = journal;
+        }
+    }
+
+    private static List<JournalRow> allJournals(String sourceChainId, BlockStoreInterface store)
+            throws BlockStoreException, BridgeLightClientException {
+        Map<String, byte[]> rows = store.getPosStateByServicePrefix(SERVICE,
+                "applied:" + sourceChainId + ":");
+        List<JournalRow> out = new ArrayList<>();
+        if (rows == null || rows.isEmpty()) {
+            return out;
+        }
+        List<String> keys = new ArrayList<>(rows.keySet());
+        java.util.Collections.sort(keys);
+        for (String key : keys) {
+            Journal journal = decodeJournal(rows.get(key));
+            if (sourceChainId.equals(journal.sourceChainId)) {
+                out.add(new JournalRow(key, journal));
+            }
+        }
+        return out;
+    }
+
+    private static String rawKey(byte[] raw) {
+        return raw == null ? "<null>" : java.util.Base64.getEncoder().encodeToString(raw);
+    }
+
+    /**
+     * Rebuilds the current state and the trusted-history rows from the
+     * journals whose anchor blocks are still applied.
+     */
+    private static void recomputeCurrentState(String sourceChainId, List<JournalRow> rows,
+            BlockStoreInterface store)
+            throws BlockStoreException, BridgeLightClientException {
+        List<Transition> active = new ArrayList<>();
+        for (JournalRow row : rows) {
+            if (row.journal.active) {
+                active.addAll(row.journal.transitions);
+            }
+        }
+        // History keeps every state reachable from an active transition:
+        // targets (reached states) and the previous state it extends.
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        for (Transition transition : active) {
+            keep.add(rawKey(transition.targetRaw));
+            if (transition.previousRaw != null) {
+                keep.add(rawKey(transition.previousRaw));
+            }
+        }
+        for (JournalRow row : rows) {
+            for (Transition transition : row.journal.transitions) {
+                if (keep.contains(rawKey(transition.targetRaw))) {
+                    continue;
+                }
                 BridgeLightClientState target = decode(transition.targetRaw);
                 store.deletePosState(SERVICE, historyKey(sourceChainId,
                         target.getEpoch(), target.getCheckpointHash()));
             }
-            byte[] restore = journal.transitions.get(0).previousRaw;
-            if (restore == null) {
-                store.deletePosState(SERVICE, currentKey(sourceChainId));
-            } else {
-                store.savePosState(SERVICE, currentKey(sourceChainId), restore);
+        }
+        byte[] head = null;
+        BridgeLightClientState headState = null;
+        if (!active.isEmpty()) {
+            java.util.Set<String> previousKeys = new java.util.HashSet<>();
+            for (Transition transition : active) {
+                if (transition.previousRaw != null) {
+                    previousKeys.add(rawKey(transition.previousRaw));
+                }
             }
-            store.deletePosState(SERVICE, appliedKey);
-        } catch (BlockStoreException e) {
-            throw new BridgeLightClientException("cannot roll back bridge light-client state", e);
+            for (Transition transition : active) {
+                if (previousKeys.contains(rawKey(transition.targetRaw))) {
+                    continue;
+                }
+                BridgeLightClientState state = decode(transition.targetRaw);
+                if (headState == null || state.getEpoch() > headState.getEpoch()
+                        || (state.getEpoch() == headState.getEpoch()
+                                && state.getCheckpointHash().toString()
+                                        .compareTo(headState.getCheckpointHash().toString()) > 0)) {
+                    headState = state;
+                    head = transition.targetRaw;
+                }
+            }
+        }
+        if (head != null) {
+            store.savePosState(SERVICE, currentKey(sourceChainId), head);
+            return;
+        }
+        // No active transition remains: restore the state before the journaled
+        // chain began (usually bootstrap, i.e. no stored current row).
+        java.util.Set<String> allTargets = new java.util.HashSet<>();
+        for (JournalRow row : rows) {
+            for (Transition transition : row.journal.transitions) {
+                allTargets.add(rawKey(transition.targetRaw));
+            }
+        }
+        byte[] base = null;
+        boolean baseFound = false;
+        for (JournalRow row : rows) {
+            for (Transition transition : row.journal.transitions) {
+                if (transition.previousRaw == null) {
+                    base = null;
+                    baseFound = true;
+                } else if (!allTargets.contains(rawKey(transition.previousRaw))) {
+                    base = transition.previousRaw;
+                    baseFound = true;
+                }
+            }
+        }
+        if (base != null) {
+            store.savePosState(SERVICE, currentKey(sourceChainId), base);
+        } else {
+            store.deletePosState(SERVICE, currentKey(sourceChainId));
         }
     }
 
@@ -703,8 +828,9 @@ public final class BridgeLightClientStore {
         try {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(baos);
-            out.writeInt(FORMAT_VERSION);
+            out.writeInt(JOURNAL_FORMAT_VERSION);
             writeString(out, journal.sourceChainId);
+            out.writeBoolean(journal.active);
             out.writeInt(journal.transitions.size());
             for (Transition transition : journal.transitions) {
                 writeNullable(out, transition.previousRaw);
@@ -721,10 +847,11 @@ public final class BridgeLightClientStore {
         try {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(marker));
             int version = in.readInt();
-            if (version != FORMAT_VERSION) {
+            if (version != FORMAT_VERSION && version != JOURNAL_FORMAT_VERSION) {
                 throw new IOException("unsupported bridge journal version " + version);
             }
             String chainId = readString(in);
+            boolean active = version < JOURNAL_FORMAT_VERSION || in.readBoolean();
             int count = in.readInt();
             if (count <= 0 || count > 1024) {
                 throw new IOException("invalid bridge journal transition count " + count);
@@ -741,7 +868,7 @@ public final class BridgeLightClientStore {
             if (in.available() != 0) {
                 throw new IOException("trailing bytes in bridge journal");
             }
-            return new Journal(chainId, transitions);
+            return new Journal(chainId, transitions, active);
         } catch (Exception e) {
             if (e instanceof BridgeLightClientException) {
                 throw (BridgeLightClientException) e;
@@ -804,10 +931,12 @@ public final class BridgeLightClientStore {
     private static final class Journal {
         final String sourceChainId;
         final List<Transition> transitions;
+        boolean active;
 
-        Journal(String sourceChainId, List<Transition> transitions) {
+        Journal(String sourceChainId, List<Transition> transitions, boolean active) {
             this.sourceChainId = sourceChainId;
             this.transitions = transitions;
+            this.active = active;
         }
     }
 }

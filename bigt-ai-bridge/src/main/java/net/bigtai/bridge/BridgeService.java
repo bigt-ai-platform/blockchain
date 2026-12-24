@@ -108,6 +108,10 @@ public class BridgeService {
     private volatile long pegInSkipFileModified = Long.MIN_VALUE;
     private volatile boolean pegInSkipLoadFailed;
     private volatile String pegInSkipFailureLogged;
+    /** Throttle for standalone L1 light-client updates (avoid duplicate blocks). */
+    private volatile long lastUpdateBaseEpoch = -1L;
+    private volatile String lastUpdateBaseHash = "";
+    private volatile long lastUpdateAttemptMs;
 
     /**
      * Startup guard: a single-key vault is the weakest custody (one key held in
@@ -1538,6 +1542,14 @@ public class BridgeService {
         } else {
             tx.setDataSignature(signers.get(0).sign(tx.getHash()).serialize());
         }
+        // C3 (latest review): the proof bundle is hex-encoded in the tx data, so
+        // check the FULL serialized transaction against the consensus cap before
+        // saving. An over-size mint would be rejected by every node forever.
+        if (tx.bitcoinSerialize().length > NetworkParameters.MAX_TX_BYTES) {
+            logger.warn("Bridge issuance transaction is {} bytes, over the {} byte cap; deferring",
+                    tx.bitcoinSerialize().length, NetworkParameters.MAX_TX_BYTES);
+            return false;
+        }
         b.addTransaction(tx);
         blockSaveService.saveBlockPermissive(b, store);
         return true;
@@ -1592,6 +1604,74 @@ public class BridgeService {
         } catch (Exception e) {
             logger.debug("No verified L0 bridge proof for {}: {}", lockBlockHash, e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * C2 (latest review): advances the L1 light-client state of L0 without a
+     * mint. A long idle gap can otherwise grow beyond the certificate-chain
+     * budget so no peg-in proof can ever be built. The L0 endpoint is untrusted:
+     * the returned update is verified against the local trusted state before a
+     * data-only CROSSTANGLE update block is saved.
+     */
+    public boolean postLightClientUpdate(BlockStoreInterface store) {
+        if (networkParameters == null || !networkParameters.isBridgeLightClientEnabled()
+                || store == null || anchorConfiguration == null) {
+            return false;
+        }
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        if (l0Urls == null || l0Urls.isEmpty()) {
+            return false;
+        }
+        try {
+            net.bigtai.bridge.lightclient.BridgeLightClientState current =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+                            "L0", networkParameters, store);
+            long now = System.currentTimeMillis();
+            if (current.getEpoch() == lastUpdateBaseEpoch
+                    && current.getCheckpointHash().toString().equals(lastUpdateBaseHash)
+                    && now - lastUpdateAttemptMs < 30_000L) {
+                return false;
+            }
+            lastUpdateBaseEpoch = current.getEpoch();
+            lastUpdateBaseHash = current.getCheckpointHash().toString();
+            lastUpdateAttemptMs = now;
+            Map<String, Object> request = new HashMap<>();
+            request.put("fromEpoch", current.getEpoch());
+            request.put("fromCheckpoint", current.getCheckpointHash().toString());
+            request.put("targetEpoch", "latest");
+            byte[] raw = OkHttp3Util.post(
+                    AnchorConfiguration.paths(l0Urls, ReqCmd.getBridgeUpdate.name()),
+                    Json.jsonmapper().writeValueAsBytes(request));
+            if (raw == null || raw.length == 0) {
+                return false;
+            }
+            net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(raw);
+            if (!"L0".equals(update.getSourceChainId())) {
+                return false;
+            }
+            net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
+                            current, update.getCertificates(), update.getCheckpointEpoch(),
+                            update.getCheckpointHash(), update.getConfirmedRoot(),
+                            update.getSourceChainId());
+            if (target.getEpoch() <= current.getEpoch()) {
+                return false;
+            }
+            Block b = cacheBlockPrototypeService.getBlockPrototype(store);
+            b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+            Transaction tx = new Transaction(networkParameters);
+            tx.setDataClassName(L1CrosstangleHandler.BRIDGE_UPDATE_DATA_CLASS);
+            tx.setData(update.toByteArray());
+            b.addTransaction(tx);
+            blockSaveService.saveBlockPermissive(b, store);
+            logger.info("Saved L1 light-client update block {} for L0 epoch {} (state -> {})",
+                    b.getHashAsString(), update.getCheckpointEpoch(), target.getEpoch());
+            return true;
+        } catch (Exception e) {
+            logger.debug("No L1 light-client update available: {}", e.getMessage());
+            return false;
         }
     }
 

@@ -49,7 +49,7 @@ public class LayerAnchor implements Serializable {
     private static final int MAX_ANCHOR_FIELD = 1 << 20;
     private static final int MAX_PROOF_FIELD = 1 << 20;
     private static final int MAX_BURN_FIELD = 1 << 16;
-    private static final int MAX_BURNS = 64;
+    public static final int MAX_BURNS = 64;
     private static final int MAX_SIGNATURE_FIELD = 1 << 16;
     private static final int MAX_SIGNATURES = 64;
     private static final int MAX_QUORUM_KEYS = 64;

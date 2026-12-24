@@ -134,6 +134,49 @@ Consensus blocks must commit the validator set that validates the next checkpoin
   even though bridge authority itself no longer depends on a fixed operator
   set. Removing them requires a separate keyless vault design.
 
+### Review fixes (2026-12-24, second pass)
+
+- **H1 codec regression:** `AttestationData.getMessageHash` binds the bridge
+  sidecar signature, and `SlotDataCodec` now carries it through every compact
+  path (`encodeCompact`, `decodeCompact`, `proposerReveal`,
+  `canonicalizeWithZeroProposerSignature`; format version 5).
+  `SlashingService` persists/restores it too. Tests:
+  `SlotDataCodecTest#bridgeCheckpointSidecarSignatureSurvivesCompactEncoding`
+  and `BeaconBridgeSidecarVoteValidationTest`.
+- **C1 finality link:** a checkpoint E is final only through the consecutive
+  link E -> E + 1, matching `CasperService.isEpochFinalized`. Both
+  `BridgeLightClientStore.verifyFinalizedFrom` and
+  `BridgeProofService.findFinalityLink` enforce it;
+  `BridgeLightClientStoreTest#skippedLinkIsNotAProofOfFinality` is the negative
+  test.
+- **C5 branch replay:** branch anchors/mints are replayed in checkpoint-epoch
+  order and a transition is skipped only after its verified target does not
+  advance the latest state (the old `checkpointEpoch <= latest` filter dropped
+  the normal E -> E + 1 continuation). Tests:
+  `threeConsecutiveAnchorsReplayInEpochOrder` and
+  `threeConsecutiveMintProofsReplayRegardlessOfProofOrder`.
+- **L0 confirmation order:** `L0AnchorHandler.applyLightClientState` treats an
+  older or already-applied verified target as a no-op, so two valid anchors in
+  one beacon confirm in either order (`L0AnchorHandlerLightClientOrderTest`).
+- **C2 idle gaps:** `BridgeProofService.buildFurthestCertificateChain` searches
+  from the trusted epoch for the furthest finalizable checkpoint within the
+  byte budget. It is used by L1 -> L0 anchors, the L0 `getBridgeProof`
+  endpoint (which also accounts for the lock block and the full 1 MiB issuance
+  transaction), and the new standalone L1 light-client update
+  (`BridgeLightClientUpdate`, `getBridgeUpdate`, `postLightClientUpdate` called
+  by `PegInWatcherService`, validated/applied/replayed by
+  `L1CrosstangleHandler` and `BridgeLightClientStore`).
+- **C2 capture:** `AnchorPostService` captures link certificates on every
+  light-client chain regardless of `anchor.active`, and capture failures are
+  logged.
+- **C3 burn/mint size:** anchor burns are batched by `LayerAnchor.MAX_BURNS`
+  and the final serialized anchor transaction size; the issuance path checks
+  the full serialized mint transaction against `MAX_TX_BYTES` and the proof
+  builder reserves space for the lock block and proofs.
+- **M1 rollback:** journals carry an active flag; `rollback` rebuilds the
+  current state and trusted history from the journals still applied, so an
+  out-of-order rollback of both anchors returns to the bootstrap state.
+
 **Rollout (Phase 7):** production chains must use a fresh genesis and configure
 `BRIDGE_BOOTSTRAP_STATES` (or `-Dbridge.bootstrapStates`) identically on every
 node: on L0, one `chainId=L1-spec` entry per source L1 chain; on L1,

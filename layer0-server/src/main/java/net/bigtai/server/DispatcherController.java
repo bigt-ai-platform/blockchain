@@ -274,12 +274,47 @@ public class DispatcherController extends BaseDispatcherController {
 				int txIndex = request.get("txIndex") == null ? 0
 						: Integer.parseInt(request.get("txIndex").toString());
 				net.bigtai.bridge.lightclient.BridgeProofBundle bundle =
-						net.bigtai.bridge.lightclient.BridgeProofService.buildProofBundle(
+						net.bigtai.bridge.lightclient.BridgeProofService.buildProofBundleChoosingTarget(
 								networkParameters.getChainId(), fromEpoch, fromCheckpoint,
 								targetEpoch, lockBlockHash, txIndex, networkParameters, store);
 				this.outPointBinaryArray(httpServletResponse, bundle.toByteArray(), reqCmdName);
 			} catch (Exception e) {
 				logger.warn("getBridgeProof failed: {}", e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
+			}
+			return true;
+		}
+		case getBridgeUpdate: {
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+			try {
+				long fromEpoch = Long.parseLong(String.valueOf(request.getOrDefault("fromEpoch", "0")));
+				long targetEpoch;
+				if (request.get("targetEpoch") == null
+						|| "latest".equalsIgnoreCase(request.get("targetEpoch").toString())) {
+					net.bigtai.core.TXReward maxReward = store.getMaxConfirmedReward();
+					Block tip = maxReward == null ? null : store.get(maxReward.getBlockHash());
+					net.bigtai.server.service.CasperService.ChainFinalityAnchor fin =
+							net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+									tip, store, networkParameters.getSlotsPerEpoch());
+					if (fin == null) {
+						throw new IllegalStateException("no finalized checkpoint available");
+					}
+					targetEpoch = fin.epoch();
+				} else {
+					targetEpoch = Long.parseLong(String.valueOf(request.get("targetEpoch")));
+				}
+				Object fromHashRaw = request.get("fromCheckpoint");
+				Sha256Hash fromCheckpoint = fromHashRaw == null || fromHashRaw.toString().isEmpty()
+						? null : Sha256Hash.wrap(fromHashRaw.toString());
+				net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+						net.bigtai.bridge.lightclient.BridgeProofService.buildLightClientUpdate(
+								networkParameters.getChainId(), fromEpoch, fromCheckpoint,
+								targetEpoch, networkParameters, store);
+				this.outPointBinaryArray(httpServletResponse, update.toByteArray(), reqCmdName);
+			} catch (Exception e) {
+				logger.warn("getBridgeUpdate failed: {}", e.getMessage());
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
 			}

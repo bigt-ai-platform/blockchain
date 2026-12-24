@@ -56,6 +56,9 @@ public class PegInWatcherService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            // C2 (latest review): keep the L1 view of L0 close enough that a
+            // peg-in proof fits the certificate-chain budget after an idle gap.
+            bridgeService.postLightClientUpdate(store);
             bridgeService.processPegInFromL0(store);
         } catch (Exception e) {
             logger.warn("Peg-in polling failed", e);

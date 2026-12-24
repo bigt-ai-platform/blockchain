@@ -42,7 +42,9 @@ public class BridgeProofBundleTest {
         List<Sha256Hash> confirmed = new ArrayList<>();
         confirmed.add(blockHash);
         confirmed.add(Sha256Hash.of("confirmed-other".getBytes()));
-        confirmed.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        // MerkleProof.buildProofFor binary-searches the leaf list with
+        // Sha256Hash.compareTo (reversed-byte order), so sort naturally.
+        confirmed.sort(java.util.Comparator.naturalOrder());
         Sha256Hash root = MerkleProof.computeRoot(confirmed);
         MerkleProof blockProof = MerkleProof.buildProofFor(confirmed, blockHash);
         BlockMerkleProof txProof = BlockMerkleProof.build(

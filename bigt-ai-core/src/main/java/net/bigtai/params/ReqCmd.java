@@ -9,6 +9,7 @@ public enum ReqCmd {
 	submitTransaction, submitTransactions, getBlockByHash, getBlocksByHashList, findBlockEvaluation, searchBlockByBlockHashs, batchBlock,
 	// Bridge
 	processPegIn, processPegOut, getBridgeInfo, getBridgeState, getBridgeProof,
+	getBridgeUpdate,
 	getBridgeBootstrapState,
 
 	getTip, getTips, adjustHeight, findRetryBlocks,

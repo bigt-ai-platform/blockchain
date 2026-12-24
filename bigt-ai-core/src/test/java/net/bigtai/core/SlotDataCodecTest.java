@@ -14,6 +14,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.params.MainNetParams;
+import net.bigtai.params.TestParams;
 import net.bigtai.utils.Json;
 
 public class SlotDataCodecTest {
@@ -114,6 +115,43 @@ public class SlotDataCodecTest {
         int json = Json.jsonmapper().writeValueAsBytes(sd).length;
         int compact = SlotDataCodec.encodeCompact(sd).length;
         assertTrue(compact * 3 < json, "compact " + compact + " vs json " + json);
+    }
+
+    @Test
+    public void bridgeCheckpointSidecarSignatureSurvivesCompactEncoding() throws IOException {
+        TestParams params = new TestParams();
+        PQKey key = PQKey.createNew();
+        ValidatorPubkeyIndex.register(key.getPubKey());
+        long epoch = 1L;
+        AttestationData a = new AttestationData();
+        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), epoch,
+                params.getSlotsPerEpoch()));
+        a.setEpoch(epoch);
+        a.setSourceEpoch(0L);
+        a.setTargetEpoch(1L);
+        a.setBeaconBlockHash(hash());
+        a.setSourceCheckpoint(hash());
+        a.setTargetCheckpoint(hash());
+        a.setValidatorPubkey(key.getPubKey());
+        a.setRandaoCommitment(bytes(32));
+        a.setRandaoReveal(bytes(32));
+        a.setBridgeCheckpointSignature(bytes(4627));
+        a.setSignature(key.sign(a.signingHash(params)).serialize());
+        assertTrue(a.authentic(params), "the signed fixture must be authentic");
+
+        byte[] encoded = SlotDataCodec.encodeCompact(slotData(List.of(a)));
+        // Exercises the structural parsers (proposer reveal + canonicality).
+        SlotDataCodec.requireCanonicalCompact(encoded);
+        SlotDataCodec.proposerReveal(encoded);
+
+        SlotData back = SlotDataCodec.decodeCompact(encoded);
+        AttestationData decoded = back.getAttestations().get(0);
+        assertEquals(a.getMessageHash(), decoded.getMessageHash(),
+                "the compact encoding must not change the signed message hash");
+        assertArrayEquals(a.getBridgeCheckpointSignature(),
+                decoded.getBridgeCheckpointSignature());
+        assertTrue(decoded.authentic(params),
+                "a decoded vote with a bridge sidecar must still verify");
     }
 
     @Test

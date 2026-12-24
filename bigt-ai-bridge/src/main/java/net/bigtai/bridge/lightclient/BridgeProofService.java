@@ -195,8 +195,12 @@ public final class BridgeProofService {
                             cert.getPreviousCheckpointHash(), cert.getEpoch(),
                             cert.getBlockHash()),
                     cert.toByteArray());
-        } catch (Exception ignored) {
-            // A cache miss only costs a rebuild from votes / a retry.
+        } catch (Exception e) {
+            // A cache miss only costs a rebuild from votes / a retry, but keep a
+            // visible trace so a persistent persistence failure is diagnosable.
+            org.slf4j.LoggerFactory.getLogger(BridgeProofService.class)
+                    .debug("Cannot persist bridge link certificate for {}: {}", chainId,
+                            e.getMessage());
         }
     }
 
@@ -370,34 +374,7 @@ public final class BridgeProofService {
         if (fromEpoch > toEpoch) {
             return null;
         }
-        Map<String, List<LinkOption>> optionsBySource = new HashMap<>();
-        for (BridgeCheckpointCertificate cert : saved.values()) {
-            if (cert.getEpoch() <= cert.getPreviousEpoch()) {
-                continue;
-            }
-            optionsBySource.computeIfAbsent(cert.getPreviousEpoch() + ":"
-                    + cert.getPreviousCheckpointHash(), k -> new ArrayList<>())
-                    .add(new LinkOption(cert, cert.getPreviousEpoch(),
-                            cert.getPreviousCheckpointHash(), cert.getEpoch(),
-                            cert.getBlockHash()));
-        }
-        Set<String> seenLinks = new HashSet<>();
-        for (AttestationData att : attestations) {
-            if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
-                    || att.getTargetEpoch() <= att.getSourceEpoch()
-                    || att.getTargetCheckpoint() == null) {
-                continue;
-            }
-            String key = att.getSourceEpoch() + ":" + att.getSourceCheckpoint() + "->"
-                    + att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
-            if (seenLinks.add(key)) {
-                optionsBySource.computeIfAbsent(att.getSourceEpoch() + ":"
-                        + att.getSourceCheckpoint(), k -> new ArrayList<>())
-                        .add(new LinkOption(null, att.getSourceEpoch(),
-                                att.getSourceCheckpoint(), att.getTargetEpoch(),
-                                att.getTargetCheckpoint()));
-            }
-        }
+        Map<String, List<LinkOption>> optionsBySource = collectLinkOptions(saved, attestations);
         Set<String> failed = new HashSet<>();
         List<BridgeCheckpointCertificate> found = dfsPath(sourceChainId, fromEpoch,
                 fromCheckpoint, toEpoch, toCheckpoint, params, store, optionsBySource,
@@ -459,20 +436,23 @@ public final class BridgeProofService {
     }
 
     /**
-     * Finds a finality link from {@code epoch/checkpoint} to a strictly later
-     * epoch. C1: this is what turns a justified checkpoint into a finalized
-     * one. Prefers epoch + 1 so the receiver's state advances gradually.
+     * Finds the finality link from {@code epoch/checkpoint} to exactly
+     * {@code epoch + 1}. C1: the chain's own rule
+     * ({@code CasperService.isEpochFinalized}) only finalizes E through a
+     * consecutive link E -> E + 1; a skipped link justifies its target but is
+     * not a proof of finality for E.
      */
     private static BridgeCheckpointCertificate findFinalityLink(String sourceChainId,
             long epoch, Sha256Hash checkpoint, NetworkParameters params,
             BlockStoreInterface store, Map<String, BridgeCheckpointCertificate> saved,
             List<AttestationData> attestations) throws Exception {
+        long targetEpoch = epoch + 1;
         String stateKey = epoch + ":" + checkpoint;
         List<LinkOption> options = new ArrayList<>();
         for (BridgeCheckpointCertificate cert : saved.values()) {
             if (cert.getPreviousEpoch() == epoch
                     && checkpoint.equals(cert.getPreviousCheckpointHash())
-                    && cert.getEpoch() > epoch) {
+                    && cert.getEpoch() == targetEpoch) {
                 options.add(new LinkOption(cert, epoch, checkpoint, cert.getEpoch(),
                         cert.getBlockHash()));
             }
@@ -480,7 +460,7 @@ public final class BridgeProofService {
         Set<String> seen = new HashSet<>();
         for (AttestationData att : attestations) {
             if (att.getSourceEpoch() != epoch || !checkpoint.equals(att.getSourceCheckpoint())
-                    || att.getTargetEpoch() <= epoch || att.getTargetCheckpoint() == null) {
+                    || att.getTargetEpoch() != targetEpoch || att.getTargetCheckpoint() == null) {
                 continue;
             }
             String key = att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
@@ -491,6 +471,198 @@ public final class BridgeProofService {
         }
         options.sort(Comparator.comparingLong((LinkOption o) -> o.targetEpoch));
         for (LinkOption option : options) {
+            BridgeCheckpointCertificate cert = option.saved;
+            if (cert == null) {
+                cert = buildLinkCertificate(sourceChainId, epoch, checkpoint,
+                        option.targetEpoch, option.targetCheckpoint, params, store, true);
+            }
+            if (cert != null) {
+                return cert;
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, List<LinkOption>> collectLinkOptions(
+            Map<String, BridgeCheckpointCertificate> saved, List<AttestationData> attestations) {
+        Map<String, List<LinkOption>> optionsBySource = new HashMap<>();
+        for (BridgeCheckpointCertificate cert : saved.values()) {
+            if (cert.getEpoch() <= cert.getPreviousEpoch()) {
+                continue;
+            }
+            optionsBySource.computeIfAbsent(cert.getPreviousEpoch() + ":"
+                    + cert.getPreviousCheckpointHash(), k -> new ArrayList<>())
+                    .add(new LinkOption(cert, cert.getPreviousEpoch(),
+                            cert.getPreviousCheckpointHash(), cert.getEpoch(),
+                            cert.getBlockHash()));
+        }
+        Set<String> seenLinks = new HashSet<>();
+        for (AttestationData att : attestations) {
+            if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
+                    || att.getTargetEpoch() <= att.getSourceEpoch()
+                    || att.getTargetCheckpoint() == null) {
+                continue;
+            }
+            String key = att.getSourceEpoch() + ":" + att.getSourceCheckpoint() + "->"
+                    + att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
+            if (seenLinks.add(key)) {
+                optionsBySource.computeIfAbsent(att.getSourceEpoch() + ":"
+                        + att.getSourceCheckpoint(), k -> new ArrayList<>())
+                        .add(new LinkOption(null, att.getSourceEpoch(),
+                                att.getSourceCheckpoint(), att.getTargetEpoch(),
+                                att.getTargetCheckpoint()));
+            }
+        }
+        return optionsBySource;
+    }
+
+    /** Result of {@link #buildFurthestCertificateChain}. */
+    public static final class FurthestChain {
+        private final long finalizedEpoch;
+        private final Sha256Hash finalizedCheckpoint;
+        private final List<BridgeCheckpointCertificate> certificates;
+
+        FurthestChain(long finalizedEpoch, Sha256Hash finalizedCheckpoint,
+                List<BridgeCheckpointCertificate> certificates) {
+            this.finalizedEpoch = finalizedEpoch;
+            this.finalizedCheckpoint = finalizedCheckpoint;
+            this.certificates = certificates;
+        }
+
+        public long getFinalizedEpoch() { return finalizedEpoch; }
+        public Sha256Hash getFinalizedCheckpoint() { return finalizedCheckpoint; }
+        public List<BridgeCheckpointCertificate> getCertificates() { return certificates; }
+    }
+
+    /**
+     * C2/C3 (latest review): walks links greedily from the trusted state and
+     * returns the furthest checkpoint it can finalize within
+     * {@code maxCertificateBytes}. Searching from the trusted epoch (rather
+     * than only the newest N epochs) lets a long idle gap advance in budget-
+     * sized steps instead of stalling forever.
+     */
+    public static FurthestChain buildFurthestCertificateChain(String sourceChainId,
+            long fromEpoch, Sha256Hash fromCheckpoint, long maxTargetEpoch,
+            NetworkParameters params, BlockStoreInterface store, int maxCertificateBytes)
+            throws Exception {
+        if (sourceChainId == null || params == null || store == null) {
+            throw new BridgeLightClientException("missing certificate chain context");
+        }
+        if (fromEpoch < 0 || maxTargetEpoch < fromEpoch) {
+            throw new BridgeLightClientException("invalid certificate chain epoch range");
+        }
+        if (fromEpoch == 0 && fromCheckpoint == null) {
+            fromCheckpoint = BridgeLightClientCommitments.genesisCheckpointHash(store, params);
+        }
+        if (fromCheckpoint == null) {
+            throw new BridgeLightClientException("trusted checkpoint is required");
+        }
+        int budget = Math.max(1, Math.min(maxCertificateBytes, MAX_CERTIFICATE_CHAIN_BYTES));
+        Map<String, BridgeCheckpointCertificate> saved = savedCertificates(sourceChainId, store);
+        List<AttestationData> attestations = allAttestations(store);
+        Map<String, List<LinkOption>> optionsBySource = collectLinkOptions(saved, attestations);
+        long cursorEpoch = fromEpoch;
+        Sha256Hash cursorCheckpoint = fromCheckpoint;
+        List<BridgeCheckpointCertificate> chain = new ArrayList<>();
+        int size = 0;
+        FurthestChain best = null;
+        while (chain.size() <= MAX_CERTIFICATES) {
+            // The cursor itself may already be finalizable by a consecutive
+            // link cursor -> cursor + 1 (the normal "checkpoint epoch equals
+            // the latest state epoch" case).
+            BridgeCheckpointCertificate cursorFinality = consecutiveLink(sourceChainId,
+                    cursorEpoch, cursorCheckpoint, optionsBySource, params, store);
+            if (cursorFinality != null) {
+                int finalityBytes = cursorFinality.toByteArray().length + 4;
+                if (size + finalityBytes <= budget
+                        && chain.size() + 1 <= MAX_CERTIFICATES) {
+                    List<BridgeCheckpointCertificate> candidate = new ArrayList<>(chain);
+                    candidate.add(cursorFinality);
+                    best = new FurthestChain(cursorEpoch, cursorCheckpoint, candidate);
+                }
+            }
+            if (cursorEpoch >= maxTargetEpoch) {
+                break;
+            }
+            List<LinkOption> options = optionsBySource.get(cursorEpoch + ":" + cursorCheckpoint);
+            if (options == null || options.isEmpty()) {
+                break;
+            }
+            List<LinkOption> sorted = new ArrayList<>(options);
+            sorted.sort(Comparator.comparingLong((LinkOption o) -> o.targetEpoch).reversed()
+                    .thenComparing(o -> o.targetCheckpoint == null ? ""
+                            : o.targetCheckpoint.toString()));
+            List<LinkOption> candidates = new ArrayList<>();
+            List<BridgeCheckpointCertificate> candidateCerts = new ArrayList<>();
+            List<Integer> candidateBytes = new ArrayList<>();
+            for (LinkOption option : sorted) {
+                if (option.targetEpoch <= cursorEpoch || option.targetEpoch > maxTargetEpoch) {
+                    continue;
+                }
+                BridgeCheckpointCertificate cert = option.saved;
+                if (cert == null) {
+                    cert = buildLinkCertificate(sourceChainId, option.sourceEpoch,
+                            option.sourceCheckpoint, option.targetEpoch, option.targetCheckpoint,
+                            params, store, true);
+                }
+                if (cert == null) {
+                    continue;
+                }
+                int bytes = cert.toByteArray().length + 4;
+                if (size + bytes > budget || chain.size() + 1 > MAX_CERTIFICATES) {
+                    continue;
+                }
+                candidates.add(option);
+                candidateCerts.add(cert);
+                candidateBytes.add(bytes);
+            }
+            if (candidates.isEmpty()) {
+                break;
+            }
+            // Prefer the furthest hop whose target can itself be finalized
+            // within the remaining budget; otherwise follow the furthest hop
+            // so a later hop may still reach a finalizable checkpoint.
+            int chosenIndex = 0;
+            for (int i = 0; i < candidates.size(); i++) {
+                LinkOption option = candidates.get(i);
+                BridgeCheckpointCertificate nextFinality = consecutiveLink(sourceChainId,
+                        option.targetEpoch, option.targetCheckpoint, optionsBySource,
+                        params, store);
+                if (nextFinality == null) {
+                    continue;
+                }
+                int finalityBytes = nextFinality.toByteArray().length + 4;
+                if (size + candidateBytes.get(i) + finalityBytes <= budget
+                        && chain.size() + 2 <= MAX_CERTIFICATES) {
+                    chosenIndex = i;
+                    break;
+                }
+            }
+            LinkOption chosen = candidates.get(chosenIndex);
+            chain.add(candidateCerts.get(chosenIndex));
+            size += candidateBytes.get(chosenIndex);
+            cursorEpoch = chosen.targetEpoch;
+            cursorCheckpoint = chosen.targetCheckpoint;
+        }
+        if (best == null) {
+            throw new BridgeLightClientException(
+                    "no verifiable bridge link chain from epoch " + fromEpoch
+                            + " within the proof budget");
+        }
+        return best;
+    }
+
+    private static BridgeCheckpointCertificate consecutiveLink(String sourceChainId,
+            long epoch, Sha256Hash checkpoint, Map<String, List<LinkOption>> optionsBySource,
+            NetworkParameters params, BlockStoreInterface store) throws Exception {
+        List<LinkOption> options = optionsBySource.get(epoch + ":" + checkpoint);
+        if (options == null) {
+            return null;
+        }
+        for (LinkOption option : options) {
+            if (option.targetEpoch != epoch + 1) {
+                continue;
+            }
             BridgeCheckpointCertificate cert = option.saved;
             if (cert == null) {
                 cert = buildLinkCertificate(sourceChainId, epoch, checkpoint,
@@ -611,12 +783,18 @@ public final class BridgeProofService {
                     if (cert != null) {
                         saved++;
                     }
-                } catch (Exception ignored) {
-                    // target state or validator set not ready yet
+                } catch (Exception e) {
+                    // target state or validator set not ready yet; log so a
+                    // permanent failure is not silent
+                    org.slf4j.LoggerFactory.getLogger(BridgeProofService.class)
+                            .warn("Cannot capture bridge link {} -> {}: {}",
+                                    att.getSourceEpoch(), att.getTargetEpoch(), e.getMessage());
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
             // best-effort capture; the anchor/proof path retries
+            org.slf4j.LoggerFactory.getLogger(BridgeProofService.class)
+                    .warn("Bridge link certificate capture failed: {}", e.getMessage());
         }
         return saved;
     }
@@ -670,5 +848,98 @@ public final class BridgeProofService {
         return new BridgeProofBundle(sourceChainId, targetEpoch,
                 fields.getCheckpointBlock(), fields.getConfirmedBlocksRoot(), certificates,
                 block.bitcoinSerialize(), transactionIndex, txProof, blockProof);
+    }
+
+    /**
+     * C2/C3 (latest review): builds a lock proof to the furthest finalized
+     * checkpoint that fits both the certificate budget and the full 1 MiB
+     * issuance transaction (hex-encoded bundle + JSON + proofs + lock block).
+     */
+    public static BridgeProofBundle buildProofBundleChoosingTarget(String sourceChainId,
+            long fromEpoch, Sha256Hash fromCheckpoint, long maxTargetEpoch,
+            Sha256Hash lockBlockHash, int transactionIndex, NetworkParameters params,
+            BlockStoreInterface store) throws Exception {
+        if (lockBlockHash == null || transactionIndex < 0) {
+            throw new BridgeLightClientException("invalid lock block proof request");
+        }
+        Block block = store.get(lockBlockHash);
+        if (block == null || block.getTransactions() == null
+                || transactionIndex >= block.getTransactions().size()) {
+            throw new BridgeLightClientException(
+                    "lock block/transaction unavailable: " + lockBlockHash);
+        }
+        byte[] blockBytes = block.bitcoinSerialize();
+        // The bundle is hex-encoded in the issuance JSON, so the raw bundle may
+        // use at most about half the transaction cap after JSON/proof framing.
+        long halfCap = (NetworkParameters.MAX_TX_BYTES - 16L * 1024L) / 2L;
+        int certBudget = (int) Math.min(MAX_CERTIFICATE_CHAIN_BYTES,
+                halfCap - blockBytes.length - 8L * 1024L);
+        if (certBudget <= 0) {
+            throw new BridgeLightClientException(
+                    "lock block is too large for a bridge proof transaction: "
+                            + blockBytes.length + " bytes");
+        }
+        FurthestChain furthest = buildFurthestCertificateChain(sourceChainId, fromEpoch,
+                fromCheckpoint, maxTargetEpoch, params, store, certBudget);
+        long targetEpoch = furthest.getFinalizedEpoch();
+        BridgeLightClientCommitments.CheckpointFields fields =
+                BridgeLightClientCommitments.fieldsForBoundary(store, params, targetEpoch,
+                        furthest.getFinalizedCheckpoint());
+        if (fields == null) {
+            throw new BridgeLightClientException(
+                    "target bridge checkpoint unavailable at epoch " + targetEpoch);
+        }
+        Sha256Hash blockHash = block.getHash();
+        List<Sha256Hash> confirmedHashes = BridgeLightClientCommitments.confirmedBlocksAt(
+                store, fields.getCheckpointBlock(), fields.getEpoch() * params.getSlotsPerEpoch());
+        if (!fields.getConfirmedBlocksRoot().equals(
+                MerkleProof.computeRoot(confirmedHashes))) {
+            throw new BridgeLightClientException(
+                    "checkpoint confirmed-block list does not match its committed root");
+        }
+        MerkleProof blockProof;
+        try {
+            blockProof = MerkleProof.buildProofFor(confirmedHashes, blockHash);
+        } catch (Exception missing) {
+            throw new BridgeLightClientException(
+                    "lock block is not in the finalized checkpoint confirmed-block root: "
+                            + blockHash + "; advance the light-client state first");
+        }
+        List<Sha256Hash> leaves = new ArrayList<>();
+        for (Transaction tx : block.getTransactions()) {
+            leaves.add(tx.getWitnessHash());
+        }
+        BlockMerkleProof txProof = BlockMerkleProof.build(leaves, transactionIndex);
+        BridgeProofBundle bundle = new BridgeProofBundle(sourceChainId, targetEpoch,
+                fields.getCheckpointBlock(), fields.getConfirmedBlocksRoot(),
+                furthest.getCertificates(), blockBytes, transactionIndex, txProof, blockProof);
+        long txBound = (long) bundle.toByteArray().length * 2L + 8L * 1024L;
+        if (txBound > NetworkParameters.MAX_TX_BYTES) {
+            throw new BridgeLightClientException(
+                    "bridge proof bundle does not fit the issuance transaction cap");
+        }
+        return bundle;
+    }
+
+    /**
+     * C2 (latest review): builds a standalone light-client update to the
+     * furthest finalized checkpoint reachable within the certificate budget.
+     */
+    public static BridgeLightClientUpdate buildLightClientUpdate(String sourceChainId,
+            long fromEpoch, Sha256Hash fromCheckpoint, long maxTargetEpoch,
+            NetworkParameters params, BlockStoreInterface store) throws Exception {
+        FurthestChain furthest = buildFurthestCertificateChain(sourceChainId, fromEpoch,
+                fromCheckpoint, maxTargetEpoch, params, store, MAX_CERTIFICATE_CHAIN_BYTES);
+        long targetEpoch = furthest.getFinalizedEpoch();
+        BridgeLightClientCommitments.CheckpointFields fields =
+                BridgeLightClientCommitments.fieldsForBoundary(store, params, targetEpoch,
+                        furthest.getFinalizedCheckpoint());
+        if (fields == null) {
+            throw new BridgeLightClientException(
+                    "target bridge checkpoint unavailable at epoch " + targetEpoch);
+        }
+        return new BridgeLightClientUpdate(sourceChainId, targetEpoch,
+                fields.getCheckpointBlock(), fields.getConfirmedBlocksRoot(),
+                furthest.getCertificates());
     }
 }

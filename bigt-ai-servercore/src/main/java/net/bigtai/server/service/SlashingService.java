@@ -190,6 +190,9 @@ public class SlashingService {
             if (parts.length >= 11 && !parts[10].isEmpty()) {
                 att.setRandaoReveal(Utils.HEX.decode(parts[10]));
             }
+            if (parts.length >= 12 && !parts[11].isEmpty()) {
+                att.setBridgeCheckpointSignature(Utils.HEX.decode(parts[11]));
+            }
             return att;
         } catch (Exception e) {
             return null;
@@ -210,7 +213,13 @@ public class SlashingService {
                 // prior attestation cannot evidence a later missing reveal.
                 .append(att.getRandaoCommitment() != null ? Utils.HEX.encode(att.getRandaoCommitment()) : "")
                 .append('|')
-                .append(att.getRandaoReveal() != null ? Utils.HEX.encode(att.getRandaoReveal()) : "");
+                .append(att.getRandaoReveal() != null ? Utils.HEX.encode(att.getRandaoReveal()) : "")
+                // H1: the bridge sidecar signature is covered by the vote
+                // signature, so persisted evidence must keep it or the
+                // restored attestation's message hash (and signature) changes.
+                .append('|')
+                .append(att.getBridgeCheckpointSignature() != null
+                        ? Utils.HEX.encode(att.getBridgeCheckpointSignature()) : "");
         return sb.toString();
     }
 

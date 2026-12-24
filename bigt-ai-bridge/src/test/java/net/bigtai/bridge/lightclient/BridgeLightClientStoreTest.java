@@ -58,6 +58,24 @@ public class BridgeLightClientStoreTest {
                         case "deletePosState":
                             pos.remove(args[0] + "\u0000" + args[1]);
                             return null;
+                        case "getPosStateByServicePrefix": {
+                            String service = (String) args[0];
+                            String prefix = (String) args[1];
+                            Map<String, byte[]> out = new HashMap<>();
+                            for (Map.Entry<String, byte[]> entry : pos.entrySet()) {
+                                String key = entry.getKey();
+                                int sep = key.indexOf('\u0000');
+                                if (sep <= 0) {
+                                    continue;
+                                }
+                                String svc = key.substring(0, sep);
+                                String k = key.substring(sep + 1);
+                                if (svc.equals(service) && k.startsWith(prefix)) {
+                                    out.put(k, entry.getValue());
+                                }
+                            }
+                            return out;
+                        }
                         default:
                             if (method.getReturnType() == boolean.class) {
                                 return false;
@@ -189,9 +207,16 @@ public class BridgeLightClientStoreTest {
         assertEquals(state2, BridgeLightClientStore.history("L0", 2, checkpoint2, store));
         assertEquals(state1, BridgeLightClientStore.history("L0", 1, checkpoint1, store));
 
-        // The currently active journal can then roll back to state1.
+        // The currently active journal can then roll back, but anchor 1 was
+        // already rolled back, so nothing applied remains: the state returns
+        // to the genesis bootstrap and both history rows are dropped.
         BridgeLightClientStore.rollback("L0", anchor2, store);
-        assertEquals(state1, BridgeLightClientStore.current("L0", params, store));
+        BridgeLightClientState afterBoth = BridgeLightClientStore.current("L0", params, store);
+        assertEquals(0, afterBoth.getEpoch());
+        assertEquals(checkpoint0, afterBoth.getCheckpointHash());
+        assertEquals(null, BridgeLightClientStore.storedOrNull("L0", store));
+        assertEquals(null, BridgeLightClientStore.history("L0", 1, checkpoint1, store));
+        assertEquals(null, BridgeLightClientStore.history("L0", 2, checkpoint2, store));
     }
 
     @Test
@@ -290,5 +315,109 @@ public class BridgeLightClientStoreTest {
         BridgeLightClientState latest = BridgeLightClientStore.verifyFinalizedChain("L0",
                 List.of(skip, finalLink), 305, checkpoint5, root5, params, store);
         assertEquals(306, latest.getEpoch());
+    }
+
+    @Test
+    public void skippedLinkIsNotAProofOfFinality() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("skipfin-0".getBytes());
+        Sha256Hash checkpoint5 = Sha256Hash.of("skipfin-5".getBytes());
+        Sha256Hash checkpoint10 = Sha256Hash.of("skipfin-10".getBytes());
+        Sha256Hash root5 = Sha256Hash.of("skipfin-r5".getBytes());
+        Sha256Hash root10 = Sha256Hash.of("skipfin-r10".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        // Both links skip: 0 -> 5 justifies 5 and 5 -> 10 justifies 10, but
+        // neither is a consecutive link out of 5, so 5 is NOT final.
+        BridgeCheckpointCertificate toFive = cert("L0", 0, checkpoint0, 5, checkpoint5,
+                root5, set, List.of(a, b, c));
+        BridgeCheckpointCertificate toTen = cert("L0", 5, checkpoint5, 10, checkpoint10,
+                root10, set, List.of(a, b, c));
+        assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedChain("L0",
+                        List.of(toFive, toTen), 5, checkpoint5, root5, params, store),
+                "a skipped link E -> E + k must not finalize E");
+    }
+
+    @Test
+    public void threeConsecutiveAnchorsReplayInEpochOrder() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        List<PQKey> signers = List.of(a, b, c);
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("anchors-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("anchors-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("anchors-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("anchors-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("anchors-cp4".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("anchors-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("anchors-r2".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("anchors-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("anchors-r4".getBytes());
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeCheckpointCertificate c01 = cert("L0", 0, cp0, 1, cp1, r1, set, signers);
+        BridgeCheckpointCertificate c12 = cert("L0", 1, cp1, 2, cp2, r2, set, signers);
+        BridgeCheckpointCertificate c23 = cert("L0", 2, cp2, 3, cp3, r3, set, signers);
+        BridgeCheckpointCertificate c34 = cert("L0", 3, cp3, 4, cp4, r4, set, signers);
+        // Anchor 1 finalizes epoch 1 (advances to 2), anchor 2 finalizes epoch
+        // 2 (advances to 3) and anchor 3 finalizes epoch 3 (advances to 4).
+        // Anchor 2's checkpoint epoch equals the state anchor 1 produced, so
+        // the old `checkpointEpoch <= latest` filter dropped it.
+        List<BridgeLightClientStore.AnchorUpdate> updates = List.of(
+                new BridgeLightClientStore.AnchorUpdate(1, cp1, r1, List.of(c01, c12)),
+                new BridgeLightClientStore.AnchorUpdate(2, cp2, r2, List.of(c23)),
+                new BridgeLightClientStore.AnchorUpdate(3, cp3, r3, List.of(c34)));
+        List<BridgeLightClientState> states = BridgeLightClientStore.replayFinalizedStates(
+                boot, updates, "L0");
+        assertEquals(List.of(0L, 2L, 3L, 4L),
+                states.stream().map(BridgeLightClientState::getEpoch).toList());
+        assertEquals(cp4, states.get(states.size() - 1).getCheckpointHash());
+    }
+
+    @Test
+    public void threeConsecutiveMintProofsReplayRegardlessOfProofOrder() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        List<PQKey> signers = List.of(a, b, c);
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("mints-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("mints-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("mints-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("mints-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("mints-cp4".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("mints-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("mints-r2".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("mints-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("mints-r4".getBytes());
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeCheckpointCertificate c01 = cert("L0", 0, cp0, 1, cp1, r1, set, signers);
+        BridgeCheckpointCertificate c12 = cert("L0", 1, cp1, 2, cp2, r2, set, signers);
+        BridgeCheckpointCertificate c23 = cert("L0", 2, cp2, 3, cp3, r3, set, signers);
+        BridgeCheckpointCertificate c34 = cert("L0", 3, cp3, 4, cp4, r4, set, signers);
+        BridgeLightClientStore.AnchorUpdate mint1 =
+                new BridgeLightClientStore.AnchorUpdate(1, cp1, r1, List.of(c01, c12));
+        BridgeLightClientStore.AnchorUpdate mint2 =
+                new BridgeLightClientStore.AnchorUpdate(2, cp2, r2, List.of(c23));
+        BridgeLightClientStore.AnchorUpdate mint3 =
+                new BridgeLightClientStore.AnchorUpdate(3, cp3, r3, List.of(c34));
+        // The store scan visits confirmed blocks by block hash, so proofs may
+        // arrive in any order; replay must sort them by checkpoint epoch.
+        List<BridgeLightClientState> states = BridgeLightClientStore.replayFinalizedStates(
+                boot, List.of(mint3, mint1, mint2), "L0");
+        assertEquals(List.of(0L, 2L, 3L, 4L),
+                states.stream().map(BridgeLightClientState::getEpoch).toList());
     }
 }
