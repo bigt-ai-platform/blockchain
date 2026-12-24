@@ -148,6 +148,16 @@ timeouts (`bridge.drill.mintTimeoutSec`, `burnTimeoutSec`,
 CROSSTANGLE block when the L1 light client advances, so a burn waits for the
 next L0 finality epoch.
 
+### Verification run (third pass)
+
+- `mvn -o -pl bigt-ai-servercore test` (PostgreSQL) -> 1309 tests, 0 failures.
+- `mvn -o -pl bigt-ai-bridge test` -> 106 tests, 0 failures.
+- `mvn -o -B -pl layer0-server,l1-order-server verify` (PostgreSQL) -> BUILD
+  SUCCESS: layer0-server 243 tests (8 skipped), l1-order-server 243 tests plus
+  the 3 failsafe ITs, 0 failures.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`;
+  `git diff --check` -> clean.
+
 ## Remaining operational actions (not run on this host)
 
 - **Re-cut every L0 and L1 chain from a fresh genesis.** The codec version 5
