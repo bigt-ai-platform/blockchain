@@ -158,6 +158,64 @@ next L0 finality epoch.
 - `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`;
   `git diff --check` -> clean.
 
+## Production cut — state and handover (2026-12-24)
+
+Per the policy added to `AGENTS.md` the same day, agent work does not deploy to
+production: the remaining steps are the operator's. This section records what
+was executed before the policy landed, the defects it exposed, and exactly
+where the production mesh stands.
+
+### What was executed
+
+1. **Images.** `0.6.126` built from `main` and pushed for `layer0-server`,
+   `l1-order-server`, `l1-social-server` (release bump `ad0898341`).
+2. **Backups.** All nine production chain databases dumped and gzip-verified
+   under `/data/db-backup/precut-20261224/` on s1001, s2001, hk1003, hk1004
+   (L0 `layer0` ×3, ORDER `ordermatch` ×3, SOCIAL `social` ×3).
+3. **L0 re-cut** (`prod.sh reset --yes`, `IMAGE_TAG=0.6.126`): 17,470
+   addresses / 99,999,999,999,834,880 sat snapshot of the live BIG ledger as
+   `GENESIS_CSV` (sha256 `a72c8b9960eb3d1692d63d913a53570426fec9c4b5e871a2fc66ee02ca00e578`),
+   `GENESIS_VALIDATORS` = the three live validator pubkeys (32,999,999,000
+   each), L0 Kafka topics purged and recreated, bridge enabled with the
+   genesis-fixed `ordermatch` 2-of-3 vault. Fresh genesis
+   `f404fc2eaf6b42f6a5fb89f631523000ea863eb5b918a7b7306c7896dbb4c8c0`, vault
+   `3N333Rm1Hv2V3CUWwdStHuG8zqutXveDun`
+   (`a914df2bc4cc81cc03e08426ea3bb400708dd1c2185787`), bootstrap spec
+   `0:f404fc2e…:<15787-char validator set>` identical on all three nodes.
+4. **ORDER re-cut** (`prod-order.sh reset --yes`): BIG carry-over of the three
+   ORDER addresses (98,999,997,000 sat), `BRIDGE_BOOTSTRAP_STATES=L0=<L0
+   spec>` on every node, `ANCHOR_L0URLS` = eu1/eu2/hk1, bridge vault
+   `ordermatch` 2-of-3, issuance keys carried over. Fresh chain running on all
+   three nodes and finalizing.
+5. **Not done.** SOCIAL is still on `0.6.112` with its own chain. The L0 nodes
+   do not yet carry `BRIDGE_BOOTSTRAP_STATES=ordermatch=…` (needs the ORDER
+   spec), and the production bridge drill was not run.
+
+### Defects the cut exposed (fixed on `main`)
+
+| Defect | Fix |
+|---|---|
+| `prod-order.sh` BIG snapshot read `outputs.confirmed`, which the store does not maintain for non-coinbase outputs (confirmation is the output's block). The production ORDER ledger snapshotted as 0 addresses / 0 sat — an empty carry-over would have destroyed 99 BIG. | `97e85701b` joins `blocks` and uses `b.confirmed`, de-duplicates by `(hash, outputindex)`. |
+| `query_big_ledger` ran `pg_container_of` (a remote `docker ps`) before consuming its stdin, so the ssh call swallowed the piped SQL and psql saw EOF: every ledger read came back empty. | `3c979b234` reads the SQL first; the snapshot now fails closed when the ledger is empty on a chain with confirmed blocks. |
+| `capture_live_node_config` expanded `HOSTS[$idx]` in the same `local` that assigns `idx`; under `set -u` the reset aborted before touching anything. | `97e85701b` splits the two assignments. |
+| The fresh-chain finality gate required chainLength progress after each restarted node, but the first node of a fresh 3-validator chain has no quorum until a peer is up: the reset aborted after node 0 and left two ORDER nodes down. | `7e95ad705` continues the bootstrap while no peer answers. |
+| **Genesis validators never sign their first vote.** `ValidatorDutyService` refuses ("missing duty history on a live chain") because a genesis seed has `activatedEpoch=0 <= chainEpoch`, so no chain finalizes after a fresh cut until every node runs with `-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0`. | Operational: both fresh chains were restarted with those properties (`L0_JAVA_OPTS`, `JAVA_OPTS`); L0 finalized epoch 19, ORDER epoch 8. The properties are not in `prod.sh`/`prod-order.sh` defaults and are missing from `reset.md`/`reset-order.md` — the runbooks need them before the next cut. |
+
+### Operator handover for the rest of the cut
+
+1. `BRIDGE_BOOTSTRAP_STATES` on L0: read the ORDER spec
+   (`getBridgeBootstrapState` on `https://ordereu1.bigtangle.org`) and restart
+   every L0 node with `BRIDGE_BOOTSTRAP_STATES=ordermatch=<spec>` and the
+   duty-migration `L0_JAVA_OPTS` above.
+2. Verify `getBridgeState` on both chains.
+3. Run the lock -> mint -> burn -> anchor -> release drill
+   (`helper/prod/prod-social-fund.sh` with `WALLET` = a funded validator
+   keystore, `CHAIN_ID=ordermatch`; the vault script comes from L0
+   `getBridgeInfo`).
+4. Decide SOCIAL: it still runs `0.6.112`; a v5 re-cut is required before it
+   can take the new image, and its old anchor signer keys are no longer
+   authorized by the fresh L0.
+
 ## Remaining operational actions (not run on this host)
 
 - **Re-cut every L0 and L1 chain from a fresh genesis.** The codec version 5

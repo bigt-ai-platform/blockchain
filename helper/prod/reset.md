@@ -157,6 +157,19 @@ harness: `RemoteBridgeDrillIT`, see
 `plan/verification/2026-12-24-bridge-review/README.md`) before opening the
 bridge to users.
 
+**3. Duty-migration properties are mandatory on a fresh cut.** A genesis
+validator seed has `activatedEpoch=0 <= chainEpoch`, so `ValidatorDutyService`
+refuses its first vote (`Refusing to sign: missing duty history on a live chain
+for an active validator requires explicit migration`) and the fresh chain
+produces blocks but never justifies or finalizes an epoch
+(`votedStake=0/<total>` in the `CasperService` justification diagnostics).
+Every node of the fresh chain must start with
+`-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0`
+(L0: `L0_JAVA_OPTS`, ORDER: `JAVA_OPTS`, SOCIAL: the same variable its script
+forwards). The local harness already passes both (`helper/fulltest/remote.sh`).
+The properties are not defaults in `prod*.sh`; without them the cut looks
+healthy and never finalizes.
+
 ---
 
 ## 4. Known loss: pre-reset pegged-in funds cannot return to L0
