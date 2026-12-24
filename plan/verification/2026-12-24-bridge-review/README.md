@@ -228,6 +228,7 @@ window or to the local harness, not to a live fault. Verified 22:50 UTC:
 | `hk1004.bigt.ai` disk 91% | The pre-cut database dumps written by this cut (5.1 GB: `ordermatch-social-pg.dump.gz` 2.56 GB, `social-social-pg.dump.gz` 2.68 GB) plus 11.6 GB of unused docker images (52 images, 2.3 GB reclaimable). The dumps were moved to `s2001:/data/db-backup/precut-20261224-hk1004/` with matching sha256; hk1004 back to 88% → ~72%. |
 | `local chain logs: 297 error lines` | The local two-node harness logs (`/tmp/l0-server.log`, `/tmp/l1-order-server-debug.log`, last written 22:05 UTC). No local chain process is running. |
 | WARN `eu1 optimistic finality: no supermajority (0/96000000000)` | The fresh L0 before the duty-migration restart (22:18 UTC). It now finalizes (epoch 20 at 22:48 UTC). |
+| WARN `found 4 argument placeholders, but provided 5` (346 in 30 min on `s1001`) | A real but log-only defect: `CasperService`'s "Checkpoint not justified" debug line passed `target.blockHash` into a 4-placeholder pattern, so the message printed a block hash where the voted stake belongs. Fixed on `main` (`d6da9dfcb`); the noise disappears with the next image. |
 
 State at 22:50 UTC, after the alert: **0 `ERROR` lines in the last 20 minutes
 on all nine chain nodes** (3× L0, 3× ORDER, 3× SOCIAL). ORDER: chain length
