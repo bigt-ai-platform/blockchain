@@ -6,7 +6,7 @@
 		<artifactId>bigt-ai</artifactId>
 		<groupId>net.bigtai</groupId>
 
-		<version>0.6.120</version>
+		<version>0.6.126</version>
 	</parent>
 
 	<artifactId>bigt-ai-servercore</artifactId>
@@ -88,7 +88,7 @@
 		<dependency>
 			<groupId>net.bigtai</groupId>
 			<artifactId>bigt-ai-core</artifactId>
-			<version>0.6.120</version>
+			<version>0.6.126</version>
 		</dependency>
 
 

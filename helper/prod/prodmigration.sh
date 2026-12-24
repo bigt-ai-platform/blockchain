@@ -23,7 +23,7 @@
 # Usage:
 #   ./helper/prod/prodmigration.sh                 # re-snapshot + rebuild
 #   ./helper/prod/prodmigration.sh --skip-snapshot # rebuild from existing CSV
-#   IMAGE_TAG=0.6.120 ./helper/prod/prodmigration.sh --skip-snapshot --reset
+#   IMAGE_TAG=0.6.126 ./helper/prod/prodmigration.sh --skip-snapshot --reset
 #       # after rebuilding, call: prod.sh reset --yes with GENESIS_CSV=<OUT_CSV>
 #       # (destructive: wipes L0 DBs + purges L0 Kafka topics)
 #   ... --reset --dry-run   # show the reset plan, do not call prod.sh
@@ -256,7 +256,7 @@ say "done: ${OUT_CSV}"
 # or POS_VALIDATOR_KEYFILES). Opt-in only: pass --reset.
 if [ "$RESET" -eq 1 ]; then
     [ -x "${SCRIPT_DIR}/prod.sh" ] || die "prod.sh not found: ${SCRIPT_DIR}/prod.sh"
-    [ -n "${IMAGE_TAG:-}" ] || die "--reset requires IMAGE_TAG (e.g. IMAGE_TAG=0.6.120); reset is destructive and must pin an immutable image"
+    [ -n "${IMAGE_TAG:-}" ] || die "--reset requires IMAGE_TAG (e.g. IMAGE_TAG=0.6.126); reset is destructive and must pin an immutable image"
 
     # prod.sh reset removes the L0 containers before cmd_up, so it cannot
     # inherit these from the live container. Load them from the operator key

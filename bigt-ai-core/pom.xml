@@ -6,7 +6,7 @@
 		<artifactId>bigt-ai</artifactId>
 		<groupId>net.bigtai</groupId>
 		<!-- <relativePath>../bigtangle/pom.xml</relativePath> -->
-		<version>0.6.120</version>
+		<version>0.6.126</version>
 	</parent>
 
 	<artifactId>bigt-ai-core</artifactId>

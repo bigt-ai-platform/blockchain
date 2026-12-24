@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>net.bigtai</groupId>
 		<artifactId>bigt-ai</artifactId>
-		<version>0.6.120</version>
+		<version>0.6.126</version>
 	</parent>
 	<artifactId>l1-social-server</artifactId>
 	<name>l1-social-server</name>

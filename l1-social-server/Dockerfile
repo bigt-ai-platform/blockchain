@@ -5,7 +5,7 @@ FROM eclipse-temurin:25-jre-jammy
 RUN groupadd -g 10001 bigtai && useradd -u 10001 -g bigtai -m -s /bin/bash bigtai
 
 WORKDIR /app
-COPY --chown=bigtai:bigtai target/l1-social-server-0.6.120.jar app.jar
+COPY --chown=bigtai:bigtai target/l1-social-server-0.6.126.jar app.jar
 RUN mkdir -p /app/logs && chown bigtai:bigtai /app/logs
 
 USER bigtai
