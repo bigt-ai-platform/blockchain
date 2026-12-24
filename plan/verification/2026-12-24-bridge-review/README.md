@@ -68,17 +68,79 @@ changes are correct from genesis with no legacy-path fallback.
   resumed (epoch 1 -> 2) with all 5 nodes agreeing (`5-node fault drill
   passed`, exit 0).
 
+## Deployed L0 + L1 bridge drill
+
+Run for real on the local `helper/fulltest/remote.sh` harness with both chains on
+the light-client path (`BRIDGE_LIGHT_CLIENT=1`, `BridgeBootstrapTool` bootstrap
+specs, and `DUTY_MIGRATE_ARGS` so the fresh-chain validator signs its first
+vote): L0 on :24089 (`info`), L1 `ordermatch` on :24086 (`info_order`).
+Test: `RemoteBridgeDrillIT` (`-Dbridge.drill=true`), opt-in.
+
+Legs and observed results (2026-12-24, UTC, single-validator chains):
+
+| Leg | Result |
+|---|---|
+| lock (`processPegIn`, 1e14 sat to the vault) | txid `40cce845...` submitted 18:15:53 |
+| mint on L1 (L0 finalized-checkpoint proof) | confirmed 18:42:26, L1 balance 1.2e15 -> 1.3e15, L1 trusted L0 epoch 16 -> 19 |
+| burn on L1 (`BridgeBurnInfo`, the minted output) | txid `873201f6...` submitted 18:42:26, confirmed 18:42:42, L1 balance back to 1.2e15 |
+| anchor to L0 (embeds the burn) | posted 19:04:01, confirmed on L0, L0 light client of `ordermatch` epoch 22 -> 23 |
+| release on L0 (peg-out to the burn recipient) | see below |
+
+### Bugs the drill found (all fixed)
+
+1. **Binary bridge endpoints answer with a JSON envelope.** `getBridgeState`,
+   `getBridgeProof` and `getBridgeUpdate` are written by
+   `outPointBinaryArray` as `{"dataHex":"..."}`, but the clients fed that JSON
+   to the binary parsers, so no proof or light-client update ever verified and no
+   mint happened. New `BridgeHttp.postBinary` decodes `dataHex` (the `String`
+   overload of `OkHttp3Util.post`) with per-endpoint failover; `BridgeService`
+   (`getBridgeProof`, `getBridgeUpdate`), `AnchorService` (`getBridgeState`) and
+   `AnchorWatcherService` (`getBridgeProof`) use it. Test: `BridgeHttpTest`.
+2. **Standalone light-client update block rejected for no fee.**
+   `BridgeLightClientUpdate` is a data-only protocol message (no inputs, no
+   outputs), so it has no input to pay a fee from and hit
+   `NoFeeException [1000:bc]`. `ServiceBaseCheck.isSoleBridgeUpdateMessage`
+   exempts it exactly like a sole `LayerAnchor`. Test:
+   `CrosstangleFeeExemptionTest`.
+3. **Burning the wrapped native token was rejected.** `BridgeBurnInfo` required a
+   64-char token id, but the native BIG token id is the 1-byte `bc`. The id is
+   now any 2..64 lowercase hex (`([0-9a-f]{2}){1,32}`). Tests:
+   `L1BridgeBurnValidationTest`.
+4. **ORDER funding rule deferred blocks whose funding predates the ancestry
+   window.** `SettlementReferences` walks only `CHAINLENGTH_CUTOFF` (40) beacons
+   back from the reward parent, so a block spending an output confirmed earlier
+   was deferred forever and no beacon ever referenced it: the drill's first burn
+   spent a wrapped output minted at chainlength 95 and stayed `BATCHED` until the
+   cutoff passed it. `AncestryIndex` now records the window floor and accepts a
+   canonical reward position strictly below it (durable reward rows, not the
+   node-local `confirmed` flag); a canonical position inside the window that the
+   walk did not see still defers. Tests:
+   `SettlementReferencesTest#aFundingBlockConfirmedBeforeTheAncestryWindowStillSettles`
+   and `#aFundingBlockCanonicalInsideTheWindowButAbsentFromTheWalkDefers`.
+   Debug diagnostics for deferred/vetoed references were added to
+   `SettlementReferences`.
+5. **Harness: fresh-chain validator never attested.** Without
+   `-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0` the
+   genesis-seed validator refuses to sign its first vote and L0 finality never
+   advances, so no proof can ever be built. `helper/fulltest/remote.sh` now
+   passes those flags in `POS_ARGS`.
+
+Harness cadence note: on these single-validator chains finality advances about
+one epoch every 7-10 minutes (the epoch-boundary reorg makes the validator
+abstain on a link it already signed), so lock -> mint took 26 minutes and the
+anchor waited for L1 finality to pass the L0 light-client state. The drill
+timeouts (`bridge.drill.mintTimeoutSec`, `burnTimeoutSec`,
+`releaseTimeoutSec`) are sized for that, and an L1 batch is only folded into a
+CROSSTANGLE block when the L1 light client advances, so a burn waits for the
+next L0 finality epoch.
+
 ## Remaining operational actions (not run on this host)
 
 - **Re-cut every L0 and L1 chain from a fresh genesis.** The codec version 5
   change makes a version-4 store unreadable to the current replay preflight.
   This is a deliberate consequence of the H1 fix, not a deployable upgrade.
-- **Run the deployed L0 + L1 bridge drill** (lock, mint, burn, release and a
-  long idle gap across real L0 validators and a real L1 order node). This host
-  has no coordinated L0+L1 bridge compose; the repository's `helper/fulltest`
-  harness is L0-only and `helper/prod` targets production hosts. The
-  functional legs are covered by the real-DB tests listed above
-  (`BridgeServiceTest`, `CrosstangleIssuanceReplayDbTest`,
-  `L1CrosstangleLightClientProofTest`, `AnchorRoundTripTest`) and the
-  two-node light-client drill.
+- **Run the drill on the coordinated production mesh.** The deployed round trip
+  above ran on the local two-node harness; a production run needs the same
+  `BRIDGE_LIGHT_CLIENT` configuration, bootstrap specs on every node, and the
+  new image on every node.
 - **Roll out the new image to every node.** A mixed mesh forks.

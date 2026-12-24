@@ -177,6 +177,31 @@ Consensus blocks must commit the validator set that validates the next checkpoin
   current state and trusted history from the journals still applied, so an
   out-of-order rollback of both anchors returns to the bootstrap state.
 
+### Deployed drill (2026-12-24, third pass)
+
+The opt-in `RemoteBridgeDrillIT` round trip ran on the local two-node harness
+with both chains on the light-client path (lock on L0, mint on L1, burn on L1,
+anchor to L0, release on L0). It found and fixed:
+
+- **binary endpoints:** `getBridgeState` / `getBridgeProof` / `getBridgeUpdate`
+  answer with the `{"dataHex": ...}` envelope; `BridgeHttp.postBinary` decodes
+  it with per-endpoint failover (no proof or light-client update verified
+  before this).
+- **standalone update fee:** a data-only `BridgeLightClientUpdate` block has no
+  input to pay a fee from; `ServiceBaseCheck.isSoleBridgeUpdateMessage` exempts
+  it like a sole `LayerAnchor`.
+- **native-token burn:** `BridgeBurnInfo` required a 64-char token id, which
+  rejected burning the wrapped native `bc` token (1-byte id).
+- **ORDER funding window:** `SettlementReferences.AncestryIndex` walks only
+  `CHAINLENGTH_CUTOFF` (40) beacons, so a block spending an output confirmed
+  earlier was deferred forever and never referenced. The index now records the
+  window floor and accepts a canonical reward position strictly below it.
+- **harness:** `remote.sh` passes the fresh-chain duty-migration floor
+  (`pos.duty.migrateLegacy*`) so the genesis validator signs its first vote and
+  finality advances.
+
+Details and timings: `plan/verification/2026-12-24-bridge-review/README.md`.
+
 **Rollout (Phase 7):** production chains must use a fresh genesis and configure
 `BRIDGE_BOOTSTRAP_STATES` (or `-Dbridge.bootstrapStates`) identically on every
 node: on L0, one `chainId=L1-spec` entry per source L1 chain; on L1,

@@ -76,9 +76,12 @@ import net.bigtai.wallet.Wallet;
  * <p>Properties: {@code bridge.drill.amountSat} (default one 1e14 genesis UTXO),
  * {@code bridge.drill.gapEpochs} (default 2), {@code bridge.drill.gapMaxSec}
  * (default 600), {@code bridge.drill.mintTimeoutSec} (default 1800),
+ * {@code bridge.drill.burnTimeoutSec} (default 1800),
  * {@code bridge.drill.releaseTimeoutSec} (default 1800). Finality lags the
  * head by about two epochs (a single-validator chain plus the epoch-boundary
- * reorg abstention), so the mint/anchor waits must span several epochs.</p>
+ * reorg abstention), so the mint/anchor waits must span several epochs. The
+ * burn spends the output this drill's own mint created, not an older output of
+ * the same size from an earlier run.</p>
  */
 public class RemoteBridgeDrillIT extends RemoteTestBase {
 
@@ -266,10 +269,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
         log.info("anchor confirmed on L0: block={} l1Height={} burnJson={}",
                 anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
-        BigInteger l0After = waitForBig(contextRoot, key, l0Before, RELEASE_TIMEOUT_SEC, "L0 release");
-        log.info("L0 balance after release: {} (expected {})", l0After, l0Before);
-        assertTrue(l0After.compareTo(l0Before) >= 0,
-                "L0 release did not restore the locked amount: " + l0After + " < " + l0Before);
+        BigInteger l0After = verifyRelease(key, l0Before);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
                 l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
@@ -278,6 +278,46 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                         + "-> anchor {} -> release (L0 {} -> {})",
                 lockTxId, pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
                 l1AfterMint, burnTxId, anchor.get("blockHash"), l0Before, l0After);
+    }
+
+    /**
+     * Resume leg (opt-in): verify the anchor and release of an already
+     * confirmed burn without repeating lock, mint and burn. A full round trip
+     * waits on several finality epochs, so after a failure in the anchor leg
+     * this re-checks the remaining legs of the same burn.
+     *
+     * <pre>
+     *   -Dbridge.drill.resumeVaultRef=&lt;vaultRef&gt;
+     * </pre>
+     */
+    @Test
+    @EnabledIfSystemProperty(named = "bridge.drill.resumeVaultRef", matches = "\\S+")
+    public void testResumeAnchorAndRelease() throws Exception {
+        PQKey key = wallet.walletKeys(null).get(0);
+        String vaultRef = System.getProperty("bridge.drill.resumeVaultRef");
+        BigInteger l0Before = confirmedBig(contextRoot, key);
+        BridgeLightClientState l0OfL1 = bridgeState(contextRoot, CHAIN_ID);
+        log.info("resume: vaultRef={} L0 balance={} L0 light-client({}) epoch={}",
+                vaultRef, l0Before, CHAIN_ID, l0OfL1.getEpoch());
+        Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
+        log.info("resume: anchor confirmed on L0: block={} l1Height={} burnJson={}",
+                anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
+        BigInteger l0After = verifyRelease(key, l0Before.add(AMOUNT));
+        BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
+        log.info("resume: L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
+                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
+        log.info("BRIDGE DRILL RESUME OK: vaultRef={} anchor={} release (L0 {} -> {})",
+                vaultRef, anchor.get("blockHash"), l0Before, l0After);
+    }
+
+    /** The released amount must confirm back at the wallet key on L0. */
+    private BigInteger verifyRelease(PQKey key, BigInteger expectedAtLeast) throws Exception {
+        BigInteger l0After = waitForBig(contextRoot, key, expectedAtLeast, RELEASE_TIMEOUT_SEC,
+                "L0 release");
+        log.info("L0 balance after release: {} (expected >= {})", l0After, expectedAtLeast);
+        assertTrue(l0After.compareTo(expectedAtLeast) >= 0,
+                "L0 release did not restore the locked amount: " + l0After + " < " + expectedAtLeast);
+        return l0After;
     }
 
     // ---------------------------------------------------------------------
@@ -291,6 +331,11 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
 
     private Map<?, ?> json(byte[] raw) throws Exception {
         return Json.jsonmapper().readValue(raw, Map.class);
+    }
+
+    /** {@code getAnchors} answers with a JSON array, not an object. */
+    private List<?> jsonArray(byte[] raw) throws Exception {
+        return Json.jsonmapper().readValue(raw, List.class);
     }
 
     private BridgeLightClientState bridgeState(String baseUrl, String sourceChainId) throws Exception {
@@ -428,7 +473,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             request.put("chainId", chainId);
             request.put("sinceHeight", 0);
             request.put("limit", 100);
-            Object anchors = json(post(contextRoot + ReqCmd.getAnchors.name(), request));
+            Object anchors = jsonArray(post(contextRoot + ReqCmd.getAnchors.name(), request));
             if (anchors instanceof List<?> list) {
                 for (Object item : list) {
                     if (!(item instanceof Map<?, ?> anchor)) {
