@@ -1799,14 +1799,19 @@ init_setup_pegin() {
 # hex -> bit(64) cast is the only lossless way psql can turn bytea into an int.
 big_ledger_sql() {
     cat <<'SQL'
-SELECT COALESCE(o.toaddress, '') AS address,
-       SUM(('x' || lpad(right(encode(o.coinvalue, 'hex'), 16), 16, '0'))::bit(64)::bigint) AS sat
-FROM outputs o
-WHERE o.confirmed = true
-  AND o.spent = false
-  AND o.tokenid = 'bc'
-GROUP BY 1
-ORDER BY 1;
+SELECT address, SUM(sat) AS sat FROM (
+    SELECT DISTINCT ON (o.hash, o.outputindex)
+           COALESCE(o.toaddress, '') AS address,
+           ('x' || lpad(right(encode(o.coinvalue, 'hex'), 16), 16, '0'))::bit(64)::bigint AS sat
+    FROM outputs o
+    JOIN blocks b ON b.hash = o.blockhash
+    WHERE b.confirmed = true
+      AND o.spent = false
+      AND o.tokenid = 'bc'
+    ORDER BY o.hash, o.outputindex, o.blockhash
+) d
+GROUP BY address
+ORDER BY address;
 SQL
 }
 
@@ -2033,7 +2038,10 @@ stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 
 # validator identity. Fills the per-node PKEYS entry rather than a single
 # exported key, which could be borrowed by another node.
 capture_live_node_config() { # $1=node-index
-    local idx="$1" host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" v m h
+    # `local a="$1" b="${X[$a]}"` expands every word BEFORE assigning, so the
+    # second assignment sees the caller's (unset) `idx` under `set -u`.
+    local idx="$1"
+    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" v m h
     if [ -z "${SERVER_APIKEY:-}" ]; then
         v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
