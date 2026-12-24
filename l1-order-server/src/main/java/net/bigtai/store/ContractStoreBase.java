@@ -437,6 +437,11 @@ public abstract class ContractStoreBase extends PostgreSQLFullBlockStore impleme
 
 	@Override
 	public void insertContractEventCancel(ContractEventCancel orderCancel) throws BlockStoreException {
+		// As with ordercancel, `confirmed` here is a legacy row-validity flag:
+		// the row is inserted by connect once the cancel block is connected and
+		// is always true. Chain confirmation comes from the block evaluation /
+		// reward ancestry, not this column. Repeated connect is idempotent
+		// (duplicate primary key is ignored).
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_CONTRACTEVENTCANCEL_SQL)) {
 			// "blockhash, eventblockhash, confirmed, spent, spenderblockhash,time";

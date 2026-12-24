@@ -64,6 +64,14 @@ import net.bigtai.wallet.FreeStandingTransactionOutput;
 @Service
 public class BridgeService {
 
+    /**
+     * C3 (2026-12-23 connect review): a created release block is recorded as
+     * pending until that block is CONFIRMED. The vault row stays unspent until
+     * confirmation while the pending marker prevents a retry or a second burn
+     * from creating a competing release for the same vault.
+     */
+    public static final String PENDING_RELEASE_SERVICE = "bridge_pending_release";
+
     private static final Logger logger = LoggerFactory.getLogger(BridgeService.class);
 
     @Autowired
@@ -113,7 +121,11 @@ public class BridgeService {
         // node would sign releases for one script while L0 grants the fee
         // exemption (and the peg-out lookup) to another. Fail closed.
         validateVaultMatchesGenesis();
-        if (!bridgeConfiguration.isActive() || isMultisigVault()) {
+        if (!bridgeConfiguration.isActive()) {
+            return;
+        }
+        validateIssuanceMatchesChain();
+        if (isMultisigVault()) {
             return;
         }
         String msg = "bridge.active=true with a SINGLE-KEY vault (bridge.vaultPubKeyHex only): "
@@ -126,6 +138,143 @@ public class BridgeService {
         // healthy and the bridge still works. M-of-N custody is the hardening
         // step; keep the alert at WARN so infra error-level checks do not page.
         logger.warn(msg);
+    }
+
+    /**
+     * C2 (2026-12-23 review): every L1 node derives its issuance verification
+     * rule from the chain's genesis-fixed issuance parameters (or the legacy
+     * shipped single key). The producer must never sign with a threshold or
+     * key set that peers would reject, because every peer would reject the
+     * mint while the L0 collateral stays locked. Refuse to start an active
+     * bridge whose issuance mode/key set/threshold does not match that rule.
+     */
+    private void validateIssuanceMatchesChain() {
+        if (bridgeConfiguration == null || networkParameters == null) {
+            return;
+        }
+        List<String> pubList = bridgeConfiguration.getIssuancePubKeyHexList();
+        List<String> priList = bridgeConfiguration.getIssuancePriKeyHexList();
+        boolean listMode = (pubList != null && !pubList.isEmpty())
+                || (priList != null && !priList.isEmpty());
+        String configuredPub = bridgeConfiguration.getIssuancePubKeyHex();
+        String configuredPri = bridgeConfiguration.getIssuancePriKeyHex();
+        boolean singleConfigured = (configuredPub != null && !configuredPub.isBlank())
+                || (configuredPri != null && !configuredPri.isBlank());
+        if (!listMode && !singleConfigured) {
+            return; // this node only holds vault/peg-out keys
+        }
+        ChainIssuanceKey.Rule rule;
+        if (listMode) {
+            try {
+                rule = ChainIssuanceKey.resolveRule(networkParameters, configuredPub);
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        "cannot resolve the chain issuance rule for " + networkParameters.getChainId()
+                                + "; refusing to start an active bridge", e);
+            }
+            if (!rule.genesisFixed()) {
+                throw new IllegalStateException(
+                        "bridge.active=true with M-of-N issuance keys is not supported by the chain "
+                                + "issuance rule: the chain has no genesis-fixed M-of-N issuance rule "
+                                + "and verifies a single key, so peers would reject every mint; refusing to start");
+            }
+            java.util.Set<String> expected = new java.util.HashSet<>();
+            for (String key : rule.pubKeyHexList()) {
+                expected.add(key.trim().toLowerCase(java.util.Locale.ROOT));
+            }
+            if (pubList == null || pubList.isEmpty()) {
+                throw new IllegalStateException(
+                        "bridge.issuancePubKeyHexList is required for the chain's M-of-N issuance rule; refusing to start");
+            }
+            java.util.Set<String> configuredPubSet = new java.util.HashSet<>();
+            for (String key : pubList) {
+                if (key == null || key.isBlank()) {
+                    throw new IllegalStateException(
+                            "bridge.issuancePubKeyHexList contains an empty key; refusing to start");
+                }
+                configuredPubSet.add(key.trim().toLowerCase(java.util.Locale.ROOT));
+            }
+            if (!configuredPubSet.equals(expected)
+                    || bridgeConfiguration.getIssuanceM() != rule.required()) {
+                throw new IllegalStateException(
+                        "bridge.issuancePubKeyHexList / bridge.issuanceM (" + bridgeConfiguration.getIssuanceM()
+                                + ") does not match the chain's genesis-fixed issuance rule ("
+                                + rule.required() + "-of-" + expected.size() + ") for "
+                                + networkParameters.getChainId() + "; every peer would reject its mints, refusing to start");
+            }
+            if (priList != null && !priList.isEmpty()) {
+                int signers = 0;
+                for (String pri : priList) {
+                    if (pri == null || pri.isBlank()) {
+                        continue;
+                    }
+                    String derivedPub;
+                    try {
+                        derivedPub = Utils.HEX.encode(
+                                PQKey.fromPrivateKeyHex(pri.trim()).getPublicKeyBytes())
+                                .toLowerCase(java.util.Locale.ROOT);
+                    } catch (Exception e) {
+                        throw new IllegalStateException(
+                                "bridge.issuancePriKeyHexList contains an invalid private key; refusing to start", e);
+                    }
+                    if (!expected.contains(derivedPub)) {
+                        throw new IllegalStateException(
+                                "bridge.issuancePriKeyHexList contains a key not authorized by the chain's "
+                                        + "issuance rule for " + networkParameters.getChainId()
+                                        + "; every peer would reject its mints, refusing to start");
+                    }
+                    signers++;
+                }
+                if (signers < rule.required()) {
+                    throw new IllegalStateException(
+                            "bridge.issuancePriKeyHexList holds only " + signers
+                                    + " authorized signers but the chain requires " + rule.required()
+                                    + "; refusing to start");
+                }
+            }
+            return;
+        }
+        String chainPubKeyHex;
+        try {
+            rule = ChainIssuanceKey.resolveRule(networkParameters, configuredPub);
+            if (rule.pubKeyHexList().size() != 1 || rule.required() != 1) {
+                throw new IllegalStateException(
+                        "bridge.issuancePubKeyHex configures a single issuance key but the chain's "
+                                + "genesis-fixed issuance rule is " + rule.required() + "-of-"
+                                + rule.pubKeyHexList().size() + "; configure the matching key list; refusing to start");
+            }
+            chainPubKeyHex = rule.pubKeyHexList().get(0);
+        } catch (Exception e) {
+            if (e instanceof IllegalStateException) {
+                throw (IllegalStateException) e;
+            }
+            throw new IllegalStateException(
+                    "cannot resolve the chain issuance key for " + networkParameters.getChainId()
+                            + "; refusing to start an active bridge", e);
+        }
+        if (configuredPub != null && !configuredPub.isBlank()
+                && !configuredPub.trim().equalsIgnoreCase(chainPubKeyHex)) {
+            throw new IllegalStateException(
+                    "bridge.issuancePubKeyHex does not match the chain's issuance key for "
+                            + networkParameters.getChainId()
+                            + "; every peer would reject its mints, refusing to start");
+        }
+        if (configuredPri != null && !configuredPri.isBlank()) {
+            String derivedPub;
+            try {
+                derivedPub = Utils.HEX.encode(
+                        PQKey.fromPrivateKeyHex(configuredPri.trim()).getPublicKeyBytes());
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        "bridge.issuancePriKeyHex is not a valid private key; refusing to start", e);
+            }
+            if (!derivedPub.equalsIgnoreCase(chainPubKeyHex)) {
+                throw new IllegalStateException(
+                        "bridge.issuancePriKeyHex does not correspond to the chain's issuance key for "
+                                + networkParameters.getChainId()
+                                + "; every peer would reject its mints, refusing to start");
+            }
+        }
     }
 
     /**
@@ -638,7 +787,40 @@ public class BridgeService {
             return;
         }
 
-        LayerAnchor.AnchorBurn burn = LayerAnchor.AnchorBurn.fromJson(anchor.getBurnJson());
+        List<LayerAnchor.AnchorBurn> burns = AnchorBurnList.parse(anchor.getBurnJson());
+        if (burns.isEmpty()) {
+            logger.warn("Peg-out anchor has an empty burn list, chain {} height {}",
+                    anchor.getChainId(), anchor.getL1Height());
+            return;
+        }
+        Exception firstFailure = null;
+        for (LayerAnchor.AnchorBurn burn : burns) {
+            try {
+                processPegOutBurn(anchor, burn, store);
+            } catch (Exception e) {
+                logger.warn("Peg-out burn {} on chain {} height {} failed: {}",
+                        burn != null ? burn.getVaultRef() : null, anchor.getChainId(),
+                        anchor.getL1Height(), e.getMessage());
+                if (firstFailure == null) {
+                    firstFailure = e;
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    /**
+     * Settles one embedded burn. Called once per burn in the anchor's burn
+     * list (H3): a failure on one burn is isolated so the remaining burns in
+     * the same anchor can still settle.
+     */
+    private void processPegOutBurn(AnchorRecord anchor, LayerAnchor.AnchorBurn burn,
+            BlockStoreInterface store) throws Exception {
+        if (burn == null) {
+            return;
+        }
         // The vault is keyed by the L1 DESTINATION chain id (the chain the
         // wrapped tokens live on) — the peg-in saved it under that id, so the
         // lookup here uses the anchor's L1 chain id, not the node's own.
@@ -652,6 +834,41 @@ public class BridgeService {
         if (vault.isSpent()) {
             logger.warn("Peg-out vault {} already released", burn.getVaultRef());
             return;
+        }
+        String pendingKey = pendingReleaseKey(vault);
+        byte[] pendingRaw = store.getPosState(PENDING_RELEASE_SERVICE, pendingKey);
+        if (pendingRaw != null && pendingRaw.length > 0) {
+            String pendingHashHex = new String(pendingRaw, java.nio.charset.StandardCharsets.UTF_8).trim();
+            Sha256Hash pendingHash = null;
+            try {
+                pendingHash = Sha256Hash.wrap(pendingHashHex);
+            } catch (RuntimeException malformed) {
+                // Corrupt marker: clear it and rebuild below.
+            }
+            if (pendingHash != null) {
+                Block pendingBlock = store.get(pendingHash);
+                if (pendingBlock != null) {
+                    if (store.isBlockConfirmed(pendingHash)) {
+                        // Confirmation should already have applied this; heal
+                        // a partially applied confirm without releasing twice.
+                        store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                                vault.getUtxoIndex());
+                        store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+                        logger.info("Peg-out vault {} pending release {} was already confirmed; marked spent",
+                                burn.getVaultRef(), pendingHash);
+                        return;
+                    }
+                    // Resubmit the SAME pending release instead of building a
+                    // competing block that would conflict with it.
+                    blockSaveService.broadcastBlock(pendingBlock);
+                    logger.info("Peg-out vault {} release block {} still pending; resubmitted",
+                            burn.getVaultRef(), pendingHash);
+                    return;
+                }
+            }
+            // The recorded release block is gone (mandatory save rolled back or
+            // pruned). Drop the stale marker so a fresh release can be built.
+            store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
         }
         // R5: peg-out is ALL-OR-NOTHING per vault. A partial burn is rejected:
         // returning the remainder as a change output would strand it (the vault
@@ -739,13 +956,27 @@ public class BridgeService {
             return;
         }
         releaseBlock.addTransaction(tx);
+        releaseBlock.invalidateTransactionHashes();
+        // Record the pending release BEFORE persisting the block; if the save
+        // fails the marker is cleared/rolled back, and if it succeeds the
+        // vault remains unspent until this release block is confirmed.
+        store.savePosState(PENDING_RELEASE_SERVICE, pendingKey,
+                releaseBlock.getHash().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            blockSaveService.saveBlockPermissive(releaseBlock, store);
+        } catch (Exception e) {
+            store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+            throw e;
+        }
 
-        blockSaveService.saveBlockPermissive(releaseBlock, store);
-        store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(), vault.getUtxoIndex());
-
-        logger.info("Peg-out: released {} to {} for vault {} (burn from anchor {}:{})",
-                amount.toString(), burn.getRecipient(), burn.getVaultRef(),
+        logger.info("Peg-out: scheduled {} to {} for vault {} in release block {} (burn from anchor {}:{})",
+                amount.toString(), burn.getRecipient(), burn.getVaultRef(), releaseBlock.getHash(),
                 anchor.getChainId(), anchor.getL1Height());
+    }
+
+    /** Stable pending-release key for one vault row (chain, output block, index). */
+    private static String pendingReleaseKey(VaultRecord vault) {
+        return vault.getChainId() + "|" + vault.getUtxoBlockHash() + "|" + vault.getUtxoIndex();
     }
 
     /**
@@ -796,24 +1027,30 @@ public class BridgeService {
     }
 
     VaultRecord findVault(String chainId, String vaultRef, BlockStoreInterface store) throws Exception {
-        String[] parts = vaultRef.split(":");
-        if (parts.length != 2) {
+        if (chainId == null || vaultRef == null || store == null) {
             return null;
         }
-        Sha256Hash blockHash = Sha256Hash.wrap(parts[0]);
-        long index = Long.parseLong(parts[1]);
         List<VaultRecord> vaults = store.getVaultUTXOsByChainId(chainId, false);
         for (VaultRecord v : vaults) {
-            if (!vaultRecordLive(v, store)) {
+            if (v == null || !vaultRecordLive(v, store)) {
                 continue;
             }
-            // Canonical 2026-12-23 vaultRef is the peg-in block's vault OUTPUT
-            // outpoint (<pegInBlockHash>:0). Keep accepting the legacy source
-            // outpoint for already-created records/tests.
-            if (v.getPegInBlockHash() != null && v.getPegInBlockHash().equals(blockHash) && index == 0) {
-                return v;
+            // M1 (2026-12-23 review): L0 consensus requires the burn's vaultRef
+            // and VaultReleaseInfo.vaultRef to be the EXACT canonical peg-in
+            // OUTPUT outpoint (<pegInBlockHash>:0, or <utxoBlockHash>:0 for
+            // legacy rows without a containing block). Accepting a legacy source
+            // outpoint or a non-canonical spelling here only built a release
+            // block that L0 deterministically rejects.
+            Sha256Hash canonicalBlock = v.getPegInBlockHash() != null
+                    ? v.getPegInBlockHash() : v.getUtxoBlockHash();
+            if (canonicalBlock == null) {
+                continue;
             }
-            if (v.getUtxoBlockHash().equals(blockHash) && v.getUtxoIndex() == index) {
+            if (v.getPegInBlockHash() == null && v.getUtxoIndex() != 0) {
+                continue;
+            }
+            String canonicalRef = VaultReleaseInfo.canonicalVaultRef(canonicalBlock, 0L);
+            if (canonicalRef.equals(vaultRef)) {
                 return v;
             }
         }
@@ -849,11 +1086,14 @@ public class BridgeService {
                     continue;
                 }
                 VaultRecord vault = findVaultRecordByRef(store, info.getChainId(), info.getVaultRef());
-                if (vault != null && vault.isSpent()) {
-                    store.setVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
-                            vault.getUtxoIndex(), false);
-                    logger.info("Cleared spent marker for vault {} rolled back by block {}",
-                            info.getVaultRef(), block.getHashAsString());
+                if (vault != null) {
+                    if (vault.isSpent()) {
+                        store.setVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                                vault.getUtxoIndex(), false);
+                        logger.info("Cleared spent marker for vault {} rolled back by block {}",
+                                info.getVaultRef(), block.getHashAsString());
+                    }
+                    clearPendingReleaseIfBlock(store, vault, block.getHash());
                 }
             }
         }
@@ -888,9 +1128,12 @@ public class BridgeService {
                     continue;
                 }
                 VaultRecord vault = findVaultRecordByRef(store, info.getChainId(), info.getVaultRef());
-                if (vault != null && !vault.isSpent()) {
-                    store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
-                            vault.getUtxoIndex());
+                if (vault != null) {
+                    if (!vault.isSpent()) {
+                        store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                                vault.getUtxoIndex());
+                    }
+                    clearPendingRelease(store, vault);
                 }
                 continue;
             }
@@ -914,6 +1157,23 @@ public class BridgeService {
                 logger.debug("CROSSTANGLE tx in block {} is not a peg-in: {}",
                         block.getHashAsString(), notPegIn.getMessage());
             }
+        }
+    }
+
+    private static void clearPendingRelease(BlockStoreInterface store, VaultRecord vault) throws Exception {
+        store.deletePosState(PENDING_RELEASE_SERVICE, pendingReleaseKey(vault));
+    }
+
+    private static void clearPendingReleaseIfBlock(BlockStoreInterface store, VaultRecord vault,
+            Sha256Hash blockHash) throws Exception {
+        String key = pendingReleaseKey(vault);
+        byte[] raw = store.getPosState(PENDING_RELEASE_SERVICE, key);
+        if (raw == null) {
+            return;
+        }
+        String recorded = new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim();
+        if (blockHash != null && blockHash.toString().equals(recorded)) {
+            store.deletePosState(PENDING_RELEASE_SERVICE, key);
         }
     }
 

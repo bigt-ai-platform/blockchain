@@ -32,8 +32,13 @@ public class LayerAnchor implements Serializable {
 
     private static final long serialVersionUID = 2L;
 
-    /** Binary format version; 1 = canonical (eventId, spvProof, burn). */
-    private static final byte FORMAT_VERSION = 1;
+    /**
+     * Binary format version. 2 = canonical (eventId, spvProof, burn list):
+     * one anchor at a height can carry multiple confirmed burn events (H3),
+     * each covered by the same anchor signature. Version 1 remains readable.
+     */
+    private static final byte FORMAT_VERSION = 2;
+    private static final byte FORMAT_VERSION_V1 = 1;
 
     /**
      * V4 (2026-12-17 review): hard caps on length-prefixed anchor fields. The
@@ -43,6 +48,7 @@ public class LayerAnchor implements Serializable {
     private static final int MAX_ANCHOR_FIELD = 1 << 20;
     private static final int MAX_PROOF_FIELD = 1 << 20;
     private static final int MAX_BURN_FIELD = 1 << 16;
+    private static final int MAX_BURNS = 64;
     private static final int MAX_SIGNATURE_FIELD = 1 << 16;
     private static final int MAX_SIGNATURES = 64;
     private static final int MAX_QUORUM_KEYS = 64;
@@ -65,6 +71,8 @@ public class LayerAnchor implements Serializable {
     private java.util.List<byte[]> signatures = new java.util.ArrayList<>();
     private MerkleProof spvProof;
     private AnchorBurn burn;
+    /** Additional burns after {@link #burn} (the first burn). */
+    private java.util.List<AnchorBurn> extraBurns = new java.util.ArrayList<>();
 
     public LayerAnchor() {
     }
@@ -218,6 +226,56 @@ public class LayerAnchor implements Serializable {
 
     public void setBurn(AnchorBurn burn) {
         this.burn = burn;
+        this.extraBurns = new java.util.ArrayList<>();
+    }
+
+    /** All burn events committed by this anchor, first burn first. */
+    public java.util.List<AnchorBurn> getBurns() {
+        java.util.List<AnchorBurn> out = new java.util.ArrayList<>();
+        if (burn != null) {
+            out.add(burn);
+        }
+        if (extraBurns != null) {
+            for (AnchorBurn b : extraBurns) {
+                if (b != null) {
+                    out.add(b);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Replaces the committed burn list. */
+    public void setBurns(java.util.List<AnchorBurn> burns) {
+        this.burn = null;
+        this.extraBurns = new java.util.ArrayList<>();
+        if (burns == null) {
+            return;
+        }
+        for (AnchorBurn b : burns) {
+            if (b == null) {
+                continue;
+            }
+            if (this.burn == null) {
+                this.burn = b;
+            } else {
+                this.extraBurns.add(b);
+            }
+        }
+    }
+
+    public void addBurn(AnchorBurn b) {
+        if (b == null) {
+            return;
+        }
+        if (burn == null) {
+            burn = b;
+        } else {
+            if (extraBurns == null) {
+                extraBurns = new java.util.ArrayList<>();
+            }
+            extraBurns.add(b);
+        }
     }
 
     /**
@@ -266,12 +324,15 @@ public class LayerAnchor implements Serializable {
             } else {
                 dos.writeInt(0);
             }
-            if (burn != null) {
-                byte[] burnBytes = burn.toByteArray();
+            java.util.List<AnchorBurn> committedBurns = getBurns();
+            if (committedBurns.size() > MAX_BURNS) {
+                throw new IOException("too many anchor burns: " + committedBurns.size());
+            }
+            dos.writeInt(committedBurns.size());
+            for (AnchorBurn b : committedBurns) {
+                byte[] burnBytes = b.toByteArray();
                 dos.writeInt(burnBytes.length);
                 dos.write(burnBytes);
-            } else {
-                dos.writeInt(0);
             }
             dos.flush();
             return baos.toByteArray();
@@ -329,7 +390,7 @@ public class LayerAnchor implements Serializable {
         ByteArrayInputStream bais = new ByteArrayInputStream(data);
         DataInputStream dis = new DataInputStream(bais);
         int version = dis.readUnsignedByte();
-        if (version != FORMAT_VERSION) {
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V1) {
             // Legacy binary layout: no version byte, chainId first.
             return parse(data);
         }
@@ -352,11 +413,24 @@ public class LayerAnchor implements Serializable {
             dis.readFully(proofBytes);
             anchor.spvProof = MerkleProof.parse(proofBytes);
         }
-        int burnLen = checkedLength(dis.readInt(), dis.available(), MAX_BURN_FIELD);
-        if (burnLen > 0) {
-            byte[] burnBytes = new byte[burnLen];
-            dis.readFully(burnBytes);
-            anchor.burn = AnchorBurn.parse(burnBytes);
+        if (version == FORMAT_VERSION_V1) {
+            int burnLen = checkedLength(dis.readInt(), dis.available(), MAX_BURN_FIELD);
+            if (burnLen > 0) {
+                byte[] burnBytes = new byte[burnLen];
+                dis.readFully(burnBytes);
+                anchor.burn = AnchorBurn.parse(burnBytes);
+            }
+        } else {
+            int burnCount = checkedLength(dis.readInt(), dis.available(), MAX_BURNS);
+            for (int i = 0; i < burnCount; i++) {
+                int burnLen = checkedLength(dis.readInt(), dis.available(), MAX_BURN_FIELD);
+                if (burnLen <= 0) {
+                    throw new IOException("invalid empty anchor burn");
+                }
+                byte[] burnBytes = new byte[burnLen];
+                dis.readFully(burnBytes);
+                anchor.addBurn(AnchorBurn.parse(burnBytes));
+            }
         }
         int sigLen = checkedLength(dis.readInt(), dis.available(), MAX_SIGNATURE_FIELD);
         if (sigLen > 0) {
@@ -414,12 +488,12 @@ public class LayerAnchor implements Serializable {
                 && Objects.equals(eventId, that.eventId)
                 && Objects.equals(l1RewardHeadHash, that.l1RewardHeadHash)
                 && Objects.equals(confirmedRoot, that.confirmedRoot)
-                && Objects.equals(burn, that.burn);
+                && Objects.equals(getBurns(), that.getBurns());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, burn);
+        return Objects.hash(chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, getBurns());
     }
 
     /**

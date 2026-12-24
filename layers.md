@@ -287,8 +287,11 @@ L1 side (`PegInWatcherService.pollPegIns` → `processPegInFromL0`, every
    reorg cannot leave wrapped supply unbacked.
 4. `issueWrappedTokens` mints wrapped tokens to the beneficiary as a
    **zero-input CROSSTANGLE** issuance block, signed by the dedicated L1
-   **issuance key(s)** (`bridge.issuancePriKeyHex`, or an M-of-N set via
-   `bridge.issuancePriKeyHexList`/`issuanceM`; the vault key stays on L0).
+   **issuance key** (`bridge.issuancePriKeyHex`; the vault key stays on L0).
+   The chain rule (`ChainIssuanceKey`) resolves exactly one issuance key, so an
+   active bridge configured with `bridge.issuancePubKeyHexList`/`issuanceM` or
+   with a key that does not match the chain's key refuses to start instead of
+   producing mints every peer rejects.
 5. The issued marker is written only when the issuance block **confirms**
    (`L1CrosstangleHandler.confirm`, keyed by the confirming block hash) and is
    removed on unconfirm, so a reorged/rejected issuance is retried on the next
@@ -539,13 +542,14 @@ threshold — `AnchorPostService` skips posting unless
   peg-out. Mitigation: M-of-N quorum (`anchor.chainPubKeys`), the freeze list
   (`anchor.disabledChains`), and the FLOW INVARIANT bounding total outflow to
   locked collateral.
-- **The issuance key may be single-key or M-of-N.** With
-  `bridge.issuancePubKeyHexList`/`issuanceM` configured, a mint needs a quorum
-  of distinct authorized keys (threshold issuance). Single-key issuance
-  (`bridge.issuancePubKeyHex`) remains the default. Compromising the issuance
-  key(s) mints unbacked *wrapped* tokens on L1 (inflating L1 supply), but it
-  cannot alone drain L0: a peg-out also needs a valid, finalized anchor with a
-  burn signed by the anchor quorum, and is bounded by `sumUnspentVaultValue`.
+- **The chain issuance key is single-key today.** `L1CrosstangleHandler` can
+  verify an M-of-N quorum from `bridge.issuancePubKeyHexList`/`issuanceM`, but
+  every L1 node derives its chain rule from `ChainIssuanceKey`, which carries
+  exactly one key; an active producer configured for M-of-N or with a different
+  key therefore refuses to start (C2). Compromising the issuance key mints
+  unbacked *wrapped* tokens on L1 (inflating L1 supply), but it cannot alone
+  drain L0: a peg-out also needs a valid, finalized anchor with a burn signed by
+  the anchor quorum, and is bounded by `sumUnspentVaultValue`.
 - **The vault is operator-custodial** — releases are driven by the L0 node
   holding the vault key(s) (`AnchorWatcherService`/`PegOutRetryService`). Use
   M-of-N multisig (`vaultM`-of-N) so no single key/node controls collateral;
@@ -562,8 +566,11 @@ threshold — `AnchorPostService` skips posting unless
   existence and finality. Minting therefore fails closed unless the operator
   explicitly sets `bridge.trustedL0Source=true` (and, if finality is disabled
   for a dev/test harness, `bridge.allowUnfinalizedIssuance=true`).
-- **Anchor adoption is reversible (C-3).** The L1 anchor watcher adopts
-  L0-confirmed anchors, and re-scans unconfirmed L0 anchor rows: an anchor that
+- **Anchor adoption is reversible (C-3) and requires explicit L0 trust (H2).**
+  The L1 anchor watcher only polls and adopts L0 anchors when
+  `bridge.trustedL0Source=true`; without it a forged `confirmed` flag can change
+  neither the L1 head nor local anchor rows. It adopts L0-confirmed anchors and
+  re-scans unconfirmed L0 anchor rows: an anchor that
   L0 later unconfirms has its local row downgraded and the watcher re-adopts the
   highest still-confirmed anchor. Locally confirmed anchors below the fetch
   floor are additionally re-checked by block hash, so a low anchor L0 later

@@ -37,6 +37,7 @@ public abstract class LifecycleBasisController {
             checkDefault(statusCollector);
             checkDataStore(statusCollector);
             checkKafka(statusCollector);
+            checkConnectConfiguration(statusCollector);
             return buildLifecycleStatus(statusCollector);
         } catch (Exception exp) {
             log.error("Liveness/Readiness Check failed:" + exp.getMessage(), exp);
@@ -53,6 +54,22 @@ public abstract class LifecycleBasisController {
 
     private StatusCollector checkDefault(StatusCollector status) {
         status.setOkMessage("default");
+        return status;
+    }
+
+    /**
+     * A missing/no-op connect handler is a local deployment error that cannot
+     * resolve by retrying the queue; surface it as not-ready instead of an
+     * endless silent deferral.
+     */
+    private StatusCollector checkConnectConfiguration(StatusCollector status) {
+        if (net.bigtai.server.service.base.ConnectConfigurationHealth.hasFailures()) {
+            String summary = net.bigtai.server.service.base.ConnectConfigurationHealth.summary();
+            log.error("connect configuration failure: {}", summary);
+            status.setFailedMessage("connect-config(" + summary + ")");
+        } else {
+            status.setOkMessage("connect-config");
+        }
         return status;
     }
 

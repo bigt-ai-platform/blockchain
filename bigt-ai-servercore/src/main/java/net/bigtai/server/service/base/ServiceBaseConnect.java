@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.BlockEvaluationDisplay;
 import net.bigtai.core.Coin;
 import net.bigtai.core.ContractEventCancel;
@@ -52,6 +53,19 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 		implements net.bigtai.server.service.base.handler.ContractConnectSupport {
 
 	private static final Logger logger = LoggerFactory.getLogger(ServiceBaseConnect.class);
+
+	/**
+	 * Fallback requirement when NO handler is registered at all: these protocol
+	 * block types insert consensus-visible connect rows on every chain that
+	 * accepts them. The authoritative declaration is
+	 * {@link net.bigtai.server.service.base.handler.BlockTypeHandler#connectStateRequired()};
+	 * this set only lets a missing registration fail closed instead of silently
+	 * no-op connecting.
+	 */
+	private static final java.util.EnumSet<BlockType> DEFAULT_CONNECT_STATE_REQUIRED =
+			java.util.EnumSet.of(BlockType.BLOCKTYPE_TOKEN_CREATION, BlockType.BLOCKTYPE_ORDER_OPEN,
+					BlockType.BLOCKTYPE_ORDER_CANCEL, BlockType.BLOCKTYPE_CONTRACT_EVENT,
+					BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
 
 	public ServiceBaseConnect(ServerConfiguration serverConfiguration, NetworkParameters networkParameters,
 			CacheBlockService cacheBlockService, ObjectMapper jsonmapper) {
@@ -130,7 +144,7 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 		}
 		if (!allUtxos.isEmpty()) {
 			blockStore.addUnspentTransactionOutput(allUtxos);
-			if (!net.bigtai.store.DatabaseFullBlockStoreBase.isCacheSkipped()) {
+			if (cacheBlockService != null && !net.bigtai.store.DatabaseFullBlockStoreBase.isCacheSkipped()) {
 				// Large batches: one bulk cache clear instead of thousands of
 				// individual evictions (per-UTXO eviction dominated beacon
 				// connect for 2k-tx batch blocks).
@@ -145,13 +159,60 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 	}
 
 	public void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
+		connectTypeSpecificUTXOs(block, blockStore, null);
+	}
+
+	/**
+	 * True when {@code type} is declared stateful by its registered handler (or,
+	 * when no handler is registered, by the protocol-level fallback set).
+	 */
+	public static boolean connectStateRequiredFor(net.bigtai.server.service.base.handler.BlockTypeHandler handler,
+			BlockType type) {
+		if (handler != null) {
+			return handler.connectStateRequired();
+		}
+		return type != null && DEFAULT_CONNECT_STATE_REQUIRED.contains(type);
+	}
+
+	@Override
+	protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore,
+			net.bigtai.core.Sha256Hash branchAnchor) throws BlockStoreException {
+		if (block == null) {
+			return;
+		}
 		// Layer strategy: delegate to a registered handler if present.
 		java.util.Optional<net.bigtai.server.service.base.handler.BlockTypeHandler> handler =
 				handlerFor(block.getBlockType());
 		if (handler.isPresent()) {
+			net.bigtai.server.service.base.handler.BlockTypeHandler h = handler.get();
+			if (h.connectStateRequired() && !implementsConnect(h)) {
+				ConnectConfigurationException error = new ConnectConfigurationException(
+						"handler " + h.getClass().getName() + " for " + block.getBlockType()
+								+ " requires connect state but does not implement connect (block "
+								+ block.getHash() + ")");
+				ConnectConfigurationHealth.report(block.getBlockType(), error.getMessage());
+				logger.error(error.getMessage());
+				throw error;
+			}
+			net.bigtai.core.Sha256Hash effectiveAnchor = branchAnchor;
+			if (effectiveAnchor == null) {
+				effectiveAnchor = ReferenceVerdicts.branchAnchorOf(blockStore);
+			}
+			if (effectiveAnchor == null && h.connectUsesBranchAnchor()) {
+				effectiveAnchor = net.bigtai.server.stablecoin.StablecoinPolicySupport
+						.branchAnchorForBlock(block, blockStore);
+			}
+			if (effectiveAnchor == null && h.connectUsesBranchAnchor()) {
+				// Branch-anchored connect must never derive from node-local token
+				// rows: defer until the block's branch ancestry is available.
+				throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+						"connect branch anchor is unavailable for " + block.getBlockType() + " block "
+								+ block.getHash());
+			}
 			SolidityContext ctx = SolidityContext.connectContext(block, blockStore, this,
-					authoritativeConnectChainlength(block, blockStore));
-			handler.get().connect(ctx);
+					effectiveAnchor);
+			h.connect(ctx);
+			ConnectConfigurationHealth.clear(block.getBlockType());
 			return;
 		}
 		// fallback when no handler registered
@@ -159,29 +220,36 @@ public class ServiceBaseConnect extends ServiceBaseConfirmation
 
 		case BLOCKTYPE_TOKEN_CREATION:
 			connectToken(block, blockStore);
+			ConnectConfigurationHealth.clear(block.getBlockType());
 			break;
 
 		default:
+			if (DEFAULT_CONNECT_STATE_REQUIRED.contains(block.getBlockType())) {
+				ConnectConfigurationException error = new ConnectConfigurationException(
+						"no type-specific connect handler registered for " + block.getBlockType()
+								+ " block " + block.getHash());
+				ConnectConfigurationHealth.report(block.getBlockType(), error.getMessage());
+				logger.error(error.getMessage());
+				throw error;
+			}
 			break;
 
 		}
 	}
 
 	/**
-	 * Chain position available at connect time. The block's evaluation row can
-	 * carry the chainlength assigned when it was connected; otherwise -1 means
-	 * "unknown" (handlers must defer height-dependent rules).
+	 * True when the handler class actually overrides the default no-op
+	 * {@code connect}. A validation-only handler that inherits the interface
+	 * default would otherwise silently skip consensus-visible state.
 	 */
-	private long authoritativeConnectChainlength(Block block, BlockStoreInterface blockStore) {
+	private static boolean implementsConnect(net.bigtai.server.service.base.handler.BlockTypeHandler handler) {
 		try {
-			net.bigtai.core.BlockEvaluation evaluation = blockStore.getBlockEvaluationsByhashs(block.getHash());
-			if (evaluation != null && evaluation.getChainlength() >= 0) {
-				return evaluation.getChainlength();
-			}
-		} catch (Exception ignored) {
-			// unknown at connect time
+			java.lang.reflect.Method connect = handler.getClass()
+					.getMethod("connect", SolidityContext.class);
+			return connect.getDeclaringClass() != net.bigtai.server.service.base.handler.BlockTypeHandler.class;
+		} catch (NoSuchMethodException e) {
+			return false;
 		}
-		return -1L;
 	}
 
 	public void connectToken(Block block, BlockStoreInterface blockStore) throws BlockStoreException {

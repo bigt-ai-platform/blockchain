@@ -7,11 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -23,6 +25,7 @@ import net.bigtai.core.OrderCancelInfo;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Token;
@@ -34,11 +37,50 @@ import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.SolidityState;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.base.ReferenceVerdicts;
+import net.bigtai.server.service.base.OrderRecordDerivation;
+import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.store.BlockStoreInterface;
 
 class OrderValidationSupportTest {
 
     private final NetworkParameters params = TestParams.get();
+
+    private static final Sha256Hash TOKEN_ISSUANCE_BLOCK =
+            Sha256Hash.of("token-issuance-block".getBytes());
+
+    /** Branch beacon whose reward ancestry confirms TOKEN_ISSUANCE_BLOCK. */
+    private Block branchAnchorBeacon() {
+        Block genesis = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
+        Block beacon = Block.setBlock7(params, genesis.getHash(), genesis.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        RewardInfo reward = new RewardInfo(genesis.getHash(),
+                new java.util.HashSet<>(java.util.Set.of(TOKEN_ISSUANCE_BLOCK)), 10L);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("RewardInfo");
+        tx.setData(reward.toByteArray());
+        beacon.addTransaction(tx);
+        return beacon;
+    }
+
+    private Sha256Hash stubBranchAnchor(BlockStoreInterface store) throws Exception {
+        Block anchor = branchAnchorBeacon();
+        when(store.get(anchor.getHash())).thenReturn(anchor);
+        String summary = "B|1\nA|" + TOKEN_ISSUANCE_BLOCK + "\n";
+        when(store.getPosState(ReferenceVerdicts.OUTCOME_SERVICE,
+                "sum|" + Utils.HEX.encode(anchor.getHash().getBytes())))
+                .thenReturn(ReferenceVerdicts.frameSummary(summary));
+        return anchor.getHash();
+    }
+
+    private Token branchToken(String tokenid, int decimals) {
+        Token token = new Token(tokenid, tokenid);
+        token.setDecimals(decimals);
+        token.setBlockHash(TOKEN_ISSUANCE_BLOCK);
+        return token;
+    }
 
     private OrderRecord record(String offerToken, long offerValue, String targetToken, long targetValue,
             int decimals) {
@@ -101,15 +143,15 @@ class OrderValidationSupportTest {
                 NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
-        Token target = new Token("target", "Target");
-        target.setDecimals(2);
+        Token target = branchToken("target", 2);
         when(store.getTokenID("target")).thenReturn(List.of(target));
+        Sha256Hash anchor = stubBranchAnchor(store);
 
         OrderValidationSupport support = new OrderValidationSupport(params, store);
         assertEquals(SolidityState.State.Success, support.checkFullOrderOpen(block, 10, true).getState(),
                 "a v1 BIG order funds fee + escrow from one burn");
 
-        support.connectOrder(block);
+        support.connectOrder(block, anchor);
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
         verify(store).insertOrder(inserted.capture());
@@ -124,6 +166,58 @@ class OrderValidationSupportTest {
         info.setVersion(1);
         new OrderValidationSupport(params, null).versionPrice(r, info);
         assertEquals(java.math.BigInteger.valueOf(50), r.getPrice());
+    }
+
+    @Test
+    void connectRepairsExistingStaleOrderRowInsteadOfKeepingOldDerivedFields() throws Exception {
+        PQKey key = PQKey.createNew();
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000);
+        java.math.BigInteger burn = escrow.add(
+                java.math.BigInteger.valueOf(params.getDefaultFee()));
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(key.getPubKey());
+        info.setBeneficiaryAddress(key.toAddressString(params));
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of("stale-funding".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        UTXO funding = new UTXO(Sha256Hash.of("stale-funding".getBytes()), 0,
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), false,
+                new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        OrderBlockStore store = mock(OrderBlockStore.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        Token target = branchToken("target", 2);
+        when(store.getTokenID("target")).thenReturn(List.of(target));
+        Sha256Hash anchor = stubBranchAnchor(store);
+        OrderRecord stale = new OrderRecord(block.getHash(), Sha256Hash.ZERO_HASH,
+                java.math.BigInteger.ONE, "bogus", false, false, null, java.math.BigInteger.ONE,
+                "bogus", new byte[] { 9 }, 1L, 1L, Side.SELL.name(), "wrong", "bogus",
+                java.math.BigInteger.ZERO, 99);
+        when(store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH)).thenReturn(stale);
+
+        new OrderValidationSupport(params, store).connectOrder(block, anchor);
+
+        ArgumentCaptor<OrderRecord> repaired = ArgumentCaptor.forClass(OrderRecord.class);
+        verify(store).updateOrderDerivedFields(repaired.capture());
+        verify(store, never()).insertOrder(any());
+        OrderRecord expected = OrderRecordDerivation.derive(block, params, store, false, anchor);
+        assertTrue(OrderRecordDerivation.sameDerivedFields(expected, repaired.getValue()),
+                "an existing stale row must be repaired to the deterministic derivation");
+        assertEquals(escrow, repaired.getValue().getOfferValue());
+        assertEquals(2, repaired.getValue().getTokenDecimals());
     }
 
     @Test
@@ -283,8 +377,8 @@ class OrderValidationSupportTest {
 
         UTXO offered = new UTXO();
         offered.setValue(Coin.valueOf(1_000_000L));
-        Token targetToken = new Token("target", "Target");
-        targetToken.setDecimals(2);
+        Token targetToken = branchToken("target", 2);
+        Sha256Hash anchor = stubBranchAnchor(store);
 
         when(block.getHash()).thenReturn(blockHash);
         when(block.getTransactions()).thenReturn(List.of(tx));
@@ -295,7 +389,7 @@ class OrderValidationSupportTest {
         when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(offered);
         when(store.getTokenID("target")).thenReturn(List.of(targetToken));
 
-        new OrderValidationSupport(params, store).connectOrder(block);
+        new OrderValidationSupport(params, store).connectOrder(block, anchor);
 
         ArgumentCaptor<Collection<OrderRecord>> inserted = ArgumentCaptor.forClass(Collection.class);
         verify(store).insertOrder(inserted.capture());
@@ -308,5 +402,86 @@ class OrderValidationSupportTest {
                 inserted.getValue().iterator().next().getPrice());
         assertEquals(escrow, inserted.getValue().iterator().next().getOfferValue(),
                 "connection uses the same burn-minus-fee escrow as validation");
+    }
+
+    @Test
+    void connectWithoutResolvableBranchAnchorDefersInsteadOfUsingSingleLocalRow() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID("target")).thenReturn(List.of(branchToken("target", 2)));
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(new byte[0]);
+        info.setBeneficiaryAddress("");
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of("no-anchor-funding".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+        UTXO funding = new UTXO(Sha256Hash.of("no-anchor-funding".getBytes()), 0,
+                new Coin(java.math.BigInteger.valueOf(2_000_000),
+                        Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        assertThrows(TransientCheckException.class, () -> support.connectOrder(block),
+                "no resolvable branch anchor must defer instead of deriving from one local row");
+        verify(store, never()).insertOrder(any());
+    }
+
+    @Test
+    void connectOrderRebuildsDeletedRowOnceAndSecondDeliveryIsNoOp() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        Map<Sha256Hash, OrderRecord> rows = new java.util.LinkedHashMap<>();
+        when(store.getTokenID("target")).thenReturn(List.of(branchToken("target", 2)));
+        Sha256Hash anchor = stubBranchAnchor(store);
+        UTXO funding = new UTXO(Sha256Hash.of("delete-repair-funding".getBytes()), 0,
+                new Coin(java.math.BigInteger.valueOf(2_000_000),
+                        Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        when(store.getOrder(any(), any())).thenAnswer(inv -> rows.get(inv.getArgument(0)));
+        org.mockito.Mockito.doAnswer(inv -> {
+            Collection<OrderRecord> inserted = inv.getArgument(0);
+            for (OrderRecord r : inserted) {
+                rows.putIfAbsent(r.getBlockHash(), r);
+            }
+            return null;
+        }).when(store).insertOrder(any());
+
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(new byte[0]);
+        info.setBeneficiaryAddress("");
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        tx.addInput(Sha256Hash.ZERO_HASH, Sha256Hash.of("delete-repair-funding".getBytes()), 0,
+                new net.bigtai.script.Script(new byte[] {}));
+        Block block = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        OrderValidationSupport support = new OrderValidationSupport(params, store);
+        support.connectOrder(block, anchor);
+        assertEquals(1, rows.size(), "a deleted/missing row must be rebuilt exactly once");
+        support.connectOrder(block, anchor);
+        assertEquals(1, rows.size(), "second delivery must be a no-op");
+        assertEquals(2, rows.get(block.getHash()).getTokenDecimals());
     }
 }

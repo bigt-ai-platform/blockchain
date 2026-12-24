@@ -58,6 +58,7 @@ public class OrderMatchL1Params extends MainNetParams {
         setStablecoinPolicyDelay((int) Math.max(1L, 2L * getSlotsPerEpoch()));
         setStablecoinPolicyActivationChainlength(STABLECOIN_POLICY_ACTIVATION_CHAINLENGTH);
         validateActivationHeights(this);
+        loadShippedIssuanceKey();
     }
 
     /**
@@ -116,6 +117,22 @@ public class OrderMatchL1Params extends MainNetParams {
                 BlockType.BLOCKTYPE_SECURITY_CLAIM,
                 BlockType.BLOCKTYPE_CONTRACT_EVENT,
                 BlockType.BLOCKTYPE_CONTRACTEVENT_CANCEL);
+    }
+
+    /**
+     * C2: pin the chain's shipped issuance key into genesis-fixed parameters
+     * (1-of-1 rule) when a resource exists for this chain id. Custom/test chain
+     * ids without a shipped resource keep the legacy resolver fallback.
+     */
+    private void loadShippedIssuanceKey() {
+        try {
+            String key = net.bigtai.bridge.ChainIssuanceKey.read(
+                    net.bigtai.bridge.ChainIssuanceKey.resourceFor(this));
+            setIssuanceChainPubKeys(java.util.Map.of(getChainId(), java.util.List.of(key)));
+            setIssuanceChainSignersRequired(1);
+        } catch (Exception missingForCustomChain) {
+            // no shipped issuance key for this chain id
+        }
     }
 
 }

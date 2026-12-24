@@ -131,6 +131,18 @@ class OrderBeaconRestartDbTest {
 
         TestService(NetworkParameters params) {
             super(null, params, CACHE, null);
+            // This fixture seeds the order row directly and uses synthetic
+            // blocks without a derivable branch anchor. Register an explicit
+            // connect handler so the fail-closed connect path sees the same
+            // stateful handler shape as production without re-deriving the
+            // fixture row from a synthetic branch.
+            handlerRegistry().register(BlockType.BLOCKTYPE_ORDER_OPEN,
+                    new net.bigtai.server.service.base.handler.BlockTypeHandler() {
+                        @Override
+                        public void connect(
+                                net.bigtai.server.service.base.handler.SolidityContext ctx) {
+                        }
+                    });
         }
 
         @Override
@@ -820,7 +832,16 @@ class OrderBeaconRestartDbTest {
         OrderConfirmationExtensionRegistry.register(new OrderMatchingConfirmation());
         java.util.List<String> reorgEvents = new java.util.ArrayList<>();
         net.bigtai.server.service.MempoolService pool = mock(net.bigtai.server.service.MempoolService.class);
-        ServiceVerifyReward verifier = new ServiceVerifyReward(null, PARAMS, CACHE, null, pool) {
+        net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry reorgRegistry =
+                new net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry();
+        reorgRegistry.register(BlockType.BLOCKTYPE_ORDER_OPEN,
+                new net.bigtai.server.service.base.handler.BlockTypeHandler() {
+                    @Override
+                    public void connect(net.bigtai.server.service.base.handler.SolidityContext ctx) {
+                    }
+                });
+        ServiceVerifyReward verifier = new ServiceVerifyReward(null, PARAMS, CACHE, null, pool,
+                reorgRegistry) {
             @Override
             protected net.bigtai.server.data.SolidityState probeWinnerSolidity(Block winning,
                     BlockStoreInterface blockStore) {

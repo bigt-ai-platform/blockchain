@@ -83,4 +83,17 @@ class ConnectFailureDispositionTest {
                 BlockStoreService.connectFailureDisposition(
                         new BlockStoreException(new BlockStoreService.ChainLockLostException("reaped"))));
     }
+
+    @Test
+    void missingRequiredHandlerIsALocalConfigurationFailureNotEndlessDefer() {
+        assertEquals(BlockStoreService.ConnectFailureDisposition.CONFIGURATION_ERROR,
+                BlockStoreService.connectFailureDisposition(
+                        new net.bigtai.server.service.base.ConnectConfigurationException(
+                                "no handler for ORDER_OPEN")));
+        assertEquals(BlockStoreService.ConnectFailureDisposition.CONFIGURATION_ERROR,
+                BlockStoreService.connectFailureDisposition(
+                        new BlockStoreException("wrapped",
+                                new net.bigtai.server.service.base.ConnectConfigurationException(
+                                        "no handler for ORDER_OPEN"))));
+    }
 }

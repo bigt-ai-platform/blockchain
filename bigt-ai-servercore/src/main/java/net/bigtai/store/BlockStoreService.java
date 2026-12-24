@@ -1230,6 +1230,26 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				.getBytes(java.nio.charset.StandardCharsets.UTF_8);
 	}
 
+	/**
+	 * Archive the wire bytes of an invalid non-beacon block without treating it
+	 * as a valid connected block. A referencing beacon may need to read the
+	 * bytes to classify the reference; the exact-wire rejection verdict keeps
+	 * it from being re-admitted/queued after restart.
+	 */
+	private void archiveInvalidBytes(Block block, BlockStoreInterface store) {
+		if (block == null || store == null
+				|| block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+			return;
+		}
+		try {
+			if (store.get(block.getHash()) == null) {
+				store.put(block);
+			}
+		} catch (Exception e) {
+			log.debug("could not archive invalid block bytes {}: {}", block.getHash(), e.getMessage());
+		}
+	}
+
 	/** Record a deterministic, context-bound consensus-invalid verdict. */
 	public static void markConsensusInvalid(Block block, BlockStoreInterface store, String reason) {
 		if (block == null || store == null) {
@@ -1731,6 +1751,14 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 						throw lockLoss != null ? lockLoss
 								: new BlockStoreException("chain-connect aborted", e);
 					}
+					if (disposition == ConnectFailureDisposition.CONFIGURATION_ERROR) {
+						// A missing/no-op connect handler cannot be fixed by
+						// retrying the queue row. Abort the pass with one clear
+						// error and the readiness signal, not endless DEFER.
+						log.error("chain-connect aborted: local configuration error: {}", e.getMessage());
+						throw new BlockStoreException(
+								"chain-connect local configuration error: " + e.getMessage(), e);
+					}
 					if (disposition == ConnectFailureDisposition.DEFER) {
 						if (evictDeferredBelowCutoff(chainBlockQueue, store, maxConfirmedReward)) {
 							evictedStale++;
@@ -1837,7 +1865,9 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		/** Stop the whole pass; every remaining row stays queued. */
 		ABORT_PASS,
 		/** An explicit consensus-invalid verdict: record rejection and drop the row. */
-		ARCHIVE
+		ARCHIVE,
+		/** A local node configuration error (e.g. missing connect handler): abort and alert. */
+		CONFIGURATION_ERROR
 	}
 
 	static ConnectFailureDisposition connectFailureDisposition(Throwable failure) {
@@ -1847,6 +1877,13 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		// wrapper carrying both is not archived as a bad block.
 		if (chainLockLossOf(failure) != null) {
 			return ConnectFailureDisposition.ABORT_PASS;
+		}
+		Throwable config = failure;
+		for (int depth = 0; config != null && depth < 8; depth++) {
+			if (config instanceof net.bigtai.server.service.base.ConnectConfigurationException) {
+				return ConnectFailureDisposition.CONFIGURATION_ERROR;
+			}
+			config = config.getCause();
 		}
 		Throwable current = failure;
 		for (int depth = 0; current != null && depth < 8; depth++) {
@@ -2017,11 +2054,15 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 					throw new net.bigtai.server.data.TransientCheckException(
 							"could not read the stored block while rejecting it: " + block.getHash(), e);
 				}
-				if (block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-					// A definitive rejection is context-bound + exact-wire keyed
-					// and never archived/resurrected after restart.
-					markConsensusInvalid(block, store, "invalid chain solidity");
-				}
+				// A definitive rejection is context-bound + exact-wire keyed and
+				// never resurrected after restart. Non-beacon invalid blocks must
+				// be recorded too: returning without a verdict made the caller
+				// archive/delete the row as if it had completed. Preserve the
+				// archived bytes a referencing beacon may need to inspect, but
+				// never as a valid connected block (the exact-wire verdict rejects
+				// re-delivery).
+				archiveInvalidBytes(block, store);
+				markConsensusInvalid(block, store, "invalid chain solidity");
 				log.warn("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -2040,12 +2081,20 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// solidityState = serviceBase.getMinPredecessorSolidity(block, false, store);
 
 			// Sanity check
-			if (solidityState.isFailState() || solidityState.getState() == State.MissingPredecessor) {
+			if (solidityState.getState() == State.MissingPredecessor) {
 				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
 				store.abortDatabaseBatchWrite();
-				if (solidityState.isFailState() && block.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
-					markConsensusInvalid(block, store, "invalid full solidity");
-				}
+				// A non-solid predecessor is a retryable missing dependency, not
+				// a completed connect: returning here let the caller delete the
+				// queue row and lose the retry state.
+				throw new MissingDependencyException(
+						"block predecessor is not solid yet: " + block.getHash());
+			}
+			if (solidityState.isFailState()) {
+				assertChainLockStillHeldInTransaction(store, CHAIN_LOCK_ID);
+				store.abortDatabaseBatchWrite();
+				archiveInvalidBytes(block, store);
+				markConsensusInvalid(block, store, "invalid full solidity");
 				log.debug("Block isFailState. remove it from ChainBlockQueue.{}", block);
 				return;
 			}
@@ -3014,7 +3063,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				return;
 			}
 			ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration,
-					networkParameters, cacheBlockService, jsonmapper, mempoolService);
+					networkParameters, cacheBlockService, jsonmapper, mempoolService, handlerRegistry);
 			serviceVerifyReward.setSolidifyStoreSupplier(() -> {
 				try {
 					return storeService.getStore();
@@ -3487,7 +3536,7 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// node-local). Count only keys with non-zero weight: a zero-weight
 			// key must not raise the bar.
 			BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
-					.validationView(store, null);
+					.validationView(store, newSolidityChecker());
 			java.util.List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
 			long count = 0L;
 			if (active != null) {
@@ -3611,11 +3660,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		if (!net.bigtai.store.DatabaseFullBlockStoreBase.isCacheSkipped()) {
 			cacheBlockService.cachePutBlock(block, store);
 		}
-		// M2: a block accepted from any source (our own builder, another
-		// builder, gossip or sync) included these transactions; they must leave
-		// the mempool or a rotated builder re-batches them into twin blocks.
-		// Guards stay in place until confirmation, so a conflicting spend still
-		// cannot slip in while this block is unconfirmed.
+		connector.solidifyBlock(block, solidityState, false, store);
+		// F7: a remotely connected unconfirmed block spends its inputs too.
+		// Mark them spend-pending on the same timeout semantics as the local
+		// save path so a wallet/mempool cannot reuse them before confirmation.
+		// Confirmed re-connects already have spent=true and are skipped.
+		try {
+			net.bigtai.core.BlockEvaluation connectEval = store.getBlockEvaluationsByhashs(block.getHash());
+			if (connectEval == null
+					|| (!connectEval.isConfirmed() && connectEval.getSolid() >= 0)) {
+				updateTransactionOutputSpendPending(block, store);
+			}
+		} catch (BlockStoreException e) {
+			throw e;
+		}
+		// M2: ONLY after solidifyBlock succeeded may included transactions
+		// leave the mempool. Evicting before connect meant a handler failure
+		// rolled back the DB batch while the pending transactions and their
+		// evicted-inclusion record were already gone.
 		if (mempoolService != null) {
 			try {
 				mempoolService.evictIncluded(block);
@@ -3623,7 +3685,6 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 				log.warn("Mempool eviction after connect failed for {}: {}", block.getHashAsString(), e.getMessage());
 			}
 		}
-		connector.solidifyBlock(block, solidityState, false, store);
 		// Connect-time application of chain-derived state. This is what makes a
 		// STAKE/SLASHING/EXIT block received via sync/gossip apply on EVERY node:
 		// the local-save path (BlockSaveService.notifyChainDerived) and the
@@ -3681,14 +3742,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	public String updateTransactionOutputSpendPendingDo(Block block) throws BlockStoreException {
 		BlockStoreInterface blockStore = storeService.getStore();
 		try {
-			updateTransactionOutputSpendPending(block, blockStore);
-			newConnector()
-					.evictTransactionsAndBlockEva(block, blockStore);
+			updateTransactionOutputSpendPendingForBlock(block, blockStore);
 		} finally {
 			if (blockStore != null)
 				blockStore.close();
 		}
 		return "";
+	}
+
+	/**
+	 * Update spend-pending and evict caches using the caller's store. Use this
+	 * from a nested save that already runs inside an enclosing database batch:
+	 * opening a second connection here waits forever on the row locks held by
+	 * the outer transaction.
+	 */
+	public void updateTransactionOutputSpendPendingForBlock(Block block, BlockStoreInterface blockStore)
+			throws BlockStoreException {
+		updateTransactionOutputSpendPending(block, blockStore);
+		newConnector().evictTransactionsAndBlockEva(block, blockStore);
 	}
 
 	private void updateTransactionOutputSpendPending(Block block, BlockStoreInterface blockStore)

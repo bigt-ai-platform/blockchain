@@ -1,5 +1,6 @@
 package net.bigtai.bridge;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -74,6 +75,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
 
     private static final java.util.regex.Pattern LOCK_BLOCK_HASH_PATTERN =
             java.util.regex.Pattern.compile("[0-9a-fA-F]{64}");
+
+    /**
+     * M3 (2026-12-23 review): hard caps on the M-of-N signature container so a
+     * malformed payload cannot drive an allocation proportional to an
+     * attacker-chosen int. A real issuance quorum is tiny.
+     */
+    private static final int MAX_SIGNATURES = 64;
+    private static final int MAX_SIGNATURE_BYTES = 1 << 16;
+    private static final int MAX_SIGNATURE_TOTAL_BYTES = 1 << 20;
 
     private static final Logger logger = LoggerFactory.getLogger(L1CrosstangleHandler.class);
 
@@ -449,23 +459,35 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException("L1 CROSSTANGLE issuance is not signed");
         }
 
-        // R4: a DEDICATED issuance key, never the L0 vault key — the vault key
-        // must only live on L0 (it signs peg-out releases). Single-key (legacy)
-        // or M-of-N: with a configured public-key list, the mint must carry a
-        // quorum of DISTINCT authorized signatures over the transaction hash.
-        java.util.List<String> pubKeyHexList = bridgeConfiguration.getIssuancePubKeyHexList();
-        if (pubKeyHexList != null && !pubKeyHexList.isEmpty()) {
-            verifyIssuanceQuorum(signature, pubKeyHexList, bridgeConfiguration.getIssuanceM(), tx);
+        // C2: the genesis-fixed chain rule always wins over node-local
+        // bridge.issuance* configuration. Every validator then agrees on the
+        // authorized key set and M-of-N threshold from consensus parameters.
+        java.util.List<String> chainPubKeyHexList = networkParameters != null
+                ? networkParameters.getIssuanceChainPubKeys(networkParameters.getChainId())
+                : java.util.Collections.emptyList();
+        if (chainPubKeyHexList != null && !chainPubKeyHexList.isEmpty()) {
+            verifyIssuanceQuorum(signature, chainPubKeyHexList,
+                    networkParameters.getIssuanceChainSignersRequired(), tx);
         } else {
-            String issuancePubKeyHex = bridgeConfiguration.getIssuancePubKeyHex();
-            if (issuancePubKeyHex == null || issuancePubKeyHex.isEmpty()) {
-                throw new BlockInvalidException(
-                        "L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured");
-            }
-            PQKey issuanceKey = PQKey.fromPublicOnly(Utils.HEX.decode(issuancePubKeyHex));
-            if (!PQScriptUtils.verifyPQ(issuanceKey.getPublicKeyBytes(), signature, tx.getHash())) {
-                throw new BlockInvalidException(
-                        "L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key");
+            // R4: a DEDICATED issuance key, never the L0 vault key — the vault
+            // key must only live on L0 (it signs peg-out releases). Single-key
+            // (legacy) or M-of-N: with a configured public-key list, the mint
+            // must carry a quorum of DISTINCT authorized signatures over the
+            // transaction hash.
+            java.util.List<String> pubKeyHexList = bridgeConfiguration.getIssuancePubKeyHexList();
+            if (pubKeyHexList != null && !pubKeyHexList.isEmpty()) {
+                verifyIssuanceQuorum(signature, pubKeyHexList, bridgeConfiguration.getIssuanceM(), tx);
+            } else {
+                String issuancePubKeyHex = bridgeConfiguration.getIssuancePubKeyHex();
+                if (issuancePubKeyHex == null || issuancePubKeyHex.isEmpty()) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured");
+                }
+                PQKey issuanceKey = PQKey.fromPublicOnly(Utils.HEX.decode(issuancePubKeyHex));
+                if (!PQScriptUtils.verifyPQ(issuanceKey.getPublicKeyBytes(), signature, tx.getHash())) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key");
+                }
             }
         }
 
@@ -540,11 +562,28 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
 
     /** Decodes an M-of-N issuance signature container back into a signature list. */
     public static java.util.List<byte[]> decodeSignatureList(byte[] container) throws Exception {
+        if (container == null) {
+            throw new IOException("issuance signature container is null");
+        }
         java.io.DataInputStream dis = new java.io.DataInputStream(new java.io.ByteArrayInputStream(container));
         int count = dis.readInt();
+        if (count < 0 || count > MAX_SIGNATURES) {
+            throw new IOException("invalid issuance signature count " + count);
+        }
+        if (count > dis.available() / Integer.BYTES) {
+            throw new IOException("issuance signature container is truncated (count " + count + ")");
+        }
         java.util.List<byte[]> out = new java.util.ArrayList<>(count);
+        int totalBytes = 0;
         for (int i = 0; i < count; i++) {
             int len = dis.readInt();
+            if (len < 0 || len > MAX_SIGNATURE_BYTES || len > dis.available()) {
+                throw new IOException("invalid issuance signature length " + len);
+            }
+            if (len > MAX_SIGNATURE_TOTAL_BYTES - totalBytes) {
+                throw new IOException("issuance signature container exceeds total size limit");
+            }
+            totalBytes += len;
             byte[] s = new byte[len];
             dis.readFully(s);
             out.add(s);
@@ -555,6 +594,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     /** Verifies an M-of-N issuance: at least {@code required} DISTINCT authorized keys signed. */
     private void verifyIssuanceQuorum(byte[] signature, java.util.List<String> pubKeyHexList, int required,
             Transaction tx) throws Exception {
+        // 1-of-1 genesis-fixed rule: the legacy single-key payload (a raw
+        // signature) is valid, and a 1-element quorum container from a node
+        // configured with issuancePubKeyHexList is also accepted.
+        if (pubKeyHexList.size() == 1 && required == 1) {
+            PQKey key = PQKey.fromPublicOnly(Utils.HEX.decode(pubKeyHexList.get(0)));
+            if (PQScriptUtils.verifyPQ(key.getPublicKeyBytes(), signature, tx.getHash())) {
+                return;
+            }
+        }
         java.util.List<byte[]> sigs;
         try {
             sigs = decodeSignatureList(signature);
@@ -695,6 +743,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * owner's funds, no moving of bonded stake).
      */
     private void validateConservation(Transaction tx, Block txBlock, BlockStoreInterface store) throws Exception {
+        BridgeBurnInfo burn = parseBridgeBurn(tx);
         Map<String, Coin> valueIn = new HashMap<>();
         Map<String, Coin> valueOut = new HashMap<>();
         java.util.Set<String> spentOutpoints = new java.util.HashSet<>();
@@ -744,6 +793,46 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
             valueOut.merge(Utils.HEX.encode(coin.getTokenid()), coin, Coin::add);
         }
+        if (burn != null) {
+            // C1: a BridgeBurnInfo transaction is the only way to destroy
+            // wrapped value. The declared token must lose EXACTLY the declared
+            // burn amount (input - output), every other token must conserve
+            // value exactly, and the declared chain/vault/recipient/token must
+            // be canonical. The anchor signer later embeds this burn, so a
+            // peg-out can only reference a burn that actually happened.
+            String burnToken = burn.getTokenIdHex();
+            java.math.BigInteger burnAmount = java.math.BigInteger.valueOf(burn.getAmount());
+            java.util.Set<String> tokens = new java.util.HashSet<>();
+            tokens.addAll(valueIn.keySet());
+            tokens.addAll(valueOut.keySet());
+            boolean sawBurnInput = false;
+            for (String token : tokens) {
+                Coin inCoin = valueIn.get(token);
+                Coin outCoin = valueOut.get(token);
+                java.math.BigInteger inVal = inCoin == null ? java.math.BigInteger.ZERO : inCoin.getValue();
+                java.math.BigInteger outVal = outCoin == null ? java.math.BigInteger.ZERO : outCoin.getValue();
+                if (token.equals(burnToken)) {
+                    sawBurnInput = inCoin != null && inVal.compareTo(burnAmount) >= 0;
+                    java.math.BigInteger expectedOut = inVal.subtract(burnAmount);
+                    if (expectedOut.compareTo(java.math.BigInteger.ZERO) < 0
+                            || outVal.compareTo(expectedOut) != 0) {
+                        throw new BlockInvalidException(
+                                "L1 CROSSTANGLE burn for token " + token + " must destroy exactly "
+                                        + burnAmount + " (in=" + inVal + " out=" + outVal + ")");
+                    }
+                } else if (inVal.compareTo(outVal) != 0) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE burn tx does not conserve token " + token
+                                    + ": in=" + inVal + " out=" + outVal);
+                }
+            }
+            if (!sawBurnInput) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE burn declares token " + burnToken
+                                + " but no input supplies its burned amount");
+            }
+            return;
+        }
         // PER-TOKEN conservation: summing raw amounts across tokens would let a
         // tx spend its own 100 BIG and mint 100 units of ANY other token.
         for (Map.Entry<String, Coin> entry : valueOut.entrySet()) {
@@ -761,5 +850,27 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                         + entry.getKey());
             }
         }
+    }
+
+    /**
+     * Parses and validates a {@link BridgeBurnInfo} data payload when present;
+     * returns null for every other transaction. A transaction declaring the
+     * burn class with malformed/invalid data is deterministically invalid.
+     */
+    private BridgeBurnInfo parseBridgeBurn(Transaction tx) throws BlockInvalidException {
+        if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+            return null;
+        }
+        if (tx.getData() == null) {
+            throw new BlockInvalidException("BridgeBurnInfo transaction has no data payload");
+        }
+        BridgeBurnInfo burn;
+        try {
+            burn = BridgeBurnInfo.fromBytes(tx.getData());
+        } catch (Exception e) {
+            throw new BlockInvalidException("BridgeBurnInfo payload is malformed", e);
+        }
+        burn.validate(networkParameters);
+        return burn;
     }
 }

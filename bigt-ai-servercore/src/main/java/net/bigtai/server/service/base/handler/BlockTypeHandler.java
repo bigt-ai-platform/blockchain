@@ -106,4 +106,38 @@ public interface BlockTypeHandler {
 	default void connect(SolidityContext ctx) throws BlockStoreException {
 		// no-op by default
 	}
+
+	/**
+	 * True when {@link #connect(SolidityContext)} writes consensus-visible
+	 * state for this block type (tokens, orders, contract events, etc.). The
+	 * connect pass fails closed when a handler declares this capability but
+	 * does not actually implement {@code connect}, and reconnect repair re-runs
+	 * connect for solid blocks of this type. Default false means the type has
+	 * no repairable connect state.
+	 */
+	default boolean connectStateRequired() {
+		return false;
+	}
+
+	/**
+	 * True when re-delivering an already-solid block must re-run
+	 * {@link #connect(SolidityContext)} to repair deterministic derived state
+	 * (for example an order row whose decimals/price were written before the
+	 * deterministic derivation). Defaults to the required-connect capability so
+	 * every stateful handler opts into repair; types with no connect state stay
+	 * cheap.
+	 */
+	default boolean repairConnectOnReconnect() {
+		return connectStateRequired();
+	}
+
+	/**
+	 * True when {@link #connect(SolidityContext)} derives state from branch
+	 * token truth and needs the caller's branch anchor resolved when it was
+	 * not supplied. Default false keeps connect from walking block ancestry
+	 * for handlers that do not read it.
+	 */
+	default boolean connectUsesBranchAnchor() {
+		return false;
+	}
 }

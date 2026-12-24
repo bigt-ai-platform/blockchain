@@ -61,8 +61,19 @@ public class PegOutRetryService {
         try {
             store = storeService.getStore();
             for (AnchorRecord anchor : store.getAllAnchors()) {
-                if (anchor.isConfirmed() && anchor.getBurnJson() != null && !anchor.getBurnJson().isEmpty()) {
+                if (anchor == null || !anchor.isConfirmed()
+                        || anchor.getBurnJson() == null || anchor.getBurnJson().isEmpty()) {
+                    continue;
+                }
+                // H1 (2026-12-23 review): one malformed burn must not abort the
+                // whole retry pass and starve every later peg-out. Isolate each
+                // anchor and log its identity so the bad row is actionable.
+                try {
                     bridgeService.processPegOut(anchor, store);
+                } catch (Exception e) {
+                    logger.warn("Peg-out retry failed for anchor {} on chain {} height {}: {}",
+                            anchor.getBlockHash(), anchor.getChainId(), anchor.getL1Height(),
+                            e.getMessage(), e);
                 }
             }
         } catch (Exception e) {

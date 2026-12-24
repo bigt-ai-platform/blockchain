@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpServer;
 
 import net.bigtai.bridge.AnchorConfiguration;
+import net.bigtai.bridge.BridgeConfiguration;
 import net.bigtai.bridge.TestBridgeStore;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
@@ -69,6 +70,7 @@ class AnchorWatcherUnconfirmTest {
 
             AnchorWatcherService watcher = new AnchorWatcherService();
             set(watcher, "anchorConfiguration", anchorConfig);
+            set(watcher, "bridgeConfiguration", trustedBridge());
             set(watcher, "scheduleConfiguration", schedule);
             set(watcher, "serverConfiguration", serverConfig);
             set(watcher, "networkParameters", params);
@@ -146,6 +148,7 @@ class AnchorWatcherUnconfirmTest {
 
             AnchorWatcherService watcher = new AnchorWatcherService();
             set(watcher, "anchorConfiguration", anchorConfig);
+            set(watcher, "bridgeConfiguration", trustedBridge());
             set(watcher, "scheduleConfiguration", schedule);
             set(watcher, "serverConfiguration", serverConfig);
             set(watcher, "networkParameters", params);
@@ -172,5 +175,11 @@ class AnchorWatcherUnconfirmTest {
         Field field = AnchorWatcherService.class.getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    private static BridgeConfiguration trustedBridge() {
+        BridgeConfiguration bridge = new BridgeConfiguration();
+        bridge.setTrustedL0Source(true);
+        return bridge;
     }
 }

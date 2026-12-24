@@ -13,6 +13,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import net.bigtai.bridge.AnchorConfiguration;
+import net.bigtai.bridge.BridgeConfiguration;
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.params.NetworkParameters;
@@ -78,6 +79,9 @@ public class AnchorWatcherService {
     @Autowired
     private net.bigtai.server.service.CasperService casperService;
 
+    @Autowired(required = false)
+    private BridgeConfiguration bridgeConfiguration;
+
     @Scheduled(fixedDelayString = "${anchor.watchIntervalMs:60000}")
     public void watchAnchors() {
         if (!anchorConfiguration.isActive() || !scheduleConfiguration.isChainlength_active()
@@ -86,6 +90,16 @@ public class AnchorWatcherService {
         }
         java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
         if (l0Urls.isEmpty()) {
+            return;
+        }
+        // H2 (2026-12-23 review): L1 cannot independently verify the L0
+        // endpoint's "confirmed" flag. Minting already requires an explicit
+        // trust opt-in; anchor adoption/unwind must too, or a compromised L0
+        // endpoint can move the L1 head and rewrite local anchor rows. Fail
+        // closed when the trust setting is absent.
+        if (bridgeConfiguration == null || !bridgeConfiguration.isTrustedL0Source()) {
+            logger.warn("Refusing to watch L0 anchors: bridge.trustedL0Source=true is required "
+                    + "because L1 cannot verify L0 confirmation independently");
             return;
         }
         BlockStoreInterface store = null;
@@ -337,20 +351,13 @@ public class AnchorWatcherService {
             return true;
         }
 
-        // FINALITY: the L0-anchored branch may only replace the L1 head if it
-        // descends from the last FINALIZED checkpoint — the same guard
-        // connectRewardBlock enforces. An L0-confirmed anchor (signed by the
-        // single configured key) must never be able to rewrite finalized L1
-        // history. A node that has not yet confirmed the finalized anchor skips
-        // the guard (nothing to anchor).
-        if (casperService != null) {
-            net.bigtai.server.service.CasperService.Checkpoint finalized = casperService.getLastFinalizedCheckpoint();
-            if (finalized != null && store.get(finalized.getBlockHash()) != null
-                    && !casperService.descendsFrom(anchoredHead.getHash(), finalized.getBlockHash(), store)) {
-                logger.warn("Reorg refused: anchored tip {} does not descend from finalized checkpoint epoch {}",
-                        anchor.getL1RewardHeadHash(), finalized.getEpoch());
-                return false;
-            }
+        // FINALITY (M2, 2026-12-23 review): the L0-anchored branch may only
+        // replace the L1 head if it descends from the CHAIN-DERIVED finalized
+        // anchor on this tip's ancestry — the same rule ServiceVerifyReward
+        // enforces. The in-memory checkpoint table is node-local and can name a
+        // dead branch; defer when the ancestry cannot be read.
+        if (!passesFinalityGuard(anchoredHead, store)) {
+            return false;
         }
 
         // Both chain kinds adopt through the SAME ordered-batch helper: a
@@ -387,6 +394,66 @@ public class AnchorWatcherService {
             ServiceVerifyReward verifyReward, Block anchoredHead) throws Exception {
         return BlockStoreService.adoptBranchInOwnedBatch(store, networkParameters, verifyReward,
                 anchoredHead, null);
+    }
+
+    /**
+     * Chain-derived finalized checkpoint for {@code tip}. Overridable so tests
+     * can pin the empty / stale / current cases without a live vote history.
+     */
+    protected net.bigtai.server.service.CasperService.ChainFinalityAnchor finalizedAnchorFor(
+            Block tip, BlockStoreInterface store) {
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        return net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(tip, store, slotsPerEpoch);
+    }
+
+    /** Chain-derived ancestry test, separated for tests. */
+    protected boolean descendsFromFinalized(Sha256Hash anchoredTip, Sha256Hash finalizedBlock,
+            BlockStoreInterface store) {
+        return net.bigtai.server.service.CasperService.descendsFrom(anchoredTip, finalizedBlock, store);
+    }
+
+    /**
+     * M2: adopt the anchored branch only when it descends from the finalized
+     * checkpoint derived from the current local confirmed tip's ancestry. No
+     * in-memory checkpoint is consulted. A failed/unreadable finality read is a
+     * deferral, never an implicit "allowed".
+     */
+    boolean passesFinalityGuard(Block anchoredHead, BlockStoreInterface store) {
+        Block localHead = null;
+        try {
+            net.bigtai.core.TXReward tip = store.getMaxConfirmedReward();
+            if (tip != null && tip.getBlockHash() != null) {
+                localHead = store.get(tip.getBlockHash());
+            }
+        } catch (Exception e) {
+            logger.warn("Reorg deferred: local confirmed head is unreadable: {}", e.getMessage());
+            return false;
+        }
+        if (localHead == null) {
+            return true; // no local confirmed history to protect
+        }
+        net.bigtai.server.service.CasperService.ChainFinalityAnchor finalized;
+        try {
+            finalized = finalizedAnchorFor(localHead, store);
+        } catch (Exception e) {
+            logger.warn("Reorg deferred: finalized anchor is unreadable for local head {}: {}",
+                    localHead.getHash(), e.getMessage());
+            return false;
+        }
+        if (finalized == null || finalized.blockHash() == null) {
+            return true;
+        }
+        try {
+            if (!descendsFromFinalized(anchoredHead.getHash(), finalized.blockHash(), store)) {
+                logger.warn("Reorg refused: anchored tip {} does not descend from finalized checkpoint epoch {}",
+                        anchoredHead.getHash(), finalized.epoch());
+                return false;
+            }
+        } catch (Exception e) {
+            logger.warn("Reorg deferred: finalized checkpoint descent is unreadable: {}", e.getMessage());
+            return false;
+        }
+        return true;
     }
 
     /**

@@ -95,6 +95,26 @@ public class OrderOpenHandler implements BlockTypeHandler {
 
 	@Override
 	public void connect(SolidityContext ctx) throws BlockStoreException {
-		new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store()).connectOrder(ctx.block());
+		net.bigtai.core.Sha256Hash branchAnchor = ctx.isConnectContext()
+				? ctx.connectBranchAnchor() : ctx.branchAnchor();
+		new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store())
+				.connectOrder(ctx.block(), branchAnchor);
+	}
+
+	@Override
+	public boolean connectStateRequired() {
+		return true;
+	}
+
+	@Override
+	public boolean repairConnectOnReconnect() {
+		// Order rows carry deterministic derived fields (decimals, offer value,
+		// v1 price) that a re-delivered solid block must repair.
+		return true;
+	}
+
+	@Override
+	public boolean connectUsesBranchAnchor() {
+		return true;
 	}
 }

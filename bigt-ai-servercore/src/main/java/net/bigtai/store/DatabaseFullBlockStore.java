@@ -1472,6 +1472,12 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 
 	@Override
 	public void insertCancelOrder(OrderCancel orderCancel) throws BlockStoreException {
+		// The `confirmed` column on ordercancel is a row-validity flag for the
+		// legacy schema, not chain confirmation: a cancellation row exists only
+		// once connect has persisted the block and is always inserted with
+		// confirmed=true. Chain confirmation is read from the block evaluation
+		// and reward ancestry, never from this column. Repeated connect is
+		// idempotent (duplicate primary key is ignored).
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_OrderCancel_SQL)) {
 			// "blockhash, orderblockhash, confirmed, spent, spenderblockhash,time";

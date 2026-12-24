@@ -49,6 +49,11 @@ public class OrderCancelHandler implements BlockTypeHandler {
 	}
 
 	@Override
+	public boolean connectStateRequired() {
+		return true;
+	}
+
+	@Override
 	public void connect(SolidityContext ctx) throws BlockStoreException {
 		new OrderValidationSupport(ctx.base().getNetworkParameters(), ctx.store()).connectCancelOrder(ctx.block());
 	}

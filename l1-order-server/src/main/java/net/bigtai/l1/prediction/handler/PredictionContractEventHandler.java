@@ -206,6 +206,11 @@ public class PredictionContractEventHandler implements BlockTypeHandler {
     }
 
     @Override
+    public boolean connectStateRequired() {
+        return true;
+    }
+
+    @Override
     public void connect(SolidityContext ctx) throws BlockStoreException {
         ContractConnectHelper.connectContractEvent(ctx.block(), ctx.store());
     }

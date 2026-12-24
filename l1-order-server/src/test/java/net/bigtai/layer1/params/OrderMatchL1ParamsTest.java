@@ -13,6 +13,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.BlockType;
+import net.bigtai.bridge.ChainIssuanceKey;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.base.ServiceBaseReward;
 
@@ -142,5 +143,14 @@ public class OrderMatchL1ParamsTest {
         assertNotEquals(a, b);
         assertNotEquals(a.hashCode(), b.hashCode());
         assertNotEquals(a.genesisTag(), b.genesisTag());
+    }
+
+    @Test
+    public void productionPinsShippedIssuanceKeyAtGenesis() throws Exception {
+        OrderMatchL1Params params = new OrderMatchL1Params();
+        String shipped = ChainIssuanceKey.read(ChainIssuanceKey.resourceFor(params));
+        assertEquals(List.of(shipped), params.getIssuanceChainPubKeys(params.getChainId()),
+                "ORDER production must commit its shipped issuance key in genesis-fixed parameters");
+        assertEquals(1, params.getIssuanceChainSignersRequired());
     }
 }

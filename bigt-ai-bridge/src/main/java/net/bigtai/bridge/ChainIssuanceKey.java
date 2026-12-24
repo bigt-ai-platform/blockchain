@@ -15,6 +15,15 @@ import net.bigtai.params.TestParams;
  */
 public final class ChainIssuanceKey {
 
+    /** Effective mint-authorizing rule for one chain. */
+    public record Rule(java.util.List<String> pubKeyHexList, int required, boolean genesisFixed) {
+        public Rule {
+            pubKeyHexList = pubKeyHexList == null
+                    ? java.util.List.of() : java.util.List.copyOf(pubKeyHexList);
+            required = Math.max(1, required);
+        }
+    }
+
     private ChainIssuanceKey() {
     }
 
@@ -59,5 +68,23 @@ public final class ChainIssuanceKey {
             return configuredPubKeyHex.trim();
         }
         return read(resourceFor(networkParameters));
+    }
+
+    /**
+     * C2: resolves the whole issuance rule (authorized keys + M-of-N
+     * threshold). A genesis-fixed rule in {@link NetworkParameters} always
+     * wins; otherwise the legacy single shipped/configured key is a 1-of-1
+     * rule.
+     */
+    public static Rule resolveRule(NetworkParameters networkParameters, String configuredPubKeyHex)
+            throws IOException {
+        if (networkParameters != null) {
+            java.util.List<String> fixed = networkParameters
+                    .getIssuanceChainPubKeys(networkParameters.getChainId());
+            if (fixed != null && !fixed.isEmpty()) {
+                return new Rule(fixed, networkParameters.getIssuanceChainSignersRequired(), true);
+            }
+        }
+        return new Rule(java.util.List.of(resolve(networkParameters, configuredPubKeyHex)), 1, false);
     }
 }

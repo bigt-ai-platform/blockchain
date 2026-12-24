@@ -108,6 +108,11 @@ public class AnchorService {
         LayerAnchor anchor = new LayerAnchor(networkParameters.getChainId(),
                 networkParameters.getChainId() + ":" + l1Height,
                 l1RewardHeadHash, l1Height, confirmedRoot, null, spvProof, null);
+        // C1/H3: embed every confirmed L1 burn transaction since the last
+        // L0-confirmed anchor. Multiple burns share this anchor's (chainId,
+        // height) conflict identity instead of requiring a colliding separate
+        // burn anchor; an anchor with no burns stays a pure periodic anchor.
+        anchor.setBurns(collectConfirmedBurns(store, l1Height));
         // Sign with every configured key: the first becomes the primary
         // signature (legacy single-key format), the rest are appended as the
         // M-of-N quorum set (LayerAnchor.signatures).
@@ -216,9 +221,7 @@ public class AnchorService {
         if (!sigHex.isEmpty()) {
             record.setSignatureHexList(Json.jsonmapper().writeValueAsString(sigHex));
         }
-        if (anchor.getBurn() != null) {
-            record.setBurnJson(anchor.getBurn().toJson());
-        }
+        record.setBurnJson(AnchorBurnList.toJson(anchor.getBurns()));
 
         store.saveAnchor(record);
         logger.info("Saved anchor record for chain {} at height {}", anchor.getChainId(), anchor.getL1Height());
@@ -285,7 +288,9 @@ public class AnchorService {
                             + " at height " + anchor.getL1Height());
         }
 
-        validateBurn(anchor);
+        for (LayerAnchor.AnchorBurn burn : anchor.getBurns()) {
+            validateBurn(burn);
+        }
     }
 
     /**
@@ -323,11 +328,7 @@ public class AnchorService {
                 anchorConfiguration.getChainSignersRequired(), false);
     }
 
-    private void validateBurn(LayerAnchor anchor) throws BlockStoreException {
-        LayerAnchor.AnchorBurn burn = anchor.getBurn();
-        if (burn == null) {
-            return;
-        }
+    private void validateBurn(LayerAnchor.AnchorBurn burn) throws BlockStoreException {
         if (burn.getAmount() <= 0) {
             throw new BlockStoreException("Anchor burn amount must be positive");
         }
@@ -338,8 +339,26 @@ public class AnchorService {
             throw new BlockStoreException("Anchor burn token id is missing");
         }
         String vaultRef = burn.getVaultRef();
-        if (vaultRef == null || !vaultRef.contains(":")) {
+        // M1 (2026-12-23 connect review): consensus requires the exact
+        // canonical vault output reference <64-lowercase-hex-blockhash>:0.
+        // Accepting a legacy source outpoint or alternate spelling let an
+        // anchor pass validation while every L0 release block built for it was
+        // rejected by consensus, stranding the burn.
+        if (vaultRef == null || vaultRef.length() != 66 || vaultRef.charAt(64) != ':'
+                || vaultRef.charAt(65) != '0'
+                || !vaultRef.substring(0, 64).equals(
+                        vaultRef.substring(0, 64).toLowerCase(java.util.Locale.ROOT))) {
             throw new BlockStoreException("Anchor burn vault reference is missing or malformed");
+        }
+        Sha256Hash vaultBlockHash;
+        try {
+            vaultBlockHash = Sha256Hash.wrap(vaultRef.substring(0, 64));
+        } catch (Exception e) {
+            throw new BlockStoreException("Anchor burn vault reference is not a canonical block hash");
+        }
+        if (!vaultRef.equals(VaultReleaseInfo.canonicalVaultRef(vaultBlockHash, 0L))) {
+            throw new BlockStoreException(
+                    "Anchor burn vault reference must be the canonical peg-in outpoint <blockHash>:0");
         }
         try {
             Address.fromBase58(networkParameters, burn.getRecipient());
@@ -430,6 +449,66 @@ public class AnchorService {
         }
         historyCache = new AnchorHistoryCache(upToHeight, anchorHash, hashes);
         return hashes;
+    }
+
+    /**
+     * C1/H3: scans confirmed blocks at chainlengths (last L0-confirmed anchor
+     * height, current head] for {@link BridgeBurnInfo} transactions. Only a
+     * burn carried by a CONFIRMED block on this branch is eligible to be
+     * embedded in an anchor; ordering is deterministic (block hash, tx order).
+     */
+    private List<LayerAnchor.AnchorBurn> collectConfirmedBurns(BlockStoreInterface store, long upToHeight)
+            throws Exception {
+        long fromHeight = 0L;
+        try {
+            AnchorRecord lastConfirmed = store
+                    .getLatestConfirmedAnchorByChainId(networkParameters.getChainId());
+            if (lastConfirmed != null) {
+                fromHeight = Math.max(0L, lastConfirmed.getL1Height());
+            }
+        } catch (Exception e) {
+            // No previously confirmed anchor is readable: scan from genesis
+            // rather than silently dropping a burn.
+            fromHeight = 0L;
+        }
+        if (upToHeight <= fromHeight) {
+            return new ArrayList<>();
+        }
+        List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(fromHeight + 1, upToHeight);
+        if (hashes == null || hashes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Sha256Hash> sorted = new ArrayList<>(hashes);
+        sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        java.util.List<LayerAnchor.AnchorBurn> burns = new ArrayList<>();
+        java.util.Set<String> seenTx = new java.util.HashSet<>();
+        for (Sha256Hash hash : sorted) {
+            if (hash == null || !store.isBlockConfirmed(hash)) {
+                continue;
+            }
+            Block block = store.get(hash);
+            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                    || block.getTransactions() == null) {
+                continue;
+            }
+            for (Transaction tx : block.getTransactions()) {
+                if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+                    continue;
+                }
+                if (!seenTx.add(tx.getHash().toString())) {
+                    continue;
+                }
+                try {
+                    BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
+                    info.validate(networkParameters);
+                    burns.add(info.toAnchorBurn());
+                } catch (Exception invalidBurn) {
+                    logger.warn("Skipping invalid confirmed BridgeBurnInfo tx {} in block {}: {}",
+                            tx.getHash(), hash, invalidBurn.getMessage());
+                }
+            }
+        }
+        return burns;
     }
 
     /**
@@ -528,8 +607,8 @@ public class AnchorService {
                     record.getL1RewardHeadHash(), record.getL1Height(), record.getConfirmedRoot(),
                     record.getSignatureHex() != null ? Utils.HEX.decode(record.getSignatureHex()) : null,
                     record.getSpvProofHex() != null ? MerkleProof.fromHex(record.getSpvProofHex()) : null,
-                    record.getBurnJson() != null && !record.getBurnJson().isEmpty()
-                            ? LayerAnchor.AnchorBurn.fromJson(record.getBurnJson()) : null);
+                    null);
+            anchor.setBurns(AnchorBurnList.parse(record.getBurnJson()));
             // F6: restore the FULL M-of-N signature set so revalidation checks
             // the quorum, not just the primary signature. The primary signature
             // is always included (legacy records have no signatureHexList).

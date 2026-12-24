@@ -95,6 +95,12 @@ public class MempoolService {
      */
     private static final int MAX_TRANSACTION_BYTES = Integer.getInteger("server.maxTxBytes", 1024 * 1024);
 
+    /**
+     * Matches {@code ServiceBaseCheck.checkSpendpending}: a durable spend-pending
+     * claim older than five minutes is stale (its block never confirmed).
+     */
+    static final long SPEND_PENDING_TIMEOUT_MS = 300_000L;
+
     @Autowired
     private StoreService storeService;
 
@@ -493,7 +499,7 @@ public class MempoolService {
             releaseOutpoints(tx);
             if (durableStore != null) {
                 checkMempoolConflicts(tx);
-                verifyTransaction(tx, store, false);
+                verifyTransaction(tx, store, false, false, true);
                 reserved = reserveAdmissionInputs(tx, durableStore, true);
                 finishCheckAndAdd(tx);
             } else {
@@ -502,7 +508,7 @@ public class MempoolService {
                 // admitNonDurable, but the check-then-act race is the same.
                 finishCheckAndAdd(tx);
                 try {
-                    verifyTransaction(tx, store, false);
+                    verifyTransaction(tx, store, false, false, true);
                 } catch (RuntimeException e) {
                     releaseOutpoints(tx);
                     throw e;
@@ -1520,11 +1526,23 @@ public class MempoolService {
     }
 
     private void verifyTransaction(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee) {
-        verifyTransaction(tx, sharedStore, requireFee, false);
+        verifyTransaction(tx, sharedStore, requireFee, false, false);
     }
 
     private void verifyTransaction(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee,
             boolean ownReservationIsDuplicate) {
+        verifyTransaction(tx, sharedStore, requireFee, ownReservationIsDuplicate, false);
+    }
+
+    /**
+     * @param allowUnattributedSpendPending true only on block-orphan recovery
+     *            paths: the transaction's own input was marked spend-pending by
+     *            the batch block now being recovered, but a non-durable store
+     *            (and F7 connect-time marks) records no owning transaction hash
+     *            to distinguish it from a stranger's claim.
+     */
+    private void verifyTransaction(Transaction tx, BlockStoreInterface sharedStore, boolean requireFee,
+            boolean ownReservationIsDuplicate, boolean allowUnattributedSpendPending) {
         tx.verify();
         // Coinbase-like transactions mint value by protocol design; their value
         // conservation is validated by the reward solidity checks, not here.
@@ -1617,36 +1635,57 @@ public class MempoolService {
                                             : ""));
                 }
                 inputUtxos.set(index, utxo);
-                if (utxo.isSpendPending() && sharedStore instanceof DurableAdmissionStore durableStore) {
-                    Sha256Hash owner;
-                    try {
-                        owner = durableStore.getSpendPendingTxHash(utxo);
-                    } catch (BlockStoreException e) {
-                        throw new VerificationException("Mempool: outpoint reservation lookup failed", e);
-                    }
-                    if (owner == null || !owner.equals(tx.getHash())) {
-                        throw new VerificationException.ConflictPossibleException(
-                                "Durable outpoint reservation belongs to another transaction: " + outpoint);
-                    }
-                    if (ownReservationIsDuplicate) {
-                        // A persisted spendpending owner alone does not prove
-                        // the DURABLE queue owns publication: after a restart
-                        // the in-memory MICRO queue is empty while the row and
-                        // its reservation survive. Consult the action owner
-                        // first; only DURABLE/PUBLISHED (or a claim-less legacy
-                        // reservation) is the batcher's duplicate. A MICRO
-                        // claim is this transaction's own restart recovery and
-                        // must be re-enqueued with the existing reservation.
-                        String actionOwner;
+                if (utxo.isSpendPending()) {
+                    // Same timeout the wallet/validator checkSpendpending uses:
+                    // a pending claim whose spender never confirmed must not
+                    // hide the outpoint forever.
+                    long pendingTime = utxo.getSpendPendingTime();
+                    boolean expired = pendingTime > 0
+                            && System.currentTimeMillis() - pendingTime > SPEND_PENDING_TIMEOUT_MS;
+                    if (sharedStore instanceof DurableAdmissionStore durableStore) {
+                        Sha256Hash owner;
                         try {
-                            actionOwner = durableStore.getActionAdmissionOwner(tx.getHash());
+                            owner = durableStore.getSpendPendingTxHash(utxo);
                         } catch (BlockStoreException e) {
                             throw new VerificationException(
-                                    "Mempool: outpoint reservation owner lookup failed", e);
+                                    "Mempool: outpoint reservation lookup failed", e);
                         }
-                        if (!"MICRO".equals(actionOwner)) {
-                            throw new AlreadyDurablyQueuedException();
+                        if (owner == null) {
+                            if (!expired && !allowUnattributedSpendPending) {
+                                throw new VerificationException.ConflictPossibleException(
+                                        "Mempool: outpoint has a live spend-pending claim: "
+                                                + outpoint);
+                            }
+                        } else if (!owner.equals(tx.getHash())) {
+                            throw new VerificationException.ConflictPossibleException(
+                                    "Durable outpoint reservation belongs to another transaction: "
+                                            + outpoint);
+                        } else if (ownReservationIsDuplicate) {
+                            // A persisted spendpending owner alone does not prove
+                            // the DURABLE queue owns publication: after a restart
+                            // the in-memory MICRO queue is empty while the row and
+                            // its reservation survive. Consult the action owner
+                            // first; only DURABLE/PUBLISHED (or a claim-less legacy
+                            // reservation) is the batcher's duplicate. A MICRO
+                            // claim is this transaction's own restart recovery and
+                            // must be re-enqueued with the existing reservation.
+                            String actionOwner;
+                            try {
+                                actionOwner = durableStore.getActionAdmissionOwner(tx.getHash());
+                            } catch (BlockStoreException e) {
+                                throw new VerificationException(
+                                        "Mempool: outpoint reservation owner lookup failed", e);
+                            }
+                            if (!"MICRO".equals(actionOwner)) {
+                                throw new AlreadyDurablyQueuedException();
+                            }
                         }
+                    } else if (!expired && !allowUnattributedSpendPending) {
+                        // A remotely connected unconfirmed block spends its
+                        // inputs as well; a conflicting mempool transaction
+                        // must not be admitted against a live claim.
+                        throw new VerificationException.ConflictPossibleException(
+                                "Mempool: outpoint has a live spend-pending claim: " + outpoint);
                     }
                 }
                 String tokenKey = Utils.HEX.encode(utxo.getValue().getTokenid());
@@ -2023,6 +2062,10 @@ public class MempoolService {
             // Cross-chain anchors are CROSSTANGLE blocks: without this mapping
             // the tx would be queued as TRANSFER, the block type would be lost
             // on the wire, and L0 would never record the anchor.
+            return BlockType.BLOCKTYPE_CROSSTANGLE;
+        case "BridgeBurnInfo":
+            // C1/H3: L1 bridge burns are CROSSTANGLE value messages (the input
+            // token value is destroyed and the burn is later anchored to L0).
             return BlockType.BLOCKTYPE_CROSSTANGLE;
         default:
             return BlockType.BLOCKTYPE_TRANSFER;

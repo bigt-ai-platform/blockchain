@@ -24,7 +24,7 @@ public final class ContractConnectHelper {
 
     public static void connectContractEventCancel(Block block, BlockStoreInterface store)
             throws BlockStoreException {
-        byte[] data = payload(block, "contract-event-cancel");
+        byte[] data = payload(block, "contract-event-cancel", "ContractEventCancelInfo");
         ContractEventCancelInfo info;
         try {
             info = new ContractEventCancelInfo().parseChecked(data);
@@ -40,7 +40,7 @@ public final class ContractConnectHelper {
     }
 
     public static void connectContractEvent(Block block, BlockStoreInterface store) throws BlockStoreException {
-        byte[] data = payload(block, "contract-event");
+        byte[] data = payload(block, "contract-event", "ContractEventInfo");
         ContractEventInfo reqInfo;
         try {
             reqInfo = new ContractEventInfo().parseChecked(data);
@@ -55,11 +55,19 @@ public final class ContractConnectHelper {
         ContractBlockStore.of(store).insertContractEvent(events);
     }
 
-    private static byte[] payload(Block block, String kind) throws BlockStoreException {
+    private static byte[] payload(Block block, String kind, String expectedDataClass)
+            throws BlockStoreException {
         if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
             throw new BlockInvalidException(kind + " block has no transactions");
         }
+        if (block.getTransactions().size() != 1) {
+            throw new BlockInvalidException(kind + " block must contain exactly one transaction");
+        }
         Transaction tx = block.getTransactions().get(0);
+        if (!expectedDataClass.equals(tx.getDataClassName())) {
+            throw new BlockInvalidException(kind + " block has unexpected data class "
+                    + tx.getDataClassName());
+        }
         if (tx.getData() == null) {
             throw new BlockInvalidException(kind + " block has no payload");
         }

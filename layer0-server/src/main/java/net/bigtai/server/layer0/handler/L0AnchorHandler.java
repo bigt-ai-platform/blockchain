@@ -134,7 +134,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 }
                 // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
                 try {
-                    in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(), Script.ALL_VERIFY_FLAGS);
+                    // M4 (2026-12-23 connect review): use the chain's declared
+                    // verification flags, not the node-wide all-flags set, so
+                    // L0 consensus matches the chain parameters.
+                    in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(),
+                            params != null ? params.getTransactionVerificationFlags() : Script.ALL_VERIFY_FLAGS);
                 } catch (Exception e) {
                     throw new BlockInvalidException(
                             "CROSSTANGLE input ownership proof failed: " + in.getOutpoint(), e);
@@ -312,16 +316,26 @@ public class L0AnchorHandler implements BlockTypeHandler {
             throw new BlockInvalidException("VaultReleaseInfo anchor is invalid: " + e.getMessage(), e);
         }
         requireAnchorConfirmedOnReleaseBranch(releaseBlock, anchorBlockHash, branchAnchor, store);
-        LayerAnchor.AnchorBurn burn = anchor.getBurn();
-        if (burn == null) {
-            throw new BlockInvalidException("VaultReleaseInfo anchor carries no burn");
+        LayerAnchor.AnchorBurn burn = null;
+        if (info.getChainId().equals(anchor.getChainId())) {
+            for (LayerAnchor.AnchorBurn candidate : anchor.getBurns()) {
+                if (candidate == null) {
+                    continue;
+                }
+                if (java.util.Objects.equals(info.getVaultRef(), candidate.getVaultRef())
+                        && java.util.Objects.equals(info.getRecipient(), candidate.getRecipient())
+                        && info.getAmount() == candidate.getAmount()
+                        && candidate.getTokenIdHex() != null
+                        && info.getTokenIdHex() != null
+                        && info.getTokenIdHex().equalsIgnoreCase(candidate.getTokenIdHex())) {
+                    burn = candidate;
+                    break;
+                }
+            }
         }
-        if (!info.getChainId().equals(anchor.getChainId())
-                || !info.getVaultRef().equals(burn.getVaultRef())
-                || !info.getRecipient().equals(burn.getRecipient())
-                || info.getAmount() != burn.getAmount()
-                || !info.getTokenIdHex().equalsIgnoreCase(burn.getTokenIdHex())) {
-            throw new BlockInvalidException("VaultReleaseInfo does not match the anchor burn");
+        if (burn == null) {
+            throw new BlockInvalidException(
+                    "VaultReleaseInfo does not match any burn committed by the anchor for this chain");
         }
         // The release must pay exactly the burned amount/token to the burned
         // recipient and spend exactly that vault output (all-or-nothing).

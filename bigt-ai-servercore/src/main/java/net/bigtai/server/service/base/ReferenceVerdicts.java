@@ -70,6 +70,17 @@ public final class ReferenceVerdicts {
         BlockStoreInterface rawStore();
     }
 
+    /**
+     * Implemented by per-call views so writers can reach the underlying plain
+     * store without losing the view's branch-scoped reads. Validation views
+     * carry their raw delegate directly; the effects overlay must expose its
+     * delegate because its {@link ValidationView#rawStore()} preserves the
+     * overlay for re-wrapping.
+     */
+    private interface WritableDelegate {
+        BlockStoreInterface writableDelegate();
+    }
+
     /** Marker for the branch-effects overlay proxy built by {@link #effectiveStore}. */
     private interface EffectsOverlay {
     }
@@ -146,13 +157,18 @@ public final class ReferenceVerdicts {
         final ServiceBase effectiveBase = base != null ? base : inheritedBase;
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
-                new Class<?>[] { BlockStoreInterface.class, ValidationView.class },
+                new Class<?>[] { BlockStoreInterface.class, ValidationView.class, WritableDelegate.class },
                 (proxy, method, args) -> {
                     if (method.getDeclaringClass() == ValidationView.class) {
                         if ("validationBase".equals(method.getName())) {
                             return effectiveBase;
                         }
                         if ("rawStore".equals(method.getName())) {
+                            return delegate;
+                        }
+                    }
+                    if (method.getDeclaringClass() == WritableDelegate.class) {
+                        if ("writableDelegate".equals(method.getName())) {
                             return delegate;
                         }
                     }
@@ -186,6 +202,29 @@ public final class ReferenceVerdicts {
     /** The plain store underneath a validation view, or {@code store} itself. */
     public static BlockStoreInterface rawStore(BlockStoreInterface store) {
         return store instanceof ValidationView view ? view.rawStore() : store;
+    }
+
+    /**
+     * The plain writable store underneath any validation/effects view. Writers
+     * that derived their value from a branch-scoped view must persist through
+     * this store so the repair reaches the durable row instead of being lost in
+     * a proxy that does not implement the module write capability.
+     */
+    public static BlockStoreInterface writableStore(BlockStoreInterface store) {
+        BlockStoreInterface current = store;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            BlockStoreInterface next = null;
+            if (current instanceof WritableDelegate writable) {
+                next = writable.writableDelegate();
+            } else if (current instanceof ValidationView view) {
+                next = view.rawStore();
+            }
+            if (next == null || next == current) {
+                break;
+            }
+            current = next;
+        }
+        return current;
     }
 
     /** The ancestry anchor an effects overlay was built for, or null. */
@@ -531,7 +570,15 @@ public final class ReferenceVerdicts {
         try {
             net.bigtai.params.NetworkParameters params = store == null ? null : store.getParams();
             if (params != null) {
-                return new ServiceBaseCheck(null, params, null, null);
+                // This helper has no context owner: only global, unscoped
+                // handler registrations are safe to consult. Owner-scoped
+                // Spring-context handlers belong to that context and could
+                // otherwise leak across chains/contexts sharing a JVM.
+                net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry scoped =
+                        new net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry();
+                net.bigtai.server.service.base.handler.BlockTypeHandlerRegistrations
+                        .populateUnscoped(scoped, params);
+                return new ServiceBaseCheck(null, params, null, null, scoped);
             }
         } catch (Exception ignored) {
             // fall through to no base (minimal fixture store)
@@ -2084,6 +2131,24 @@ public final class ReferenceVerdicts {
     }
 
     /**
+     * Branch-scoped store view carrying one evaluated verdict's effects. Used
+     * by connect/lazy repair so an order record derived while confirming a
+     * beacon reads the same branch token truth as the confirmation overlay
+     * instead of this node's local confirmation flags.
+     */
+    public static BlockStoreInterface branchViewForVerdict(BlockStoreInterface store, Result verdict,
+            Sha256Hash branchAnchor) {
+        if (store == null) {
+            return null;
+        }
+        if (store instanceof EffectsOverlay || verdict == null || verdict.branchEffects() == null) {
+            return store;
+        }
+        return effectiveStore(store, verdict.branchEffects(), verdict.branchVetoed(),
+                verdict.accepted(), branchAnchor);
+    }
+
+    /**
      * Consensus confirmation reads must be a function of the confirming
      * branch, never a node's local {@code confirmed}/Invalid column. Every
      * consensus entry point either supplies an ancestry anchor (so the
@@ -2129,7 +2194,7 @@ public final class ReferenceVerdicts {
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BlockStoreInterface.class.getClassLoader(),
                 new Class<?>[] { BlockStoreInterface.class, ValidationView.class, EffectsOverlay.class,
-                        BranchScoped.class },
+                        BranchScoped.class, WritableDelegate.class },
                 (proxy, method, args) -> {
                     if (method.getDeclaringClass() == ValidationView.class) {
                         if ("validationBase".equals(method.getName())) {
@@ -2140,6 +2205,11 @@ public final class ReferenceVerdicts {
                             // Preserve the effects overlay if a caller rewraps
                             // this proxy for validation-mode reads.
                             return proxy;
+                        }
+                    }
+                    if (method.getDeclaringClass() == WritableDelegate.class) {
+                        if ("writableDelegate".equals(method.getName())) {
+                            return delegate;
                         }
                     }
                     if (method.getDeclaringClass() == BranchScoped.class) {
@@ -2371,7 +2441,8 @@ public final class ReferenceVerdicts {
                                         Sha256Hash tokenBlock = token.getBlockHash();
                                         boolean branchConfirmed = tokenBlock != null
                                                 && (effects.confirmedTokensByBlock.containsKey(tokenBlock)
-                                                    || acceptedOnBranch.contains(tokenBlock));
+                                                    || acceptedOnBranch.contains(tokenBlock)
+                                                    || branchAcceptsBlock(delegate, branchAnchor, tokenBlock));
                                         // A node-local confirmed flag on a token row is not a
                                         // branch fact. Clear it for EVERY row whose issuance
                                         // block is not confirmed on this branch, even when the
@@ -2408,7 +2479,8 @@ public final class ReferenceVerdicts {
                                     }
                                     token.setConfirmed(true);
                                 } else if (token != null) {
-                                    token.setConfirmed(acceptedOnBranch.contains(hash));
+                                    token.setConfirmed(acceptedOnBranch.contains(hash)
+                                            || branchAcceptsBlock(delegate, branchAnchor, hash));
                                 }
                                 return token;
                             }
@@ -2434,7 +2506,8 @@ public final class ReferenceVerdicts {
                                         Sha256Hash tokenBlock = token.getBlockHash();
                                         if (tokenBlock != null
                                                 && (effects.confirmedTokensByBlock.containsKey(tokenBlock)
-                                                    || acceptedOnBranch.contains(tokenBlock))) {
+                                                    || acceptedOnBranch.contains(tokenBlock)
+                                                    || branchAcceptsBlock(delegate, branchAnchor, tokenBlock))) {
                                             return true;
                                         }
                                     }
@@ -2494,6 +2567,26 @@ public final class ReferenceVerdicts {
             return block == null ? 0L : block.getHeight();
         } catch (Exception e) {
             return 0L;
+        }
+    }
+
+    /**
+     * True when {@code target} is confirmed on the branch ending at
+     * {@code branchAnchor} by reward ancestry (the target itself is an
+     * ancestor beacon/genesis, or an ancestor beacon references it). The
+     * overlay effects cover references accepted in this evaluation; this
+     * ancestry check keeps token truth consistent with the raw branch-anchor
+     * path for rows whose issuing block is itself a confirmed ancestry block.
+     */
+    private static boolean branchAcceptsBlock(BlockStoreInterface store, Sha256Hash branchAnchor,
+            Sha256Hash target) {
+        if (store == null || branchAnchor == null || target == null) {
+            return false;
+        }
+        try {
+            return SettlementReferences.confirmationChainlengthOnAncestry(target, branchAnchor, store) >= 0;
+        } catch (Exception e) {
+            return false;
         }
     }
 

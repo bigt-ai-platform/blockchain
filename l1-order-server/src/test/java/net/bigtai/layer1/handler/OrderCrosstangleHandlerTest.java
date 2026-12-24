@@ -18,14 +18,14 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
-import net.bigtai.layer1.params.OrderMatchL1Params;
+import net.bigtai.layer1.params.OrderMatchL1TestParams;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.utils.Json;
 
 public class OrderCrosstangleHandlerTest {
 
-    private final NetworkParameters params = new OrderMatchL1Params();
+    private final NetworkParameters params = new OrderMatchL1TestParams();
 
     private Block crosstangle(Transaction tx) {
         Block genesis = UtilGeneseBlock.createGenesis(params);

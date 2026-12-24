@@ -24,7 +24,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
-import net.bigtai.layer1.params.OrderMatchL1Params;
+import net.bigtai.layer1.params.OrderMatchL1TestParams;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.OrderPostgreSQLFullBlockStore;
@@ -71,7 +71,7 @@ public class CrosstangleIssuanceReplayDbTest {
                 // best effort
             }
         }
-        params = new OrderMatchL1Params();
+        params = new OrderMatchL1TestParams();
         store = new OrderPostgreSQLFullBlockStore(params,
                 DriverManager.getConnection(base + DB, USER, PASSWORD));
         store.create();

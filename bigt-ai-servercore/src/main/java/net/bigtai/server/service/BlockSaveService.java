@@ -281,7 +281,7 @@ public class BlockSaveService {
 		// fee UTXO already committed to this (as-yet unconfirmed) block —
 		// otherwise two rapid token creations pick the same fee UTXO and
 		// produce conflicting blocks that never confirm.
-		blockgraph.updateTransactionOutputSpendPendingDo(block);
+		updateSpendPendingAfterSave(block, store, manageTransaction);
 		accumulateBlockFees(block, store);
 		notifyCrosstangle(block, store);
 		notifyChainDerived(block, store);
@@ -296,6 +296,20 @@ public class BlockSaveService {
 	 */
 	boolean manageTransactionFor(BlockStoreInterface store) throws BlockStoreException {
 		return store == null || !store.isDatabaseBatchWrite();
+	}
+
+	/**
+	 * A nested save must update spend-pending on the enclosing batch's
+	 * store/connection. Opening a second connection deadlocks on the row locks
+	 * that batch already holds.
+	 */
+	void updateSpendPendingAfterSave(Block block, BlockStoreInterface store, boolean manageTransaction)
+			throws BlockStoreException {
+		if (manageTransaction) {
+			blockgraph.updateTransactionOutputSpendPendingDo(block);
+		} else {
+			blockgraph.updateTransactionOutputSpendPendingForBlock(block, store);
+		}
 	}
 
 	/**
@@ -686,7 +700,8 @@ public class BlockSaveService {
 						continue;
 					}
 					if (net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE == putBlock.getBlockType()
-							|| "LayerAnchor".equals(transaction.getDataClassName())) {
+							|| "LayerAnchor".equals(transaction.getDataClassName())
+							|| "BridgeBurnInfo".equals(transaction.getDataClassName())) {
 						if (crosstangle == null) {
 							crosstangle = cacheBlockPrototypeService.getBlockPrototype(store);
 							crosstangle.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE);
@@ -1128,9 +1143,10 @@ public class BlockSaveService {
 			block.setBlockType(BlockType.BLOCKTYPE_SECURITY_CLAIM);
 			break;
 		case "LayerAnchor":
-			// Cross-chain anchors must keep their CROSSTANGLE type, otherwise
+		case "BridgeBurnInfo":
+			// Cross-chain anchors/burns must keep their CROSSTANGLE type, otherwise
 			// the block is batched as TRANSFER, notifyCrosstangle never fires
-			// and the anchor is never recorded on L0.
+			// and the message is never processed.
 			block.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
 			break;
 		default:

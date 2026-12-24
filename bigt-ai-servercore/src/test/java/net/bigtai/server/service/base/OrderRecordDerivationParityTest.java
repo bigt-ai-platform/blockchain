@@ -2,7 +2,11 @@ package net.bigtai.server.service.base;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -11,8 +15,8 @@ import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +25,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.OrderOpenInfo;
 import net.bigtai.core.OrderRecord;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Side;
 import net.bigtai.core.Token;
@@ -28,18 +33,17 @@ import net.bigtai.core.TokenInfo;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.script.Script;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * Review finding: connect and the ReferenceVerdicts overlay reconstructed an
- * OrderRecord differently (v1 normalization, token row selection, price), so
- * the same order could price or settle differently in the two paths. Both now
- * call {@link OrderRecordDerivation} and select only token rows whose issuance
- * is accepted/confirmed on the branch, so an unconfirmed/losing row - even one
- * with a lower block hash - cannot decide token decimals or the derived price.
+ * Connect and ReferenceVerdicts must derive identical OrderRecords from the
+ * same branch: token selection ignores node-local confirmation flags and
+ * follows the branch anchor (or the branch-overlay truth), and a missing
+ * branch anchor fails closed for ambiguous issuances.
  */
 class OrderRecordDerivationParityTest {
 
@@ -51,6 +55,9 @@ class OrderRecordDerivationParityTest {
     private static final Sha256Hash EXTRA_ISSUANCE = Sha256Hash.ZERO_HASH;
     private static final Block ACCEPTED_BLOCK_4 = tokenCreationBlock(4);
     private static final Block ACCEPTED_BLOCK_2 = tokenCreationBlock(2);
+    private static final Block GENESIS = Block.setBlock7(PARAMS, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+            BlockType.BLOCKTYPE_INITIAL.name(), 0, 0);
+    private static final Block BRANCH_BEACON = branchBeacon();
     private static final int EXPECTED_ACCEPTED_DECIMALS =
             ACCEPTED_BLOCK_4.getHash().toString().compareTo(ACCEPTED_BLOCK_2.getHash().toString()) < 0
                     ? 4 : 2;
@@ -66,15 +73,15 @@ class OrderRecordDerivationParityTest {
     }
 
     /**
-     * Raw token table: the extra row is unconfirmed, the two accepted rows are
-     * marked confirmed. The extra row is deliberately lower-hash so an
-     * unfiltered selector would pick it.
+     * Raw token table with node-local flags deliberately inverted against the
+     * branch: the losing lower-hash row is marked confirmed, the two accepted
+     * rows are marked unconfirmed.
      */
     private static List<Token> tokenRows() {
         return List.of(
-                token(EXTRA_ISSUANCE, 0, false, 8),
-                token(ACCEPTED_BLOCK_4.getHash(), 0, true, 4),
-                token(ACCEPTED_BLOCK_2.getHash(), 0, true, 2));
+                token(EXTRA_ISSUANCE, 0, true, 8),
+                token(ACCEPTED_BLOCK_4.getHash(), 0, false, 4),
+                token(ACCEPTED_BLOCK_2.getHash(), 0, false, 2));
     }
 
     private static Block tokenCreationBlock(int decimals) {
@@ -88,6 +95,18 @@ class OrderRecordDerivationParityTest {
                 BlockType.BLOCKTYPE_TOKEN_CREATION.name(), 0, 0);
         block.addTransaction(tx);
         return block;
+    }
+
+    private static Block branchBeacon() {
+        RewardInfo reward = new RewardInfo(GENESIS.getHash(),
+                new java.util.HashSet<>(Set.of(ACCEPTED_BLOCK_4.getHash(), ACCEPTED_BLOCK_2.getHash())), 10L);
+        Transaction tx = new Transaction(PARAMS);
+        tx.setDataClassName("RewardInfo");
+        tx.setData(reward.toByteArray());
+        Block beacon = Block.setBlock7(PARAMS, GENESIS.getHash(), GENESIS.getHash(),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        beacon.addTransaction(tx);
+        return beacon;
     }
 
     private static Block orderBlock(int version) {
@@ -118,9 +137,29 @@ class OrderRecordDerivationParityTest {
         return block;
     }
 
+    private static String summaryKey(Sha256Hash beacon) {
+        return "sum|" + Utils.HEX.encode(beacon.getBytes());
+    }
+
+    private static byte[] branchSummary() {
+        StringBuilder sb = new StringBuilder("B|1\n");
+        sb.append("A|").append(ACCEPTED_BLOCK_4.getHash()).append('\n');
+        sb.append("A|").append(ACCEPTED_BLOCK_2.getHash()).append('\n');
+        return ReferenceVerdicts.frameSummary(sb.toString());
+    }
+
+    /**
+     * Raw store whose branch ancestry (BRANCH_BEACON -> GENESIS) confirms the
+     * two accepted issuances, while the local token rows carry inverted
+     * confirmation flags.
+     */
     private static BlockStoreInterface store(Block block) throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(TRADED)).thenAnswer(inv -> new ArrayList<>(tokenRows()));
+        when(store.get(GENESIS.getHash())).thenReturn(GENESIS);
+        when(store.get(BRANCH_BEACON.getHash())).thenReturn(BRANCH_BEACON);
+        when(store.getPosState(eq(ReferenceVerdicts.OUTCOME_SERVICE), eq(summaryKey(BRANCH_BEACON.getHash()))))
+                .thenReturn(branchSummary());
         if (block.getTransactions().get(0).getInputs() != null
                 && !block.getTransactions().get(0).getInputs().isEmpty()) {
             UTXO funding = new UTXO();
@@ -128,7 +167,7 @@ class OrderRecordDerivationParityTest {
             funding.setHash(block.getTransactions().get(0).getInputs().get(0).getOutpoint().getTxHash());
             funding.setIndex(0);
             funding.setValue(new Coin(BigInteger.valueOf(100), Utils.HEX.decode(TRADED)));
-            when(store.getTransactionOutput(funding.getBlockHash(), funding.getTxHash(), 0L)).thenReturn(funding);
+            when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
         }
         return store;
     }
@@ -156,12 +195,14 @@ class OrderRecordDerivationParityTest {
         BlockStoreInterface raw = store(block);
         BlockStoreInterface overlay = referenceOverlay(raw, block);
 
-        // Connect-side derivation from the raw branch snapshot (the accepted
-        // rows are the locally confirmed ones; the lower-hash extra row is not).
-        OrderRecord connect = OrderRecordDerivation.derive(block, PARAMS, raw, false);
+        // Connect-side derivation on the branch ending at the confirming
+        // beacon's reward parent. The local token flags are inverted.
+        OrderRecord connect = OrderRecordDerivation.derive(block, PARAMS, raw, false,
+                BRANCH_BEACON.getHash());
         // Connect using the branch overlay (the same branch snapshot shape the
         // confirmation path uses).
-        OrderRecord connectOnBranch = OrderRecordDerivation.derive(block, PARAMS, overlay, false);
+        OrderRecord connectOnBranch = OrderRecordDerivation.derive(block, PARAMS, overlay, false,
+                BRANCH_BEACON.getHash());
         // Confirmation-side derivation through the overlay.
         OrderRecord confirm = overlay.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
 
@@ -186,5 +227,45 @@ class OrderRecordDerivationParityTest {
     @Test
     void versionOneOrderDerivesIdenticallyForConnectAndOverlay() throws Exception {
         assertParity(1);
+    }
+
+    @Test
+    void missingBranchAnchorFailsClosedForAmbiguousTokenRows() throws Exception {
+        Block block = orderBlock(3);
+        BlockStoreInterface raw = store(block);
+
+        assertThrows(BlockStoreException.class,
+                () -> OrderRecordDerivation.derive(block, PARAMS, raw, false),
+                "without a branch anchor competing rows must not be chosen by local confirmation flags");
+    }
+
+    @Test
+    void localConfirmationFlagsDoNotChangeDerivedFields() throws Exception {
+        Block block = orderBlock(3);
+        BlockStoreInterface raw = store(block);
+        OrderRecord withInvertedFlags = OrderRecordDerivation.derive(block, PARAMS, raw, false,
+                BRANCH_BEACON.getHash());
+
+        // Flip the local confirmation column and re-derive the same branch.
+        when(raw.getTokenID(TRADED)).thenAnswer(inv -> new ArrayList<>(List.of(
+                token(EXTRA_ISSUANCE, 0, false, 8),
+                token(ACCEPTED_BLOCK_4.getHash(), 0, true, 4),
+                token(ACCEPTED_BLOCK_2.getHash(), 0, true, 2))));
+        OrderRecord withLocalConfirmed = OrderRecordDerivation.derive(block, PARAMS, raw, false,
+                BRANCH_BEACON.getHash());
+
+        assertTrue(OrderRecordDerivation.sameDerivedFields(withInvertedFlags, withLocalConfirmed),
+                "derived fields must not depend on the node-local confirmed flag");
+    }
+
+    @Test
+    void connectDerivationRequiresBranchAnchorEvenForSingleLocalRow() throws Exception {
+        Block block = orderBlock(3);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTokenID(TRADED)).thenReturn(List.of(token(EXTRA_ISSUANCE, 0, true, 8)));
+
+        assertThrows(net.bigtai.server.data.TransientCheckException.class,
+                () -> OrderRecordDerivation.derive(block, PARAMS, store, false, null, true),
+                "connect must defer without a branch anchor, never use a single local row");
     }
 }

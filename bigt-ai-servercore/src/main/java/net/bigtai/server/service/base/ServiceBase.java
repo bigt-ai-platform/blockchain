@@ -119,6 +119,18 @@ public abstract class ServiceBase {
 	protected abstract void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore)
 			throws BlockStoreException, VerificationException;
 
+	/**
+	 * Branch-anchored connect hook. A caller that knows the branch being
+	 * connected (for example confirmation's lazy repair) passes its anchor;
+	 * {@code null} lets the connect service resolve the block's DAG branch.
+	 * Subclasses that only override the two-argument hook keep working through
+	 * this default delegation.
+	 */
+	protected void connectTypeSpecificUTXOs(Block block, BlockStoreInterface blockStore,
+			@Nullable Sha256Hash branchAnchor) throws BlockStoreException, VerificationException {
+		connectTypeSpecificUTXOs(block, blockStore);
+	}
+
 	protected abstract void connectUTXOs(Block block, BlockStoreInterface blockStore) throws BlockStoreException;
 
 	protected abstract void connectUTXOs(Block block, List<Transaction> transactions, BlockStoreInterface blockStore)
@@ -197,8 +209,18 @@ public abstract class ServiceBase {
 	 * handler state for {@code block}.
 	 */
 	public void ensureConnected(Block block, BlockStoreInterface blockStore) throws BlockStoreException {
+		ensureConnected(block, blockStore, null);
+	}
+
+	/**
+	 * Idempotently connect generic UTXOs and type-specific state on the branch
+	 * ending at {@code branchAnchor}. A non-null anchor is used by confirm-time
+	 * repair so derived type state (order rows) matches the confirming branch.
+	 */
+	public void ensureConnected(Block block, BlockStoreInterface blockStore, @Nullable Sha256Hash branchAnchor)
+			throws BlockStoreException {
 		connectUTXOs(block, blockStore);
-		connectTypeSpecificUTXOs(block, blockStore);
+		connectTypeSpecificUTXOs(block, blockStore, branchAnchor);
 	}
 
 	/**
@@ -758,6 +780,14 @@ public abstract class ServiceBase {
 						&& blockStore.getRewardChainLength(block.getHash()) < 0) {
 					solidifyReward(block, blockStore);
 				}
+				// A stateful handler re-runs BOTH idempotent connect halves on
+				// re-delivery so missing generic output rows and missing type
+				// rows (tokens, orders, contract events) are repaired from the
+				// block bytes; handlers with no connect state stay cheap.
+				if (repairConnectOnReconnect(block)) {
+					connectUTXOs(block, blockStore);
+					connectTypeSpecificUTXOs(block, blockStore);
+				}
 				return;
 			}
 			connectUTXOs(block, blockStore);
@@ -786,6 +816,22 @@ public abstract class ServiceBase {
 		}
 		if (block != null)
 			cacheBlockService.evictBlockEvaluation(block.getHash());
+	}
+
+	/** True when the registered handler for this block type opts into connect repair. */
+	private boolean repairConnectOnReconnect(Block block) {
+		if (block == null) {
+			return false;
+		}
+		net.bigtai.server.service.base.handler.BlockTypeHandler handler =
+				blockTypeHandlerRegistry == null ? null
+						: blockTypeHandlerRegistry.get(block.getBlockType()).orElse(null);
+		if (handler != null) {
+			return handler.repairConnectOnReconnect();
+		}
+		// No registered handler: repair still runs (and fails closed) for a
+		// protocol block type whose connect state is required.
+		return ServiceBaseConnect.connectStateRequiredFor(null, block.getBlockType());
 	}
 
 	/**

@@ -33,6 +33,10 @@ public class MempoolServiceTest {
 		Transaction transfer = new Transaction(MainNetParams.get());
 		assertEquals(BlockType.BLOCKTYPE_TRANSFER, MempoolService.getTransactionType(transfer));
 
+		Transaction bridgeBurn = new Transaction(MainNetParams.get());
+		bridgeBurn.setDataClassName("BridgeBurnInfo");
+		assertEquals(BlockType.BLOCKTYPE_CROSSTANGLE, MempoolService.getTransactionType(bridgeBurn));
+
 		Transaction unknown = new Transaction(MainNetParams.get());
 		unknown.setDataClassName("SomethingElse");
 		assertEquals(BlockType.BLOCKTYPE_TRANSFER, MempoolService.getTransactionType(unknown));

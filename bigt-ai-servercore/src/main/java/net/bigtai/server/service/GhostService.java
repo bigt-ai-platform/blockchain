@@ -168,6 +168,15 @@ public class GhostService {
     @Autowired
     private NetworkParameters networkParameters;
 
+    /**
+     * Optional context-owned handler registry. When present, validation-mode
+     * ancestry reads use a base carrying this context's handlers instead of
+     * rebuilding one from the process-wide registration table.
+     */
+    @Autowired(required = false)
+    private net.bigtai.server.service.base.handler.BlockTypeHandlerRegistry handlerRegistry;
+    private volatile net.bigtai.server.service.base.ServiceBase validationBase;
+
     @Autowired
     private StoreService storeService;
 
@@ -1338,7 +1347,7 @@ public class GhostService {
             // candidate parents' outcomes instead of depending on local
             // confirmation state.
             BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
-                    .validationView(store, null);
+                    .validationView(store, validationBase());
             List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
             if (active != null) {
                 for (StakeRecord record : active) {
@@ -1364,6 +1373,25 @@ public class GhostService {
                     "branch stake read failed for " + tip, e);
         }
         return new BranchStake(weights, total);
+    }
+
+    /** A validation base carrying this context's handler registry, or null. */
+    private net.bigtai.server.service.base.ServiceBase validationBase() {
+        if (handlerRegistry == null) {
+            return null;
+        }
+        net.bigtai.server.service.base.ServiceBase base = validationBase;
+        if (base == null) {
+            synchronized (this) {
+                base = validationBase;
+                if (base == null) {
+                    base = new net.bigtai.server.service.base.ServiceBaseCheck(null, networkParameters,
+                            null, null, handlerRegistry);
+                    validationBase = base;
+                }
+            }
+        }
+        return base;
     }
 
     /**

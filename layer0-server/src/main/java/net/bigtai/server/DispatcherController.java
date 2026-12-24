@@ -187,13 +187,21 @@ public class DispatcherController extends BaseDispatcherController {
 			// vaults are skipped), making this a safe manual retry for
 			// previously-failed peg-outs (F7).
 			int attempted = 0;
+			int failed = 0;
 			for (net.bigtai.server.data.AnchorRecord anchor : store.getAllAnchors()) {
 				if (anchor.isConfirmed() && anchor.getBurnJson() != null && !anchor.getBurnJson().isEmpty()) {
-					bridgeService.processPegOut(anchor, store);
-					attempted++;
+					try {
+						bridgeService.processPegOut(anchor, store);
+						attempted++;
+					} catch (Exception e) {
+						failed++;
+						logger.warn("processPegOut failed for anchor {} on chain {} height {}: {}",
+								anchor.getBlockHash(), anchor.getChainId(), anchor.getL1Height(),
+								e.getMessage(), e);
+					}
 				}
 			}
-			logger.info("processPegOut: attempted {} confirmed anchor burns", attempted);
+			logger.info("processPegOut: attempted {} confirmed anchor burns, {} failed", attempted, failed);
 			this.outPrintJSONString(httpServletResponse,
 					new net.bigtai.response.OkResponse(), watch, reqCmdName);
 			return true;

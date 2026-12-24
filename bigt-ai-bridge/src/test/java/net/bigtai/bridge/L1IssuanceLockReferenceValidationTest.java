@@ -84,6 +84,44 @@ class L1IssuanceLockReferenceValidationTest {
     }
 
     @Test
+    void genesisFixedMofNIssuanceRuleOverridesNodeConfiguration() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey stray = PQKey.createNew();
+        NetworkParameters fixed = new TestParams();
+        fixed.setIssuanceChainPubKeys(java.util.Map.of(fixed.getChainId(), List.of(
+                Utils.HEX.encode(a.getPublicKeyBytes()),
+                Utils.HEX.encode(b.getPublicKeyBytes()))));
+        fixed.setIssuanceChainSignersRequired(2);
+
+        Address to = Address.fromHash160(params, PQKey.createNew().getPubKeyHash());
+        Transaction tx = issuance(a, validData(to, 1000), 1000, to);
+        // Single authorized signature is below the 2-of-2 threshold.
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), fixed);
+        SolidityState single = handler.checkFull(SolidityContext.builder()
+                .block(blockFor(tx)).throwExceptions(true).build());
+        assertTrue(single.isFailState(),
+                "a single signature must not satisfy a genesis-fixed 2-of-2 issuance rule");
+
+        tx.setDataSignature(L1CrosstangleHandler.encodeSignatureList(List.of(
+                a.sign(tx.getHash()).serialize(), b.sign(tx.getHash()).serialize())));
+        SolidityState quorum = handler.checkFull(SolidityContext.builder()
+                .block(blockFor(tx)).throwExceptions(true).build());
+        assertFalse(quorum.isFailState(),
+                "two distinct genesis-fixed issuance keys must satisfy the chain rule");
+
+        // A node-local configuration naming another key cannot change the rule.
+        BridgeConfiguration local = new BridgeConfiguration();
+        local.setIssuancePubKeyHex(Utils.HEX.encode(stray.getPublicKeyBytes()));
+        Transaction wrongSigner = issuance(stray, validData(to, 1000), 1000, to);
+        L1CrosstangleHandler localHandler = new L1CrosstangleHandler(local, fixed);
+        SolidityState rejected = localHandler.checkFull(SolidityContext.builder()
+                .block(blockFor(wrongSigner)).throwExceptions(true).build());
+        assertTrue(rejected.isFailState(),
+                "a local bridge.issuancePubKeyHex must not override the genesis-fixed issuance rule");
+    }
+
+    @Test
     void missingLockBlockHashIsRejected() throws Exception {
         PQKey issuer = PQKey.createNew();
         Address to = Address.fromHash160(params, PQKey.createNew().getPubKeyHash());

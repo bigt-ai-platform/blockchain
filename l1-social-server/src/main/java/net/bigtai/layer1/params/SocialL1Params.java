@@ -25,6 +25,7 @@ public class SocialL1Params extends MainNetParams {
         setDefaultFee(0L);
         // 2026-12-21 review item 16: rotate the sole proposer every 8 slots.
         setSingleProposerRotationSlots(8L);
+        loadShippedIssuanceKey();
     }
 
     @Override
@@ -41,5 +42,21 @@ public class SocialL1Params extends MainNetParams {
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
                 BlockType.BLOCKTYPE_EXIT);
+    }
+
+    /**
+     * C2: pin the chain's shipped issuance key into genesis-fixed parameters
+     * (1-of-1 rule) when a resource exists for this chain id. Custom/test chain
+     * ids without a shipped resource keep the legacy resolver fallback.
+     */
+    private void loadShippedIssuanceKey() {
+        try {
+            String key = net.bigtai.bridge.ChainIssuanceKey.read(
+                    net.bigtai.bridge.ChainIssuanceKey.resourceFor(this));
+            setIssuanceChainPubKeys(java.util.Map.of(getChainId(), java.util.List.of(key)));
+            setIssuanceChainSignersRequired(1);
+        } catch (Exception missingForCustomChain) {
+            // no shipped issuance key for this chain id
+        }
     }
 }

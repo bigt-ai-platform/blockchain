@@ -25,7 +25,6 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.exception.VerificationException.InvalidOrderException;
 import net.bigtai.server.data.TransientCheckException;
-import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -72,6 +71,17 @@ public final class OrderRecordDerivation {
      */
     public static Token canonicalToken(BlockStoreInterface store, String tokenid, Sha256Hash branchAnchor)
             throws BlockStoreException {
+        return canonicalToken(store, tokenid, branchAnchor, false);
+    }
+
+    /**
+     * Branch-scoped token selection with an explicit missing-anchor policy.
+     * A connect path passes {@code requireBranchAnchor=true}: deriving from
+     * the single node-local token row when the branch is unknown would make
+     * consensus-visible decimals depend on local table contents.
+     */
+    public static Token canonicalToken(BlockStoreInterface store, String tokenid, Sha256Hash branchAnchor,
+            boolean requireBranchAnchor) throws BlockStoreException {
         if (store == null || tokenid == null) {
             return null;
         }
@@ -79,7 +89,7 @@ public final class OrderRecordDerivation {
         if (rows == null || rows.isEmpty()) {
             return null;
         }
-        return canonicalToken(branchRows(store, rows, branchAnchor));
+        return canonicalToken(branchRows(store, rows, branchAnchor, requireBranchAnchor));
     }
 
     /** Deterministic token row among already branch-scoped {@code rows}. */
@@ -99,7 +109,7 @@ public final class OrderRecordDerivation {
      * locally confirmed rows, falling back to all rows when none is marked.
      */
     private static List<Token> branchRows(BlockStoreInterface store, List<Token> rows,
-            Sha256Hash branchAnchor) throws BlockStoreException {
+            Sha256Hash branchAnchor, boolean requireBranchAnchor) throws BlockStoreException {
         if (ReferenceVerdicts.isBranchOverlay(store)) {
             List<Token> accepted = new ArrayList<>();
             for (Token row : rows) {
@@ -121,20 +131,17 @@ public final class OrderRecordDerivation {
             }
             return accepted;
         }
-        // No branch context (legacy/test fixture): a confirmed row is still a
-        // better choice than an unconfirmed conflicting issuance. A single
-        // unmarked row is accepted for legacy fixtures; multiple unmarked rows
-        // are ambiguous without branch data, so fail closed instead of
-        // choosing from the raw local table.
-        List<Token> confirmed = new ArrayList<>();
-        for (Token row : rows) {
-            if (row != null && row.isConfirmed()) {
-                confirmed.add(row);
-            }
+        if (requireBranchAnchor) {
+            // Branch-anchored connect: an unresolved anchor is missing chain
+            // data, not permission to fall back to one local row.
+            throw new TransientCheckException(
+                    "order token branch anchor is unavailable for " + rows.size() + " local row(s)");
         }
-        if (!confirmed.isEmpty()) {
-            return confirmed;
-        }
+        // No branch context: the node-local confirmed flag is NOT a branch
+        // fact. A single row cannot conflict and is kept for legacy fixtures;
+        // multiple competing issuances are ambiguous without branch data, so
+        // fail closed instead of choosing from the raw local table (or its
+        // mutable confirmation flag).
         return rows.size() == 1 ? rows : List.of();
     }
 
@@ -174,10 +181,21 @@ public final class OrderRecordDerivation {
 
     public static OrderRecord derive(Block block, NetworkParameters params, BlockStoreInterface store,
             boolean confirmed, Sha256Hash branchAnchor) throws BlockStoreException {
+        return derive(block, params, store, confirmed, branchAnchor, false);
+    }
+
+    /**
+     * @param requireBranchAnchor when true, connect-style derivation refuses
+     *            the legacy single-local-row fallback and defers until the
+     *            branch anchor is available.
+     */
+    public static OrderRecord derive(Block block, NetworkParameters params, BlockStoreInterface store,
+            boolean confirmed, Sha256Hash branchAnchor, boolean requireBranchAnchor)
+            throws BlockStoreException {
+        // The caller supplies the branch snapshot. Missing branch data is not
+        // replaced with the node-local confirmed flag: branchRows fails closed
+        // for ambiguous rows. Overlay stores carry branch truth directly.
         Sha256Hash anchor = branchAnchor;
-        if (anchor == null && store != null && !ReferenceVerdicts.isBranchOverlay(store)) {
-            anchor = StablecoinPolicySupport.branchAnchorForBlock(block, store);
-        }
         if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
             throw new BlockInvalidException("ORDER_OPEN block has no transactions");
         }
@@ -214,7 +232,7 @@ public final class OrderRecordDerivation {
         }
         Side side = buy ? Side.BUY : Side.SELL;
         String tradedTokenid = buy ? info.getTargetTokenid() : info.getOfferTokenid();
-        Token traded = canonicalToken(store, tradedTokenid, anchor);
+        Token traded = canonicalToken(store, tradedTokenid, anchor, requireBranchAnchor);
         if (traded == null) {
             throw new BlockStoreException("order token is unknown for " + block.getHash());
         }

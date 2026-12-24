@@ -3458,7 +3458,7 @@ public class SyncBlockService {
 		Block block = networkParameters.getDefaultSerializer().makeBlock(orphanBlock.getBlock());
 
 		ServiceVerifyReward serviceVerifyReward = new ServiceVerifyReward(serverConfiguration, networkParameters,
-				cacheBlockService, jsonmapper);
+				cacheBlockService, jsonmapper, null, handlerRegistry);
 		serviceVerifyReward.setCasperServiceProvider(casperServiceProvider);
 
 		// remove too old OrphanBlock and cutoff chain length

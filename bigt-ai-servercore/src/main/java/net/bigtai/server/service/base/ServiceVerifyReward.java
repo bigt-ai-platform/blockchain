@@ -725,7 +725,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					"active validator count epoch is not derivable at " + tip);
 		}
 		BlockStoreInterface readStore = validationCounts
-				? ReferenceVerdicts.validationView(store, null) : store;
+				? ReferenceVerdicts.validationView(store, this) : store;
 		java.util.List<net.bigtai.core.StakeRecord> active;
 		try {
 			active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);

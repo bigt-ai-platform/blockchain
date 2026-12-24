@@ -225,6 +225,10 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary.
 # BRIDGE_ISSUANCE_PUBKEY/BRIDGE_ISSUANCE_PRIKEY (dedicated issuance pair, R4)
 # sign that wrapped mint — without them finalized peg-ins are skipped.
+# BRIDGE_TRUSTED_L0_SOURCE=true explicitly trusts BRIDGE_L0_URL as the lock
+# existence/finality source; minting and the anchor watcher fail closed without
+# it. It is passed to the container as BRIDGE_TRUSTEDL0SOURCE and inherited
+# from the live container on restarts.
 # POS_VALIDATOR_KEYS (optional CSV parallel to SOCIAL_HOSTS) sets a distinct
 # validator seed per host, falling back to POS_VALIDATOR_KEY for all hosts.
 POS_VALIDATOR_KEY="${POS_VALIDATOR_KEY:-}"
@@ -251,6 +255,7 @@ BRIDGE_L0_URL="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
 ANCHOR_L0URLS="${ANCHOR_L0URLS:-https://eu1.bigtangle.org,https://eu2.bigtangle.org,https://eu3.bigtangle.org}"
 BRIDGE_ISSUANCE_PUBKEY="${BRIDGE_ISSUANCE_PUBKEY:-}"
 BRIDGE_ISSUANCE_PRIKEY="${BRIDGE_ISSUANCE_PRIKEY:-}"
+BRIDGE_TRUSTED_L0_SOURCE="${BRIDGE_TRUSTED_L0_SOURCE:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
 # Runs inside the SOCIAL server (no separate notifier process). Same contract
 # as L0/ORDER: shared HMAC master key, reads this node's DB, serves /notify/*
@@ -769,6 +774,11 @@ start_one() { # $1=host-index
         issue_pri="$(live_env_value "$host" "${CONTAINER}" BRIDGE_ISSUANCEPRIKEYHEX)" || true
         [ -n "$issue_pri" ] && log "${host} (${adv}): inherited issuance prikey from live container"
     fi
+    local trusted_l0="${BRIDGE_TRUSTED_L0_SOURCE:-}"
+    if [ -z "$trusted_l0" ]; then
+        trusted_l0="$(live_env_value "$host" "${CONTAINER}" BRIDGE_TRUSTEDL0SOURCE)" || true
+        [ -n "$trusted_l0" ] && log "${host} (${adv}): inherited BRIDGE_TRUSTEDL0SOURCE from live container"
+    fi
     local bridge_env=""
     local bootstrap_env=""
     # ── L1 genesis bootstrap: part of the GENESIS HASH ───────────────────
@@ -873,9 +883,21 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
+        if [ "$trusted_l0" = "true" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_TRUSTEDL0SOURCE=true"
+            log "${host} (${adv}): trusted L0 source configured (BRIDGE_TRUSTEDL0SOURCE=true)"
+        elif [ -n "$trusted_l0" ] && [ "$trusted_l0" != "false" ]; then
+            die "${host}: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${trusted_l0}')"
+        else
+            log "WARN ${host} (${adv}): BRIDGE_TRUSTED_L0_SOURCE is not true — minting and anchor watching will fail closed against ${l0url}"
+        fi
         if [ -n "$issue_pub" ] && [ -n "$issue_pri" ]; then
             bridge_env="${bridge_env} -e BRIDGE_ISSUANCEPUBKEYHEX='${issue_pub}' -e BRIDGE_ISSUANCEPRIKEYHEX='${issue_pri}'"
-            log "${host} (${adv}): issuance keys configured (mint signing enabled)"
+            if [ "$trusted_l0" = "true" ]; then
+                log "${host} (${adv}): issuance keys configured (mint signing enabled)"
+            else
+                log "${host} (${adv}): issuance keys configured (mint signing disabled until BRIDGE_TRUSTED_L0_SOURCE=true)"
+            fi
         elif [ -n "$issue_pub" ] || [ -n "$issue_pri" ]; then
             die "${host}: bridge issuance pubkey and prikey must be set together"
         else

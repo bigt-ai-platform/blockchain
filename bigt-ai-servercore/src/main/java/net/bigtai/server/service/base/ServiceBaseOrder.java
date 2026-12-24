@@ -397,7 +397,7 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 		}
 		collectOrdersWithCancel(block, collectedBlocks, cancels, sortedNewOrders, toBeSpentOrders, blockStore,
 				moneyFormat, policyLimit, hardenedPayout, remainingOrders.keySet(), beaconChainlength,
-				prevHash, branchVetoed);
+				prevHash, branchVetoed, referenceVerdict);
 		// sort order for execute in deterministic randomness
 		Map<Sha256Hash, OrderRecord> sortedOldOrders = new TreeMap<>(
 				Comparator.comparing(hash -> Sha256Hash.wrap(Utils.xor(((Sha256Hash) hash).getBytes(), randomness))));
@@ -504,6 +504,17 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
 			long beaconChainlength, Sha256Hash branchAnchor, Set<Sha256Hash> branchVetoed)
 			throws BlockStoreException {
+		collectOrdersWithCancel(block, collectedBlocks, cancels, newOrders, toBeSpentOrders, blockStore,
+				moneyFormat, policyLimit, hardenedPayout, liveOrderBlocks, beaconChainlength, branchAnchor,
+				branchVetoed, null);
+	}
+
+	protected void collectOrdersWithCancel(Block block, Set<Sha256Hash> collectedBlocks, List<OrderCancelInfo> cancels,
+			Map<Sha256Hash, OrderRecord> newOrders, Set<OrderRecord> toBeSpentOrders, BlockStoreInterface blockStore,
+			boolean moneyFormat, long policyLimit, boolean hardenedPayout, Set<Sha256Hash> liveOrderBlocks,
+			long beaconChainlength, Sha256Hash branchAnchor, Set<Sha256Hash> branchVetoed,
+			ReferenceVerdicts.Result branchVerdict)
+			throws BlockStoreException {
 		final boolean singletonOrderActions = networkParameters.orderSettlementChain()
 				&& networkParameters.isHardeningActive(beaconChainlength);
 		for (Sha256Hash bHash : collectedBlocks) {
@@ -553,13 +564,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 					continue;
 				}
 				OrderRecord order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
-				if (order == null || genericOutputsMissing(b.getBlock(), blockStore)) {
-					// One idempotent path repairs both the generic output rows and
-					// the type-specific (order / handler) state. A type that
-					// requires a registered handler is never a silent no-op.
-					ensureConnected(b.getBlock(), blockStore);
-					order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
-				}
+				// One idempotent path repairs the generic output rows, missing
+				// handler state AND stale consensus-visible derived fields
+				// (decimals/offer/price). It always runs on the confirming
+				// branch's truth: the branch verdict overlay when available,
+				// otherwise the supplied branch anchor. A type that requires a
+				// registered handler is never a silent no-op.
+				BlockStoreInterface connectStore = branchVerdict == null ? blockStore
+						: ReferenceVerdicts.branchViewForVerdict(blockStore, branchVerdict, branchAnchor);
+				ensureConnected(b.getBlock(), connectStore, branchAnchor);
+				order = blockStore.getOrder(b.getBlock().getHash(), Sha256Hash.ZERO_HASH);
 				if (order == null && networkParameters.orderSettlementChain()) {
 					throw new BlockStoreException("ORDER_OPEN block " + b.getBlock().getHash()
 							+ " was not connected: missing type-specific connect handler or order row");
@@ -647,27 +661,6 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 				}
 			}
 		}
-	}
-
-	private boolean genericOutputsMissing(Block block, BlockStoreInterface blockStore)
-			throws BlockStoreException {
-		if (block == null || block.getTransactions() == null) {
-			return true;
-		}
-		for (Transaction tx : block.getTransactions()) {
-			if (tx.getOutputs() == null) {
-				continue;
-			}
-			for (TransactionOutput out : tx.getOutputs()) {
-				if (out.getValue() == null || out.getValue().isZero()) {
-					continue;
-				}
-				if (blockStore.getTransactionOutput(block.getHash(), tx.getHash(), out.getIndex()) == null) {
-					return true;
-				}
-			}
-		}
-		return false;
 	}
 
 	/**

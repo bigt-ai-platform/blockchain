@@ -354,11 +354,26 @@ public final class OrderValidationSupport {
     }
 
     public void connectOrder(Block block) throws BlockStoreException {
+        connectOrder(block, branchAnchor(block));
+    }
+
+    /**
+     * Connect an order row on the branch ending at {@code branchAnchor}. The
+     * derivation reads the (optionally branch-scoped) {@code store}, but the
+     * write always reaches the plain writable store underneath any validation
+     * or effects view, so a repair is not lost in a proxy that lacks
+     * {@link OrderBlockStore}.
+     */
+    public void connectOrder(Block block, Sha256Hash branchAnchor) throws BlockStoreException {
         OrderRecord record = OrderRecordDerivation.derive(block, networkParameters, store, false,
-                branchAnchor(block));
-        OrderRecord existing = store.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
+                branchAnchor, true);
+        BlockStoreInterface writeStore = ReferenceVerdicts.writableStore(store);
+        if (writeStore == null) {
+            writeStore = store;
+        }
+        OrderRecord existing = writeStore.getOrder(block.getHash(), Sha256Hash.ZERO_HASH);
         if (existing == null) {
-            store.insertOrder(List.of(record));
+            writeStore.insertOrder(List.of(record));
             return;
         }
         if (OrderRecordDerivation.sameDerivedFields(existing, record)) {
@@ -367,10 +382,10 @@ public final class OrderValidationSupport {
         // A row written before the deterministic derivation (or partially
         // connected earlier) must not keep stale decimals/offer/price: repair
         // the consensus-visible fields from the same block payload.
-        if (store instanceof OrderBlockStore orderStore) {
+        if (writeStore instanceof OrderBlockStore orderStore) {
             orderStore.updateOrderDerivedFields(record);
         } else {
-            store.insertOrder(List.of(record));
+            writeStore.insertOrder(List.of(record));
         }
     }
 
@@ -412,13 +427,23 @@ public final class OrderValidationSupport {
     }
 
     public void connectCancelOrder(Block block) throws BlockStoreException {
-        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()
-                || block.getTransactions().get(0).getData() == null) {
+        if (block == null || block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            throw new BlockInvalidException("ORDER_CANCEL block has no transactions");
+        }
+        if (block.getTransactions().size() != 1) {
+            throw new BlockInvalidException("ORDER_CANCEL block must contain exactly one transaction");
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!"OrderCancelInfo".equals(tx.getDataClassName())) {
+            throw new BlockInvalidException("ORDER_CANCEL block has unexpected data class "
+                    + tx.getDataClassName());
+        }
+        if (tx.getData() == null) {
             throw new BlockInvalidException("ORDER_CANCEL block has no payload");
         }
         OrderCancelInfo info;
         try {
-            info = new OrderCancelInfo().parseChecked(block.getTransactions().get(0).getData());
+            info = new OrderCancelInfo().parseChecked(tx.getData());
         } catch (RuntimeException e) {
             throw new BlockInvalidException("malformed order-cancel payload", e);
         }

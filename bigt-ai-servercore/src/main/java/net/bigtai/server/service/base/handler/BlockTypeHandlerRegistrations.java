@@ -139,6 +139,45 @@ public final class BlockTypeHandlerRegistrations {
 	}
 
 	/**
+	 * Populate a registry with only unordered/global (owner-less) registrations.
+	 * A helper service built without a context owner (for example
+	 * {@code ReferenceVerdicts.validationBase}) must not capture handlers that
+	 * belong to a specific Spring context.
+	 */
+	public static void populateUnscoped(BlockTypeHandlerRegistry registry, NetworkParameters params) {
+		if (registry == null) {
+			return;
+		}
+		List<GlobalRegistration> snapshot;
+		synchronized (LOCK) {
+			snapshot = new ArrayList<>(REGISTRATIONS.values());
+		}
+		snapshot.sort(Comparator.comparingLong(r -> r.sequence));
+		String scope = scopeOf(params);
+		Map<BlockType, GlobalRegistration> chosen = new EnumMap<>(BlockType.class);
+		for (GlobalRegistration registration : snapshot) {
+			if (registration.owner != null) {
+				continue;
+			}
+			int rank = rank(registration, params, scope, null);
+			if (rank <= 0) {
+				continue;
+			}
+			GlobalRegistration current = chosen.get(registration.type);
+			if (current == null || rank > rank(current, params, scope, null)
+					|| (rank == rank(current, params, scope, null)
+							&& registration.handlerClass != current.handlerClass
+							&& registration.handlerClass.getName()
+									.compareTo(current.handlerClass.getName()) < 0)) {
+				chosen.put(registration.type, registration);
+			}
+		}
+		for (Map.Entry<BlockType, GlobalRegistration> entry : chosen.entrySet()) {
+			handlerRegistryRegister(registry, entry.getKey(), entry.getValue().supplier);
+		}
+	}
+
+	/**
 	 * Populate a registry from registrations owned by {@code owner}. When
 	 * {@code owner} is non-null only that owner's registrations are eligible,
 	 * which gives a Spring context complete isolation even if it shares chain
@@ -156,10 +195,8 @@ public final class BlockTypeHandlerRegistrations {
 		String scope = scopeOf(params);
 		Map<BlockType, GlobalRegistration> chosen = new EnumMap<>(BlockType.class);
 		for (GlobalRegistration registration : snapshot) {
-			if (owner != null) {
-				if (registration.owner != owner) {
-					continue;
-				}
+			if (owner != null && registration.owner != owner) {
+				continue;
 			}
 			int rank = rank(registration, params, scope, owner);
 			if (rank <= 0) {

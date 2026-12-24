@@ -96,10 +96,14 @@ public final class SolidityContext {
 
 	/**
 	 * Chain position visible to this context. In {@link Mode#CONNECT} this is
-	 * the node-local evaluation row (or -1 when absent), not a branch-verified
-	 * fact; branch-scoped accessors throw instead of pretending it is one.
+	 * not a branch-verified fact at all: reading it fails closed so a connect
+	 * handler cannot mistake the node-local evaluation row for chain state.
 	 */
 	public long chainlength() {
+		if (mode == Mode.CONNECT) {
+			throw new IllegalStateException(
+					"chainlength is not a branch-neutral connect fact; connect handlers cannot read it");
+		}
 		return chainlength;
 	}
 
@@ -129,7 +133,27 @@ public final class SolidityContext {
 
 	/** The branch position against which branch-scoped decisions are judged. */
 	public Sha256Hash branchAnchor() {
+		if (mode == Mode.CONNECT) {
+			if (branchAnchor == null) {
+				throw new IllegalStateException(
+						"branchAnchor is unavailable for this connect context");
+			}
+			return branchAnchor;
+		}
 		requireBranchContext("branchAnchor");
+		return branchAnchor;
+	}
+
+	/**
+	 * The branch snapshot supplied to a connect pass, or null when the caller
+	 * has none. A connect handler that depends on branch token truth must pass
+	 * this to derivation; a missing snapshot fails closed there instead of
+	 * reading node-local confirmation flags.
+	 */
+	public Sha256Hash connectBranchAnchor() {
+		if (mode != Mode.CONNECT) {
+			throw new IllegalStateException("connectBranchAnchor is only valid in CONNECT mode");
+		}
 		return branchAnchor;
 	}
 
@@ -181,12 +205,12 @@ public final class SolidityContext {
 		}
 	}
 
-	/** Build the explicit branch-neutral connect context for a block. */
+	/** Build the connect context for a block on the branch ending at {@code branchAnchor}. */
 	public static SolidityContext connectContext(Block block, BlockStoreInterface store, ServiceBase base,
-			long chainlength) {
+			Sha256Hash branchAnchor) {
 		return builder().mode(Mode.CONNECT).confirmation(false).block(block).store(store).base(base)
 				.height(block == null ? 0L : block.getHeight())
 				.blockHash(block == null ? null : block.getHash())
-				.chainlength(chainlength).throwExceptions(false).build();
+				.chainlength(-1L).branchAnchor(branchAnchor).throwExceptions(false).build();
 	}
 }

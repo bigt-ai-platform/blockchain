@@ -266,6 +266,21 @@ public abstract class NetworkParameters {
 	protected int anchorChainSignersRequired = 1;
 
 	/**
+	 * C2 (2026-12-23 connect review): authorized wrapped-token issuance public
+	 * keys per L1 chain id and the M-of-N quorum required, FIXED AT GENESIS.
+	 * When non-empty for this chain, every node derives the same issuance rule
+	 * from its parameters and the genesis hash commits it, so a node's local
+	 * {@code bridge.issuance*} configuration can no longer validate a mint
+	 * that another node rejects. Empty keeps the legacy shipped single-key
+	 * resource / local configuration for tests and non-bridge chains.
+	 */
+	protected java.util.Map<String, java.util.List<String>> issuanceChainPubKeys =
+			new java.util.LinkedHashMap<>();
+
+	/** M-of-N quorum for the genesis-fixed issuance key set (default 1). */
+	protected int issuanceChainSignersRequired = 1;
+
+	/**
 	 * 2026-12-19 review: material length lead that breaks a fork-choice vote
 	 * deadlock. It was a per-node JVM property feeding `decideAdoptBranch`, so
 	 * two nodes with different values could adopt different branches. It is a
@@ -319,6 +334,45 @@ public abstract class NetworkParameters {
 
 	public void setAnchorChainSignersRequired(int required) {
 		this.anchorChainSignersRequired = Math.max(1, required);
+	}
+
+	public java.util.Map<String, java.util.List<String>> getIssuanceChainPubKeys() {
+		return issuanceChainPubKeys;
+	}
+
+	public void setIssuanceChainPubKeys(java.util.Map<String, java.util.List<String>> keys) {
+		java.util.Map<String, java.util.List<String>> copy = new java.util.LinkedHashMap<>();
+		if (keys != null) {
+			for (java.util.Map.Entry<String, java.util.List<String>> e : keys.entrySet()) {
+				if (e.getKey() == null || e.getValue() == null) {
+					continue;
+				}
+				java.util.List<String> values = new java.util.ArrayList<>();
+				for (String v : e.getValue()) {
+					if (v != null && !v.trim().isEmpty()) {
+						values.add(v.trim());
+					}
+				}
+				if (!values.isEmpty()) {
+					copy.put(e.getKey().trim(), values);
+				}
+			}
+		}
+		this.issuanceChainPubKeys = copy;
+	}
+
+	/** Genesis-fixed issuance keys for {@code chainId}, or empty when unset. */
+	public java.util.List<String> getIssuanceChainPubKeys(String chainId) {
+		java.util.List<String> keys = issuanceChainPubKeys.get(chainId);
+		return keys == null ? java.util.Collections.emptyList() : keys;
+	}
+
+	public int getIssuanceChainSignersRequired() {
+		return issuanceChainSignersRequired;
+	}
+
+	public void setIssuanceChainSignersRequired(int required) {
+		this.issuanceChainSignersRequired = Math.max(1, required);
 	}
 
 	/**
@@ -924,6 +978,25 @@ public abstract class NetworkParameters {
 		}
 		out.append("};");
 		out.append(canonicalPart("bridgeVaultMinAmount", getBridgeVaultMinAmount()));
+		out.append("issuanceChainPubKeys={");
+		java.util.TreeMap<String, java.util.List<String>> issuances = new java.util.TreeMap<>();
+		java.util.Map<String, java.util.List<String>> issuanceMap = getIssuanceChainPubKeys();
+		if (issuanceMap != null) {
+			issuances.putAll(issuanceMap);
+		}
+		for (java.util.Map.Entry<String, java.util.List<String>> entry : issuances.entrySet()) {
+			java.util.TreeSet<String> keys = new java.util.TreeSet<>();
+			if (entry.getValue() != null) {
+				for (String key : entry.getValue()) {
+					if (key != null) {
+						keys.add(key);
+					}
+				}
+			}
+			out.append(canonicalPart(entry.getKey(), canonicalList("keys", keys)));
+		}
+		out.append("};");
+		out.append(canonicalPart("issuanceChainSignersRequired", getIssuanceChainSignersRequired()));
 		return out.toString();
 	}
 
@@ -989,7 +1062,8 @@ public abstract class NetworkParameters {
 				+ "singleProposer,singleProposerRotationSlots)", canonicalSlotSchedule());
 		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)", canonicalFeesAndForkChoice());
 		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
-				+ "anchorSignersGenesisFixed,bridgeVaultScripts,bridgeVaultMinAmount)", canonicalGenesisFixed());
+				+ "anchorSignersGenesisFixed,bridgeVaultScripts,bridgeVaultMinAmount,"
+				+ "issuanceChainPubKeys,issuanceChainSignersRequired)", canonicalGenesisFixed());
 		groups.put("rule-activation-and-block-rules(hardeningChainlength,moneyFormatChainlength,"
 				+ "orderSettlementChain,orderPriceShift,allowedBlockTypes,addressHeaders,"
 				+ "spendableCoinbaseDepth,verificationFlags,protocolConstants)",

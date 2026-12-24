@@ -584,4 +584,46 @@ public class MempoolDedupTest {
                 () -> mempool.submitTransaction(tx));
         assertTrue(e.getMessage().contains("coinbase"), e.getMessage());
     }
+
+    /**
+     * F7: a remotely connected unconfirmed block marks its inputs spend-pending;
+     * a conflicting mempool transaction must be rejected against that live claim.
+     */
+    @Test
+    void conflictingSpendAgainstConnectedSpendPendingOutputIsRejected() throws Exception {
+        Sha256Hash blockHash = Sha256Hash.of("remote-unconfirmed-block".getBytes());
+        Sha256Hash txHash = Sha256Hash.of("remote-unconfirmed-tx".getBytes());
+        Script script = new Script(new byte[] { 0x51 });
+        UTXO utxo = new UTXO(txHash, 0,
+                new Coin(java.math.BigInteger.valueOf(10_000),
+                        Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, script, "1NotBurned1111111111111111111111111111", blockHash, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        utxo.setSpendPending(true);
+        utxo.setSpendPendingTime(System.currentTimeMillis());
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(eq(blockHash), eq(txHash), eq(0L))).thenReturn(utxo);
+        net.bigtai.core.TXReward tip = mock(net.bigtai.core.TXReward.class);
+        when(tip.getChainLength()).thenReturn(0L);
+        when(store.getMaxConfirmedReward()).thenReturn(tip);
+
+        MempoolService mempool = new MempoolService();
+        StoreService storeService = mock(StoreService.class);
+        when(storeService.getStore()).thenReturn(store);
+        setMempoolField(mempool, "storeService", storeService);
+
+        Transaction tx = new Transaction(TestParams.get());
+        tx.addInput(blockHash, txHash, 0, script);
+        tx.addOutput(new Coin(java.math.BigInteger.valueOf(1000),
+                Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)), script);
+
+        VerificationException.ConflictPossibleException rejected = assertThrows(
+                VerificationException.ConflictPossibleException.class,
+                () -> mempool.submitTransaction(tx),
+                "a conflicting spend of a remotely connected unconfirmed output must be rejected");
+        assertTrue(rejected.getMessage() != null && rejected.getMessage().contains("spend-pending"),
+                "rejection must identify the spend-pending claim, got: " + rejected.getMessage());
+        assertEquals(0, mempool.size());
+    }
 }

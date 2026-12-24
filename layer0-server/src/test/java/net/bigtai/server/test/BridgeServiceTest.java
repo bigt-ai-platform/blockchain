@@ -419,9 +419,11 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         assertTrue(confirmed.isConfirmed());
 
         bridgeService.processPegOut(confirmed, store);
+        assertTrue(confirmPendingRelease(vault),
+                "a valid burn must create a pending release block");
 
         List<VaultRecord> unspent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, false);
-        assertTrue(unspent.isEmpty(), "Vault must be released and marked spent after peg-out with burn");
+        assertTrue(unspent.isEmpty(), "Vault must be released and marked spent after release confirmation");
         List<VaultRecord> spent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, true);
         assertEquals(1, spent.size());
         assertTrue(spent.get(0).isSpent());
@@ -570,6 +572,12 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         String foreignTokenHex = Utils.HEX.encode(PQKey.createNew().getPubKey());
         assertFalse(foreignTokenHex.equals(vault.getTokenIdHex()),
                 "test setup must use a genuinely foreign token id");
+        // Provide live foreign-token collateral so the per-token flow backstop
+        // would allow this burn: the rejection must come from the vault's own
+        // token check, not merely from having zero foreign-token collateral.
+        store.saveVaultUTXO(new VaultRecord(L1_CHAIN_ID,
+                Sha256Hash.wrap("7777777777777777777777777777777777777777777777777777777777777777"),
+                0, vault.getAmount(), foreignTokenHex, recipient, false));
 
         long height = 75;
         Sha256Hash head = Sha256Hash.wrap(String.format("%064x", height));
@@ -581,7 +589,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         MerkleProof proof = MerkleProof.buildProofFor(leaves, head);
 
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
+                vault.getPegInBlockHash() + ":0", recipient,
                 vault.getAmount(), foreignTokenHex);
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
                 head, height, root, null, proof, burn);
@@ -593,10 +601,12 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         bridgeService.processPegOut(store.getAnchorByChainIdAndHeight(L1_CHAIN_ID, height), store);
 
         List<VaultRecord> unspent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, false);
-        assertEquals(1, unspent.size(),
+        assertEquals(2, unspent.size(),
                 "a cross-token burn must NOT release the vault");
-        assertFalse(unspent.get(0).isSpent(),
-                "the locked collateral must stay locked (no cross-token value migration)");
+        for (VaultRecord v : unspent) {
+            assertFalse(v.isSpent(),
+                    "the locked collateral must stay locked (no cross-token value migration)");
+        }
     }
 
     /**
@@ -625,7 +635,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         // A burn in a token that has no vault on L0, referencing a vault outpoint
         // that does not exist.
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                Sha256Hash.of("fictive".getBytes()).toString() + ":7", recipient,
+                Sha256Hash.of("fictive".getBytes()).toString() + ":0", recipient,
                 vault.getAmount(), Utils.HEX.encode(PQKey.createNew().getPubKey()));
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
                 head, height, root, null, proof, burn);
@@ -685,7 +695,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         preFreezeBurn.setBlockHash(Sha256Hash.ZERO_HASH);
         preFreezeBurn.setConfirmed(true);
         preFreezeBurn.setBurnJson(new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
+                vault.getPegInBlockHash() + ":0", recipient,
                 vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID)).toJson());
         store.saveAnchor(preFreezeBurn);
 
@@ -790,7 +800,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
 
         // Burn only HALF the vault.
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
+                vault.getPegInBlockHash() + ":0", recipient,
                 vault.getAmount() / 2, tokenIdHex);
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":7",
                 head, 7, root, null, proof, burn);
@@ -832,7 +842,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         MerkleProof proof = MerkleProof.buildProofFor(leaves, head);
 
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                vault.getUtxoBlockHash().toString() + ":" + vault.getUtxoIndex(), recipient,
+                vault.getPegInBlockHash() + ":0", recipient,
                 vault.getAmount(), Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":55",
                 head, 55, root, null, proof, burn);
@@ -978,7 +988,29 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         assertNotNull(confirmed);
         assertTrue(confirmed.isConfirmed());
         bridgeService.processPegOut(confirmed, store);
+        confirmPendingRelease(vault);
         return confirmed;
+    }
+
+    /**
+     * C3: processPegOut leaves the release PENDING; the vault is marked spent
+     * only when that release block confirms. The integration harness confirms
+     * the release explicitly through the same handler restore path the chain
+     * uses on confirmation.
+     */
+    private boolean confirmPendingRelease(VaultRecord vault) throws Exception {
+        String pendingKey = L1_CHAIN_ID + "|" + vault.getUtxoBlockHash() + "|" + vault.getUtxoIndex();
+        byte[] raw = store.getPosState(BridgeService.PENDING_RELEASE_SERVICE, pendingKey);
+        if (raw == null) {
+            return false;
+        }
+        Sha256Hash releaseHash = Sha256Hash.wrap(
+                new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim());
+        Block releaseBlock = store.get(releaseHash);
+        assertNotNull(releaseBlock, "the pending release block must be stored");
+        store.updateBlockEvaluationConfirmed(releaseHash, true);
+        bridgeService.restoreVaultsForBlock(releaseBlock, store);
+        return true;
     }
 
     @Test

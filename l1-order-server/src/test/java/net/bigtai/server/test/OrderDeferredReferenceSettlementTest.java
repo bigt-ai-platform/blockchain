@@ -85,8 +85,9 @@ public class OrderDeferredReferenceSettlementTest extends L1OrderIntegrationTest
         targetToken.setAmount(BigInteger.valueOf(1_000_000));
         targetToken.setDecimals(0);
         targetToken.setDomainNameBlockHash(Sha256Hash.ZERO_HASH.toString());
-        store.insertToken(Sha256Hash.of("deferred-order-target-token-block".getBytes(StandardCharsets.UTF_8)),
-                targetToken);
+        // The target token issuance must be on the confirming branch: the
+        // connect repair derives order decimals under branch semantics now.
+        store.insertToken(b0.getHash(), targetToken);
 
         // O: a valid ORDER_OPEN spending one output of T.
         Block fundBlock = t;
@@ -210,8 +211,7 @@ public class OrderDeferredReferenceSettlementTest extends L1OrderIntegrationTest
         targetToken.setAmount(BigInteger.valueOf(1_000_000));
         targetToken.setDecimals(0);
         targetToken.setDomainNameBlockHash(Sha256Hash.ZERO_HASH.toString());
-        store.insertToken(Sha256Hash.of("epoch-start-deferred-order-target-block".getBytes(StandardCharsets.UTF_8)),
-                targetToken);
+        store.insertToken(b0.getHash(), targetToken);
 
         // O: a valid ORDER_OPEN spending one output of T.
         Block fundBlock = t;

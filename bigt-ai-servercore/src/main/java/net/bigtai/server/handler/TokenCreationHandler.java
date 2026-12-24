@@ -109,6 +109,11 @@ public class TokenCreationHandler implements BlockTypeHandler {
 	}
 
 	@Override
+	public boolean connectStateRequired() {
+		return true;
+	}
+
+	@Override
 	public void connect(SolidityContext ctx) throws BlockStoreException {
 		ServiceBaseConnect base = (ServiceBaseConnect) ctx.base();
 		base.connectToken(ctx.block(), ctx.store());

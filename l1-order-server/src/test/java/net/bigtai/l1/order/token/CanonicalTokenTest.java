@@ -20,7 +20,9 @@ import net.bigtai.store.BlockStoreInterface;
 /**
  * H-B: two nodes must read the same token row whatever order the database
  * returns them in, and an issuance that is not accepted on the branch must not
- * influence the choice even when it has a lower block hash.
+ * influence the choice even when it has a lower block hash. Without branch
+ * context the node-local confirmation flag is not a branch fact, so competing
+ * rows fail closed.
  */
 class CanonicalTokenTest {
 
@@ -43,19 +45,20 @@ class CanonicalTokenTest {
     }
 
     @Test
-    void unconfirmedLowerHashRowIsIgnoredByStoreLookup() throws Exception {
+    void localConfirmationFlagsDoNotSelectBetweenCompetingRowsWithoutBranchContext() throws Exception {
         List<Sha256Hash> hashes = sortedHashes();
-        Token losing = row("placeholder", 0, false, 8);
-        losing.setBlockHash(hashes.get(0)); // lower hash, but not branch-confirmed
-        Token accepted = row("placeholder", 0, true, 2);
-        accepted.setBlockHash(hashes.get(1));
+        Token lower = row("placeholder", 0, true, 8);
+        lower.setBlockHash(hashes.get(0));
+        Token other = row("placeholder", 0, false, 2);
+        other.setBlockHash(hashes.get(1));
 
         BlockStoreInterface store = mock(BlockStoreInterface.class);
-        when(store.getTokenID("tok")).thenReturn(new ArrayList<>(List.of(losing, accepted)));
-        assertEquals(accepted, CanonicalToken.of(store, "tok"));
+        when(store.getTokenID("tok")).thenReturn(new ArrayList<>(List.of(lower, other)));
+        assertNull(CanonicalToken.of(store, "tok"),
+                "without branch data a locally confirmed row must not decide the branch token");
 
-        when(store.getTokenID("tok")).thenReturn(new ArrayList<>(List.of(accepted, losing)));
-        assertEquals(accepted, CanonicalToken.of(store, "tok"));
+        when(store.getTokenID("tok")).thenReturn(new ArrayList<>(List.of(other, lower)));
+        assertNull(CanonicalToken.of(store, "tok"));
     }
 
     @Test
@@ -78,11 +81,15 @@ class CanonicalTokenTest {
     }
 
     @Test
-    void aSingleLegacyUnconfirmedRowStillResolves() throws Exception {
+    void aSingleLegacyRowResolvesRegardlessOfLocalConfirmedFlag() throws Exception {
         Token only = row("legacy-token", 0, false, 6);
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID("tok")).thenReturn(List.of(only));
         assertEquals(only, CanonicalToken.of(store, "tok"));
+
+        Token confirmed = row("legacy-token", 0, true, 6);
+        when(store.getTokenID("tok")).thenReturn(List.of(confirmed));
+        assertEquals(confirmed, CanonicalToken.of(store, "tok"));
     }
 
     @Test
