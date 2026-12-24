@@ -1390,12 +1390,14 @@ verify_finality() { # $1=node-index (after its container restarted)
         fi
 
         local peer_final_seen=false agreed=false j ph pp pj pcl pepoch phash
+        local peer_answered=false
         for j in "${!HOSTS[@]}"; do
             [ "$j" = "$idx" ] && continue
             ph="${HOSTS[$j]}"; pp="${APORTS[$j]}"
             pj="$(chain_json "$ph" "$pp")" || continue
             pcl="$(json_num "$pj" chainLength)"
             [ -n "$pcl" ] || continue
+            peer_answered=true
             pepoch="$(json_num "$pj" finalizedEpoch)"
             phash="$(json_str "$pj" finalizedBlockHash)"
             if [ -n "$pepoch" ] && nonzero_hash "$phash"; then peer_final_seen=true; fi
@@ -1412,6 +1414,15 @@ verify_finality() { # $1=node-index (after its container restarted)
         if [ "$fresh" = true ]; then
             if [ "$progressed" = true ]; then
                 log "${host}: fresh-chain bootstrap verified (chainLength ${start_cl} -> ${own_cl})"
+                return 0
+            fi
+            # A fresh chain cannot advance on its own: the first node of a
+            # 3-validator chain has no quorum until a peer is started, so the
+            # progress gate can never pass for the first node. Continue the
+            # bootstrap while NO peer answers at all; the moment one does, the
+            # usual progress + agreement gate applies again.
+            if [ "$peer_answered" = false ]; then
+                log "${host}: fresh-chain bootstrap — no peer is up yet, continuing (chainLength ${start_cl})"
                 return 0
             fi
         elif [ "$peer_final_seen" = false ]; then
