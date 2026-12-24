@@ -1824,11 +1824,17 @@ big_skip_sql() {
 }
 
 query_big_ledger() { # $1=node-index, SQL on stdin -> "address,sat" rows
-    local idx="$1" host pgc
+    local idx="$1" host pgc sql
+    # Read the SQL BEFORE any ssh call: pg_container_of runs a remote
+    # `docker ps`, and that ssh consumes this function's stdin — the piped
+    # query then reached psql as EOF and every ledger read came back empty
+    # (an empty carry-over would have dropped the whole BIG ledger).
+    sql="$(cat)"
     host="${HOSTS[$idx]}"
     pgc="$(pg_container_of "$idx")"
     [ -n "$pgc" ] || { echo "${host}: no running postgres container" >&2; return 1; }
-    remote "$host" "docker exec -i ${pgc} psql -U '${DB_USERNAME}' -d '${DBNS[$idx]}' -A -F, -t -v ON_ERROR_STOP=1"
+    printf '%s\n' "$sql" \
+        | remote "$host" "docker exec -i ${pgc} psql -U '${DB_USERNAME}' -d '${DBNS[$idx]}' -A -F, -t -v ON_ERROR_STOP=1"
 }
 
 sum_big_sat() { # stdin=address,sat rows -> total sat (bash ints: supply is 1e17 < 2^63)
@@ -1889,6 +1895,23 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     fi
     rm -f "$err"
     total="$(printf '%s\n' "$rows" | sum_big_sat)"
+    # Fail closed on a snapshot that cannot be right: a chain with confirmed
+    # blocks but no BIG at all means the read was wrong (the 2026-12-24 reset
+    # read outputs.confirmed, which the store does not maintain, and swallowed
+    # the piped SQL on its own ssh call). Carrying that empty ledger into the
+    # fresh genesis would destroy every holder's balance.
+    if [ "$total" -le 0 ] && [ "${ALLOW_EMPTY_BIG_LEDGER:-false}" != "true" ]; then
+        local blocks
+        blocks="$(printf 'SELECT count(*) FROM blocks WHERE confirmed = true;\n' \
+            | query_big_ledger "$idx" 2>/dev/null | tr -d '[:space:]')"
+        case "$blocks" in
+            ''|*[!0-9]*) blocks=0 ;;
+        esac
+        if [ "$blocks" -gt 0 ]; then
+            echo "${host}: BIG ledger read returned no rows but ${blocks} confirmed blocks exist — refusing to snapshot an empty ledger (set ALLOW_EMPTY_BIG_LEDGER=true to accept it)" >&2
+            return 1
+        fi
+    fi
     mkdir -p "$ORDER_BIG_SNAPSHOT_DIR"
     f="${ORDER_BIG_SNAPSHOT_DIR}/ordermatch-big-$(date +%Y%m%dT%H%M%S).csv"
     {
