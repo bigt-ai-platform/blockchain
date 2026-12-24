@@ -374,6 +374,79 @@ class SettlementReferencesTest {
         assertTrue(SettlementReferences.select(Set.of(order), store, BEACON).isEmpty());
     }
 
+    /** A beacon chain whose RewardInfo headers reference nothing. */
+    private List<Block> emptyBeaconChain(TestParams params, Block genesis, int fromChainlength,
+            int toChainlength) {
+        List<Block> beacons = new ArrayList<>();
+        Sha256Hash prev = genesis.getHash();
+        for (int cl = fromChainlength; cl <= toChainlength; cl++) {
+            Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                    BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+            Transaction tx = new Transaction(params);
+            tx.setData(new net.bigtai.core.RewardInfo(prev, new HashSet<>(), cl).toByteArray());
+            beacon.addTransaction(tx);
+            beacons.add(beacon);
+            prev = beacon.getHash();
+        }
+        return beacons;
+    }
+
+    /**
+     * 2026-12-24 bridge drill: the ancestry walk is bounded by
+     * CHAINLENGTH_CUTOFF beacons, so a wallet output minted hundreds of
+     * chainlengths ago is absent from the window. Treating that absence as
+     * "unconfirmed" deferred the burn block that spent it forever (no beacon
+     * ever referenced it). A funding block whose canonical reward position is
+     * strictly below the window floor was confirmed by an earlier beacon.
+     */
+    @Test
+    void aFundingBlockConfirmedBeforeTheAncestryWindowStillSettles() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("old-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        when(store.get(genesis.getHash())).thenReturn(genesis);
+        List<Block> beacons = emptyBeaconChain(params, genesis, 1, 60);
+        for (Block beacon : beacons) {
+            when(store.get(beacon.getHash())).thenReturn(beacon);
+        }
+        Block anchor = beacons.get(beacons.size() - 1);
+        // The window walks 40 beacons back from the anchor (60 -> 21).
+        canonicalConfirmed(store, dep, 5);
+
+        assertEquals(List.of(order),
+                SettlementReferences.select(Set.of(order), store, 61, anchor.getHash()),
+                "a funding block confirmed before the walked window is final");
+    }
+
+    /**
+     * The complement: a canonical confirmation INSIDE the walked window that
+     * the walk did not see is a disagreement, not proof, so it still defers.
+     */
+    @Test
+    void aFundingBlockCanonicalInsideTheWindowButAbsentFromTheWalkDefers() throws Exception {
+        TestParams params = new TestParams();
+        Sha256Hash dep = Sha256Hash.of("window-gap-funding".getBytes(StandardCharsets.UTF_8));
+        Block orderBlock = orderFundedBy(dep, params);
+        Sha256Hash order = orderBlock.getHash();
+        BlockStoreInterface store = storeForOrder(orderBlock, order, params);
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        when(store.get(genesis.getHash())).thenReturn(genesis);
+        List<Block> beacons = emptyBeaconChain(params, genesis, 1, 60);
+        for (Block beacon : beacons) {
+            when(store.get(beacon.getHash())).thenReturn(beacon);
+        }
+        Block anchor = beacons.get(beacons.size() - 1);
+        canonicalConfirmed(store, dep, 40);
+
+        assertTrue(SettlementReferences.select(Set.of(order), store, 61, anchor.getHash()).isEmpty(),
+                "a window position the walk did not see defers instead of settling");
+    }
+
     @Test
     void aVetoedFundingBlockIsNeverConfirmedSoTheOrderIsDeferred() throws Exception {
         TestParams params = new TestParams();

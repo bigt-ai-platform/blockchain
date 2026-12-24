@@ -25,6 +25,8 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.core.ConflictCandidate;
 import net.bigtai.server.core.ConflictPoint;
 import net.bigtai.store.BlockStoreInterface;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The blocks a beacon settles.
@@ -48,6 +50,7 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class SettlementReferences {
 
+    private static final Logger logger = LoggerFactory.getLogger(SettlementReferences.class);
 
     /** Ranked subset per cycle: at most this many independently selected blocks. */
     public static final int MAX_PER_CYCLE = 40;
@@ -278,6 +281,13 @@ public final class SettlementReferences {
             }
             if (newlyRejected.isEmpty()) {
                 return new BeaconSettlement(new ArrayList<>(verdict.accepted()), verdict);
+            }
+            if (logger.isDebugEnabled()) {
+                for (Sha256Hash hash : newlyRejected) {
+                    logger.debug("Beacon reference {} vetoed at chainlength {} (vetoed={}, deferred={})",
+                            hash, beaconChainlength, verdict.vetoed().contains(hash),
+                            verdict.wasEvaluated(hash) && !verdict.isAccepted(hash));
+                }
             }
             rejected.addAll(newlyRejected);
         }
@@ -1058,6 +1068,10 @@ public final class SettlementReferences {
             // value must be final. A genuinely inputless block naturally has
             // no funding dependency and keeps its issuance rules.
             if (!fundingConfirmedBefore(hash, store, beaconChainlength, caches, ancestry)) {
+                if (logger.isDebugEnabled()) {
+                    logger.debug("Beacon reference {} deferred at chainlength {}: a funding block is "
+                            + "not confirmed by an earlier beacon", hash, beaconChainlength);
+                }
                 continue;
             }
             accepted.add(hash);
@@ -1086,7 +1100,7 @@ public final class SettlementReferences {
     private static boolean isConfirmed(Sha256Hash hash, BlockStoreInterface store, Caches caches,
             AncestryIndex ancestry) throws BlockStoreException {
         if (ancestry != null) {
-            return ancestry.isConfirmed(hash);
+            return ancestry.isConfirmed(hash, store);
         }
         return net.bigtai.server.service.CanonicalConfirmation.confirmedChainlength(hash, store) >= 0;
     }
@@ -1095,7 +1109,7 @@ public final class SettlementReferences {
     private static boolean confirmedEarlier(Sha256Hash hash, BlockStoreInterface store, long beaconChainlength,
             Caches caches, AncestryIndex ancestry) throws BlockStoreException {
         if (ancestry != null) {
-            return ancestry.confirmedEarlier(hash, beaconChainlength);
+            return ancestry.confirmedEarlier(hash, beaconChainlength, store);
         }
         long confirmedAt = net.bigtai.server.service.CanonicalConfirmation
                 .confirmedChainlength(hash, store);
@@ -1144,21 +1158,64 @@ public final class SettlementReferences {
      * Chain-derived confirmation facts for a beacon's reward ancestry. A block
      * maps to the LOWEST reward chainlength of a beacon that confirmed it, so
      * "confirmed by an earlier beacon" is a pure content comparison.
+     *
+     * <p>The walk is bounded by {@code CHAINLENGTH_CUTOFF} beacons, so it only
+     * covers the RECENT window. A block confirmed before that window (a wallet
+     * output minted hundreds of chainlengths ago, say) is absent from the
+     * window, and reading its absence as "unconfirmed" deferred the spending
+     * block forever: the 2026-12-24 bridge drill burned a wrapped output whose
+     * funding block was confirmed at chainlength 95 and the burn block was
+     * never referenced by any beacon. Anything whose canonical reward position
+     * is strictly BELOW the window floor was confirmed by an earlier beacon by
+     * definition, and the canonical reward rows are branch facts (not the
+     * node-local {@code confirmed} flag). A block the canonical index places
+     * INSIDE the window but the walk did not see is not trusted: the walk is
+     * complete for that range, so the disagreement defers.
      */
     private static final class AncestryIndex {
         private final Map<Sha256Hash, Long> confirmedAt;
+        /** Lowest chainlength the walk covered; 0 when the walk reached genesis. */
+        private final long floorChainlength;
+        private final Map<Sha256Hash, Long> canonicalOlder = new HashMap<>();
 
-        private AncestryIndex(Map<Sha256Hash, Long> confirmedAt) {
+        private AncestryIndex(Map<Sha256Hash, Long> confirmedAt, long floorChainlength) {
             this.confirmedAt = confirmedAt;
+            this.floorChainlength = floorChainlength;
         }
 
-        boolean isConfirmed(Sha256Hash hash) {
-            return hash != null && confirmedAt.containsKey(hash);
+        boolean isConfirmed(Sha256Hash hash, BlockStoreInterface store) {
+            return confirmedAt(hash, store) != null;
         }
 
-        boolean confirmedEarlier(Sha256Hash hash, long beaconChainlength) {
-            Long at = confirmedAt.get(hash);
+        boolean confirmedEarlier(Sha256Hash hash, long beaconChainlength, BlockStoreInterface store) {
+            Long at = confirmedAt(hash, store);
             return at != null && at >= 0 && at < beaconChainlength;
+        }
+
+        /** Reward chainlength that confirmed {@code hash}, or null when unknown. */
+        private Long confirmedAt(Sha256Hash hash, BlockStoreInterface store) {
+            if (hash == null) {
+                return null;
+            }
+            Long at = confirmedAt.get(hash);
+            if (at != null) {
+                return at;
+            }
+            if (floorChainlength <= 0 || store == null) {
+                return null;
+            }
+            Long cached = canonicalOlder.get(hash);
+            if (cached != null) {
+                return cached == Long.MIN_VALUE ? null : cached;
+            }
+            long canonical = net.bigtai.server.service.CanonicalConfirmation
+                    .confirmedChainlength(hash, store);
+            if (canonical >= 0 && canonical < floorChainlength) {
+                canonicalOlder.put(hash, canonical);
+                return canonical;
+            }
+            canonicalOlder.put(hash, Long.MIN_VALUE);
+            return null;
         }
 
         static AncestryIndex build(Sha256Hash anchorHash, BlockStoreInterface store, int maxBeacons)
@@ -1170,11 +1227,13 @@ public final class SettlementReferences {
                 ServiceBase base, boolean allowUnconfirmedParent) throws BlockStoreException {
             Map<Sha256Hash, Long> confirmedAt = new HashMap<>();
             if (anchorHash == null || store == null || maxBeacons <= 0) {
-                return new AncestryIndex(confirmedAt);
+                return new AncestryIndex(confirmedAt, 0L);
             }
             Sha256Hash cursor = anchorHash;
             Set<Sha256Hash> visited = new LinkedHashSet<>();
             int walked = 0;
+            long floor = 0L;
+            boolean complete = false;
             while (cursor != null && visited.add(cursor) && walked < maxBeacons) {
                 walked++;
                 Block beacon = store.get(cursor);
@@ -1188,6 +1247,7 @@ public final class SettlementReferences {
                     // output defers forever on an order-settlement chain (its
                     // funding block never appears "confirmed earlier").
                     confirmedAt.merge(cursor, 0L, Math::min);
+                    complete = true;
                     break;
                 }
                 RewardInfo reward;
@@ -1202,6 +1262,7 @@ public final class SettlementReferences {
                             "reward ancestry header unreadable " + cursor);
                 }
                 long at = reward.getChainlength();
+                floor = at;
                 confirmedAt.merge(cursor, at, Math::min);
                 if (reward.getBlocks() != null) {
                     for (Sha256Hash block : acceptedReferencesForWalk(store, cursor,
@@ -1211,7 +1272,10 @@ public final class SettlementReferences {
                 }
                 cursor = reward.getPrevRewardHash();
             }
-            return new AncestryIndex(confirmedAt);
+            if (cursor == null) {
+                complete = true;
+            }
+            return new AncestryIndex(confirmedAt, complete ? 0L : floor);
         }
     }
 

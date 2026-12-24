@@ -10,8 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -201,6 +203,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         }
 
         // --- 3) Mint on L1 -------------------------------------------------
+        // The wrapped coins this drill mints are the ones it must burn: an
+        // earlier run's output of the same size is a different (much older)
+        // funding block, and burning it would test the funding window instead
+        // of the peg-out round trip.
+        Set<String> l1OutpointsBeforeMint = new HashSet<>();
+        for (UTXO u : utxos(l1Url, key, true)) {
+            l1OutpointsBeforeMint.add(outpointKey(u));
+        }
         BigInteger expectedMint = l1Before.add(AMOUNT);
         BigInteger l1AfterMint = waitForBig(l1Url, key, expectedMint, MINT_TIMEOUT_SEC, "L1 mint");
         log.info("L1 mint confirmed: {} -> {} sat", l1Before, l1AfterMint);
@@ -216,12 +226,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         // --- 4) Burn on L1 -------------------------------------------------
         UTXO burnSource = null;
         for (UTXO u : utxos(l1Url, key, true)) {
-            if (u.getValue().getValue().equals(AMOUNT)) {
+            if (u.getValue().getValue().equals(AMOUNT)
+                    && !l1OutpointsBeforeMint.contains(outpointKey(u))) {
                 burnSource = u;
                 break;
             }
         }
-        assertNotNull(burnSource, "no confirmed wrapped bc UTXO of " + AMOUNT + " sat on L1");
+        assertNotNull(burnSource,
+                "no confirmed wrapped bc UTXO of " + AMOUNT + " sat minted by this drill on L1");
         String l0Recipient = Address.fromHash160(networkParameters, key.getPubKeyHash()).toBase58();
         String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
         Transaction burnTx = new Transaction(networkParameters);
@@ -354,6 +366,10 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             Thread.sleep(2000);
         }
         return last;
+    }
+
+    private static String outpointKey(UTXO u) {
+        return u.getBlockHash().toString() + ":" + u.getIndex();
     }
 
     private String waitForVaultOutpoint(String vaultAddress, String txId, int timeoutSec) throws Exception {
