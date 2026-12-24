@@ -830,6 +830,16 @@ public class BridgeService {
         // lookup here uses the anchor's L1 chain id, not the node's own.
         VaultRecord vault = findVault(anchor.getChainId(), burn.getVaultRef(), store);
         if (vault == null) {
+            // A later anchor may repeat a burn that is already settled: the
+            // vault record is kept, marked spent, so say that instead of
+            // claiming the token was never issued (the 2026-12-24 drill saw
+            // this WARN on every anchor after a release).
+            VaultRecord settled = findVaultRecordByRef(store, anchor.getChainId(), burn.getVaultRef());
+            if (settled != null && settled.isSpent()) {
+                logger.info("Peg-out burn {} on chain {} already released",
+                        burn.getVaultRef(), anchor.getChainId());
+                return;
+            }
             logger.warn("Peg-out burn {} on chain {} has no L0 VaultRecord — the token was not "
                     + "issued via an L0 peg-in (L1-native tokens are not redeemable on L0)",
                     burn.getVaultRef(), anchor.getChainId());

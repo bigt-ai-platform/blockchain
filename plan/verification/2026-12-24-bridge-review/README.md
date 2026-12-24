@@ -84,7 +84,16 @@ Legs and observed results (2026-12-24, UTC, single-validator chains):
 | mint on L1 (L0 finalized-checkpoint proof) | confirmed 18:42:26, L1 balance 1.2e15 -> 1.3e15, L1 trusted L0 epoch 16 -> 19 |
 | burn on L1 (`BridgeBurnInfo`, the minted output) | txid `873201f6...` submitted 18:42:26, confirmed 18:42:42, L1 balance back to 1.2e15 |
 | anchor to L0 (embeds the burn) | posted 19:04:01, confirmed on L0, L0 light client of `ordermatch` epoch 22 -> 23 |
-| release on L0 (peg-out to the burn recipient) | see below |
+| release on L0 (peg-out to the burn recipient) | scheduled 19:37:36, confirmed 19:38:14, L0 balance 5.0e15 -> 5.1e15, L0 light client of `ordermatch` epoch 23 -> 26 |
+
+The full round trip therefore completed on the deployed harness: 1e14 sat locked
+on L0, minted as wrapped `bc` on L1, burned back on L1, anchored to L0 with the
+burn embedded, and released from the vault to the burn recipient on L0, with the
+L1 and L0 light clients advancing across it. The drill log is
+`bridge-drill-run5.log` plus the anchor/release resume leg
+`bridge-drill-run5-resume2.log` (scratch); run5 reached the anchor leg and
+failed there on a test bug (`getAnchors` returns a JSON array, parsed as an
+object), which is fixed and covered by the resume leg.
 
 ### Bugs the drill found (all fixed)
 
@@ -124,6 +133,11 @@ Legs and observed results (2026-12-24, UTC, single-validator chains):
    genesis-seed validator refuses to sign its first vote and L0 finality never
    advances, so no proof can ever be built. `helper/fulltest/remote.sh` now
    passes those flags in `POS_ARGS`.
+6. **Duplicate burn reference logged a misleading warning.** A later anchor that
+   repeats an already-released burn found no UNSPENT vault record and warned
+   that the token was never issued via an L0 peg-in. `BridgeService` now reports
+   the spent vault record as already released instead (no double release either
+   way: the record is spent).
 
 Harness cadence note: on these single-validator chains finality advances about
 one epoch every 7-10 minutes (the epoch-boundary reorg makes the validator
