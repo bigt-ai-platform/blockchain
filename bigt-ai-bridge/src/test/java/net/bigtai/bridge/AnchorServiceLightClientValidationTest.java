@@ -87,10 +87,17 @@ class AnchorServiceLightClientValidationTest {
                 checkpoint0, 1, checkpoint1, set.getHash(), root1, set,
                 List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
                         validator.sign(digest).serialize())));
+        // C1: finality of checkpoint 1 needs a further link out of epoch 1.
+        Sha256Hash digest2 = BridgeCheckpointDigest.signingDigest("ordermatch", 1, checkpoint1,
+                2, checkpoint2, set.getHash(), root2);
+        BridgeCheckpointCertificate cert2 = new BridgeCheckpointCertificate("ordermatch", 1,
+                checkpoint1, 2, checkpoint2, set.getHash(), root2, set,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(digest2).serialize())));
         LayerAnchor anchor = new LayerAnchor("ordermatch", "ordermatch:32", checkpoint1, 32,
                 root1, null, MerkleProof.buildProofFor(List.of(checkpoint1), checkpoint1), null);
         anchor.setCheckpointEpoch(1);
-        anchor.setCertificates(List.of(cert1));
+        anchor.setCertificates(List.of(cert1, cert2));
 
         Map<String, byte[]> pos = new HashMap<>();
         BlockStoreInterface store = posStore(pos);
@@ -111,7 +118,7 @@ class AnchorServiceLightClientValidationTest {
                 Sha256Hash.of("tampered-root".getBytes()), null,
                 MerkleProof.buildProofFor(List.of(checkpoint1), checkpoint1), null);
         tampered.setCheckpointEpoch(1);
-        tampered.setCertificates(List.of(cert1));
+        tampered.setCertificates(List.of(cert1, cert2));
         assertThrows(Exception.class, () -> service.validateAnchor(tampered, store));
     }
 }

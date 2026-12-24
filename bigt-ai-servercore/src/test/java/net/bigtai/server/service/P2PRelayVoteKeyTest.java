@@ -52,7 +52,7 @@ class P2PRelayVoteKeyTest {
     @Test
     void anOversizedVoteHasNoRelayDedupeKey() {
         AttestationData oversized = vote();
-        oversized.setSignature(new byte[9_000]);
+        oversized.setSignature(new byte[AttestationData.MAX_SERIALIZED_BYTES + 1]);
         assertNull(P2PRelayService.signedVoteKey(oversized),
                 "a vote outside the consensus byte bounds must be rejected before dedupe");
     }

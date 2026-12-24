@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -149,6 +150,47 @@ class ConsensusParameterDigestTest {
                 return 30_000L;
             }
         });
+    }
+
+    @Test
+    void bridgeBootstrapStatesAreCommittedAndPermutationInvariant() {
+        Map<String, String> forward = new LinkedHashMap<>();
+        forward.put("L0", "epoch:aa:bb");
+        forward.put("L1", "epoch:cc:dd");
+        Map<String, String> reverse = new LinkedHashMap<>();
+        reverse.put("L1", "epoch:cc:dd");
+        reverse.put("L0", "epoch:aa:bb");
+        Map<String, String> changed = new LinkedHashMap<>();
+        changed.put("L0", "epoch:aa:bb");
+        changed.put("L1", "epoch:cc:ee");
+
+        TestParams empty = new TestParams();
+        TestParams a = new TestParams() {
+            {
+                bridgeBootstrapStates = forward;
+            }
+        };
+        TestParams b = new TestParams() {
+            {
+                bridgeBootstrapStates = reverse;
+            }
+        };
+        TestParams different = new TestParams() {
+            {
+                bridgeBootstrapStates = changed;
+            }
+        };
+
+        assertNotEquals(empty.consensusDigestHex(), a.consensusDigestHex(),
+                "bootstrap states must change the handshake digest");
+        assertNotEquals(a.consensusDigestHex(), different.consensusDigestHex(),
+                "different bootstrap state values must change the handshake digest");
+        assertArrayEquals(a.consensusDigest(), b.consensusDigest(),
+                "bootstrap state map insertion order must not affect the digest");
+        assertArrayEquals(a.consensusParameterGroupDigests()
+                        .get("bridge-bootstrap(bridgeBootstrapStates)"),
+                b.consensusParameterGroupDigests()
+                        .get("bridge-bootstrap(bridgeBootstrapStates)"));
     }
 
     @Test

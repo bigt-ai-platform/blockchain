@@ -1473,6 +1473,60 @@ public class CasperService {
         }
     }
 
+    /**
+     * H1: verifies the bridge checkpoint sidecar signature over the real
+     * source-to-target digest when the target boundary commitments are
+     * readable. Missing target chain data is a node-local read gap (the vote
+     * still counts for consensus and the certificate builder verifies the
+     * sidecar again); a readable target with a bad signature is deterministic.
+     */
+    private boolean verifyBridgeCheckpointSidecar(AttestationData att, BlockStoreInterface store) {
+        byte[] sidecar = att.getBridgeCheckpointSignature();
+        if (sidecar == null || sidecar.length == 0) {
+            return true;
+        }
+        if (store == null || networkParameters == null || att.getValidatorPubkey() == null
+                || att.getSourceCheckpoint() == null || att.getTargetCheckpoint() == null
+                || att.getTargetEpoch() <= att.getSourceEpoch()) {
+            return false;
+        }
+        try {
+            long boundaryChainlength = BridgeLightClientCommitments.checkpointChainlength(
+                    att.getTargetEpoch(), networkParameters.getSlotsPerEpoch());
+            if (boundaryChainlength <= 0) {
+                return false;
+            }
+            Block target = store.get(att.getTargetCheckpoint());
+            if (target == null || target.getTransactions() == null
+                    || target.getTransactions().isEmpty()) {
+                return true;
+            }
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(target.getTransactions().get(0).getData());
+            if (ri == null || ri.getChainlength() != boundaryChainlength
+                    || ri.getValidatorSetHash() == null) {
+                return true;
+            }
+            Sha256Hash root = BridgeLightClientCommitments.confirmedRootForBoundary(store,
+                    att.getTargetCheckpoint(), boundaryChainlength);
+            if (root == null) {
+                return true;
+            }
+            Sha256Hash digest = net.bigtai.core.BridgeCheckpointDigest.signingDigest(
+                    networkParameters.getChainId(), att.getSourceEpoch(),
+                    att.getSourceCheckpoint(), att.getTargetEpoch(), att.getTargetCheckpoint(),
+                    ri.getValidatorSetHash(), root);
+            return net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
+                    net.bigtai.core.PQKey.fromPublicOnly(att.getValidatorPubkey())
+                            .getPublicKeyBytes(),
+                    sidecar, digest);
+        } catch (Exception e) {
+            log.debug("Bridge sidecar verification unavailable for slot {}: {}",
+                    att.getSlot(), e.getMessage());
+            return true;
+        }
+    }
+
     public boolean processVote(AttestationData att, BlockStoreInterface store) throws Exception {
         if (att == null || att.getValidatorPubkey() == null) {
             return false;
@@ -1547,6 +1601,17 @@ public class CasperService {
         // Authenticate the attestation before it influences any state.
         if (!verifyAttestation(att)) {
             log.warn("Rejecting unauthenticated attestation from pubkey={} slot={}", vkey, att.getSlot());
+            return false;
+        }
+        // H1: the bridge checkpoint sidecar is outside the consensus vote
+        // signature by design, so verify it independently when its target
+        // commitments are readable. A padded sidecar is already rejected by
+        // AttestationData.withinByteBounds; a forged one is rejected here and
+        // therefore cannot crowd out the validator's honest copy in the
+        // per-slot persistence.
+        if (!verifyBridgeCheckpointSidecar(att, store)) {
+            log.warn("Rejecting attestation with invalid bridge sidecar from pubkey={} slot={}",
+                    vkey, att.getSlot());
             return false;
         }
 

@@ -133,8 +133,19 @@ class L1CrosstangleLightClientProofTest {
                 checkpoint0, 1, lockBlockHash, set0.getHash(), root, set0,
                 List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
                         validator.sign(digest).serialize())));
+        // C1: a link into epoch 1 only JUSTIFIES it. Finality needs a further
+        // supermajority link out of epoch 1 (1 -> 2).
+        Sha256Hash checkpoint2 = Sha256Hash.of("checkpoint-2".getBytes());
+        Sha256Hash root2 = MerkleProof.computeRoot(List.of(checkpoint2));
+        Sha256Hash digest2 = BridgeCheckpointDigest.signingDigest("L0", 1, lockBlockHash, 2,
+                checkpoint2, set0.getHash(), root2);
+        BridgeCheckpointCertificate finalityLink = new BridgeCheckpointCertificate("L0", 1,
+                lockBlockHash, 2, checkpoint2, set0.getHash(), root2, set0,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(digest2).serialize())));
         BridgeProofBundle bundle = new BridgeProofBundle("L0", 1, lockBlockHash, root,
-                List.of(certificate), lockBlock.bitcoinSerialize(), 0, txProof, blockProof);
+                List.of(certificate, finalityLink), lockBlock.bitcoinSerialize(), 0, txProof,
+                blockProof);
         String proofHex = Utils.HEX.encode(bundle.toByteArray());
 
         Map<String, byte[]> pos = new HashMap<>();
@@ -146,6 +157,17 @@ class L1CrosstangleLightClientProofTest {
         SolidityState accepted = handler.checkFull(SolidityContext.builder()
                 .block(mintBlock).store(store).throwExceptions(true).build());
         assertFalse(accepted.isFailState(), "a valid L0 finality/inclusion proof must authorize minting");
+
+        // Justified-but-not-final must be rejected by L1 mint validation.
+        BridgeProofBundle nonFinal = new BridgeProofBundle("L0", 1, lockBlockHash, root,
+                List.of(certificate), lockBlock.bitcoinSerialize(), 0, txProof, blockProof);
+        Block nonFinalBlock = Block.createBlock(params, genesis, genesis);
+        nonFinalBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        nonFinalBlock.addTransaction(issuance(params, beneficiary, amount, lockBlockHash,
+                Utils.HEX.encode(nonFinal.toByteArray())));
+        assertTrue(handler.checkFull(SolidityContext.builder().block(nonFinalBlock)
+                .store(store).throwExceptions(true).build()).isFailState(),
+                "a justified but non-final checkpoint must not authorize a mint");
 
         Block missingProofBlock = Block.createBlock(params, genesis, genesis);
         missingProofBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);

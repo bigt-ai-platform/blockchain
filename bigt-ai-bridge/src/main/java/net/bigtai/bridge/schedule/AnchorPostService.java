@@ -55,6 +55,13 @@ public class AnchorPostService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()) {
+                // C2: capture every link that reached supermajority before the
+                // vote log (10-epoch lookback) is pruned, so a quiet gap does
+                // not permanently strand the light client.
+                net.bigtai.bridge.lightclient.BridgeProofService.captureLinkCertificates(
+                        networkParameters.getChainId(), networkParameters, store);
+            }
             TXReward latestReward = cacheBlockService.getMaxConfirmedReward(store);
             Sha256Hash latestRewardHash = latestReward.getBlockHash();
             long latestRewardHeight = latestReward.getChainLength();

@@ -158,6 +158,43 @@ public class BridgeLightClientStoreTest {
     }
 
     @Test
+    public void rollbackIsNoOpWhenLaterAnchorAdvancedCurrentState() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("checkpoint-0".getBytes());
+        Sha256Hash checkpoint1 = Sha256Hash.of("checkpoint-1".getBytes());
+        Sha256Hash checkpoint2 = Sha256Hash.of("checkpoint-2".getBytes());
+        Sha256Hash root1 = Sha256Hash.of("root-1".getBytes());
+        Sha256Hash root2 = Sha256Hash.of("root-2".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientState state1 = new BridgeLightClientState("L0", 1, checkpoint1,
+                root1, set);
+        BridgeLightClientState state2 = new BridgeLightClientState("L0", 2, checkpoint2,
+                root2, set);
+        Sha256Hash anchor1 = Sha256Hash.of("anchor-1".getBytes());
+        Sha256Hash anchor2 = Sha256Hash.of("anchor-2".getBytes());
+
+        BridgeLightClientStore.apply("L0", state1, anchor1, store);
+        BridgeLightClientStore.apply("L0", state2, anchor2, store);
+        assertEquals(state2, BridgeLightClientStore.current("L0", params, store));
+
+        // Out-of-order rollback of the older anchor must not overwrite state2
+        // or delete the newer history entry.
+        BridgeLightClientStore.rollback("L0", anchor1, store);
+        assertEquals(state2, BridgeLightClientStore.current("L0", params, store));
+        assertEquals(state2, BridgeLightClientStore.history("L0", 2, checkpoint2, store));
+        assertEquals(state1, BridgeLightClientStore.history("L0", 1, checkpoint1, store));
+
+        // The currently active journal can then roll back to state1.
+        BridgeLightClientStore.rollback("L0", anchor2, store);
+        assertEquals(state1, BridgeLightClientStore.current("L0", params, store));
+    }
+
+    @Test
     public void rollbackRevertsEveryTransitionAppliedByOneAnchorBlock() throws Exception {
         PQKey a = PQKey.createNew();
         ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
@@ -187,5 +224,71 @@ public class BridgeLightClientStoreTest {
         assertEquals(checkpoint0,
                 BridgeLightClientStore.current("L0", params, store).getCheckpointHash());
         assertEquals(null, BridgeLightClientStore.storedOrNull("L0", store));
+    }
+
+    @Test
+    public void finalityRequiresSupermajorityLinkOutOfCheckpoint() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("fcp-0".getBytes());
+        Sha256Hash checkpoint1 = Sha256Hash.of("fcp-1".getBytes());
+        Sha256Hash checkpoint2 = Sha256Hash.of("fcp-2".getBytes());
+        Sha256Hash root1 = Sha256Hash.of("fr-1".getBytes());
+        Sha256Hash root2 = Sha256Hash.of("fr-2".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeCheckpointCertificate justify = cert("L0", 0, checkpoint0, 1, checkpoint1,
+                root1, set, List.of(a, b, c));
+
+        // C1: a chain stopping at epoch 1 only justifies it.
+        assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedChain("L0", List.of(justify),
+                        1, checkpoint1, root1, params, store));
+
+        BridgeCheckpointCertificate finalLink = cert("L0", 1, checkpoint1, 2, checkpoint2,
+                root2, set, List.of(a, b, c));
+        BridgeLightClientState latest = BridgeLightClientStore.verifyFinalizedChain("L0",
+                List.of(justify, finalLink), 1, checkpoint1, root1, params, store);
+        assertEquals(2, latest.getEpoch());
+        assertEquals(checkpoint2, latest.getCheckpointHash());
+
+        // The finalized root must match the checkpoint's committed root.
+        assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedChain("L0",
+                        List.of(justify, finalLink), 1, checkpoint1,
+                        Sha256Hash.of("wrong-root".getBytes()), params, store));
+    }
+
+    @Test
+    public void skippedLinkCertificatesAdvanceAcrossQuietEpochs() throws Exception {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("skip-0".getBytes());
+        Sha256Hash checkpoint5 = Sha256Hash.of("skip-5".getBytes());
+        Sha256Hash checkpoint6 = Sha256Hash.of("skip-6".getBytes());
+        Sha256Hash root5 = Sha256Hash.of("skip-r5".getBytes());
+        Sha256Hash root6 = Sha256Hash.of("skip-r6".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        // C2: one link may skip 300 idle epochs, and finality is a link out of 5.
+        BridgeCheckpointCertificate skip = cert("L0", 0, checkpoint0, 305, checkpoint5,
+                root5, set, List.of(a, b, c));
+        BridgeCheckpointCertificate finalLink = cert("L0", 305, checkpoint5, 306, checkpoint6,
+                root6, set, List.of(a, b, c));
+        BridgeLightClientState latest = BridgeLightClientStore.verifyFinalizedChain("L0",
+                List.of(skip, finalLink), 305, checkpoint5, root5, params, store);
+        assertEquals(306, latest.getEpoch());
     }
 }

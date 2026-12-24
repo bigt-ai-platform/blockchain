@@ -57,6 +57,26 @@ class AttestationByteBoundsTest {
         }
     }
 
+    @Test
+    void bridgeCheckpointSignatureIsBoundedAndCoveredByTheVoteSignature() {
+        AttestationData att = attestation(new byte[32], new byte[32], new byte[4_627]);
+        att.setBridgeCheckpointSignature(
+                new byte[AttestationData.MAX_BRIDGE_SIGNATURE_BYTES + 1]);
+        assertFalse(att.withinByteBounds(),
+                "a padded bridge sidecar signature must be rejected");
+
+        AttestationData valid = attestation(new byte[32], new byte[32], new byte[4_627]);
+        valid.setBridgeCheckpointSignature(new byte[4_627]);
+        assertTrue(valid.withinByteBounds(),
+                "a real bridge sidecar signature must fit the bound");
+
+        byte[] first = valid.getMessageHash().getBytes();
+        valid.setBridgeCheckpointSignature(new byte[4_627 - 1]);
+        byte[] second = valid.getMessageHash().getBytes();
+        assertFalse(java.util.Arrays.equals(first, second),
+                "the vote message hash must commit the bridge sidecar signature");
+    }
+
     private AttestationData attestation(byte[] commitment, byte[] reveal, byte[] signature) {
         TestParams params = new TestParams();
         AttestationData att = new AttestationData();

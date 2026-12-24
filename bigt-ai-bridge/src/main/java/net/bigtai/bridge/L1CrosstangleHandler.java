@@ -339,17 +339,11 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                         net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
                                 Utils.HEX.decode(rawProof.toString()));
                 net.bigtai.bridge.lightclient.BridgeLightClientState target =
-                        net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
                                 proof.getSourceChainId(), proof.getCertificates(),
                                 proof.getCheckpointEpoch(), proof.getCheckpointHash(),
                                 proof.getConfirmedRoot(),
                                 networkParameters, ctx.store());
-                if (target.getEpoch() != proof.getCheckpointEpoch()
-                        || !target.getCheckpointHash().equals(proof.getCheckpointHash())
-                        || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
-                    throw new BlockStoreException(
-                            "confirmed issuance bridgeProof does not match its verified state");
-                }
                 net.bigtai.bridge.lightclient.BridgeLightClientState current =
                         net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
                                 proof.getSourceChainId(), networkParameters, ctx.store());
@@ -361,8 +355,6 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
                         proof.getSourceChainId(), target, ctx.blockHash(), ctx.store());
             }
-        } catch (BlockStoreException e) {
-            throw e;
         } catch (Exception e) {
             throw new BlockStoreException("cannot apply bridge light-client state", e);
         }
@@ -667,21 +659,58 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE bridgeProof does not name a finalized checkpoint epoch");
         }
-        net.bigtai.bridge.lightclient.BridgeLightClientState state;
+        // C5: derive the trusted L0 light-client states from this block's own
+        // branch (confirmed issuances) rather than this node's mutable current
+        // row, so nodes at different local states reach the same verdict.
+        // Missing branch data propagates as a deferral.
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates = null;
+        Sha256Hash branchAnchor = net.bigtai.server.service.base.ReferenceVerdicts
+                .branchAnchorOf(store);
+        if (branchAnchor != null) {
+            branchStates = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                    .branchIssuanceStates(proof.getSourceChainId(), branchAnchor,
+                            networkParameters, store);
+        }
         try {
-            state = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
-                    proof.getSourceChainId(), proof.getCertificates(),
-                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                    proof.getConfirmedRoot(), networkParameters, store);
+            // C1: the lock's checkpoint E must be FINAL, not merely justified:
+            // the chain must carry a supermajority link out of E.
+            if (branchStates != null) {
+                if (proof.getCertificates() == null || proof.getCertificates().isEmpty()) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE bridgeProof has no finality link");
+                }
+                net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
+                        proof.getCertificates().get(0);
+                net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
+                for (int i = branchStates.size() - 1; i >= 0; i--) {
+                    net.bigtai.bridge.lightclient.BridgeLightClientState candidate =
+                            branchStates.get(i);
+                    if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
+                            && candidate.getCheckpointHash()
+                                    .equals(first.getPreviousCheckpointHash())) {
+                        start = candidate;
+                        break;
+                    }
+                }
+                if (start == null) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE bridgeProof does not extend any branch checkpoint");
+                }
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
+                        start, proof.getCertificates(), proof.getCheckpointEpoch(),
+                        proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                        proof.getSourceChainId());
+            } else {
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+                        proof.getSourceChainId(), proof.getCertificates(),
+                        proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                        proof.getConfirmedRoot(), networkParameters, store);
+            }
+        } catch (BlockInvalidException e) {
+            throw e;
         } catch (Exception e) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE bridgeProof certificate chain is invalid: " + e.getMessage(), e);
-        }
-        if (state.getEpoch() != proof.getCheckpointEpoch()
-                || !state.getCheckpointHash().equals(proof.getCheckpointHash())
-                || !state.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
-            throw new BlockInvalidException(
-                    "L1 CROSSTANGLE bridgeProof target does not match the trusted light-client state");
         }
         Object declaredBlock = data.get(LOCK_BLOCK_HASH_KEY);
         Sha256Hash declaredBlockHash = null;

@@ -11,11 +11,18 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Coin;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.bridge.AnchorService;
+import net.bigtai.bridge.LayerAnchor;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 /**
  * C1 (2026-12-23 review): a store read failure during CROSSTANGLE validation
@@ -73,6 +80,35 @@ class L0AnchorHandlerFailureClassificationTest {
         L0AnchorHandler handler = new L0AnchorHandler(null, null);
         SolidityState state = handler.checkFull(ctx(block, store));
         assertEquals(SolidityState.State.Success, state.getState());
+    }
+
+    @Test
+    void anchorValidationStoreFailureDefersButDeterministicInvalidFails() throws Exception {
+        Block block = crosstangleBlock();
+        Transaction tx = new Transaction(PARAMS);
+        tx.setDataClassName("LayerAnchor");
+        LayerAnchor anchor = new LayerAnchor("ordermatch", "ordermatch:32",
+                Sha256Hash.of("anchor-head".getBytes()), 32,
+                Sha256Hash.of("anchor-root".getBytes()), null, new net.bigtai.core.MerkleProof(),
+                null);
+        tx.setData(anchor.toByteArray());
+        block.addTransaction(tx);
+
+        AnchorService anchorService = mock(AnchorService.class);
+        doThrow(new BlockStoreException("branch read failed"))
+                .when(anchorService).validateNewAnchor(any(), nullable(Sha256Hash.class), any());
+        L0AnchorHandler handler = new L0AnchorHandler(anchorService, null);
+        SolidityState deferred = handler.checkFull(ctx(block, emptyStore()));
+        assertEquals(SolidityState.State.MissingCalculation, deferred.getState(),
+                "C5: a failed branch read must defer, never permanently invalidate");
+
+        AnchorService invalidService = mock(AnchorService.class);
+        doThrow(new BlockInvalidException("stale anchor"))
+                .when(invalidService).validateNewAnchor(any(), nullable(Sha256Hash.class), any());
+        SolidityState invalid = new L0AnchorHandler(invalidService, null)
+                .checkFull(ctx(block, emptyStore()));
+        assertEquals(SolidityState.State.Invalid, invalid.getState(),
+                "a deterministic anchor rule failure is Invalid");
     }
 
     private static Block crosstangleBlock() {

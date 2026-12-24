@@ -100,6 +100,40 @@ Consensus blocks must commit the validator set that validates the next checkpoin
 - Validator weights use the shared `StakeWeights.effectiveBalance` cap so
   consensus finality and bridge snapshots weight validators identically.
 
+### Review fixes (2026-12-24)
+
+- **C1 finality:** a certificate is a real source-to-target supermajority
+  link. A checkpoint E is only treated as final when the proof carries a
+  further link out of E (`BridgeLightClientStore.verifyFinalizedChain`); a
+  justified-only checkpoint is rejected by L1 mint and L0 anchor validation.
+- **C2 liveness:** links may skip epochs, and each link that reaches 2/3 is
+  persisted in `bridge_certificate` before the vote log is pruned
+  (`BridgeProofService.captureLinkCertificates`, called by the anchor
+  scheduler).
+- **C3 size:** signers are encoded by validator-set index, an unchanged
+  validator set is omitted, and the chain is capped at
+  `MAX_CERTIFICATE_CHAIN_BYTES`. Longer gaps are posted as intermediate
+  anchors (state updates) before the final anchor.
+- **C4 burns:** anchor burn collection scans confirmed blocks by burn identity
+  and excludes only burns already committed by an anchor, never by the height
+  of the latest anchor.
+- **C5 determinism:** L0 anchor/vault validation replays the branch's own
+  confirmed anchors (`BridgeLightClientStore.branchStates`) instead of reading
+  mutable local light-client rows; failed reads defer and deterministic rule
+  failures are `BlockInvalidException`.
+- **H1 sidecar:** the bridge checkpoint signature is bounded, covered by the
+  vote signature, and verified in vote processing.
+- **H2 root:** the checkpoint confirmed-block root is derived from the
+  boundary beacon's reward ancestry, not local `confirmed` flags.
+- **H3 bootstrap:** bootstrap states are part of the P2P consensus handshake
+  digest (`bridge-bootstrap` group), not the genesis hash.
+- **M1 rollback:** an out-of-order rollback leaves a later active state
+  intact.
+- **H4 remaining trust point:** vault releases still spend a genesis-fixed
+  2-of-3 P2SH vault script, so those vault keys remain a custody trust point
+  even though bridge authority itself no longer depends on a fixed operator
+  set. Removing them requires a separate keyless vault design.
+
 **Rollout (Phase 7):** production chains must use a fresh genesis and configure
 `BRIDGE_BOOTSTRAP_STATES` (or `-Dbridge.bootstrapStates`) identically on every
 node: on L0, one `chainId=L1-spec` entry per source L1 chain; on L1,

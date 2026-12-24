@@ -384,17 +384,10 @@ public class AnchorWatcherService {
             if (!"L0".equals(proof.getSourceChainId())) {
                 return false;
             }
-            net.bigtai.bridge.lightclient.BridgeLightClientState target =
-                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
-                            proof.getSourceChainId(), proof.getCertificates(),
-                            proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                            proof.getConfirmedRoot(),
-                            networkParameters, store);
-            if (target.getEpoch() != proof.getCheckpointEpoch()
-                    || !target.getCheckpointHash().equals(proof.getCheckpointHash())
-                    || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
-                return false;
-            }
+            net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+                    proof.getSourceChainId(), proof.getCertificates(),
+                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                    proof.getConfirmedRoot(), networkParameters, store);
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
                     proof.verifyBlock(networkParameters);
             if (verified == null || !record.getBlockHash().equals(verified.getBlockHash())) {

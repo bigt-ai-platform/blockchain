@@ -35,9 +35,13 @@ public final class BridgeCheckpointVerifier {
                     "certificate previous epoch " + certificate.getPreviousEpoch()
                             + " does not match trusted epoch " + trusted.getEpoch());
         }
-        if (certificate.getEpoch() != trusted.getEpoch() + 1) {
+        // C1/C2: a certificate is a real supermajority link and may skip
+        // epochs (a finality catch-up or a quiet period votes from the last
+        // justified source to the current target). It must advance the trusted
+        // epoch, never stay at or go behind it.
+        if (certificate.getEpoch() <= trusted.getEpoch()) {
             throw new BridgeLightClientException(
-                    "certificate must advance exactly one epoch (trusted " + trusted.getEpoch()
+                    "certificate must advance the trusted epoch (trusted " + trusted.getEpoch()
                             + ", target " + certificate.getEpoch() + ")");
         }
         if (!trusted.getCheckpointHash().equals(certificate.getPreviousCheckpointHash())) {
@@ -53,8 +57,16 @@ public final class BridgeCheckpointVerifier {
         if (Sha256Hash.ZERO_HASH.equals(certificate.getConfirmedBlocksRoot())) {
             throw new BridgeLightClientException("certificate confirmed-block root is empty");
         }
+        ValidatorSetSnapshot trustedSet = trusted.getValidatorSet();
         ValidatorSetSnapshot nextSet = certificate.getNextValidatorSet();
-        if (nextSet == null || !nextSet.getHash().equals(certificate.getNextValidatorSetHash())) {
+        if (nextSet == null) {
+            // C3: an omitted snapshot means the validator set did not rotate.
+            if (!trustedSet.getHash().equals(certificate.getNextValidatorSetHash())) {
+                throw new BridgeLightClientException(
+                        "certificate next validator set hash does not match the trusted set");
+            }
+            nextSet = trustedSet;
+        } else if (!nextSet.getHash().equals(certificate.getNextValidatorSetHash())) {
             throw new BridgeLightClientException(
                     "certificate next validator set does not match its committed hash");
         }
@@ -62,18 +74,34 @@ public final class BridgeCheckpointVerifier {
         Set<String> counted = new HashSet<>();
         BigInteger signedWeight = BigInteger.ZERO;
         Sha256Hash digest = certificate.signingDigest();
-        ValidatorSetSnapshot trustedSet = trusted.getValidatorSet();
         for (BridgeCheckpointCertificate.Signature signature : certificate.getSignatures()) {
             if (signature == null) {
                 throw new BridgeLightClientException("null certificate signature");
             }
-            byte[] pubkey = signature.getValidatorPubkey();
-            ValidatorSetSnapshot.Validator validator = trustedSet.find(pubkey);
-            if (validator == null) {
-                throw new BridgeLightClientException(
-                        "certificate signer is not in the trusted validator set: "
-                                + Utils.HEX.encode(pubkey));
+            ValidatorSetSnapshot.Validator validator;
+            if (signature.hasValidatorIndex()) {
+                int index = signature.getValidatorIndex();
+                if (index < 0 || index >= trustedSet.getValidators().size()) {
+                    throw new BridgeLightClientException(
+                            "certificate signer index is out of range: " + index);
+                }
+                validator = trustedSet.getValidators().get(index);
+                byte[] explicit = signature.getValidatorPubkey();
+                if (explicit != null && !java.util.Arrays.equals(
+                        explicit, validator.getPubkey())) {
+                    throw new BridgeLightClientException(
+                            "certificate signer index/pubkey mismatch at " + index);
+                }
+            } else {
+                byte[] pubkey = signature.getValidatorPubkey();
+                validator = trustedSet.find(pubkey);
+                if (validator == null) {
+                    throw new BridgeLightClientException(
+                            "certificate signer is not in the trusted validator set: "
+                                    + Utils.HEX.encode(pubkey));
+                }
             }
+            byte[] pubkey = validator.getPubkey();
             String keyHex = Utils.HEX.encode(pubkey);
             if (!counted.add(keyHex)) {
                 throw new BridgeLightClientException(

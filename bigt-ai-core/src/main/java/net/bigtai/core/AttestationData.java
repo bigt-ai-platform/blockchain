@@ -14,7 +14,15 @@ public class AttestationData {
      * agrees.
      */
     public static final int MAX_RANDAO_FIELD_BYTES = 32;
-    public static final int MAX_SERIALIZED_BYTES = 8 * 1024;
+    /**
+     * H1 (latest review): the bridge checkpoint sidecar signature is a full
+     * ML-DSA-87 bundle, so the whole-attestation bound must account for it as
+     * well as bound it independently. Without these, a relay could pad or
+     * strip the sidecar (the vote signature did not cover it) and block
+     * certificate construction.
+     */
+    public static final int MAX_BRIDGE_SIGNATURE_BYTES = 8 * 1024;
+    public static final int MAX_SERIALIZED_BYTES = 16 * 1024;
 
     private long slot;
     private long epoch;
@@ -77,6 +85,9 @@ public class AttestationData {
             // so the existing ML-DSA attestation signature covers both fields.
             writeFramed(dos, randaoCommitment);
             writeFramed(dos, randaoReveal);
+            // H1: bind the bridge checkpoint sidecar signature to the vote
+            // signature so a relay can neither strip nor swap it.
+            writeFramed(dos, bridgeCheckpointSignature);
             dos.flush();
             return Sha256Hash.of(baos.toByteArray());
         } catch (IOException e) {
@@ -108,6 +119,7 @@ public class AttestationData {
         size += 4 + (randaoCommitment == null ? 0 : randaoCommitment.length);
         size += 4 + (randaoReveal == null ? 0 : randaoReveal.length);
         size += 4 + (signature == null ? 0 : signature.length);
+        size += 4 + (bridgeCheckpointSignature == null ? 0 : bridgeCheckpointSignature.length);
         return size;
     }
 
@@ -117,7 +129,11 @@ public class AttestationData {
                 || randaoCommitment.length == MAX_RANDAO_FIELD_BYTES;
         boolean revealOk = randaoReveal == null
                 || randaoReveal.length == MAX_RANDAO_FIELD_BYTES;
-        return commitmentOk && revealOk && serializedSize() <= MAX_SERIALIZED_BYTES;
+        boolean bridgeOk = bridgeCheckpointSignature == null
+                || (bridgeCheckpointSignature.length > 0
+                        && bridgeCheckpointSignature.length <= MAX_BRIDGE_SIGNATURE_BYTES);
+        return commitmentOk && revealOk && bridgeOk
+                && serializedSize() <= MAX_SERIALIZED_BYTES;
     }
 
     public Sha256Hash signingHash(net.bigtai.params.NetworkParameters params) {

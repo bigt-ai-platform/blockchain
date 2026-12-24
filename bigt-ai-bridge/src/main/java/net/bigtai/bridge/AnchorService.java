@@ -24,6 +24,7 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.SignatureBundle;
 import net.bigtai.core.Address;
+import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.ReqCmd;
@@ -117,23 +118,6 @@ public class AnchorService {
                 logger.debug("No finalized L0-compatible checkpoint yet, skipping anchor post");
                 return;
             }
-            net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields fields =
-                    net.bigtai.server.service.BridgeLightClientCommitments.fieldsForBoundary(
-                            store, networkParameters, fin.epoch(), null);
-            if (fields == null) {
-                logger.debug("Bridge checkpoint commitments unavailable at epoch {}, skipping anchor post",
-                        fin.epoch());
-                return;
-            }
-            targetEpoch = fields.getEpoch();
-            l1RewardHeadHash = fields.getCheckpointBlock();
-            lightClientConfirmedRoot = fields.getConfirmedBlocksRoot();
-            try {
-                l1Height = Math.multiplyExact(targetEpoch, networkParameters.getSlotsPerEpoch());
-            } catch (ArithmeticException overflow) {
-                logger.warn("Finalized checkpoint chainlength overflows, skipping anchor post");
-                return;
-            }
             java.util.List<String> l0UrlsForState = anchorConfiguration.getEffectiveL0Urls();
             net.bigtai.bridge.lightclient.BridgeLightClientState l0State =
                     fetchL0LightClientState(l0UrlsForState, networkParameters.getChainId());
@@ -141,21 +125,59 @@ public class AnchorService {
                 logger.debug("L0 trusted light-client state unavailable, skipping anchor post");
                 return;
             }
-            if (targetEpoch < l0State.getEpoch()
-                    || (targetEpoch == l0State.getEpoch()
-                            && !l1RewardHeadHash.equals(l0State.getCheckpointHash()))) {
-                logger.debug("L0 state already at/after finalized epoch {}, skipping anchor post",
-                        targetEpoch);
+            Sha256Hash finCheckpoint = net.bigtai.bridge.lightclient.BridgeProofService
+                    .checkpointHashAtEpoch(store, networkParameters, fin.epoch());
+            if (fin.epoch() < l0State.getEpoch()
+                    || (fin.epoch() == l0State.getEpoch() && finCheckpoint != null
+                            && !finCheckpoint.equals(l0State.getCheckpointHash()))) {
+                logger.debug("L0 state is already at/after finalized epoch {}, skipping anchor post",
+                        l0State.getEpoch());
                 return;
             }
+            // C2: persist every link that reached supermajority before the
+            // vote log is pruned, so a long gap cannot lose its certificates.
+            net.bigtai.bridge.lightclient.BridgeProofService.captureLinkCertificates(
+                    networkParameters.getChainId(), networkParameters, store);
+            // C3: if the gap to the finalized checkpoint no longer fits the
+            // proof budget (or an intermediate link is missing), post the
+            // highest reachable finalized checkpoint first. Empty/partial
+            // anchors advance the light-client state; the next cycle continues
+            // and C4 guarantees skipped burns are not lost.
+            net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields chosen = null;
+            long highest = fin.epoch();
+            long lowest = Math.max(1L, l0State.getEpoch());
+            for (long candidate = highest; candidate >= lowest
+                    && highest - candidate <= 64; candidate--) {
+                net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields fields =
+                        net.bigtai.server.service.BridgeLightClientCommitments.fieldsForBoundary(
+                                store, networkParameters, candidate, null);
+                if (fields == null) {
+                    continue;
+                }
+                try {
+                    certificates = net.bigtai.bridge.lightclient.BridgeProofService
+                            .buildCertificateChain(networkParameters.getChainId(),
+                                    l0State.getEpoch(), l0State.getCheckpointHash(), candidate,
+                                    networkParameters, store);
+                    chosen = fields;
+                    break;
+                } catch (Exception e) {
+                    logger.debug("Cannot build bridge certificate chain to epoch {} yet: {}",
+                            candidate, e.getMessage());
+                }
+            }
+            if (chosen == null) {
+                logger.debug("Cannot build any bridge certificate update from epoch {} yet",
+                        l0State.getEpoch());
+                return;
+            }
+            targetEpoch = chosen.getEpoch();
+            l1RewardHeadHash = chosen.getCheckpointBlock();
+            lightClientConfirmedRoot = chosen.getConfirmedBlocksRoot();
             try {
-                certificates = net.bigtai.bridge.lightclient.BridgeProofService
-                        .buildCertificateChain(networkParameters.getChainId(),
-                                l0State.getEpoch(), l0State.getCheckpointHash(), targetEpoch,
-                                networkParameters, store);
-            } catch (Exception e) {
-                logger.debug("Cannot build bridge certificate chain to epoch {} yet: {}",
-                        targetEpoch, e.getMessage());
+                l1Height = Math.multiplyExact(targetEpoch, networkParameters.getSlotsPerEpoch());
+            } catch (ArithmeticException overflow) {
+                logger.warn("Finalized checkpoint chainlength overflows, skipping anchor post");
                 return;
             }
         } else {
@@ -325,15 +347,40 @@ public class AnchorService {
      * well-formedness. Throws on the first failure.
      */
     public void validateAnchor(LayerAnchor anchor) throws Exception {
-        validateAnchor(anchor, null);
+        validateAnchor(anchor, (BlockStoreInterface) null);
     }
 
     public void validateAnchor(LayerAnchor anchor, BlockStoreInterface store) throws Exception {
+        validateAnchorInternal(anchor, store, null);
+    }
+
+    /**
+     * C5: consensus validation of an anchor on a branch. The trusted state is
+     * replayed deterministically from the branch's own confirmed anchor blocks
+     * (no mutable local current/history rows), so two nodes with different
+     * local bridge state reach the same verdict. Missing branch data throws a
+     * deferrable exception instead of an Invalid verdict.
+     */
+    public void validateAnchor(LayerAnchor anchor, Sha256Hash branchAnchor,
+            BlockStoreInterface store) throws Exception {
+        if (!(networkParameters != null && networkParameters.isBridgeLightClientEnabled())) {
+            validateAnchorInternal(anchor, store, null);
+            return;
+        }
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.branchStates(
+                        anchor.getChainId(), branchAnchor, networkParameters, store);
+        validateAnchorInternal(anchor, store, states);
+    }
+
+    private void validateAnchorInternal(LayerAnchor anchor, BlockStoreInterface store,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates)
+            throws Exception {
         if (anchor.getL1RewardHeadHash() == null) {
-            throw new BlockStoreException("Anchor l1RewardHeadHash is null");
+            throw new BlockInvalidException("Anchor l1RewardHeadHash is null");
         }
         if (anchor.getChainId() == null || anchor.getChainId().isEmpty()) {
-            throw new BlockStoreException("Anchor chainId is null or empty");
+            throw new BlockInvalidException("Anchor chainId is null or empty");
         }
         // L0-side freeze: anchors from a disabled chain are handled at
         // SETTLEMENT time ({@code processPegOut}), not at anchor validation.
@@ -342,50 +389,50 @@ public class AnchorService {
         // validity. The block is valid on-chain; the local policy only stops
         // releasing funds.
         if (anchor.getL1Height() < 0) {
-            throw new BlockStoreException("Anchor l1Height must be non-negative");
+            throw new BlockInvalidException("Anchor l1Height must be non-negative");
         }
         // eventId is signature-covered, but it must ALSO match the committed
         // chain position — otherwise a signer could tag an anchor with a
         // misleading event id while keeping a valid signature.
         if (anchor.getEventId() != null
                 && !(anchor.getChainId() + ":" + anchor.getL1Height()).equals(anchor.getEventId())) {
-            throw new BlockStoreException("Anchor eventId '" + anchor.getEventId()
+            throw new BlockInvalidException("Anchor eventId '" + anchor.getEventId()
                     + "' does not match " + anchor.getChainId() + ":" + anchor.getL1Height());
         }
         if (anchor.getConfirmedRoot() == null) {
-            throw new BlockStoreException("Anchor confirmedRoot is null");
+            throw new BlockInvalidException("Anchor confirmedRoot is null");
         }
         if (anchor.getSpvProof() == null) {
-            throw new BlockStoreException("Anchor SPV proof is missing");
+            throw new BlockInvalidException("Anchor SPV proof is missing");
         }
         boolean lightClientMode = networkParameters != null
                 && networkParameters.isBridgeLightClientEnabled();
         if (lightClientMode) {
-            validateLightClientAnchor(anchor, store);
+            validateLightClientAnchor(anchor, store, branchStates);
         } else {
             if (anchor.getSignature() == null || anchor.getSignature().length == 0) {
-                throw new BlockStoreException("Anchor signature is missing");
+                throw new BlockInvalidException("Anchor signature is missing");
             }
 
             SignerPolicy policy = signerPolicy(anchor.getChainId());
             java.util.List<String> authorized = policy.keys();
             int requiredSigners = policy.required();
             if (authorized.isEmpty()) {
-                throw new BlockStoreException("No authorized anchor signer for chain " + anchor.getChainId());
+                throw new BlockInvalidException("No authorized anchor signer for chain " + anchor.getChainId());
             }
             java.util.List<PQKey> signerKeys = new ArrayList<>();
             for (String keyHex : authorized) {
                 signerKeys.add(PQKey.fromPublicOnly(Utils.HEX.decode(keyHex)));
             }
             if (!anchor.verifyQuorum(signerKeys, requiredSigners)) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor signature quorum verification failed for chain " + anchor.getChainId());
             }
         }
 
         boolean spvValid = anchor.getSpvProof().verify(anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot());
         if (!spvValid) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "SPV proof verification failed for chain " + anchor.getChainId()
                             + " at height " + anchor.getL1Height());
         }
@@ -416,41 +463,98 @@ public class AnchorService {
             current = net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
                     anchor.getChainId(), networkParameters, store);
         } catch (Exception e) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "Cannot read L0 bridge light-client state for " + anchor.getChainId(), e);
         }
-        if (anchor.getCheckpointEpoch() <= current.getEpoch()) {
-            throw new BlockStoreException(
+        if (anchor.getCheckpointEpoch() < current.getEpoch()
+                || (anchor.getCheckpointEpoch() == current.getEpoch()
+                        && !anchor.getL1RewardHeadHash().equals(current.getCheckpointHash()))) {
+            throw new BlockInvalidException(
                     "Anchor checkpoint " + anchor.getCheckpointEpoch()
-                            + " must strictly advance the L0 light-client state (current epoch "
+                            + " must advance or confirm the L0 light-client state (current epoch "
                             + current.getEpoch() + ")");
         }
     }
 
-    private void validateLightClientAnchor(LayerAnchor anchor, BlockStoreInterface store)
+    /**
+     * C5: consensus validation of a new anchor against the branch-derived
+     * light-client states, never node-local current/history. A stale checkpoint
+     * is deterministically invalid; unreadable/missing branch data propagates
+     * as a deferrable exception.
+     */
+    public void validateNewAnchor(LayerAnchor anchor, Sha256Hash branchAnchor,
+            BlockStoreInterface store) throws Exception {
+        if (networkParameters == null || !networkParameters.isBridgeLightClientEnabled()) {
+            validateNewAnchor(anchor, store);
+            return;
+        }
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.branchStates(
+                        anchor.getChainId(), branchAnchor, networkParameters, store);
+        net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
+                states.get(states.size() - 1);
+        if (anchor.getCheckpointEpoch() < branchLatest.getEpoch()
+                || (anchor.getCheckpointEpoch() == branchLatest.getEpoch()
+                        && !anchor.getL1RewardHeadHash().equals(
+                                branchLatest.getCheckpointHash()))) {
+            throw new BlockInvalidException(
+                    "Anchor checkpoint " + anchor.getCheckpointEpoch()
+                            + " is behind or forks the branch light-client state (epoch "
+                            + branchLatest.getEpoch() + ")");
+        }
+        validateAnchorInternal(anchor, store, states);
+    }
+
+    private void validateLightClientAnchor(LayerAnchor anchor, BlockStoreInterface store,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates)
             throws BlockStoreException {
-        if (store == null) {
-            throw new BlockStoreException(
+        if (store == null && branchStates == null) {
+            throw new BlockInvalidException(
                     "anchor light-client verification requires chain state");
         }
         if (anchor.getCheckpointEpoch() <= 0) {
-            throw new BlockStoreException("Anchor is missing a bridge checkpoint epoch");
+            throw new BlockInvalidException("Anchor is missing a bridge checkpoint epoch");
         }
-        net.bigtai.bridge.lightclient.BridgeLightClientState target;
         try {
-            target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
-                    anchor.getChainId(), anchor.getCertificates(), anchor.getCheckpointEpoch(),
-                    anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
-                    networkParameters, store);
+            if (branchStates != null) {
+                if (anchor.getCertificates() == null || anchor.getCertificates().isEmpty()) {
+                    throw new BlockInvalidException("Anchor is missing bridge certificates");
+                }
+                net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
+                        anchor.getCertificates().get(0);
+                net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
+                for (int i = branchStates.size() - 1; i >= 0; i--) {
+                    net.bigtai.bridge.lightclient.BridgeLightClientState candidate =
+                            branchStates.get(i);
+                    if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
+                            && candidate.getCheckpointHash()
+                                    .equals(first.getPreviousCheckpointHash())) {
+                        start = candidate;
+                        break;
+                    }
+                }
+                if (start == null) {
+                    throw new BlockInvalidException(
+                            "Anchor certificate chain does not extend any branch checkpoint");
+                }
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
+                        start, anchor.getCertificates(), anchor.getCheckpointEpoch(),
+                        anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
+                        anchor.getChainId());
+            } else {
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+                        anchor.getChainId(), anchor.getCertificates(),
+                        anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
+                        anchor.getConfirmedRoot(), networkParameters, store);
+            }
+        } catch (BlockStoreException e) {
+            throw e;
         } catch (Exception e) {
-            throw new BlockStoreException(
+            if (e instanceof net.bigtai.exception.VerificationException.MissingDependencyException) {
+                throw (net.bigtai.exception.VerificationException.MissingDependencyException) e;
+            }
+            throw new BlockInvalidException(
                     "Anchor light-client certificate chain is invalid: " + e.getMessage(), e);
-        }
-        if (target.getEpoch() != anchor.getCheckpointEpoch()
-                || !target.getCheckpointHash().equals(anchor.getL1RewardHeadHash())
-                || !target.getConfirmedBlocksRoot().equals(anchor.getConfirmedRoot())) {
-            throw new BlockStoreException(
-                    "Anchor checkpoint does not match the verified light-client state");
         }
     }
 
@@ -461,43 +565,43 @@ public class AnchorService {
             proofs = List.of();
         }
         if (burns.size() != proofs.size()) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "Anchor burn count does not match its inclusion proofs");
         }
         java.util.Set<String> seenTx = new java.util.HashSet<>();
         for (int i = 0; i < burns.size(); i++) {
             net.bigtai.bridge.lightclient.BridgeBlockProof proof = proofs.get(i);
             if (proof == null) {
-                throw new BlockStoreException("Anchor burn proof is missing");
+                throw new BlockInvalidException("Anchor burn proof is missing");
             }
             net.bigtai.bridge.lightclient.BridgeBlockProof.VerifiedBlock verified =
                     proof.verify(networkParameters, anchor.getConfirmedRoot());
             if (verified == null) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor burn transaction inclusion proof is invalid");
             }
             Transaction tx = verified.getTransaction();
             if (tx == null || tx.getInputs() == null || tx.getInputs().isEmpty()
                     || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor burn proof does not reference a BridgeBurnInfo transaction");
             }
             if (!seenTx.add(tx.getHash().toString())) {
-                throw new BlockStoreException("Anchor references the same burn transaction twice");
+                throw new BlockInvalidException("Anchor references the same burn transaction twice");
             }
             BridgeBurnInfo info;
             try {
                 info = BridgeBurnInfo.fromBytes(tx.getData());
             } catch (Exception e) {
-                throw new BlockStoreException("Anchor burn transaction payload is malformed", e);
+                throw new BlockInvalidException("Anchor burn transaction payload is malformed", e);
             }
             if (info.getChainId() == null || !info.getChainId().equals(anchor.getChainId())) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor burn transaction belongs to another chain");
             }
             if (!BridgeBurnInfo.isCanonicalVaultRef(info.getVaultRef())
                     || !vaultRefMatches(info.getVaultRef(), burns.get(i).getVaultRef())) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor burn transaction vault reference does not match");
             }
             LayerAnchor.AnchorBurn burn = burns.get(i);
@@ -505,7 +609,7 @@ public class AnchorService {
                     || !java.util.Objects.equals(info.getRecipient(), burn.getRecipient())
                     || info.getTokenIdHex() == null
                     || !info.getTokenIdHex().equalsIgnoreCase(burn.getTokenIdHex())) {
-                throw new BlockStoreException(
+                throw new BlockInvalidException(
                         "Anchor burn transaction does not match the committed burn");
             }
         }
@@ -544,7 +648,7 @@ public class AnchorService {
         }
         String pubKeyHex = anchorConfiguration.getPubKeyHex();
         if (pubKeyHex == null || pubKeyHex.isEmpty()) {
-            throw new BlockStoreException("anchor.pubKeyHex not configured; cannot verify anchor");
+            throw new BlockInvalidException("anchor.pubKeyHex not configured; cannot verify anchor");
         }
         return new SignerPolicy(anchorConfiguration.getChainPubKeys(chainId),
                 anchorConfiguration.getChainSignersRequired(), false);
@@ -552,13 +656,13 @@ public class AnchorService {
 
     private void validateBurn(LayerAnchor.AnchorBurn burn) throws BlockStoreException {
         if (burn.getAmount() <= 0) {
-            throw new BlockStoreException("Anchor burn amount must be positive");
+            throw new BlockInvalidException("Anchor burn amount must be positive");
         }
         if (burn.getRecipient() == null || burn.getRecipient().isEmpty()) {
-            throw new BlockStoreException("Anchor burn recipient is missing");
+            throw new BlockInvalidException("Anchor burn recipient is missing");
         }
         if (burn.getTokenIdHex() == null || burn.getTokenIdHex().isEmpty()) {
-            throw new BlockStoreException("Anchor burn token id is missing");
+            throw new BlockInvalidException("Anchor burn token id is missing");
         }
         String vaultRef = burn.getVaultRef();
         // M1 (2026-12-23 connect review): consensus requires the exact
@@ -570,22 +674,22 @@ public class AnchorService {
                 || vaultRef.charAt(65) != '0'
                 || !vaultRef.substring(0, 64).equals(
                         vaultRef.substring(0, 64).toLowerCase(java.util.Locale.ROOT))) {
-            throw new BlockStoreException("Anchor burn vault reference is missing or malformed");
+            throw new BlockInvalidException("Anchor burn vault reference is missing or malformed");
         }
         Sha256Hash vaultBlockHash;
         try {
             vaultBlockHash = Sha256Hash.wrap(vaultRef.substring(0, 64));
         } catch (Exception e) {
-            throw new BlockStoreException("Anchor burn vault reference is not a canonical block hash");
+            throw new BlockInvalidException("Anchor burn vault reference is not a canonical block hash");
         }
         if (!vaultRef.equals(VaultReleaseInfo.canonicalVaultRef(vaultBlockHash, 0L))) {
-            throw new BlockStoreException(
+            throw new BlockInvalidException(
                     "Anchor burn vault reference must be the canonical peg-in outpoint <blockHash>:0");
         }
         try {
             Address.fromBase58(networkParameters, burn.getRecipient());
         } catch (Exception e) {
-            throw new BlockStoreException("Anchor burn recipient is not a valid address");
+            throw new BlockInvalidException("Anchor burn recipient is not a valid address");
         }
     }
 
@@ -692,26 +796,52 @@ public class AnchorService {
         return out;
     }
 
+    private static String burnIdentity(String vaultRef, String recipient, long amount,
+            String tokenIdHex) {
+        return vaultRef + "\u0000" + recipient + "\u0000" + amount + "\u0000" + tokenIdHex;
+    }
+
+    private static String burnIdentity(LayerAnchor.AnchorBurn burn) {
+        return burnIdentity(burn.getVaultRef(), burn.getRecipient(), burn.getAmount(),
+                burn.getTokenIdHex());
+    }
+
+    /**
+     * Scans every confirmed CROSSTANGLE block up to {@code upToHeight} for burn
+     * transactions, excluding burns already committed by any existing
+     * {@link AnchorRecord} for this chain (matched by burn identity, not by the
+     * height of the latest anchor). This keeps an empty anchor at a later height
+     * from permanently hiding earlier confirmed burns.
+     */
     private List<ConfirmedBurn> collectConfirmedBurns(BlockStoreInterface store, long upToHeight,
             List<Sha256Hash> confirmedHashes) throws Exception {
-        long fromHeight = 0L;
-        try {
-            AnchorRecord lastConfirmed = store
-                    .getLatestConfirmedAnchorByChainId(networkParameters.getChainId());
-            if (lastConfirmed != null) {
-                fromHeight = Math.max(0L, lastConfirmed.getL1Height());
-            }
-        } catch (Exception e) {
-            // No previously confirmed anchor is readable: scan from genesis
-            // rather than silently dropping a burn.
-            fromHeight = 0L;
-        }
-        if (upToHeight <= fromHeight) {
+        if (upToHeight <= 0) {
             return new ArrayList<>();
         }
-        List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(fromHeight + 1, upToHeight);
+        List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, upToHeight);
         if (hashes == null || hashes.isEmpty()) {
             return new ArrayList<>();
+        }
+        java.util.Set<String> committed = new java.util.HashSet<>();
+        List<AnchorRecord> existingAnchors = store.getAllAnchors();
+        if (existingAnchors != null) {
+            String chainId = networkParameters.getChainId();
+            for (AnchorRecord record : existingAnchors) {
+                if (record == null || chainId == null || !chainId.equals(record.getChainId())) {
+                    continue;
+                }
+                try {
+                    for (LayerAnchor.AnchorBurn committedBurn
+                            : AnchorBurnList.parse(record.getBurnJson())) {
+                        if (committedBurn != null) {
+                            committed.add(burnIdentity(committedBurn));
+                        }
+                    }
+                } catch (Exception e) {
+                    logger.warn("Cannot parse burnJson for anchor record {}: {}",
+                            record.getBlockHash(), e.getMessage());
+                }
+            }
         }
         List<Sha256Hash> sorted = new ArrayList<>(hashes);
         sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
@@ -736,6 +866,10 @@ public class AnchorService {
                 try {
                     BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
                     info.validate(networkParameters);
+                    LayerAnchor.AnchorBurn anchorBurn = info.toAnchorBurn();
+                    if (committed.contains(burnIdentity(anchorBurn))) {
+                        continue;
+                    }
                     net.bigtai.bridge.lightclient.BridgeBlockProof proof = null;
                     if (confirmedHashes != null && !confirmedHashes.isEmpty()) {
                         int txIndex = block.getTransactions().indexOf(tx);
@@ -750,7 +884,7 @@ public class AnchorService {
                         proof = new net.bigtai.bridge.lightclient.BridgeBlockProof(
                                 block.bitcoinSerialize(), txIndex, txProof, blockProof);
                     }
-                    burns.add(new ConfirmedBurn(info.toAnchorBurn(), proof));
+                    burns.add(new ConfirmedBurn(anchorBurn, proof));
                 } catch (Exception invalidBurn) {
                     logger.warn("Skipping invalid confirmed BridgeBurnInfo tx {} in block {}: {}",
                             tx.getHash(), hash, invalidBurn.getMessage());

@@ -211,8 +211,22 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 } catch (Exception e) {
                     throw new BlockInvalidException("CROSSTANGLE anchor payload is malformed", e);
                 }
+                // C5: validate against the branch-derived light-client state,
+                // never this node's mutable current state. A failed/missing
+                // read is a deferral; only an intrinsic rule failure is Invalid.
+                Sha256Hash anchorBranch = branchAnchor != null ? branchAnchor
+                        : releaseBranchAnchor(block, store);
                 try {
-                    anchorService.validateNewAnchor(anchor, store);
+                    anchorService.validateNewAnchor(anchor, anchorBranch, store);
+                } catch (BlockInvalidException e) {
+                    throw e;
+                } catch (net.bigtai.exception.VerificationException.MissingDependencyException
+                        | net.bigtai.server.data.TransientCheckException
+                        | BlockStoreException e) {
+                    if (e instanceof BlockInvalidException) {
+                        throw (BlockInvalidException) e;
+                    }
+                    throw e;
                 } catch (Exception e) {
                     throw new BlockInvalidException("CROSSTANGLE anchor validation failed: "
                             + e.getMessage(), e);
@@ -310,8 +324,20 @@ public class L0AnchorHandler implements BlockTypeHandler {
         if (anchor == null) {
             throw new BlockInvalidException("VaultReleaseInfo anchor block carries no LayerAnchor");
         }
+        Sha256Hash validationBranch = branchAnchor != null ? branchAnchor
+                : releaseBranchAnchor(releaseBlock, store);
+        if (validationBranch == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "VaultReleaseInfo anchor branch is unavailable");
+        }
         try {
-            anchorService.validateAnchor(anchor, store);
+            anchorService.validateAnchor(anchor, validationBranch, store);
+        } catch (BlockInvalidException e) {
+            throw e;
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException
+                | net.bigtai.server.data.TransientCheckException
+                | BlockStoreException e) {
+            throw e;
         } catch (Exception e) {
             throw new BlockInvalidException("VaultReleaseInfo anchor is invalid: " + e.getMessage(), e);
         }
@@ -565,16 +591,10 @@ public class L0AnchorHandler implements BlockTypeHandler {
 			}
 			LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
 			net.bigtai.bridge.lightclient.BridgeLightClientState target =
-					net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+					net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
 							anchor.getChainId(), anchor.getCertificates(),
 							anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
 							anchor.getConfirmedRoot(), params, store);
-			if (target.getEpoch() != anchor.getCheckpointEpoch()
-					|| !target.getCheckpointHash().equals(anchor.getL1RewardHeadHash())
-					|| !target.getConfirmedBlocksRoot().equals(anchor.getConfirmedRoot())) {
-				throw new BlockStoreException(
-						"confirmed anchor does not match its verified light-client state");
-			}
 			net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
 					anchor.getChainId(), target, block.getHash(), store);
 		}

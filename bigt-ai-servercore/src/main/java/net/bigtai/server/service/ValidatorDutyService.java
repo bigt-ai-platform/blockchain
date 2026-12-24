@@ -1068,7 +1068,8 @@ public class ValidatorDutyService {
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
             att.setBridgeCheckpointSignature(
-                    signBridgeCheckpoint(targetEpoch, targetCheckpoint, store));
+                    signBridgeCheckpoint(sourceEpoch, sourceCheckpoint, targetEpoch,
+                            targetCheckpoint, store));
 
             // H11 commit–reveal RANDAO: bind the current epoch's secret with a
             // reveal and commit to the NEXT epoch's secret in the same signed
@@ -1169,10 +1170,13 @@ public class ValidatorDutyService {
      * build light-client certificates. If the boundary commitment or previous
      * checkpoint is unavailable, no sidecar is emitted (fail closed).
      */
-    private byte[] signBridgeCheckpoint(long targetEpoch, Sha256Hash targetCheckpoint,
-            BlockStoreInterface store) {
+    private byte[] signBridgeCheckpoint(long sourceEpoch, Sha256Hash sourceCheckpoint,
+            long targetEpoch, Sha256Hash targetCheckpoint, BlockStoreInterface store) {
         if (targetEpoch <= 0 || targetCheckpoint == null || store == null
                 || validatorKey == null || networkParameters == null) {
+            return null;
+        }
+        if (sourceEpoch < 0 || sourceEpoch >= targetEpoch || sourceCheckpoint == null) {
             return null;
         }
         try {
@@ -1193,25 +1197,16 @@ public class ValidatorDutyService {
                     || ri.getValidatorSetHash() == null) {
                 return null;
             }
-            Sha256Hash previous;
-            if (targetEpoch == 1) {
-                previous = BridgeLightClientCommitments.genesisCheckpointHash(store,
-                        networkParameters);
-            } else {
-                net.bigtai.core.TXReward prev = store.getRewardConfirmedAtHeight(
-                        BridgeLightClientCommitments.checkpointChainlength(targetEpoch - 1, slots));
-                previous = prev == null ? null : prev.getBlockHash();
-            }
-            if (previous == null) {
-                return null;
-            }
+            // C1/C2: sign the REAL source of this vote, not a synthetic
+            // targetEpoch - 1 link. The certificate then carries the actual
+            // supermajority link and may skip epochs after a finality catch-up.
             Sha256Hash root = BridgeLightClientCommitments.confirmedRootForBoundary(store,
                     targetCheckpoint, boundaryChainlength);
             if (root == null) {
                 return null;
             }
             Sha256Hash digest = net.bigtai.core.BridgeCheckpointDigest.signingDigest(
-                    networkParameters.getChainId(), targetEpoch - 1, previous, targetEpoch,
+                    networkParameters.getChainId(), sourceEpoch, sourceCheckpoint, targetEpoch,
                     targetCheckpoint, ri.getValidatorSetHash(), root);
             return validatorKey.sign(digest).serialize();
         } catch (Exception e) {

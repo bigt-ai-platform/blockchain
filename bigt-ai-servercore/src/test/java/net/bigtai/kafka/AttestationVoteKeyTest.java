@@ -43,7 +43,7 @@ class AttestationVoteKeyTest {
 
     @Test
     void anOversizedAttestationHasNoDedupeKey() {
-        AttestationData att = vote(new byte[9_000]);
+        AttestationData att = vote(new byte[AttestationData.MAX_SERIALIZED_BYTES + 1]);
         assertNull(AttestationStreamHandler.voteKey(att),
                 "an oversized vote must be rejected before adding a dedupe key");
     }

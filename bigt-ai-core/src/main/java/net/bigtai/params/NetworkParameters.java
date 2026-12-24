@@ -1099,6 +1099,40 @@ public abstract class NetworkParameters {
 		return out.toString();
 	}
 
+	/**
+	 * Handshake-only canonical encoding of the per-source-chain light-client
+	 * bootstrap states: sorted by chain id, with both keys and values length
+	 * framed so no concatenation can alias another pairing. Deliberately
+	 * excluded from the genesis hash; only the P2P consensus digest commits it.
+	 */
+	private String canonicalBridgeBootstrapStates() {
+		StringBuilder out = new StringBuilder();
+		java.util.TreeMap<String, String> states = new java.util.TreeMap<>();
+		java.util.Map<String, String> map = getBridgeBootstrapStates();
+		if (map != null) {
+			for (java.util.Map.Entry<String, String> entry : map.entrySet()) {
+				if (entry.getKey() != null) {
+					states.put(entry.getKey(),
+							entry.getValue() == null ? "" : entry.getValue());
+				}
+			}
+		}
+		out.append("bridgeBootstrapStates=[");
+		boolean first = true;
+		for (java.util.Map.Entry<String, String> entry : states.entrySet()) {
+			if (!first) {
+				out.append(',');
+			}
+			first = false;
+			String key = entry.getKey();
+			String value = entry.getValue();
+			out.append(key.length()).append(':').append(key);
+			out.append(value.length()).append(':').append(value);
+		}
+		out.append("];");
+		return out.toString();
+	}
+
 	private String canonicalRuleActivationAndBlockRules() {
 		StringBuilder out = new StringBuilder();
 		out.append(canonicalPart("hardeningChainlength", getHardeningChainlength()));
@@ -1163,6 +1197,8 @@ public abstract class NetworkParameters {
 		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
 				+ "anchorSignersGenesisFixed,bridgeVaultScripts,bridgeVaultMinAmount,"
 				+ "issuanceChainPubKeys,issuanceChainSignersRequired)", canonicalGenesisFixed());
+		groups.put("bridge-bootstrap(bridgeBootstrapStates)",
+				canonicalBridgeBootstrapStates());
 		groups.put("rule-activation-and-block-rules(hardeningChainlength,moneyFormatChainlength,"
 				+ "orderSettlementChain,orderPriceShift,allowedBlockTypes,addressHeaders,"
 				+ "spendableCoinbaseDepth,verificationFlags,protocolConstants)",

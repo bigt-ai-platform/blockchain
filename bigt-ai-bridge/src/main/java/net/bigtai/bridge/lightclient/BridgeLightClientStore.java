@@ -7,6 +7,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import net.bigtai.core.Sha256Hash;
@@ -214,6 +215,329 @@ public final class BridgeLightClientStore {
     }
 
     /**
+     * Pure finality verification from an explicit trusted state. Used by the
+     * branch replay below and by the local-state path once a start state has
+     * been located.
+     */
+    public static BridgeLightClientState verifyFinalizedFrom(BridgeLightClientState start,
+            List<BridgeCheckpointCertificate> certificates, long finalizedEpoch,
+            Sha256Hash finalizedCheckpoint, Sha256Hash finalizedRoot, String sourceChainId)
+            throws BridgeLightClientException {
+        if (start == null) {
+            throw new BridgeLightClientException("missing trusted bridge light-client state");
+        }
+        if (certificates == null || certificates.isEmpty() || certificates.get(0) == null) {
+            throw new BridgeLightClientException(
+                    "bridge proof has no finality link for checkpoint epoch " + finalizedEpoch);
+        }
+        BridgeCheckpointCertificate first = certificates.get(0);
+        if (!sourceChainId.equals(first.getChainId())
+                || !sourceChainId.equals(start.getChainId())) {
+            throw new BridgeLightClientException("certificate chain does not match source chain");
+        }
+        if (first.getPreviousEpoch() != start.getEpoch()
+                || !first.getPreviousCheckpointHash().equals(start.getCheckpointHash())) {
+            throw new BridgeLightClientException(
+                    "certificate chain does not extend the trusted checkpoint");
+        }
+        BridgeLightClientState cursor = start;
+        boolean finalized = false;
+        for (BridgeCheckpointCertificate cert : certificates) {
+            if (cert == null) {
+                throw new BridgeLightClientException("null bridge checkpoint certificate");
+            }
+            if (!sourceChainId.equals(cert.getChainId())) {
+                throw new BridgeLightClientException(
+                        "certificate source chain does not match " + sourceChainId);
+            }
+            if (cert.getPreviousEpoch() == finalizedEpoch
+                    && finalizedCheckpoint.equals(cert.getPreviousCheckpointHash())
+                    && cursor.getEpoch() == finalizedEpoch
+                    && cursor.getCheckpointHash().equals(finalizedCheckpoint)) {
+                if (!cursor.getConfirmedBlocksRoot().equals(finalizedRoot)) {
+                    throw new BridgeLightClientException(
+                            "finalized checkpoint confirmed-block root does not match");
+                }
+                finalized = true;
+            }
+            cursor = BridgeCheckpointVerifier.advance(cursor, cert);
+        }
+        if (!finalized) {
+            throw new BridgeLightClientException(
+                    "checkpoint epoch " + finalizedEpoch
+                            + " is justified but has no finality link in the certificate chain");
+        }
+        return cursor;
+    }
+
+    /**
+     * Deterministic light-client states as of a branch anchor: bootstrap plus
+     * every verified anchor confirmed on the branch (beacon ancestry), replayed
+     * without reading this node's mutable current/history rows. C5: two nodes
+     * with different local bridge state derive the same branch states. Missing
+     * chain data throws (callers defer); malformed/invalid historical anchors
+     * are ignored deterministically.
+     */
+    public static List<BridgeLightClientState> branchStates(String sourceChainId,
+            Sha256Hash branchAnchor, NetworkParameters params, BlockStoreInterface store)
+            throws Exception {
+        if (sourceChainId == null || params == null || store == null) {
+            throw new BridgeLightClientException("missing branch bridge-state context");
+        }
+        BridgeLightClientState boot = bootstrap(params, sourceChainId);
+        if (boot == null) {
+            throw new BridgeLightClientException(
+                    "no bridge bootstrap state for " + sourceChainId);
+        }
+        if (branchAnchor == null) {
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "bridge branch anchor is unavailable for " + sourceChainId);
+        }
+        java.util.Set<Sha256Hash> confirmed = net.bigtai.server.service.base.SettlementReferences
+                .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
+        List<Sha256Hash> hashes = new ArrayList<>(confirmed);
+        hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        List<AnchorCandidate> candidates = new ArrayList<>();
+        for (Sha256Hash hash : hashes) {
+            net.bigtai.core.Block block = store.get(hash);
+            if (block == null) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "bridge branch block unavailable " + hash);
+            }
+            if (block.getBlockType() != net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE
+                    || block.getTransactions() == null) {
+                continue;
+            }
+            for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+                if (tx == null || !"LayerAnchor".equals(tx.getDataClassName())
+                        || tx.getData() == null) {
+                    continue;
+                }
+                try {
+                    net.bigtai.bridge.LayerAnchor anchor =
+                            net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
+                    if (anchor != null && sourceChainId.equals(anchor.getChainId())
+                            && anchor.getCheckpointEpoch() >= 0
+                            && anchor.getL1RewardHeadHash() != null
+                            && anchor.getConfirmedRoot() != null) {
+                        candidates.add(new AnchorCandidate(anchor.getCheckpointEpoch(), hash,
+                                anchor));
+                    }
+                } catch (Exception ignored) {
+                    // malformed anchor payload is handled by block validation
+                }
+            }
+        }
+        candidates.sort(java.util.Comparator
+                .comparingLong((AnchorCandidate c) -> c.epoch)
+                .thenComparing(c -> c.blockHash.toString()));
+        List<BridgeLightClientState> states = new ArrayList<>();
+        states.add(boot);
+        BridgeLightClientState latest = boot;
+        for (AnchorCandidate candidate : candidates) {
+            if (candidate.epoch <= latest.getEpoch()
+                    || candidate.anchor.getCertificates() == null
+                    || candidate.anchor.getCertificates().isEmpty()) {
+                continue;
+            }
+            BridgeCheckpointCertificate first = candidate.anchor.getCertificates().get(0);
+            BridgeLightClientState start = null;
+            for (int i = states.size() - 1; i >= 0; i--) {
+                BridgeLightClientState candidateStart = states.get(i);
+                if (candidateStart.getEpoch() == first.getPreviousEpoch()
+                        && candidateStart.getCheckpointHash()
+                                .equals(first.getPreviousCheckpointHash())) {
+                    start = candidateStart;
+                    break;
+                }
+            }
+            if (start == null) {
+                continue;
+            }
+            try {
+                BridgeLightClientState next = verifyFinalizedFrom(start,
+                        candidate.anchor.getCertificates(), candidate.epoch,
+                        candidate.anchor.getL1RewardHeadHash(),
+                        candidate.anchor.getConfirmedRoot(), sourceChainId);
+                if (next.getEpoch() > latest.getEpoch()) {
+                    latest = next;
+                    states.add(next);
+                }
+            } catch (BridgeLightClientException invalidAnchor) {
+                // deterministic: an anchor that cannot be verified does not
+                // contribute to the branch light-client state
+            }
+        }
+        return states;
+    }
+
+    /**
+     * C5 for L1 mint validation: deterministic light-client states as of a
+     * branch anchor, replayed from the bridge proofs carried by confirmed
+     * issuance transactions on that branch. Never reads local current rows.
+     */
+    public static List<BridgeLightClientState> branchIssuanceStates(String sourceChainId,
+            Sha256Hash branchAnchor, NetworkParameters params, BlockStoreInterface store)
+            throws Exception {
+        if (sourceChainId == null || params == null || store == null) {
+            throw new BridgeLightClientException("missing branch issuance-state context");
+        }
+        BridgeLightClientState boot = bootstrap(params, sourceChainId);
+        if (boot == null) {
+            throw new BridgeLightClientException(
+                    "no bridge bootstrap state for " + sourceChainId);
+        }
+        if (branchAnchor == null) {
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "bridge branch anchor is unavailable for " + sourceChainId);
+        }
+        java.util.Set<Sha256Hash> confirmed = net.bigtai.server.service.base.SettlementReferences
+                .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
+        List<Sha256Hash> hashes = new ArrayList<>(confirmed);
+        hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        List<BridgeProofBundle> proofs = new ArrayList<>();
+        for (Sha256Hash hash : hashes) {
+            net.bigtai.core.Block block = store.get(hash);
+            if (block == null) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "bridge branch block unavailable " + hash);
+            }
+            if (block.getTransactions() == null) {
+                continue;
+            }
+            for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+                if (tx == null || !net.bigtai.bridge.L1CrosstangleHandler
+                        .ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())
+                        || tx.getData() == null) {
+                    continue;
+                }
+                try {
+                    @SuppressWarnings("unchecked")
+                    java.util.Map<String, Object> data =
+                            net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(),
+                                    java.util.Map.class);
+                    Object raw = data == null ? null
+                            : data.get(net.bigtai.bridge.L1CrosstangleHandler.BRIDGE_PROOF_KEY);
+                    if (raw == null) {
+                        continue;
+                    }
+                    BridgeProofBundle proof = BridgeProofBundle.parse(
+                            Utils.HEX.decode(raw.toString()));
+                    if (proof != null && sourceChainId.equals(proof.getSourceChainId())) {
+                        proofs.add(proof);
+                    }
+                } catch (Exception ignored) {
+                    // malformed issuance proof is handled by block validation
+                }
+            }
+        }
+        List<BridgeLightClientState> states = new ArrayList<>();
+        states.add(boot);
+        BridgeLightClientState latest = boot;
+        for (BridgeProofBundle proof : proofs) {
+            if (proof.getCheckpointEpoch() <= latest.getEpoch()
+                    || proof.getCertificates() == null
+                    || proof.getCertificates().isEmpty()) {
+                continue;
+            }
+            BridgeCheckpointCertificate first = proof.getCertificates().get(0);
+            BridgeLightClientState start = null;
+            for (int i = states.size() - 1; i >= 0; i--) {
+                BridgeLightClientState candidate = states.get(i);
+                if (candidate.getEpoch() == first.getPreviousEpoch()
+                        && candidate.getCheckpointHash()
+                                .equals(first.getPreviousCheckpointHash())) {
+                    start = candidate;
+                    break;
+                }
+            }
+            if (start == null) {
+                continue;
+            }
+            try {
+                BridgeLightClientState next = verifyFinalizedFrom(start,
+                        proof.getCertificates(), proof.getCheckpointEpoch(),
+                        proof.getCheckpointHash(), proof.getConfirmedRoot(), sourceChainId);
+                if (next.getEpoch() > latest.getEpoch()) {
+                    latest = next;
+                    states.add(next);
+                }
+            } catch (BridgeLightClientException invalidProof) {
+                // deterministic: an invalid issuance proof contributes nothing
+            }
+        }
+        return states;
+    }
+
+    private static final class AnchorCandidate {
+        final long epoch;
+        final Sha256Hash blockHash;
+        final net.bigtai.bridge.LayerAnchor anchor;
+
+        AnchorCandidate(long epoch, Sha256Hash blockHash,
+                net.bigtai.bridge.LayerAnchor anchor) {
+            this.epoch = epoch;
+            this.blockHash = blockHash;
+            this.anchor = anchor;
+        }
+    }
+
+    /**
+     * C1 (latest review): verifies a certificate chain that both justifies the
+     * event checkpoint E and proves it FINAL with a further supermajority link
+     * E -> F. A chain that merely reaches E only justifies it; it must contain
+     * a link whose source is exactly E. Returns the latest verified state (the
+     * target of the finality link), which callers persist as the light-client
+     * state.
+     */
+    public static BridgeLightClientState verifyFinalizedChain(String sourceChainId,
+            List<BridgeCheckpointCertificate> certificates, long finalizedEpoch,
+            Sha256Hash finalizedCheckpoint, Sha256Hash finalizedRoot,
+            NetworkParameters params, BlockStoreInterface store)
+            throws BridgeLightClientException {
+        if (sourceChainId == null || finalizedEpoch < 0 || finalizedCheckpoint == null
+                || finalizedRoot == null) {
+            throw new BridgeLightClientException("invalid expected finalized checkpoint");
+        }
+        if (certificates == null || certificates.isEmpty()) {
+            throw new BridgeLightClientException(
+                    "bridge proof has no finality link for checkpoint epoch " + finalizedEpoch);
+        }
+        BridgeCheckpointCertificate first = certificates.get(0);
+        if (first == null) {
+            throw new BridgeLightClientException("null bridge checkpoint certificate");
+        }
+        if (!sourceChainId.equals(first.getChainId())) {
+            throw new BridgeLightClientException(
+                    "certificate source chain " + first.getChainId()
+                            + " does not match " + sourceChainId);
+        }
+        BridgeLightClientState start = null;
+        BridgeLightClientState current = current(sourceChainId, params, store);
+        if (first.getPreviousEpoch() == current.getEpoch()
+                && first.getPreviousCheckpointHash().equals(current.getCheckpointHash())) {
+            start = current;
+        } else {
+            start = history(sourceChainId, first.getPreviousEpoch(),
+                    first.getPreviousCheckpointHash(), store);
+            if (start == null) {
+                BridgeLightClientState boot = bootstrap(params, sourceChainId);
+                if (boot != null && boot.getEpoch() == first.getPreviousEpoch()
+                        && boot.getCheckpointHash().equals(first.getPreviousCheckpointHash())) {
+                    start = boot;
+                }
+            }
+        }
+        if (start == null) {
+            throw new BridgeLightClientException(
+                    "certificate chain does not start from a trusted checkpoint "
+                            + first.getPreviousEpoch() + ":" + first.getPreviousCheckpointHash());
+        }
+        return verifyFinalizedFrom(start, certificates, finalizedEpoch,
+                finalizedCheckpoint, finalizedRoot, sourceChainId);
+    }
+
+    /**
      * Applies a verified target state on anchor confirmation. The previous
      * state and target state are journaled keyed by the confirming anchor
      * block so a reorg restores exactly the prior state.
@@ -293,6 +617,14 @@ public final class BridgeLightClientStore {
             if (!sourceChainId.equals(journal.sourceChainId)) {
                 throw new BridgeLightClientException(
                         "bridge light-client journal chain mismatch");
+            }
+            byte[] currentRaw = store.getPosState(SERVICE, currentKey(sourceChainId));
+            byte[] lastTarget = journal.transitions.get(journal.transitions.size() - 1).targetRaw;
+            if (currentRaw == null || !Arrays.equals(currentRaw, lastTarget)) {
+                // A later transition has advanced the current state past this
+                // journal (out-of-order rollback): leave current and history
+                // intact and keep the journal for a correctly ordered rollback.
+                return;
             }
             for (int i = journal.transitions.size() - 1; i >= 0; i--) {
                 Transition transition = journal.transitions.get(i);

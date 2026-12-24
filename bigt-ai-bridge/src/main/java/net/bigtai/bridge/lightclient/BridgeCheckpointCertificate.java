@@ -27,6 +27,7 @@ public final class BridgeCheckpointCertificate {
             "bigtai/bridge-checkpoint/v1".getBytes(StandardCharsets.US_ASCII);
 
     public static final class Signature {
+        private final int validatorIndex;
         private final byte[] validatorPubkey;
         private final byte[] signature;
 
@@ -37,12 +38,51 @@ public final class BridgeCheckpointCertificate {
             if (signature == null || signature.length == 0) {
                 throw new IllegalArgumentException("signature is required");
             }
+            this.validatorIndex = -1;
             this.validatorPubkey = validatorPubkey.clone();
             this.signature = signature.clone();
         }
 
+        /**
+         * C3: compact certificate entry naming a signer by its index in the
+         * trusted validator set, so certificates do not repeat every 2592-byte
+         * public key on every epoch.
+         */
+        public Signature(int validatorIndex, byte[] signature) {
+            if (validatorIndex < 0) {
+                throw new IllegalArgumentException("validator index is required");
+            }
+            if (signature == null || signature.length == 0) {
+                throw new IllegalArgumentException("signature is required");
+            }
+            this.validatorIndex = validatorIndex;
+            this.validatorPubkey = null;
+            this.signature = signature.clone();
+        }
+
+        private Signature(int validatorIndex, byte[] validatorPubkey, byte[] signature) {
+            if (validatorIndex < 0 && (validatorPubkey == null || validatorPubkey.length == 0)) {
+                throw new IllegalArgumentException("validator identity is required");
+            }
+            if (signature == null || signature.length == 0) {
+                throw new IllegalArgumentException("signature is required");
+            }
+            this.validatorIndex = validatorIndex;
+            this.validatorPubkey = validatorPubkey == null ? null : validatorPubkey.clone();
+            this.signature = signature.clone();
+        }
+
+        public boolean hasValidatorIndex() {
+            return validatorIndex >= 0;
+        }
+
+        public int getValidatorIndex() {
+            return validatorIndex;
+        }
+
+        /** Null when this entry identifies its signer by index only. */
         public byte[] getValidatorPubkey() {
-            return validatorPubkey.clone();
+            return validatorPubkey == null ? null : validatorPubkey.clone();
         }
 
         public byte[] getSignature() {
@@ -75,16 +115,17 @@ public final class BridgeCheckpointCertificate {
         if (chainId == null || chainId.isEmpty()) {
             throw new IllegalArgumentException("chainId is required");
         }
-        if (previousEpoch < 0 || epoch != previousEpoch + 1) {
-            throw new IllegalArgumentException("certificate must advance exactly one epoch");
+        if (previousEpoch < 0 || epoch <= previousEpoch) {
+            throw new IllegalArgumentException("certificate must advance the source epoch");
         }
         if (previousCheckpointHash == null || blockHash == null || nextValidatorSetHash == null) {
             throw new IllegalArgumentException("checkpoint hashes are required");
         }
-        if (nextValidatorSet == null) {
-            throw new IllegalArgumentException("next validator set is required");
-        }
-        if (!nextValidatorSet.getHash().equals(nextValidatorSetHash)) {
+        // C3: nextValidatorSet may be omitted when the set is unchanged from
+        // the trusted source state; the verifier then requires nextValidatorSetHash
+        // to equal the trusted set hash.
+        if (nextValidatorSet != null
+                && !nextValidatorSet.getHash().equals(nextValidatorSetHash)) {
             throw new IllegalArgumentException("next validator set hash mismatch");
         }
         if (confirmedBlocksRoot == null) {
@@ -166,13 +207,20 @@ public final class BridgeCheckpointCertificate {
             out.write(blockHash.getBytes());
             out.write(nextValidatorSetHash.getBytes());
             out.write(confirmedBlocksRoot.getBytes());
-            byte[] setBytes = nextValidatorSet.toByteArray();
-            out.writeInt(setBytes.length);
-            out.write(setBytes);
+            if (nextValidatorSet == null) {
+                out.writeInt(-1);
+            } else {
+                byte[] setBytes = nextValidatorSet.toByteArray();
+                out.writeInt(setBytes.length);
+                out.write(setBytes);
+            }
             out.writeInt(signatures.size());
             for (Signature sig : signatures) {
-                out.writeInt(sig.validatorPubkey.length);
-                out.write(sig.validatorPubkey);
+                out.writeInt(sig.validatorIndex);
+                if (sig.validatorIndex < 0) {
+                    out.writeInt(sig.validatorPubkey.length);
+                    out.write(sig.validatorPubkey);
+                }
                 out.writeInt(sig.signature.length);
                 out.write(sig.signature);
             }
@@ -201,31 +249,41 @@ public final class BridgeCheckpointCertificate {
         Sha256Hash nextSetHash = readHash(in);
         Sha256Hash confirmedRoot = readHash(in);
         int setLen = in.readInt();
-        if (setLen <= 0 || setLen > 64 * 1024 * 1024) {
-            throw new IOException("invalid validator set payload length");
+        ValidatorSetSnapshot nextSet = null;
+        if (setLen != -1) {
+            if (setLen <= 0 || setLen > 64 * 1024 * 1024) {
+                throw new IOException("invalid validator set payload length");
+            }
+            byte[] setBytes = new byte[setLen];
+            in.readFully(setBytes);
+            nextSet = ValidatorSetSnapshot.parse(setBytes);
         }
-        byte[] setBytes = new byte[setLen];
-        in.readFully(setBytes);
-        ValidatorSetSnapshot nextSet = ValidatorSetSnapshot.parse(setBytes);
         int count = in.readInt();
         if (count <= 0 || count > MAX_SIGNATURES) {
             throw new IOException("invalid certificate signature count");
         }
         List<Signature> sigs = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            int keyLen = in.readInt();
-            if (keyLen <= 0 || keyLen > 64 * 1024) {
-                throw new IOException("invalid validator pubkey length");
+            int index = in.readInt();
+            if (index < -1) {
+                throw new IOException("invalid validator index " + index);
             }
-            byte[] pubkey = new byte[keyLen];
-            in.readFully(pubkey);
+            byte[] pubkey = null;
+            if (index == -1) {
+                int keyLen = in.readInt();
+                if (keyLen <= 0 || keyLen > 64 * 1024) {
+                    throw new IOException("invalid validator pubkey length");
+                }
+                pubkey = new byte[keyLen];
+                in.readFully(pubkey);
+            }
             int sigLen = in.readInt();
             if (sigLen <= 0 || sigLen > MAX_SIGNATURE_BYTES) {
                 throw new IOException("invalid signature length");
             }
             byte[] sig = new byte[sigLen];
             in.readFully(sig);
-            sigs.add(new Signature(pubkey, sig));
+            sigs.add(new Signature(index, pubkey, sig));
         }
         if (in.available() != 0) {
             throw new IOException("trailing bytes in bridge certificate");
@@ -272,14 +330,15 @@ public final class BridgeCheckpointCertificate {
                 || !blockHash.equals(that.blockHash)
                 || !nextValidatorSetHash.equals(that.nextValidatorSetHash)
                 || !confirmedBlocksRoot.equals(that.confirmedBlocksRoot)
-                || !nextValidatorSet.equals(that.nextValidatorSet)
+                || !java.util.Objects.equals(nextValidatorSet, that.nextValidatorSet)
                 || signatures.size() != that.signatures.size()) {
             return false;
         }
         for (int i = 0; i < signatures.size(); i++) {
             Signature a = signatures.get(i);
             Signature b = that.signatures.get(i);
-            if (!java.util.Arrays.equals(a.validatorPubkey, b.validatorPubkey)
+            if (a.validatorIndex != b.validatorIndex
+                    || !java.util.Arrays.equals(a.validatorPubkey, b.validatorPubkey)
                     || !java.util.Arrays.equals(a.signature, b.signature)) {
                 return false;
             }
@@ -292,6 +351,7 @@ public final class BridgeCheckpointCertificate {
         int result = java.util.Objects.hash(chainId, previousEpoch, previousCheckpointHash,
                 epoch, blockHash, nextValidatorSetHash, confirmedBlocksRoot, nextValidatorSet);
         for (Signature sig : signatures) {
+            result = 31 * result + sig.validatorIndex;
             result = 31 * result + java.util.Arrays.hashCode(sig.validatorPubkey);
             result = 31 * result + java.util.Arrays.hashCode(sig.signature);
         }

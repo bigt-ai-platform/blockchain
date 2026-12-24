@@ -1576,18 +1576,10 @@ public class BridgeService {
                 logger.warn("L0 bridge proof does not name a finalized checkpoint epoch");
                 return null;
             }
-            net.bigtai.bridge.lightclient.BridgeLightClientState target =
-                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
-                            proof.getSourceChainId(), proof.getCertificates(),
-                            proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                            proof.getConfirmedRoot(),
-                            networkParameters, store);
-            if (target.getEpoch() != proof.getCheckpointEpoch()
-                    || !target.getCheckpointHash().equals(proof.getCheckpointHash())
-                    || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
-                logger.warn("L0 bridge proof target does not match verified light-client state");
-                return null;
-            }
+            net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+                    proof.getSourceChainId(), proof.getCertificates(),
+                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                    proof.getConfirmedRoot(), networkParameters, store);
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
                     proof.verifyBlock(networkParameters);
             if (verified == null || !lockBlockHash.equals(verified.getBlockHash())

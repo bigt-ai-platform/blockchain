@@ -195,17 +195,27 @@ public final class BridgeLightClientCommitments {
         if (store == null || boundaryHash == null || chainlength <= 0) {
             return List.of();
         }
-        List<Sha256Hash> raw = store.getBlocksInChainlengthInterval(0L, chainlength);
+        // H2 (latest review): derive the confirmed set from the boundary
+        // beacon's own reward ancestry (each ancestor's RewardInfo.blocks), not
+        // from this node's mutable blocks.confirmed flag. Two honest validators
+        // with different confirmation timing then commit the same root. The
+        // walk is a pure function of boundaryHash, so caching by that hash is
+        // reorg-safe (a reorg changes the boundary hash).
         java.util.TreeSet<Sha256Hash> sorted = new java.util.TreeSet<>();
-        if (raw != null) {
-            for (Sha256Hash h : raw) {
-                if (h == null) {
-                    continue;
-                }
-                if (h.equals(boundaryHash) || store.isBlockConfirmed(h)) {
-                    sorted.add(h);
+        try {
+            java.util.Set<Sha256Hash> confirmed =
+                    net.bigtai.server.service.base.SettlementReferences
+                            .confirmedBlocksOnAncestry(boundaryHash, store, Integer.MAX_VALUE);
+            if (confirmed != null) {
+                for (Sha256Hash h : confirmed) {
+                    if (h != null) {
+                        sorted.add(h);
+                    }
                 }
             }
+        } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
+            throw new BlockStoreException(
+                    "confirmed-block ancestry is incomplete for " + boundaryHash, e);
         }
         // The checkpoint block itself is a confirmed reward block.
         sorted.add(boundaryHash);
