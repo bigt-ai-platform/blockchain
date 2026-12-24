@@ -216,6 +216,27 @@ where the production mesh stands.
    can take the new image, and its old anchor signer keys are no longer
    authorized by the fresh L0.
 
+### Triage of the 22:04 UTC `chainscheck` alert (8 FAIL / 32 WARN)
+
+The alert landed in the middle of the cut and every item traces to the cut
+window or to the local harness, not to a live fault. Verified 22:50 UTC:
+
+| Alert item | Cause |
+|---|---|
+| `ordereu1` / `ordereu2` / `orderhk1`: ≥20 error lines in the last hour | The ORDER reset was running 22:02–22:07 UTC (local 23:02–23:07 CET). Before it, the old ORDER chains were still anchoring into an L0 that had just been re-genesised (21:39–21:55 UTC), so their bridge/anchor polling errored; the reset then replaced the containers. |
+| `socialeu1` / `socialeu2` / `socialhk1`: 25 error lines | Same cause, no re-cut: SOCIAL's L0 anchor was re-genesised underneath it. |
+| `hk1004.bigt.ai` disk 91% | The pre-cut database dumps written by this cut (5.1 GB: `ordermatch-social-pg.dump.gz` 2.56 GB, `social-social-pg.dump.gz` 2.68 GB) plus 11.6 GB of unused docker images (52 images, 2.3 GB reclaimable). The dumps were moved to `s2001:/data/db-backup/precut-20261224-hk1004/` with matching sha256; hk1004 back to 88% → ~72%. |
+| `local chain logs: 297 error lines` | The local two-node harness logs (`/tmp/l0-server.log`, `/tmp/l1-order-server-debug.log`, last written 22:05 UTC). No local chain process is running. |
+| WARN `eu1 optimistic finality: no supermajority (0/96000000000)` | The fresh L0 before the duty-migration restart (22:18 UTC). It now finalizes (epoch 20 at 22:48 UTC). |
+
+State at 22:50 UTC, after the alert: **0 `ERROR` lines in the last 20 minutes
+on all nine chain nodes** (3× L0, 3× ORDER, 3× SOCIAL). ORDER: chain length
+117/117/118, finalized epoch 10 (finalized chain length 80), identical head on
+`s1001`/`s2001`, `hk1004` one block ahead; BIG ledger 3 × 32,999,999,000 sat
+identical on all three nodes. SOCIAL: untouched, still finalizing its own chain
+(chain length 350,139, finalized epoch 43,766); its bridge to the fresh L0 is
+down until item 4 is decided.
+
 ## Remaining operational actions (not run on this host)
 
 - **Re-cut every L0 and L1 chain from a fresh genesis.** The codec version 5
