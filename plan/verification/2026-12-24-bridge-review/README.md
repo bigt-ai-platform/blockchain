@@ -67,3 +67,18 @@ changes are correct from genesis with no legacy-path fallback.
   101) without moving the finalized checkpoint, and after rejoin finality
   resumed (epoch 1 -> 2) with all 5 nodes agreeing (`5-node fault drill
   passed`, exit 0).
+
+## Remaining operational actions (not run on this host)
+
+- **Re-cut every L0 and L1 chain from a fresh genesis.** The codec version 5
+  change makes a version-4 store unreadable to the current replay preflight.
+  This is a deliberate consequence of the H1 fix, not a deployable upgrade.
+- **Run the deployed L0 + L1 bridge drill** (lock, mint, burn, release and a
+  long idle gap across real L0 validators and a real L1 order node). This host
+  has no coordinated L0+L1 bridge compose; the repository's `helper/fulltest`
+  harness is L0-only and `helper/prod` targets production hosts. The
+  functional legs are covered by the real-DB tests listed above
+  (`BridgeServiceTest`, `CrosstangleIssuanceReplayDbTest`,
+  `L1CrosstangleLightClientProofTest`, `AnchorRoundTripTest`) and the
+  two-node light-client drill.
+- **Roll out the new image to every node.** A mixed mesh forks.
