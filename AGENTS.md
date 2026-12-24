@@ -33,6 +33,27 @@ They were removed when L0 and ORDER were re-cut from genesis
 
 The ownership, store and extension rules below are unchanged.
 
+## No production deployment from agent work — hotfixes only
+
+**Agent work does not deploy to production.** Code fixes, reviews, refactors
+and feature work stop at a verified tree and a merged commit; the operator
+runs the production cut, upgrade and drill. Do not run `helper/prod/*.sh`
+`up`/`reset`/`upgrade.sh`, do not push images for production, and do not
+re-cut a production chain from genesis as part of a fix — not even when the
+change is a fresh-genesis rule change that "needs" the cut to take effect.
+
+Production work is limited to **hotfixes**: a defect that is live on a
+production chain and cannot wait for the next planned release. Even then:
+- confirm with the operator first, and state the exact commands and blast
+  radius (chains, nodes, databases, Kafka topics) before running them;
+- take a database backup of every chain database the change can touch;
+- roll one node at a time and stop on the first divergence.
+
+Everything else (re-cuts, consensus-rule changes, image bumps, bridge
+drills) is handed over as a written procedure plus the evidence that the
+tree is ready: see `helper/prod/reset.md`, `helper/prod/reset-order.md` and
+`helper/prod/upgrade.sh`.
+
 ## Ownership rules
 
 | Code | Home |
