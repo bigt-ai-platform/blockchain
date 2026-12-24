@@ -68,6 +68,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     public static final String LOCK_AMOUNT_KEY = "lockAmount";
     public static final String LOCK_TOKEN_ID_KEY = "lockTokenId";
     public static final String LOCK_BENEFICIARY_KEY = "lockBeneficiary";
+    public static final String BRIDGE_PROOF_KEY = "bridgeProof";
 
     /** Chain-derived issued-lock table (pos_state): a lock may be issued at most once. */
     public static final String ISSUED_LOCK_SERVICE = "pos";
@@ -258,10 +259,14 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     public void confirm(SolidityContext ctx) throws BlockStoreException {
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
                 ctx.store());
+        boolean hasLightClientProof = false;
         for (Transaction tx : ctx.block().getTransactions()) {
             String lock = issuanceLock(tx);
             if (lock == null) {
                 continue;
+            }
+            if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()) {
+                hasLightClientProof = true;
             }
             String key = ISSUED_LOCK_PREFIX + lock;
             if (ctx.confirmation()) {
@@ -285,6 +290,81 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 }
                 removeIssuedVaultMarker(ctx, tx, ctx.store());
             }
+        }
+        if (hasLightClientProof) {
+            applyLightClientStateForBlock(ctx);
+        }
+    }
+
+    /**
+     * Persists the proof's verified L0 checkpoint when the issuance confirms,
+     * and restores the prior state when the issuing block is reorged out.
+     */
+    private void applyLightClientStateForBlock(SolidityContext ctx) throws BlockStoreException {
+        try {
+            if (!ctx.confirmation()) {
+                java.util.Set<String> rolledBack = new java.util.HashSet<>();
+                for (Transaction tx : ctx.block().getTransactions()) {
+                    if (issuanceLock(tx) == null) {
+                        continue;
+                    }
+                    Map<String, Object> data = readIssuanceData(tx);
+                    Object rawProof = data == null ? null : data.get(BRIDGE_PROOF_KEY);
+                    if (rawProof == null) {
+                        continue;
+                    }
+                    net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                            net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                                    Utils.HEX.decode(rawProof.toString()));
+                    if (rolledBack.add(proof.getSourceChainId())) {
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.rollback(
+                                proof.getSourceChainId(), ctx.blockHash(), ctx.store());
+                    }
+                }
+                return;
+            }
+            for (Transaction tx : ctx.block().getTransactions()) {
+                if (issuanceLock(tx) == null) {
+                    continue;
+                }
+                Map<String, Object> data = readIssuanceData(tx);
+                if (data == null) {
+                    continue;
+                }
+                Object rawProof = data.get(BRIDGE_PROOF_KEY);
+                if (rawProof == null) {
+                    continue;
+                }
+                net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                        net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                                Utils.HEX.decode(rawProof.toString()));
+                net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+                                proof.getSourceChainId(), proof.getCertificates(),
+                                proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                                proof.getConfirmedRoot(),
+                                networkParameters, ctx.store());
+                if (target.getEpoch() != proof.getCheckpointEpoch()
+                        || !target.getCheckpointHash().equals(proof.getCheckpointHash())
+                        || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
+                    throw new BlockStoreException(
+                            "confirmed issuance bridgeProof does not match its verified state");
+                }
+                net.bigtai.bridge.lightclient.BridgeLightClientState current =
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+                                proof.getSourceChainId(), networkParameters, ctx.store());
+                if (target.getEpoch() < current.getEpoch()
+                        || (target.getEpoch() == current.getEpoch()
+                                && target.getCheckpointHash().equals(current.getCheckpointHash()))) {
+                    continue; // already at this checkpoint
+                }
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
+                        proof.getSourceChainId(), target, ctx.blockHash(), ctx.store());
+            }
+        } catch (BlockStoreException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BlockStoreException("cannot apply bridge light-client state", e);
         }
     }
 
@@ -375,7 +455,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             // the wrapped value would be created or destroyed.
             rejectStablecoinValue(tx, store);
             if (tx.getInputs() == null || tx.getInputs().isEmpty()) {
-                validateIssuance(tx);
+                validateIssuance(tx, block, store);
                 String lock = issuanceLock(tx);
                 if (lock != null && !blockLocks.add(lock)) {
                     throw new BlockInvalidException(
@@ -432,7 +512,8 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * vault lock. It is the L1 consensus side of the invariant
      * {@code wrapped supply == locked L0 collateral}.
      */
-    private void validateIssuance(Transaction tx) throws Exception {
+    private void validateIssuance(Transaction tx, Block block, BlockStoreInterface store)
+            throws Exception {
         if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
             // A data-only transaction is not a mint, but a zero-output
             // IssueWrappedToken is a malformed issuance: reject it explicitly
@@ -454,39 +535,47 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException("L1 CROSSTANGLE issuance declares chain " + declaredChain
                     + " but this is chain " + networkParameters.getChainId());
         }
-        byte[] signature = tx.getDataSignature();
-        if (signature == null || signature.length == 0) {
-            throw new BlockInvalidException("L1 CROSSTANGLE issuance is not signed");
-        }
+        // Enabled chains authenticate issuance through the L0 light-client
+        // proof below; the legacy node-local/genesis issuance key authority is
+        // retired there. Disabled test/legacy chains keep the old rule.
+        if (networkParameters == null || !networkParameters.isBridgeLightClientEnabled()) {
+            byte[] signature = tx.getDataSignature();
+            if (signature == null || signature.length == 0) {
+                throw new BlockInvalidException("L1 CROSSTANGLE issuance is not signed");
+            }
 
-        // C2: the genesis-fixed chain rule always wins over node-local
-        // bridge.issuance* configuration. Every validator then agrees on the
-        // authorized key set and M-of-N threshold from consensus parameters.
-        java.util.List<String> chainPubKeyHexList = networkParameters != null
-                ? networkParameters.getIssuanceChainPubKeys(networkParameters.getChainId())
-                : java.util.Collections.emptyList();
-        if (chainPubKeyHexList != null && !chainPubKeyHexList.isEmpty()) {
-            verifyIssuanceQuorum(signature, chainPubKeyHexList,
-                    networkParameters.getIssuanceChainSignersRequired(), tx);
-        } else {
-            // R4: a DEDICATED issuance key, never the L0 vault key — the vault
-            // key must only live on L0 (it signs peg-out releases). Single-key
-            // (legacy) or M-of-N: with a configured public-key list, the mint
-            // must carry a quorum of DISTINCT authorized signatures over the
-            // transaction hash.
-            java.util.List<String> pubKeyHexList = bridgeConfiguration.getIssuancePubKeyHexList();
-            if (pubKeyHexList != null && !pubKeyHexList.isEmpty()) {
-                verifyIssuanceQuorum(signature, pubKeyHexList, bridgeConfiguration.getIssuanceM(), tx);
+            // C2: the genesis-fixed chain rule always wins over node-local
+            // bridge.issuance* configuration. Every validator then agrees on the
+            // authorized key set and M-of-N threshold from consensus parameters.
+            java.util.List<String> chainPubKeyHexList = networkParameters != null
+                    ? networkParameters.getIssuanceChainPubKeys(networkParameters.getChainId())
+                    : java.util.Collections.emptyList();
+            if (chainPubKeyHexList != null && !chainPubKeyHexList.isEmpty()) {
+                verifyIssuanceQuorum(signature, chainPubKeyHexList,
+                        networkParameters.getIssuanceChainSignersRequired(), tx);
             } else {
-                String issuancePubKeyHex = bridgeConfiguration.getIssuancePubKeyHex();
-                if (issuancePubKeyHex == null || issuancePubKeyHex.isEmpty()) {
-                    throw new BlockInvalidException(
-                            "L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured");
-                }
-                PQKey issuanceKey = PQKey.fromPublicOnly(Utils.HEX.decode(issuancePubKeyHex));
-                if (!PQScriptUtils.verifyPQ(issuanceKey.getPublicKeyBytes(), signature, tx.getHash())) {
-                    throw new BlockInvalidException(
-                            "L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key");
+                // R4: a DEDICATED issuance key, never the L0 vault key — the vault
+                // key must only live on L0 (it signs peg-out releases). Single-key
+                // (legacy) or M-of-N: with a configured public-key list, the mint
+                // must carry a quorum of DISTINCT authorized signatures over the
+                // transaction hash.
+                java.util.List<String> pubKeyHexList = bridgeConfiguration == null ? null
+                        : bridgeConfiguration.getIssuancePubKeyHexList();
+                if (pubKeyHexList != null && !pubKeyHexList.isEmpty()) {
+                    verifyIssuanceQuorum(signature, pubKeyHexList,
+                            bridgeConfiguration.getIssuanceM(), tx);
+                } else {
+                    String issuancePubKeyHex = bridgeConfiguration == null ? null
+                            : bridgeConfiguration.getIssuancePubKeyHex();
+                    if (issuancePubKeyHex == null || issuancePubKeyHex.isEmpty()) {
+                        throw new BlockInvalidException(
+                                "L1 CROSSTANGLE issuance cannot be authenticated: bridge.issuancePubKeyHex is not configured");
+                    }
+                    PQKey issuanceKey = PQKey.fromPublicOnly(Utils.HEX.decode(issuancePubKeyHex));
+                    if (!PQScriptUtils.verifyPQ(issuanceKey.getPublicKeyBytes(), signature, tx.getHash())) {
+                        throw new BlockInvalidException(
+                                "L1 CROSSTANGLE issuance signature does not verify under the chain's issuance key");
+                    }
                 }
             }
         }
@@ -544,6 +633,129 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         if (issuanceLock(tx) == null) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance has no canonical lock reference");
+        }
+        if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()) {
+            validateLightClientProof(tx, data, store);
+        }
+    }
+
+    /**
+     * Consensus-side proof that the declared L0 lock is in a finalized L0
+     * checkpoint signed by the previous checkpoint's supermajority. The L1
+     * verification uses only its own checked/boosted light-client state and
+     * the self-contained proof; no trusted endpoint or fixed issuance key.
+     */
+    private void validateLightClientProof(Transaction tx, Map<String, Object> data,
+            BlockStoreInterface store) throws Exception {
+        Object rawProof = data.get(BRIDGE_PROOF_KEY);
+        if (rawProof == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE light-client issuance is missing bridgeProof");
+        }
+        net.bigtai.bridge.lightclient.BridgeProofBundle proof;
+        try {
+            proof = net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                    Utils.HEX.decode(rawProof.toString()));
+        } catch (Exception e) {
+            throw new BlockInvalidException("L1 CROSSTANGLE bridgeProof is malformed", e);
+        }
+        if (!"L0".equals(proof.getSourceChainId())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridgeProof must originate from the L0 chain");
+        }
+        if (proof.getCheckpointEpoch() <= 0) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridgeProof does not name a finalized checkpoint epoch");
+        }
+        net.bigtai.bridge.lightclient.BridgeLightClientState state;
+        try {
+            state = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+                    proof.getSourceChainId(), proof.getCertificates(),
+                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                    proof.getConfirmedRoot(), networkParameters, store);
+        } catch (Exception e) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridgeProof certificate chain is invalid: " + e.getMessage(), e);
+        }
+        if (state.getEpoch() != proof.getCheckpointEpoch()
+                || !state.getCheckpointHash().equals(proof.getCheckpointHash())
+                || !state.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridgeProof target does not match the trusted light-client state");
+        }
+        Object declaredBlock = data.get(LOCK_BLOCK_HASH_KEY);
+        Sha256Hash declaredBlockHash = null;
+        try {
+            declaredBlockHash = Sha256Hash.wrap(declaredBlock.toString());
+        } catch (Exception e) {
+            throw new BlockInvalidException("L1 CROSSTANGLE lockBlockHash is malformed");
+        }
+        net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                proof.verifyBlock(networkParameters);
+        if (verified == null) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE bridgeProof block/transaction inclusion is invalid");
+        }
+        if (!declaredBlockHash.equals(verified.getBlockHash())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE lockBlockHash does not match the proven lock block");
+        }
+        Transaction lockTx = verified.getTransaction();
+        if (lockTx == null || lockTx.getInputs() == null || lockTx.getInputs().isEmpty()
+                || lockTx.getOutputs() == null || lockTx.getOutputs().isEmpty()) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock transaction is not a vault lock");
+        }
+        Long lockIndex = canonicalLockIndex(data.get(LOCK_INDEX_KEY));
+        if (lockIndex == null || lockIndex < 0 || lockIndex >= lockTx.getOutputs().size()) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE lockIndex is not a valid output of the lock transaction");
+        }
+        Long lockAmount = positiveLong(data.get(LOCK_AMOUNT_KEY));
+        Object lockToken = data.get(LOCK_TOKEN_ID_KEY);
+        TransactionOutput vaultOut = lockTx.getOutput((int) (long) lockIndex);
+        if (lockAmount == null || lockToken == null
+                || vaultOut.getValue() == null
+                || vaultOut.getValue().getValue().compareTo(java.math.BigInteger.valueOf(lockAmount)) != 0
+                || !Utils.HEX.encode(vaultOut.getValue().getTokenid())
+                        .equalsIgnoreCase(lockToken.toString())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock output does not match the declared lock amount/token");
+        }
+        String vaultScriptHex = networkParameters.getBridgeVaultScripts() == null ? null
+                : networkParameters.getBridgeVaultScripts().get(networkParameters.getChainId());
+        if (vaultScriptHex == null
+                || !Utils.HEX.encode(vaultOut.getScriptPubKey().getProgram())
+                        .equalsIgnoreCase(vaultScriptHex.trim())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock output does not pay the genesis-fixed vault");
+        }
+        String beneficiary = data.get(LOCK_BENEFICIARY_KEY) == null ? null
+                : data.get(LOCK_BENEFICIARY_KEY).toString();
+        if (beneficiary == null || lockTx.getToAddressInSubtangle() == null
+                || !java.util.Arrays.equals(lockTx.getToAddressInSubtangle(),
+                        Address.fromBase58(networkParameters, beneficiary).getHash160())) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock beneficiary does not match the declared beneficiary");
+        }
+        String lockClass = lockTx.getDataClassName();
+        if (lockClass != null && !lockClass.isEmpty() && !"PegInInfo".equals(lockClass)) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock transaction is not a PegInInfo lock");
+        }
+        String lockChain = null;
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> lockData = Json.jsonmapper()
+                    .readValue(lockTx.getData(), Map.class);
+            lockChain = lockData == null || lockData.get("chainId") == null ? null
+                    : lockData.get("chainId").toString();
+        } catch (Exception e) {
+            throw new BlockInvalidException("L1 CROSSTANGLE proven lock payload is malformed", e);
+        }
+        if (lockChain == null || !networkParameters.getChainId().equals(lockChain)) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE proven lock declares another destination chain");
         }
     }
 

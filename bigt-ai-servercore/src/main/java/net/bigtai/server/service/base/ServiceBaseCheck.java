@@ -5321,6 +5321,32 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// the rejection/throw for the save path.
 			return SolidityState.getFailState();
 		}
+		// Bridge light-client commitment: an epoch-boundary block may commit
+		// the canonical weighted validator set. A present commitment is a
+		// consensus rule and must equal the set derived from the parent
+		// ancestry; a non-boundary block must not carry one.
+		Sha256Hash committedSet = rewardInfo.getValidatorSetHash();
+        if (committedSet != null) {
+            long slots = networkParameters.getSlotsPerEpoch();
+            if (!net.bigtai.server.service.BridgeLightClientCommitments
+                    .isCheckpointChainlength(declaredChainlength, slots)) {
+				return SolidityState.getFailState();
+			}
+			Sha256Hash expected = net.bigtai.server.service.BridgeLightClientCommitments
+					.validatorSetHashForBoundary(store,
+							declaredChainlength / slots, prevRewardHash, declaredChainlength);
+            if (expected == null || !expected.equals(committedSet)) {
+                return SolidityState.getFailState();
+            }
+        } else if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()
+                && net.bigtai.server.service.BridgeLightClientCommitments
+                        .isCheckpointChainlength(declaredChainlength,
+                                networkParameters.getSlotsPerEpoch())) {
+            // Light-client chains require every epoch boundary to commit the
+            // canonical validator set; an omitted commitment cannot build a
+            // certificate and is a deterministic consensus error.
+            return SolidityState.getFailState();
+        }
 
 		return SolidityState.getSuccessState();
 	}

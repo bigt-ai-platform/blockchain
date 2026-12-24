@@ -80,11 +80,32 @@ Consensus blocks must commit the validator set that validates the next checkpoin
 
 ## Status
 
-2026-12-24: Phase 1 implemented in
-`bigt-ai-bridge/src/main/java/net/bigtai/bridge/lightclient`:
-`ValidatorSetSnapshot`, `BridgeCheckpointCertificate`,
-`BridgeLightClientState`, `BridgeCheckpointVerifier` and
-`BridgeCheckpointVerifierTest` (7 tests). The verifier is pure and not yet
-wired into consensus, anchor validation, issuance validation, or persistent
-light-client state; Phases 2-7 remain required before the trusted endpoint and
-fixed signer authorities can be removed from production.
+2026-12-24: Phases 1-6 are implemented behind
+`NetworkParameters.isBridgeLightClientEnabled()`:
+
+- Consensus boundary commitments (`RewardInfo.validatorSetHash`, validated by
+  `ServiceBaseCheck`) and validator sidecar signatures over
+  `BridgeCheckpointDigest`; certificate construction in `BridgeProofService`.
+- Persistent per-source-chain light-client state and reorg journals in
+  `pos_state` (`BridgeLightClientStore`, keyed by source chain and confirming
+  block, with multi-transition rollback).
+- Self-contained L0 lock proofs (`BridgeProofBundle`, `BridgeBlockProof`) and
+  L0 endpoints `getBridgeState`, `getBridgeProof`, `getBridgeBootstrapState`.
+- L1 issuance validation/settlement (`L1CrosstangleHandler`) and anchor
+  validation/settlement (`AnchorService`, `L0AnchorHandler`) verify transition
+  chains and inclusion proofs without issuance/anchor signer authority when
+  enabled. `AnchorWatcherService` verifies L0 finalized inclusion before
+  adoption; untrusted unconfirmed claims no longer rewrite locally adopted
+  state in light-client mode.
+- Validator weights use the shared `StakeWeights.effectiveBalance` cap so
+  consensus finality and bridge snapshots weight validators identically.
+
+**Rollout (Phase 7):** production chains must use a fresh genesis and configure
+`BRIDGE_BOOTSTRAP_STATES` (or `-Dbridge.bootstrapStates`) identically on every
+node: on L0, one `chainId=L1-spec` entry per source L1 chain; on L1,
+`L0=<L0-spec>`. Each spec is `0:<genesisHashHex>:<validatorSetHex>` from the
+source chain's `getBridgeBootstrapState` endpoint (or derived by
+`BridgeProofService.buildBootstrapSpec`). The production scripts forward the
+variable when set. Until deployment supplies it, bridge validation fails
+closed. Old chains with `bridgeLightClientEnabled=false` keep the legacy path;
+production parameters enable light client from a fresh genesis.

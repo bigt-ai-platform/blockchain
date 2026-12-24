@@ -46,7 +46,7 @@ public class StakeService {
 
     private static final Logger log = LoggerFactory.getLogger(StakeService.class);
 
-    public static final BigInteger MIN_STAKE = BigInteger.valueOf(32_000_000_000L);
+    public static final BigInteger MIN_STAKE = net.bigtai.core.StakeWeights.MIN_STAKE;
     /**
      * Cap on the EFFECTIVE balance used for proposer selection, attestation
      * weight, rewards and the justification denominator. Bonds the influence of
@@ -55,7 +55,8 @@ public class StakeService {
      * 32 ETH / ~120 M ETH). The full bonded amount stays on-chain; only its
      * effective weight is capped.
      */
-    public static final BigInteger MAX_EFFECTIVE_BALANCE = MIN_STAKE;
+    public static final BigInteger MAX_EFFECTIVE_BALANCE =
+			net.bigtai.core.StakeWeights.MAX_EFFECTIVE_BALANCE;
     /**
      * Withdrawal delay: canonical value 256 epochs × 32 slots = 8192 slots
      * (≈ 7.6 h at 12 s). DERIVED per network via
@@ -584,14 +585,12 @@ public class StakeService {
 
     /** Capped effective balance for a stake amount (bounded influence). */
     public static BigInteger effectiveBalance(BigInteger amount) {
-        if (amount == null || amount.signum() <= 0)
-            return BigInteger.ZERO;
-        return amount.min(MAX_EFFECTIVE_BALANCE);
+        return net.bigtai.core.StakeWeights.effectiveBalance(amount);
     }
 
     /** Capped effective balance of a validator record. */
     public static BigInteger effectiveBalance(StakeRecord stake) {
-        return stake == null ? BigInteger.ZERO : effectiveBalance(stake.getAmount());
+        return net.bigtai.core.StakeWeights.effectiveBalance(stake);
     }
 
     /**

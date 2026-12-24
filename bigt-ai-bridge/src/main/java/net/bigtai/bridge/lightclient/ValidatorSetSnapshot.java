@@ -17,6 +17,8 @@ import java.util.Set;
 
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
+import net.bigtai.core.BridgeValidatorSetCommitment;
+import net.bigtai.core.StakeRecord;
 
 /**
  * Canonical weighted validator snapshot used by the decentralized bridge
@@ -108,6 +110,15 @@ public final class ValidatorSetSnapshot {
         return new ValidatorSetSnapshot(sorted);
     }
 
+    public static ValidatorSetSnapshot fromStakeRecords(Collection<StakeRecord> records) {
+        List<Validator> entries = new ArrayList<>();
+        for (BridgeValidatorSetCommitment.Entry entry
+                : BridgeValidatorSetCommitment.fromStakeRecords(records)) {
+            entries.add(new Validator(entry.getPubkey(), entry.getWeight()));
+        }
+        return of(entries);
+    }
+
     public List<Validator> getValidators() {
         return validators;
     }
@@ -143,24 +154,11 @@ public final class ValidatorSetSnapshot {
     }
 
     public byte[] toByteArray() {
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(baos);
-            out.write(DOMAIN);
-            out.writeInt(validators.size());
-            for (Validator v : validators) {
-                byte[] pubkey = v.pubkey;
-                out.writeInt(pubkey.length);
-                out.write(pubkey);
-                byte[] weightBytes = v.weight.toByteArray();
-                out.writeInt(weightBytes.length);
-                out.write(weightBytes);
-            }
-            out.flush();
-            return baos.toByteArray();
-        } catch (IOException e) {
-            throw new IllegalStateException("cannot encode validator set", e);
+        List<BridgeValidatorSetCommitment.Entry> entries = new ArrayList<>();
+        for (Validator v : validators) {
+            entries.add(new BridgeValidatorSetCommitment.Entry(v.pubkey, v.weight));
         }
+        return BridgeValidatorSetCommitment.encode(entries);
     }
 
     public static ValidatorSetSnapshot parse(byte[] data) throws IOException {
@@ -204,23 +202,11 @@ public final class ValidatorSetSnapshot {
     }
 
     private static Sha256Hash computeHash(List<Validator> sorted) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(baos);
-        try {
-            out.write(DOMAIN);
-            out.writeInt(sorted.size());
-            for (Validator v : sorted) {
-                out.writeInt(v.pubkey.length);
-                out.write(v.pubkey);
-                byte[] weightBytes = v.weight.toByteArray();
-                out.writeInt(weightBytes.length);
-                out.write(weightBytes);
-            }
-            out.flush();
-        } catch (IOException e) {
-            throw new IllegalStateException("cannot hash validator set", e);
+        List<BridgeValidatorSetCommitment.Entry> entries = new ArrayList<>();
+        for (Validator v : sorted) {
+            entries.add(new BridgeValidatorSetCommitment.Entry(v.pubkey, v.weight));
         }
-        return Sha256Hash.of(baos.toByteArray());
+        return BridgeValidatorSetCommitment.hash(entries);
     }
 
     @Override

@@ -42,6 +42,12 @@ public class AttestationData {
      * {@link #signingHash(net.bigtai.params.NetworkParameters)}.
      */
     private byte[] signature;
+    /**
+     * Sidecar signature (not part of the consensus attestation message) over
+     * the bridge checkpoint transition digest. It is carried by the validator
+     * gossip/full-attestation record and used to build bridge certificates.
+     */
+    private byte[] bridgeCheckpointSignature;
 
     public AttestationData() {}
 
@@ -246,4 +252,6 @@ public class AttestationData {
     public void setRandaoReveal(byte[] r) { this.randaoReveal = r; }
     public byte[] getSignature() { return signature; }
     public void setSignature(byte[] s) { this.signature = s; }
+    public byte[] getBridgeCheckpointSignature() { return bridgeCheckpointSignature; }
+    public void setBridgeCheckpointSignature(byte[] s) { this.bridgeCheckpointSignature = s; }
 }

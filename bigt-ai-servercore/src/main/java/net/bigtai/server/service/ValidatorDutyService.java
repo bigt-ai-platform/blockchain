@@ -1067,6 +1067,8 @@ public class ValidatorDutyService {
             att.setSourceCheckpoint(sourceCheckpoint);
             att.setTargetCheckpoint(targetCheckpoint);
             att.setValidatorPubkey(validatorKey.getPubKey());
+            att.setBridgeCheckpointSignature(
+                    signBridgeCheckpoint(targetEpoch, targetCheckpoint, store));
 
             // H11 commit–reveal RANDAO: bind the current epoch's secret with a
             // reveal and commit to the NEXT epoch's secret in the same signed
@@ -1156,6 +1158,66 @@ public class ValidatorDutyService {
             }
         } finally {
             store.close();
+        }
+    }
+
+    /**
+     * Sidecar signature over the bridge checkpoint transition derived from
+     * the target boundary block. It is intentionally not part of the
+     * consensus attestation message: block payloads stay the same size, while
+     * full attestation gossip/persistence carries the extra signature used to
+     * build light-client certificates. If the boundary commitment or previous
+     * checkpoint is unavailable, no sidecar is emitted (fail closed).
+     */
+    private byte[] signBridgeCheckpoint(long targetEpoch, Sha256Hash targetCheckpoint,
+            BlockStoreInterface store) {
+        if (targetEpoch <= 0 || targetCheckpoint == null || store == null
+                || validatorKey == null || networkParameters == null) {
+            return null;
+        }
+        try {
+            long slots = networkParameters.getSlotsPerEpoch();
+            long boundaryChainlength = BridgeLightClientCommitments.checkpointChainlength(
+                    targetEpoch, slots);
+            if (boundaryChainlength <= 0) {
+                return null;
+            }
+            Block target = store.get(targetCheckpoint);
+            if (target == null || target.getTransactions() == null
+                    || target.getTransactions().isEmpty()) {
+                return null;
+            }
+            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                    .parseChecked(target.getTransactions().get(0).getData());
+            if (ri == null || ri.getChainlength() != boundaryChainlength
+                    || ri.getValidatorSetHash() == null) {
+                return null;
+            }
+            Sha256Hash previous;
+            if (targetEpoch == 1) {
+                previous = BridgeLightClientCommitments.genesisCheckpointHash(store,
+                        networkParameters);
+            } else {
+                net.bigtai.core.TXReward prev = store.getRewardConfirmedAtHeight(
+                        BridgeLightClientCommitments.checkpointChainlength(targetEpoch - 1, slots));
+                previous = prev == null ? null : prev.getBlockHash();
+            }
+            if (previous == null) {
+                return null;
+            }
+            Sha256Hash root = BridgeLightClientCommitments.confirmedRootForBoundary(store,
+                    targetCheckpoint, boundaryChainlength);
+            if (root == null) {
+                return null;
+            }
+            Sha256Hash digest = net.bigtai.core.BridgeCheckpointDigest.signingDigest(
+                    networkParameters.getChainId(), targetEpoch - 1, previous, targetEpoch,
+                    targetCheckpoint, ri.getValidatorSetHash(), root);
+            return validatorKey.sign(digest).serialize();
+        } catch (Exception e) {
+            log.debug("Bridge checkpoint sidecar unavailable for epoch {}: {}",
+                    targetEpoch, e.getMessage());
+            return null;
         }
     }
 }

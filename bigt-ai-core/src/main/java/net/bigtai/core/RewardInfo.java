@@ -21,6 +21,13 @@ public class RewardInfo extends DataClass implements java.io.Serializable {
     private Set<Sha256Hash> blocks;
     private Sha256Hash ordermatchingResult;
     private Sha256Hash contractResult;
+    /**
+     * Bridge light-client commitment: the canonical validator-set hash for
+     * this epoch, present on epoch-boundary reward beacons. Optional for
+     * legacy/test fixtures; when present it is consensus-validated and is
+     * included in the beacon commitment.
+     */
+    private Sha256Hash validatorSetHash;
     
     public RewardInfo() {
     }
@@ -76,6 +83,14 @@ public class RewardInfo extends DataClass implements java.io.Serializable {
         this.contractResult = contractResult;
     }
 
+    public Sha256Hash getValidatorSetHash() {
+        return validatorSetHash;
+    }
+
+    public void setValidatorSetHash(Sha256Hash validatorSetHash) {
+        this.validatorSetHash = validatorSetHash;
+    }
+
     @Override
     public byte[] toByteArray() {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -92,6 +107,9 @@ public class RewardInfo extends DataClass implements java.io.Serializable {
             dos.writeBoolean(contractResult != null);
             if (contractResult != null)
                 dos.write(contractResult.getBytes());
+            dos.writeBoolean(validatorSetHash != null);
+            if (validatorSetHash != null)
+                dos.write(validatorSetHash.getBytes());
             dos.close();
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -134,6 +152,14 @@ public class RewardInfo extends DataClass implements java.io.Serializable {
                 hbuf = new byte[32];
                 dis.readFully(hbuf);
                 r.contractResult = Sha256Hash.wrap(hbuf);
+            }
+        }
+        if (dis.available() > 0) {
+            boolean hasValidatorSet = dis.readBoolean();
+            if (hasValidatorSet) {
+                hbuf = new byte[32];
+                dis.readFully(hbuf);
+                r.validatorSetHash = Sha256Hash.wrap(hbuf);
             }
         }
         return r;

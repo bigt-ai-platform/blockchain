@@ -108,6 +108,10 @@
 #     of vault signing keys; enables peg-out signing). The legacy
 #     BRIDGE_VAULT_PUBKEY / BRIDGE_VAULT_PRIKEY single-key form is still
 #     accepted for old/test chains,
+#   BRIDGE_BOOTSTRAP_STATES (light-client mode; on L0 one entry per source L1
+#     chain "chainId=0:<genesisHash>:<validatorSetHex>" separated by ';',
+#     sourced from each chain's getBridgeBootstrapState and identical on every
+#     node; forwarded to every L0 container when set),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the L0
 #     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
@@ -168,6 +172,11 @@ L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 # SOCIAL) needs the list, and it is part of the genesis hash. The old
 # L0_GENESIS_VALIDATORS name is still accepted as an alias.
 GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
+BRIDGE_BOOTSTRAP_STATES="${BRIDGE_BOOTSTRAP_STATES:-}"
+bootstrap_env=""
+if [ -n "${BRIDGE_BOOTSTRAP_STATES}" ]; then
+    bootstrap_env="-e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
+fi
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -1004,6 +1013,7 @@ start_one() { # $1=host-index
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
         "-e GENESIS_VALIDATORS='${GENESIS_VALIDATORS}'" \
+        "${bootstrap_env}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
         "${notify_env}" \

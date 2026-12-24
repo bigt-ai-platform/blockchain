@@ -97,7 +97,10 @@ public class AnchorWatcherService {
         // trust opt-in; anchor adoption/unwind must too, or a compromised L0
         // endpoint can move the L1 head and rewrite local anchor rows. Fail
         // closed when the trust setting is absent.
-        if (bridgeConfiguration == null || !bridgeConfiguration.isTrustedL0Source()) {
+        boolean lightClientMode = networkParameters != null
+                && networkParameters.isBridgeLightClientEnabled();
+        if (!lightClientMode
+                && (bridgeConfiguration == null || !bridgeConfiguration.isTrustedL0Source())) {
             logger.warn("Refusing to watch L0 anchors: bridge.trustedL0Source=true is required "
                     + "because L1 cannot verify L0 confirmation independently");
             return;
@@ -131,7 +134,10 @@ public class AnchorWatcherService {
                     // C-3: L0 confirmation is optimistic and reversible. When
                     // L0 unconfirms an anchor, propagate it to the local row
                     // instead of leaving L1 permanently marked confirmed.
-                    if (l0Anchor.getBlockHash() != null) {
+                    // In light-client mode an unconfirmed claim carries no
+                    // proof of absence, so never let an untrusted endpoint
+                    // rewrite locally adopted confirmation state.
+                    if (!lightClientMode && l0Anchor.getBlockHash() != null) {
                         AnchorRecord local = store.getAnchorByBlockHash(l0Anchor.getBlockHash());
                         if (local != null && local.isConfirmed()) {
                             store.updateAnchorConfirmedByBlockHash(l0Anchor.getBlockHash(), false);
@@ -148,7 +154,14 @@ public class AnchorWatcherService {
                 // still be the canonical L0 anchor.
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
-                if (!anchorService.revalidateAnchorRecord(l0Anchor)) {
+                if (lightClientMode) {
+                    if (!verifyL0AnchorRecord(l0Anchor, l0Urls, store)) {
+                        logger.warn("Rejected L0 anchor for chain {} at height {}: "
+                                + "L0 finality/inclusion proof failed",
+                                l0Anchor.getChainId(), l0Anchor.getL1Height());
+                        continue;
+                    }
+                } else if (!anchorService.revalidateAnchorRecord(l0Anchor)) {
                     logger.warn("Rejected L0 anchor for chain {} at height {}: failed revalidation",
                             l0Anchor.getChainId(), l0Anchor.getL1Height());
                     continue;
@@ -174,6 +187,9 @@ public class AnchorWatcherService {
             for (AnchorRecord local : store.getAllAnchors()) {
                 if (local == null || !local.isConfirmed() || local.getBlockHash() == null
                         || !networkParameters.getChainId().equals(local.getChainId())) {
+                    continue;
+                }
+                if (lightClientMode) {
                     continue;
                 }
                 if (local.getL1Height() >= fetchFromHeight
@@ -318,6 +334,106 @@ public class AnchorWatcherService {
             }
         }
         return null;
+    }
+
+    /**
+     * Verifies that an L0 anchor record was included in a finalized L0
+     * checkpoint, using only the L1's trusted L0 light-client state and a
+     * self-contained proof fetched from the (untrusted) L0 endpoint. Also
+     * checks that the record's anchored data matches the LayerAnchor payload
+     * actually present in the proven L0 block.
+     */
+    private boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
+            BlockStoreInterface store) {
+        if (record == null || record.getBlockHash() == null || l0Urls == null || l0Urls.isEmpty()) {
+            return false;
+        }
+        try {
+            net.bigtai.bridge.lightclient.BridgeLightClientState trusted =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+                            "L0", networkParameters, store);
+            java.util.Map<String, Object> request = new java.util.HashMap<>();
+            request.put("fromEpoch", trusted.getEpoch());
+            request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
+            request.put("targetEpoch", "latest");
+            request.put("lockBlockHash", record.getBlockHash().toString());
+            request.put("txIndex", 0);
+            byte[] raw = null;
+            Exception last = null;
+            for (String base : l0Urls) {
+                try {
+                    raw = OkHttp3Util.post(
+                            AnchorConfiguration.paths(java.util.List.of(base),
+                                    ReqCmd.getBridgeProof.name()),
+                            Json.jsonmapper().writeValueAsBytes(request));
+                    if (raw != null && raw.length > 0) {
+                        break;
+                    }
+                } catch (Exception e) {
+                    last = e;
+                }
+            }
+            if (raw == null || raw.length == 0) {
+                if (last != null) {
+                    logger.debug("L0 anchor proof fetch failed: {}", last.getMessage());
+                }
+                return false;
+            }
+            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(raw);
+            if (!"L0".equals(proof.getSourceChainId())) {
+                return false;
+            }
+            net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+                            proof.getSourceChainId(), proof.getCertificates(),
+                            proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                            proof.getConfirmedRoot(),
+                            networkParameters, store);
+            if (target.getEpoch() != proof.getCheckpointEpoch()
+                    || !target.getCheckpointHash().equals(proof.getCheckpointHash())
+                    || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
+                return false;
+            }
+            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                    proof.verifyBlock(networkParameters);
+            if (verified == null || !record.getBlockHash().equals(verified.getBlockHash())) {
+                return false;
+            }
+            Block block = verified.getBlock();
+            if (block == null || block.getTransactions() == null) {
+                return false;
+            }
+            net.bigtai.bridge.LayerAnchor anchor = null;
+            for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+                if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                    anchor = net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
+                    break;
+                }
+            }
+            if (anchor == null) {
+                return false;
+            }
+            if (!java.util.Objects.equals(anchor.getChainId(), record.getChainId())
+                    || !java.util.Objects.equals(anchor.getL1RewardHeadHash(),
+                            record.getL1RewardHeadHash())
+                    || anchor.getL1Height() != record.getL1Height()
+                    || !java.util.Objects.equals(anchor.getConfirmedRoot(),
+                            record.getConfirmedRoot())
+                    || anchor.getCheckpointEpoch() <= 0) {
+                return false;
+            }
+            List<net.bigtai.bridge.LayerAnchor.AnchorBurn> anchorBurns = anchor.getBurns();
+            List<net.bigtai.bridge.LayerAnchor.AnchorBurn> recordBurns =
+                    net.bigtai.bridge.AnchorBurnList.parse(record.getBurnJson());
+            if (!anchorBurns.equals(recordBurns)) {
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            logger.debug("L0 anchor record verification failed: {}", e.getMessage());
+            return false;
+        }
     }
 
     boolean reorgToAnchoredTip(AnchorRecord anchor, BlockStoreInterface store) throws Exception {

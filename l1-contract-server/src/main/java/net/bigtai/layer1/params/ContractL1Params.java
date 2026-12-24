@@ -20,6 +20,11 @@ public class ContractL1Params extends MainNetParams {
         setSlotIntervalMs(12_000L);
         setForkOrderLengthLead(128L);
         setSingleProposer(false);
+        setBridgeLightClientEnabled(true);
+        String bridgeVault = net.bigtai.layer0.params.Layer0Params.BRIDGE_VAULT_SCRIPTS.get(chainId);
+        if (bridgeVault != null) {
+            setBridgeVaultScripts(java.util.Map.of(chainId, bridgeVault));
+        }
         loadShippedIssuanceKey();
     }
 

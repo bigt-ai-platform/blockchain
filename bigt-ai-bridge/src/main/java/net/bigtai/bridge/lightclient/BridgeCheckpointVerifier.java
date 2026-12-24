@@ -47,6 +47,12 @@ public final class BridgeCheckpointVerifier {
         if (certificate.getBlockHash() == null) {
             throw new BridgeLightClientException("certificate has no target block hash");
         }
+        if (certificate.getConfirmedBlocksRoot() == null) {
+            throw new BridgeLightClientException("certificate has no confirmed-block root");
+        }
+        if (Sha256Hash.ZERO_HASH.equals(certificate.getConfirmedBlocksRoot())) {
+            throw new BridgeLightClientException("certificate confirmed-block root is empty");
+        }
         ValidatorSetSnapshot nextSet = certificate.getNextValidatorSet();
         if (nextSet == null || !nextSet.getHash().equals(certificate.getNextValidatorSetHash())) {
             throw new BridgeLightClientException(
@@ -94,6 +100,6 @@ public final class BridgeCheckpointVerifier {
                             + " total=" + trustedSet.getTotalWeight());
         }
         return new BridgeLightClientState(trusted.getChainId(), certificate.getEpoch(),
-                certificate.getBlockHash(), nextSet);
+                certificate.getBlockHash(), certificate.getConfirmedBlocksRoot(), nextSet);
     }
 }

@@ -37,7 +37,8 @@ public class LayerAnchor implements Serializable {
      * one anchor at a height can carry multiple confirmed burn events (H3),
      * each covered by the same anchor signature. Version 1 remains readable.
      */
-    private static final byte FORMAT_VERSION = 2;
+    private static final byte FORMAT_VERSION = 3;
+    private static final byte FORMAT_VERSION_V2 = 2;
     private static final byte FORMAT_VERSION_V1 = 1;
 
     /**
@@ -53,6 +54,10 @@ public class LayerAnchor implements Serializable {
     private static final int MAX_SIGNATURES = 64;
     private static final int MAX_QUORUM_KEYS = 64;
     private static final int MAX_QUORUM_SIGNATURES = 64;
+    private static final int MAX_CERTIFICATES = 256;
+    private static final int MAX_CERTIFICATE_BYTES = 1 << 20;
+    private static final int MAX_BURN_PROOFS = 64;
+    private static final int MAX_BURN_PROOF_BYTES = 48 * 1024 * 1024;
 
     /** V4: a declared field length must fit the remaining bytes and a hard cap. */
     private static int checkedLength(int length, int available, int cap) throws IOException {
@@ -73,6 +78,15 @@ public class LayerAnchor implements Serializable {
     private AnchorBurn burn;
     /** Additional burns after {@link #burn} (the first burn). */
     private java.util.List<AnchorBurn> extraBurns = new java.util.ArrayList<>();
+    /**
+     * Light-client checkpoint epoch for format v3 anchors. -1 keeps the v2
+     * layout (legacy fixed-signer anchors used by unit fixtures).
+     */
+    private long checkpointEpoch = -1L;
+    private java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates =
+            new java.util.ArrayList<>();
+    private java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> burnProofs =
+            new java.util.ArrayList<>();
 
     public LayerAnchor() {
     }
@@ -278,6 +292,58 @@ public class LayerAnchor implements Serializable {
         }
     }
 
+    public long getCheckpointEpoch() {
+        return checkpointEpoch;
+    }
+
+    public void setCheckpointEpoch(long checkpointEpoch) {
+        this.checkpointEpoch = checkpointEpoch;
+    }
+
+    public java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> getCertificates() {
+        return certificates;
+    }
+
+    public void setCertificates(
+            java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates) {
+        this.certificates = certificates == null ? new java.util.ArrayList<>()
+                : new java.util.ArrayList<>(certificates);
+    }
+
+    public void addCertificate(net.bigtai.bridge.lightclient.BridgeCheckpointCertificate certificate) {
+        if (certificate != null) {
+            if (certificates == null) {
+                certificates = new java.util.ArrayList<>();
+            }
+            certificates.add(certificate);
+        }
+    }
+
+    public java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> getBurnProofs() {
+        return burnProofs;
+    }
+
+    public void setBurnProofs(
+            java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> burnProofs) {
+        this.burnProofs = burnProofs == null ? new java.util.ArrayList<>()
+                : new java.util.ArrayList<>(burnProofs);
+    }
+
+    public void addBurnProof(net.bigtai.bridge.lightclient.BridgeBlockProof proof) {
+        if (proof != null) {
+            if (burnProofs == null) {
+                burnProofs = new java.util.ArrayList<>();
+            }
+            burnProofs.add(proof);
+        }
+    }
+
+    private byte formatVersion() {
+        return (checkpointEpoch >= 0 || (certificates != null && !certificates.isEmpty())
+                || (burnProofs != null && !burnProofs.isEmpty()))
+                ? FORMAT_VERSION : FORMAT_VERSION_V2;
+    }
+
     /**
      * Canonical digest over all committed fields EXCEPT the signature. A valid
      * signature over this digest binds chainId, eventId, head hash, height,
@@ -304,9 +370,10 @@ public class LayerAnchor implements Serializable {
      */
     private byte[] serializeCommitted() {
         try {
+            byte version = formatVersion();
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             DataOutputStream dos = new DataOutputStream(baos);
-            dos.writeByte(FORMAT_VERSION);
+            dos.writeByte(version);
             dos.writeUTF(chainId != null ? chainId : "");
             dos.writeUTF(eventId != null ? eventId : "");
             dos.write(l1RewardHeadHash != null ? l1RewardHeadHash.getBytes() : new byte[32]);
@@ -333,6 +400,37 @@ public class LayerAnchor implements Serializable {
                 byte[] burnBytes = b.toByteArray();
                 dos.writeInt(burnBytes.length);
                 dos.write(burnBytes);
+            }
+            if (version >= FORMAT_VERSION) {
+                dos.writeLong(checkpointEpoch);
+                java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certs =
+                        certificates == null ? java.util.Collections.emptyList() : certificates;
+                if (certs.size() > MAX_CERTIFICATES) {
+                    throw new IOException("too many anchor certificates: " + certs.size());
+                }
+                dos.writeInt(certs.size());
+                for (net.bigtai.bridge.lightclient.BridgeCheckpointCertificate cert : certs) {
+                    byte[] certBytes = cert.toByteArray();
+                    if (certBytes.length > MAX_CERTIFICATE_BYTES) {
+                        throw new IOException("anchor certificate too large: " + certBytes.length);
+                    }
+                    dos.writeInt(certBytes.length);
+                    dos.write(certBytes);
+                }
+                java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> proofs =
+                        burnProofs == null ? java.util.Collections.emptyList() : burnProofs;
+                if (proofs.size() > MAX_BURN_PROOFS) {
+                    throw new IOException("too many anchor burn proofs: " + proofs.size());
+                }
+                dos.writeInt(proofs.size());
+                for (net.bigtai.bridge.lightclient.BridgeBlockProof proof : proofs) {
+                    byte[] proofBytes = proof.toByteArray();
+                    if (proofBytes.length > MAX_BURN_PROOF_BYTES) {
+                        throw new IOException("anchor burn proof too large: " + proofBytes.length);
+                    }
+                    dos.writeInt(proofBytes.length);
+                    dos.write(proofBytes);
+                }
             }
             dos.flush();
             return baos.toByteArray();
@@ -390,7 +488,8 @@ public class LayerAnchor implements Serializable {
         ByteArrayInputStream bais = new ByteArrayInputStream(data);
         DataInputStream dis = new DataInputStream(bais);
         int version = dis.readUnsignedByte();
-        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V1) {
+        if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2
+                && version != FORMAT_VERSION_V1) {
             // Legacy binary layout: no version byte, chainId first.
             return parse(data);
         }
@@ -430,6 +529,34 @@ public class LayerAnchor implements Serializable {
                 byte[] burnBytes = new byte[burnLen];
                 dis.readFully(burnBytes);
                 anchor.addBurn(AnchorBurn.parse(burnBytes));
+            }
+        }
+        if (version >= FORMAT_VERSION) {
+            anchor.checkpointEpoch = dis.readLong();
+            if (anchor.checkpointEpoch < 0) {
+                throw new IOException("invalid anchor checkpoint epoch");
+            }
+            int certCount = checkedLength(dis.readInt(), dis.available(), MAX_CERTIFICATES);
+            for (int i = 0; i < certCount; i++) {
+                int certLen = checkedLength(dis.readInt(), dis.available(), MAX_CERTIFICATE_BYTES);
+                if (certLen <= 0) {
+                    throw new IOException("invalid empty anchor certificate");
+                }
+                byte[] certBytes = new byte[certLen];
+                dis.readFully(certBytes);
+                anchor.certificates.add(
+                        net.bigtai.bridge.lightclient.BridgeCheckpointCertificate.parse(certBytes));
+            }
+            int burnProofCount = checkedLength(dis.readInt(), dis.available(), MAX_BURN_PROOFS);
+            for (int i = 0; i < burnProofCount; i++) {
+                int burnProofLen = checkedLength(dis.readInt(), dis.available(), MAX_BURN_PROOF_BYTES);
+                if (burnProofLen <= 0) {
+                    throw new IOException("invalid empty anchor burn proof");
+                }
+                byte[] proofBytes = new byte[burnProofLen];
+                dis.readFully(proofBytes);
+                anchor.burnProofs.add(
+                        net.bigtai.bridge.lightclient.BridgeBlockProof.parse(proofBytes));
             }
         }
         int sigLen = checkedLength(dis.readInt(), dis.available(), MAX_SIGNATURE_FIELD);
@@ -488,12 +615,16 @@ public class LayerAnchor implements Serializable {
                 && Objects.equals(eventId, that.eventId)
                 && Objects.equals(l1RewardHeadHash, that.l1RewardHeadHash)
                 && Objects.equals(confirmedRoot, that.confirmedRoot)
+                && checkpointEpoch == that.checkpointEpoch
+                && Objects.equals(certificates, that.certificates)
+                && Objects.equals(burnProofs, that.burnProofs)
                 && Objects.equals(getBurns(), that.getBurns());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot, getBurns());
+        return Objects.hash(chainId, eventId, l1RewardHeadHash, l1Height, confirmedRoot,
+                checkpointEpoch, certificates, burnProofs, getBurns());
     }
 
     /**

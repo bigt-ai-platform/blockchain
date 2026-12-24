@@ -12,6 +12,7 @@ import java.util.List;
 
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
+import net.bigtai.core.BridgeCheckpointDigest;
 
 /**
  * A supermajority certificate transitioning one bridge light client from
@@ -55,6 +56,7 @@ public final class BridgeCheckpointCertificate {
     private final long epoch;
     private final Sha256Hash blockHash;
     private final Sha256Hash nextValidatorSetHash;
+    private final Sha256Hash confirmedBlocksRoot;
     private final ValidatorSetSnapshot nextValidatorSet;
     private final List<Signature> signatures;
 
@@ -62,6 +64,14 @@ public final class BridgeCheckpointCertificate {
             Sha256Hash previousCheckpointHash, long epoch, Sha256Hash blockHash,
             Sha256Hash nextValidatorSetHash, ValidatorSetSnapshot nextValidatorSet,
             List<Signature> signatures) {
+        this(chainId, previousEpoch, previousCheckpointHash, epoch, blockHash,
+                nextValidatorSetHash, Sha256Hash.ZERO_HASH, nextValidatorSet, signatures);
+    }
+
+    public BridgeCheckpointCertificate(String chainId, long previousEpoch,
+            Sha256Hash previousCheckpointHash, long epoch, Sha256Hash blockHash,
+            Sha256Hash nextValidatorSetHash, Sha256Hash confirmedBlocksRoot,
+            ValidatorSetSnapshot nextValidatorSet, List<Signature> signatures) {
         if (chainId == null || chainId.isEmpty()) {
             throw new IllegalArgumentException("chainId is required");
         }
@@ -77,6 +87,9 @@ public final class BridgeCheckpointCertificate {
         if (!nextValidatorSet.getHash().equals(nextValidatorSetHash)) {
             throw new IllegalArgumentException("next validator set hash mismatch");
         }
+        if (confirmedBlocksRoot == null) {
+            confirmedBlocksRoot = Sha256Hash.ZERO_HASH;
+        }
         if (signatures == null || signatures.isEmpty() || signatures.size() > MAX_SIGNATURES) {
             throw new IllegalArgumentException("invalid signature count");
         }
@@ -86,6 +99,7 @@ public final class BridgeCheckpointCertificate {
         this.epoch = epoch;
         this.blockHash = blockHash;
         this.nextValidatorSetHash = nextValidatorSetHash;
+        this.confirmedBlocksRoot = confirmedBlocksRoot;
         this.nextValidatorSet = nextValidatorSet;
         this.signatures = Collections.unmodifiableList(new ArrayList<>(signatures));
     }
@@ -114,6 +128,10 @@ public final class BridgeCheckpointCertificate {
         return nextValidatorSetHash;
     }
 
+    public Sha256Hash getConfirmedBlocksRoot() {
+        return confirmedBlocksRoot;
+    }
+
     public ValidatorSetSnapshot getNextValidatorSet() {
         return nextValidatorSet;
     }
@@ -124,28 +142,16 @@ public final class BridgeCheckpointCertificate {
 
     /** Domain-separated digest signed by bridge validators for this transition. */
     public Sha256Hash signingDigest() {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(baos);
-        try {
-            out.write(DOMAIN);
-            writeString(out, chainId);
-            out.writeLong(previousEpoch);
-            out.write(previousCheckpointHash.getBytes());
-            out.writeLong(epoch);
-            out.write(blockHash.getBytes());
-            out.write(nextValidatorSetHash.getBytes());
-            out.flush();
-        } catch (IOException e) {
-            throw new IllegalStateException("cannot encode checkpoint digest", e);
-        }
-        return Sha256Hash.of(baos.toByteArray());
+        return BridgeCheckpointDigest.signingDigest(chainId, previousEpoch,
+                previousCheckpointHash, epoch, blockHash, nextValidatorSetHash,
+                confirmedBlocksRoot);
     }
 
     public BridgeCheckpointCertificate withSignature(Signature signature) {
         List<Signature> all = new ArrayList<>(signatures);
         all.add(signature);
         return new BridgeCheckpointCertificate(chainId, previousEpoch, previousCheckpointHash,
-                epoch, blockHash, nextValidatorSetHash, nextValidatorSet, all);
+                epoch, blockHash, nextValidatorSetHash, confirmedBlocksRoot, nextValidatorSet, all);
     }
 
     public byte[] toByteArray() {
@@ -159,6 +165,7 @@ public final class BridgeCheckpointCertificate {
             out.writeLong(epoch);
             out.write(blockHash.getBytes());
             out.write(nextValidatorSetHash.getBytes());
+            out.write(confirmedBlocksRoot.getBytes());
             byte[] setBytes = nextValidatorSet.toByteArray();
             out.writeInt(setBytes.length);
             out.write(setBytes);
@@ -192,6 +199,7 @@ public final class BridgeCheckpointCertificate {
         long epoch = in.readLong();
         Sha256Hash blockHash = readHash(in);
         Sha256Hash nextSetHash = readHash(in);
+        Sha256Hash confirmedRoot = readHash(in);
         int setLen = in.readInt();
         if (setLen <= 0 || setLen > 64 * 1024 * 1024) {
             throw new IOException("invalid validator set payload length");
@@ -224,7 +232,7 @@ public final class BridgeCheckpointCertificate {
         }
         try {
             return new BridgeCheckpointCertificate(chainId, previousEpoch, previousHash,
-                    epoch, blockHash, nextSetHash, nextSet, sigs);
+                    epoch, blockHash, nextSetHash, confirmedRoot, nextSet, sigs);
         } catch (IllegalArgumentException e) {
             throw new IOException("malformed bridge certificate", e);
         }
@@ -250,5 +258,43 @@ public final class BridgeCheckpointCertificate {
         byte[] hash = new byte[32];
         in.readFully(hash);
         return Sha256Hash.wrap(hash);
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (!(other instanceof BridgeCheckpointCertificate)) {
+            return false;
+        }
+        BridgeCheckpointCertificate that = (BridgeCheckpointCertificate) other;
+        if (previousEpoch != that.previousEpoch || epoch != that.epoch
+                || !chainId.equals(that.chainId)
+                || !previousCheckpointHash.equals(that.previousCheckpointHash)
+                || !blockHash.equals(that.blockHash)
+                || !nextValidatorSetHash.equals(that.nextValidatorSetHash)
+                || !confirmedBlocksRoot.equals(that.confirmedBlocksRoot)
+                || !nextValidatorSet.equals(that.nextValidatorSet)
+                || signatures.size() != that.signatures.size()) {
+            return false;
+        }
+        for (int i = 0; i < signatures.size(); i++) {
+            Signature a = signatures.get(i);
+            Signature b = that.signatures.get(i);
+            if (!java.util.Arrays.equals(a.validatorPubkey, b.validatorPubkey)
+                    || !java.util.Arrays.equals(a.signature, b.signature)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public int hashCode() {
+        int result = java.util.Objects.hash(chainId, previousEpoch, previousCheckpointHash,
+                epoch, blockHash, nextValidatorSetHash, confirmedBlocksRoot, nextValidatorSet);
+        for (Signature sig : signatures) {
+            result = 31 * result + java.util.Arrays.hashCode(sig.validatorPubkey);
+            result = 31 * result + java.util.Arrays.hashCode(sig.signature);
+        }
+        return result;
     }
 }

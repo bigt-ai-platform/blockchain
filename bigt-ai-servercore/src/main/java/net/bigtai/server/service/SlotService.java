@@ -1690,6 +1690,25 @@ public class SlotService {
         RewardInfo rewardInfo = new RewardInfo();
         rewardInfo.setChainlength(chainlength);
         rewardInfo.setPrevRewardHash(prevRewardHash);
+        if (net.bigtai.server.service.BridgeLightClientCommitments
+                .isCheckpointChainlength(chainlength, networkParameters.getSlotsPerEpoch())) {
+            try {
+                rewardInfo.setValidatorSetHash(
+                        net.bigtai.server.service.BridgeLightClientCommitments
+                                .validatorSetHashForBoundary(store,
+                                        chainlength / networkParameters.getSlotsPerEpoch(),
+                                        prevRewardHash, chainlength));
+            } catch (Exception e) {
+                log.warn("Propose: could not derive bridge validator-set commitment at chainlength {}: {}",
+                        chainlength, e.getMessage());
+            }
+            if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()
+                    && rewardInfo.getValidatorSetHash() == null) {
+                log.warn("Propose: skipping boundary beacon at chainlength {} because its bridge "
+                        + "validator-set commitment is unavailable", chainlength);
+                return null;
+            }
+        }
         net.bigtai.server.service.base.ReferenceVerdicts.Result proposalVerdict = null;
         try {
             // Reference the DAG blocks (token creation, orders, transfers, ...)

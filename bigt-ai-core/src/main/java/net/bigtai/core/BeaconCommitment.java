@@ -215,6 +215,10 @@ public final class BeaconCommitment {
             if (ri.getContractResult() != null) {
                 out.write(ri.getContractResult().getBytes());
             }
+            out.writeBoolean(ri.getValidatorSetHash() != null);
+            if (ri.getValidatorSetHash() != null) {
+                out.write(ri.getValidatorSetHash().getBytes());
+            }
             out.flush();
             return baos.toByteArray();
         } catch (IOException e) {

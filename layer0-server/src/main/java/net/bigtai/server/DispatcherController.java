@@ -221,6 +221,70 @@ public class DispatcherController extends BaseDispatcherController {
 			httpServletResponse.getOutputStream().write(json.getBytes(StandardCharsets.UTF_8));
 			return true;
 		}
+		case getBridgeState: {
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = reqStr.trim().isEmpty()
+					? new HashMap<>()
+					: Json.jsonmapper().readValue(reqStr, Map.class);
+			String sourceChainId = request.get("sourceChainId") != null
+					? request.get("sourceChainId").toString()
+					: networkParameters.getChainId();
+			try {
+				net.bigtai.bridge.lightclient.BridgeLightClientState state =
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+								sourceChainId, networkParameters, store);
+				this.outPointBinaryArray(httpServletResponse,
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.encode(state),
+						reqCmdName);
+			} catch (Exception e) {
+				logger.warn("getBridgeState failed for source {}: {}", sourceChainId, e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
+			}
+			return true;
+		}
+		case getBridgeProof: {
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+			try {
+				long fromEpoch = Long.parseLong(String.valueOf(request.getOrDefault("fromEpoch", "0")));
+				long targetEpoch;
+				if (request.get("targetEpoch") == null
+						|| "latest".equalsIgnoreCase(request.get("targetEpoch").toString())) {
+					net.bigtai.core.TXReward maxReward = store.getMaxConfirmedReward();
+					Block tip = maxReward == null ? null : store.get(maxReward.getBlockHash());
+					net.bigtai.server.service.CasperService.ChainFinalityAnchor fin =
+							net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+									tip, store, networkParameters.getSlotsPerEpoch());
+					if (fin == null) {
+						throw new IllegalStateException("no finalized checkpoint available");
+					}
+					targetEpoch = fin.epoch();
+				} else {
+					targetEpoch = Long.parseLong(String.valueOf(request.get("targetEpoch")));
+				}
+				Object fromHashRaw = request.get("fromCheckpoint");
+				Sha256Hash fromCheckpoint = fromHashRaw == null || fromHashRaw.toString().isEmpty()
+						? null : Sha256Hash.wrap(fromHashRaw.toString());
+				Object lockHashRaw = request.get("lockBlockHash");
+				if (lockHashRaw == null) {
+					throw new IllegalArgumentException("lockBlockHash is required");
+				}
+				Sha256Hash lockBlockHash = Sha256Hash.wrap(lockHashRaw.toString());
+				int txIndex = request.get("txIndex") == null ? 0
+						: Integer.parseInt(request.get("txIndex").toString());
+				net.bigtai.bridge.lightclient.BridgeProofBundle bundle =
+						net.bigtai.bridge.lightclient.BridgeProofService.buildProofBundle(
+								networkParameters.getChainId(), fromEpoch, fromCheckpoint,
+								targetEpoch, lockBlockHash, txIndex, networkParameters, store);
+				this.outPointBinaryArray(httpServletResponse, bundle.toByteArray(), reqCmdName);
+			} catch (Exception e) {
+				logger.warn("getBridgeProof failed: {}", e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
+			}
+			return true;
+		}
 		case getOutputsHistory: {
 			outputHistory(bodyByte, httpServletResponse, watch, store);
 			return true;

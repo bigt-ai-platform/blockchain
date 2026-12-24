@@ -281,6 +281,23 @@ public abstract class NetworkParameters {
 	protected int issuanceChainSignersRequired = 1;
 
 	/**
+	 * When true this chain validates bridge anchors/issuance with the
+	 * decentralized light-client proof rules and no longer accepts the legacy
+	 * fixed-signer authority. Fresh-genesis production chains enable it; unit
+	 * test harnesses keep the legacy fixtures until they opt in.
+	 */
+	protected boolean bridgeLightClientEnabled = false;
+
+	/**
+	 * Genesis-fixed bootstrap light-client state per source chain id. The
+	 * value format is
+	 * {@code epoch:<checkpointHashHex>:<validatorSetHex>} where validatorSetHex
+	 * is the canonical {@code ValidatorSetCommitment} encoding. Empty entries
+	 * mean no bootstrap trust for that source chain (fail closed).
+	 */
+	protected java.util.Map<String, String> bridgeBootstrapStates = new java.util.HashMap<>();
+
+	/**
 	 * 2026-12-19 review: material length lead that breaks a fork-choice vote
 	 * deadlock. It was a per-node JVM property feeding `decideAdoptBranch`, so
 	 * two nodes with different values could adopt different branches. It is a
@@ -373,6 +390,34 @@ public abstract class NetworkParameters {
 
 	public void setIssuanceChainSignersRequired(int required) {
 		this.issuanceChainSignersRequired = Math.max(1, required);
+	}
+
+	public boolean isBridgeLightClientEnabled() {
+		return bridgeLightClientEnabled;
+	}
+
+	public void setBridgeLightClientEnabled(boolean enabled) {
+		this.bridgeLightClientEnabled = enabled;
+	}
+
+	public java.util.Map<String, String> getBridgeBootstrapStates() {
+		return bridgeBootstrapStates;
+	}
+
+	public void setBridgeBootstrapStates(java.util.Map<String, String> states) {
+		java.util.Map<String, String> copy = new java.util.HashMap<>();
+		if (states != null) {
+			for (java.util.Map.Entry<String, String> entry : states.entrySet()) {
+				if (entry.getKey() != null && entry.getValue() != null) {
+					copy.put(entry.getKey(), entry.getValue());
+				}
+			}
+		}
+		this.bridgeBootstrapStates = copy;
+	}
+
+	public String getBridgeBootstrapState(String chainId) {
+		return chainId == null ? null : bridgeBootstrapStates.get(chainId);
 	}
 
 	/**
@@ -669,6 +714,59 @@ public abstract class NetworkParameters {
 	public static final int FORWARD_BLOCK_HORIZON = TARGET_MAX_BLOCKS_IN_REWARD / 4;
 
 	protected NetworkParameters() {
+		this.bridgeBootstrapStates = configuredBridgeBootstrapStates();
+	}
+
+	/**
+	 * Cross-chain bootstrap states are deployment facts supplied identically to
+	 * every node of a chain: system property {@code bridge.bootstrapStates} or
+	 * environment {@code BRIDGE_BOOTSTRAP_STATES}, formatted as
+	 * {@code chainId=epoch:checkpointHashHex:validatorSetHex;...}.
+	 * They are intentionally not folded into this chain's genesis hash: each
+	 * destination's bootstrap names the source chain's genesis checkpoint, so
+	 * committing both directions into both genesis blocks would be circular.
+	 */
+	private static java.util.Map<String, String> configuredBridgeBootstrapStates() {
+		String raw = System.getProperty("bridge.bootstrapStates");
+		if (raw == null || raw.trim().isEmpty()) {
+			raw = System.getenv("BRIDGE_BOOTSTRAP_STATES");
+		}
+		java.util.Map<String, String> states = new java.util.HashMap<>();
+		if (raw == null || raw.trim().isEmpty()) {
+			return states;
+		}
+		for (String entry : raw.split(";")) {
+			String trimmed = entry.trim();
+			if (trimmed.isEmpty()) {
+				continue;
+			}
+			int eq = trimmed.indexOf('=');
+			if (eq <= 0 || eq == trimmed.length() - 1) {
+				throw new IllegalArgumentException(
+						"malformed bridge bootstrap state entry: " + trimmed);
+			}
+			String chainId = trimmed.substring(0, eq).trim();
+			String spec = trimmed.substring(eq + 1).trim();
+			String[] parts = spec.split(":", 3);
+			if (parts.length != 3 || parts[0].isEmpty() || parts[1].length() != 64
+					|| parts[2].isEmpty()) {
+				throw new IllegalArgumentException(
+						"malformed bridge bootstrap state for " + chainId);
+			}
+			try {
+				Long.parseLong(parts[0]);
+				HEX.decode(parts[1]);
+				HEX.decode(parts[2]);
+			} catch (RuntimeException invalid) {
+				throw new IllegalArgumentException(
+						"malformed bridge bootstrap state for " + chainId, invalid);
+			}
+			if (states.put(chainId, spec) != null) {
+				throw new IllegalArgumentException(
+						"duplicate bridge bootstrap state for " + chainId);
+			}
+		}
+		return states;
 	}
 
 	/**
@@ -997,6 +1095,7 @@ public abstract class NetworkParameters {
 		}
 		out.append("};");
 		out.append(canonicalPart("issuanceChainSignersRequired", getIssuanceChainSignersRequired()));
+		out.append(canonicalPart("bridgeLightClientEnabled", isBridgeLightClientEnabled()));
 		return out.toString();
 	}
 

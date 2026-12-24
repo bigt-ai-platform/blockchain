@@ -114,6 +114,7 @@ public class Layer0Params extends MainNetParams {
         setAnchorChainSignersRequired(ANCHOR_SIGNERS_REQUIRED);
         setBridgeVaultScripts(BRIDGE_VAULT_SCRIPTS);
         setBridgeVaultMinAmount(BRIDGE_VAULT_MIN_AMOUNT);
+        setBridgeLightClientEnabled(true);
     }
 
     /** V1: L0 never falls back to node-local {@code anchor.*} signer config. */

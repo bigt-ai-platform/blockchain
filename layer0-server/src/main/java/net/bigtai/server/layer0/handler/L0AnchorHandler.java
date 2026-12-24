@@ -212,7 +212,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                     throw new BlockInvalidException("CROSSTANGLE anchor payload is malformed", e);
                 }
                 try {
-                    anchorService.validateAnchor(anchor);
+                    anchorService.validateNewAnchor(anchor, store);
                 } catch (Exception e) {
                     throw new BlockInvalidException("CROSSTANGLE anchor validation failed: "
                             + e.getMessage(), e);
@@ -311,7 +311,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
             throw new BlockInvalidException("VaultReleaseInfo anchor block carries no LayerAnchor");
         }
         try {
-            anchorService.validateAnchor(anchor);
+            anchorService.validateAnchor(anchor, store);
         } catch (Exception e) {
             throw new BlockInvalidException("VaultReleaseInfo anchor is invalid: " + e.getMessage(), e);
         }
@@ -505,22 +505,27 @@ public class L0AnchorHandler implements BlockTypeHandler {
     public void confirm(SolidityContext ctx) throws BlockStoreException {
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
                 ctx.store());
-        try {
-            if (ctx.confirmation()) {
-                anchorService.processReceivedAnchor(ctx.block(), ctx.store());
-                if (bridgeService != null) {
+		try {
+			if (ctx.confirmation()) {
+				anchorService.processReceivedAnchor(ctx.block(), ctx.store());
+				applyLightClientState(ctx.block(), ctx.store(),
+						ctx.base() != null ? ctx.base().getNetworkParameters() : null);
+				if (bridgeService != null) {
                     // H-2/F2: a block re-confirmed after a reorg may have had
                     // its vault row deleted by the earlier unconfirm. Restore
                     // it (and re-mark release spends) from the confirmed tx.
                     bridgeService.restoreVaultsForBlock(ctx.block(), ctx.store());
                 }
-            } else if (bridgeService != null) {
+			} else if (bridgeService != null) {
                 // H-2: a reorged peg-in CROSSTANGLE block must not leave a
                 // stale vault row that blocks a legitimate re-lock or is found
                 // by a later peg-out lookup. A reorged release block must also
                 // clear its vault spend marker so the burn can be retried.
-                bridgeService.rollbackVaultsForBlock(ctx.block(), ctx.store());
-            }
+				bridgeService.rollbackVaultsForBlock(ctx.block(), ctx.store());
+			}
+			if (!ctx.confirmation()) {
+				rollbackLightClientState(ctx.block(), ctx.store());
+			}
             anchorService.confirmAnchor(ctx.block(), ctx.confirmation(), ctx.store());
             if (ctx.confirmation()) {
                 // Settle the peg-out ONLY on actual chain confirmation — not at
@@ -544,7 +549,49 @@ public class L0AnchorHandler implements BlockTypeHandler {
         }
     }
 
-    @Override
-    public void connect(SolidityContext ctx) {
-    }
+	@Override
+	public void connect(SolidityContext ctx) {
+	}
+
+	private void applyLightClientState(Block block, BlockStoreInterface store,
+			NetworkParameters params) throws Exception {
+		if (params == null || !params.isBridgeLightClientEnabled() || block == null
+				|| block.getTransactions() == null) {
+			return;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
+				continue;
+			}
+			LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
+			net.bigtai.bridge.lightclient.BridgeLightClientState target =
+					net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+							anchor.getChainId(), anchor.getCertificates(),
+							anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
+							anchor.getConfirmedRoot(), params, store);
+			if (target.getEpoch() != anchor.getCheckpointEpoch()
+					|| !target.getCheckpointHash().equals(anchor.getL1RewardHeadHash())
+					|| !target.getConfirmedBlocksRoot().equals(anchor.getConfirmedRoot())) {
+				throw new BlockStoreException(
+						"confirmed anchor does not match its verified light-client state");
+			}
+			net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
+					anchor.getChainId(), target, block.getHash(), store);
+		}
+	}
+
+	private void rollbackLightClientState(Block block, BlockStoreInterface store)
+			throws Exception {
+		if (block == null || block.getTransactions() == null) {
+			return;
+		}
+		for (Transaction tx : block.getTransactions()) {
+			if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
+				continue;
+			}
+			LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
+			net.bigtai.bridge.lightclient.BridgeLightClientStore.rollback(
+					anchor.getChainId(), block.getHash(), store);
+		}
+	}
 }

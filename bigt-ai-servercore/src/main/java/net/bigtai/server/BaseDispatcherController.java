@@ -227,6 +227,13 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				return;
 			}
 			switch (reqCmd0000) {
+			case getBridgeBootstrapState: {
+				String spec = net.bigtai.server.service.BridgeBootstrapSupport
+						.currentChainSpec(networkParameters);
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.GetStringResponse.create(spec), watch, reqCmd);
+			}
+				break;
 			case getTip: {
 				// Legacy full-block tip — used by bigtangle-ts Wallet.getTip()
 				// and the benchmark suite. Returns the rolling block prototype

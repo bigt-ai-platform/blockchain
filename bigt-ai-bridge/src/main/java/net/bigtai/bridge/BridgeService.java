@@ -1217,12 +1217,14 @@ public class BridgeService {
         // the configured L0 endpoint must be explicitly trusted before any
         // mint. This closes the default requireFinality=true path too: an
         // operator must opt in, not merely leave defaults alone.
-        if (!bridgeConfiguration.isTrustedL0Source()) {
+        boolean lightClientMode = networkParameters != null
+                && networkParameters.isBridgeLightClientEnabled();
+        if (!lightClientMode && !bridgeConfiguration.isTrustedL0Source()) {
             logger.error("Refusing to mint wrapped tokens: bridge.trustedL0Source=true is required "
                     + "because L1 cannot verify L0 lock existence/finality independently");
             return;
         }
-        if (!bridgeConfiguration.isRequireFinality()
+        if (!lightClientMode && !bridgeConfiguration.isRequireFinality()
                 && !bridgeConfiguration.isAllowUnfinalizedIssuance()) {
             logger.error("Refusing to mint wrapped tokens: bridge.requireFinality=false without "
                     + "bridge.allowUnfinalizedIssuance=true (untrusted L0 finality claims)");
@@ -1258,7 +1260,7 @@ public class BridgeService {
                 // wrapped tokens against a lock that is L0-FINALIZED, not merely
                 // confirmed. L0 confirmation is endpoint-claimed and reversible;
                 // a reorg after minting would leave wrapped supply unbacked.
-                if (bridgeConfiguration.isRequireFinality()
+                if (!lightClientMode && bridgeConfiguration.isRequireFinality()
                         && !isLockFinalizedOnL0(l0Urls, output.getBlockHashHex())) {
                     logger.debug("Vault lock {}:{} not yet finalized on L0, deferring mint",
                             output.getBlockHash(), output.getIndex());
@@ -1272,7 +1274,23 @@ public class BridgeService {
                 if (remoteBlock.getTransactions() == null || remoteBlock.getTransactions().isEmpty()) {
                     continue;
                 }
-                Transaction lockTx = remoteBlock.getTransactions().get(0);
+                int lockTxIndex = -1;
+                Transaction lockTx = null;
+                for (int i = 0; i < remoteBlock.getTransactions().size(); i++) {
+                    Transaction candidate = remoteBlock.getTransactions().get(i);
+                    if (candidate != null && candidate.getHash() != null
+                            && candidate.getHash().equals(output.getTxHash())) {
+                        lockTxIndex = i;
+                        lockTx = candidate;
+                        break;
+                    }
+                }
+                if (lockTx == null || lockTxIndex < 0) {
+                    logger.warn("Vault UTXO {}:{} tx {} is not in block {}; skipping",
+                            output.getBlockHash(), output.getIndex(), output.getTxHash(),
+                            output.getBlockHash());
+                    continue;
+                }
                 // Bind the UTXO to the fetched block: the vault output must come
                 // from THIS block's transaction.
                 if (lockTx.getHash() == null || !lockTx.getHash().equals(output.getTxHash())) {
@@ -1313,13 +1331,24 @@ public class BridgeService {
                     continue;
                 }
 
+                byte[] bridgeProof = null;
+                if (lightClientMode) {
+                    bridgeProof = fetchVerifiedL0Proof(l0Urls, output.getBlockHash(),
+                            lockTxIndex, output.getTxHash(), store);
+                    if (bridgeProof == null) {
+                        logger.debug("Vault lock {}:{} has no finalized L0 light-client proof yet, "
+                                + "deferring mint", output.getBlockHash(), output.getIndex());
+                        continue;
+                    }
+                }
+
                 // Mint wrapped tokens EXACTLY ONCE, to the locked beneficiary.
                 // The value is backed 1:1 by the observed L0 vault lock — never
                 // minted twice (a second mint to the vault key would over-issue
                 // 2x collateral).
                 Address address = Address.fromHash160(networkParameters, toAddressInSubtangle);
                 if (!issueWrappedTokens(address, output.getValue(),
-                        output.getBlockHash(), output.getIndex(), store)) {
+                        output.getBlockHash(), output.getIndex(), store, bridgeProof)) {
                     continue;
                 }
                 // C-2: do NOT write the issued marker before confirmation. The
@@ -1442,28 +1471,35 @@ public class BridgeService {
      * confirmation (R3).
      */
     private boolean issueWrappedTokens(Address address, Coin amount, Sha256Hash lockBlockHash, long lockIndex,
-            BlockStoreInterface store) throws Exception {
+            BlockStoreInterface store, byte[] bridgeProof) throws Exception {
+        boolean lightClientMode = networkParameters != null
+                && networkParameters.isBridgeLightClientEnabled();
         boolean multisig = bridgeConfiguration.getIssuancePubKeyHexList() != null
                 && !bridgeConfiguration.getIssuancePubKeyHexList().isEmpty();
         java.util.List<PQKey> signers = new ArrayList<>();
-        if (multisig) {
-            for (String hex : bridgeConfiguration.getIssuancePriKeyHexList()) {
-                if (hex != null && !hex.isEmpty()) {
-                    signers.add(PQKey.fromPrivateKeyHex(hex));
+        if (!lightClientMode) {
+            if (multisig) {
+                for (String hex : bridgeConfiguration.getIssuancePriKeyHexList()) {
+                    if (hex != null && !hex.isEmpty()) {
+                        signers.add(PQKey.fromPrivateKeyHex(hex));
+                    }
                 }
+                if (signers.size() < bridgeConfiguration.getIssuanceM()) {
+                    logger.warn("bridge.issuancePriKeyHexList holds {} signers but issuanceM requires {}; skipping",
+                            signers.size(), bridgeConfiguration.getIssuanceM());
+                    return false;
+                }
+            } else {
+                String issuancePriKeyHex = bridgeConfiguration.getIssuancePriKeyHex();
+                if (issuancePriKeyHex == null || issuancePriKeyHex.isEmpty()) {
+                    logger.warn("bridge.issuancePriKeyHex not configured; cannot sign wrapped issuance; skipping");
+                    return false;
+                }
+                signers.add(PQKey.fromPrivateKeyHex(issuancePriKeyHex));
             }
-            if (signers.size() < bridgeConfiguration.getIssuanceM()) {
-                logger.warn("bridge.issuancePriKeyHexList holds {} signers but issuanceM requires {}; skipping",
-                        signers.size(), bridgeConfiguration.getIssuanceM());
-                return false;
-            }
-        } else {
-            String issuancePriKeyHex = bridgeConfiguration.getIssuancePriKeyHex();
-            if (issuancePriKeyHex == null || issuancePriKeyHex.isEmpty()) {
-                logger.warn("bridge.issuancePriKeyHex not configured; cannot sign wrapped issuance; skipping");
-                return false;
-            }
-            signers.add(PQKey.fromPrivateKeyHex(issuancePriKeyHex));
+        } else if (bridgeProof == null || bridgeProof.length == 0) {
+            logger.warn("Light-client issuance requires a verified bridgeProof; skipping");
+            return false;
         }
         Block b = cacheBlockPrototypeService.getBlockPrototype(store);
         b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
@@ -1475,19 +1511,25 @@ public class BridgeService {
         // (L1CrosstangleHandler.validateIssuance) requires the single mint output
         // to match this declaration 1:1, so an unbacked or oversized wrapped
         // mint can never reach the chain.
-        tx.setData(Json.jsonmapper().writeValueAsBytes(java.util.Map.of(
-                "chainId", networkParameters.getChainId(),
-                "lockBlockHash", lockBlockHash.toString(),
-                "lockIndex", lockIndex,
-                L1CrosstangleHandler.LOCK_AMOUNT_KEY, amount.getValue().longValue(),
-                L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, Utils.HEX.encode(amount.getTokenid()),
-                L1CrosstangleHandler.LOCK_BENEFICIARY_KEY, address.toBase58())));
+        Map<String, Object> issuanceData = new HashMap<>();
+        issuanceData.put("chainId", networkParameters.getChainId());
+        issuanceData.put("lockBlockHash", lockBlockHash.toString());
+        issuanceData.put("lockIndex", lockIndex);
+        issuanceData.put(L1CrosstangleHandler.LOCK_AMOUNT_KEY, amount.getValue().longValue());
+        issuanceData.put(L1CrosstangleHandler.LOCK_TOKEN_ID_KEY, Utils.HEX.encode(amount.getTokenid()));
+        issuanceData.put(L1CrosstangleHandler.LOCK_BENEFICIARY_KEY, address.toBase58());
+        if (lightClientMode) {
+            issuanceData.put(L1CrosstangleHandler.BRIDGE_PROOF_KEY, Utils.HEX.encode(bridgeProof));
+        }
+        tx.setData(Json.jsonmapper().writeValueAsBytes(issuanceData));
         tx.addOutput(amount, address);
         // The signature covers the outputs (amount + recipient), the declared
         // chain id and the L0 lock reference — tx.getHash() excludes the
         // dataSignature field, so it can be set after signing. Single-key stores
         // one SignatureBundle; M-of-N stores a length-prefixed quorum container.
-        if (multisig) {
+        if (lightClientMode) {
+            // The proof authenticates the mint; no fixed issuance key is used.
+        } else if (multisig) {
             java.util.List<byte[]> sigs = new ArrayList<>();
             for (PQKey k : signers) {
                 sigs.add(k.sign(tx.getHash()).serialize());
@@ -1499,6 +1541,66 @@ public class BridgeService {
         b.addTransaction(tx);
         blockSaveService.saveBlockPermissive(b, store);
         return true;
+    }
+
+    /**
+     * Fetches and locally verifies a self-contained L0 lock proof. The L0
+     * endpoint is untrusted: the returned bundle must advance the local
+     * light-client state and prove this exact lock block before it is embedded
+     * in an issuance. Returns null when unavailable/invalid (retry later).
+     */
+    private byte[] fetchVerifiedL0Proof(java.util.List<String> l0Urls,
+            Sha256Hash lockBlockHash, int txIndex, Sha256Hash expectedTxHash,
+            BlockStoreInterface store) {
+        try {
+            net.bigtai.bridge.lightclient.BridgeLightClientState trusted =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
+                            "L0", networkParameters, store);
+            Map<String, Object> request = new HashMap<>();
+            request.put("fromEpoch", trusted.getEpoch());
+            request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
+            request.put("targetEpoch", "latest");
+            request.put("lockBlockHash", lockBlockHash.toString());
+            request.put("txIndex", txIndex);
+            byte[] raw = OkHttp3Util.post(
+                    AnchorConfiguration.paths(l0Urls, ReqCmd.getBridgeProof.name()),
+                    Json.jsonmapper().writeValueAsBytes(request));
+            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(raw);
+            if (!"L0".equals(proof.getSourceChainId())) {
+                logger.warn("L0 bridge proof names source chain {} instead of L0",
+                        proof.getSourceChainId());
+                return null;
+            }
+            if (proof.getCheckpointEpoch() <= 0) {
+                logger.warn("L0 bridge proof does not name a finalized checkpoint epoch");
+                return null;
+            }
+            net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyChainTo(
+                            proof.getSourceChainId(), proof.getCertificates(),
+                            proof.getCheckpointEpoch(), proof.getCheckpointHash(),
+                            proof.getConfirmedRoot(),
+                            networkParameters, store);
+            if (target.getEpoch() != proof.getCheckpointEpoch()
+                    || !target.getCheckpointHash().equals(proof.getCheckpointHash())
+                    || !target.getConfirmedBlocksRoot().equals(proof.getConfirmedRoot())) {
+                logger.warn("L0 bridge proof target does not match verified light-client state");
+                return null;
+            }
+            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                    proof.verifyBlock(networkParameters);
+            if (verified == null || !lockBlockHash.equals(verified.getBlockHash())
+                    || verified.getTransaction() == null
+                    || !expectedTxHash.equals(verified.getTransaction().getHash())) {
+                logger.warn("L0 bridge proof does not prove lock block {}", lockBlockHash);
+                return null;
+            }
+            return raw;
+        } catch (Exception e) {
+            logger.debug("No verified L0 bridge proof for {}: {}", lockBlockHash, e.getMessage());
+            return null;
+        }
     }
 
     /**

@@ -13,10 +13,16 @@ public final class BridgeLightClientState {
     private final String chainId;
     private final long epoch;
     private final Sha256Hash checkpointHash;
+    private final Sha256Hash confirmedBlocksRoot;
     private final ValidatorSetSnapshot validatorSet;
 
     public BridgeLightClientState(String chainId, long epoch, Sha256Hash checkpointHash,
             ValidatorSetSnapshot validatorSet) {
+        this(chainId, epoch, checkpointHash, Sha256Hash.ZERO_HASH, validatorSet);
+    }
+
+    public BridgeLightClientState(String chainId, long epoch, Sha256Hash checkpointHash,
+            Sha256Hash confirmedBlocksRoot, ValidatorSetSnapshot validatorSet) {
         if (chainId == null || chainId.isEmpty()) {
             throw new IllegalArgumentException("chainId is required");
         }
@@ -26,6 +32,7 @@ public final class BridgeLightClientState {
         this.chainId = chainId;
         this.epoch = epoch;
         this.checkpointHash = checkpointHash;
+        this.confirmedBlocksRoot = confirmedBlocksRoot == null ? Sha256Hash.ZERO_HASH : confirmedBlocksRoot;
         this.validatorSet = validatorSet;
     }
 
@@ -41,6 +48,10 @@ public final class BridgeLightClientState {
         return checkpointHash;
     }
 
+    public Sha256Hash getConfirmedBlocksRoot() {
+        return confirmedBlocksRoot;
+    }
+
     public ValidatorSetSnapshot getValidatorSet() {
         return validatorSet;
     }
@@ -53,11 +64,12 @@ public final class BridgeLightClientState {
         BridgeLightClientState that = (BridgeLightClientState) other;
         return epoch == that.epoch && chainId.equals(that.chainId)
                 && checkpointHash.equals(that.checkpointHash)
+                && confirmedBlocksRoot.equals(that.confirmedBlocksRoot)
                 && validatorSet.equals(that.validatorSet);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(chainId, epoch, checkpointHash, validatorSet);
+        return Objects.hash(chainId, epoch, checkpointHash, confirmedBlocksRoot, validatorSet);
     }
 }

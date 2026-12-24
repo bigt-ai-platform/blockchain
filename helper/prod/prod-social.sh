@@ -222,7 +222,10 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # Validator/bridge mode (all default off). POS_VALIDATOR_KEY turns this L1 node
 # into a SOCIAL validator; BRIDGE_VAULT_PUBKEYS + BRIDGE_VAULT_M (or the legacy
 # single-key BRIDGE_VAULT_PUBKEY) plus BRIDGE_L0_URL enable the bridge so the
-# node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary.
+# node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary. In
+# light-client mode BRIDGE_BOOTSTRAP_STATES carries the L0 genesis spec
+# ("L0=0:<genesisHash>:<validatorSetHex>") and is forwarded to every SOCIAL
+# container when set.
 # BRIDGE_ISSUANCE_PUBKEY/BRIDGE_ISSUANCE_PRIKEY (dedicated issuance pair, R4)
 # sign that wrapped mint — without them finalized peg-ins are skipped.
 # BRIDGE_TRUSTED_L0_SOURCE=true explicitly trusts BRIDGE_L0_URL as the lock
@@ -883,6 +886,9 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
+        if [ -n "${BRIDGE_BOOTSTRAP_STATES:-}" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
+        fi
         if [ "$trusted_l0" = "true" ]; then
             bridge_env="${bridge_env} -e BRIDGE_TRUSTEDL0SOURCE=true"
             log "${host} (${adv}): trusted L0 source configured (BRIDGE_TRUSTEDL0SOURCE=true)"

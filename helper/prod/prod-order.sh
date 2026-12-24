@@ -32,6 +32,9 @@
 #     BRIDGE_VAULT_PUBKEYS (CSV of the chain's vault signer pubkeys) and
 #     BRIDGE_VAULT_M (threshold) configure the production 2-of-3 P2SH vault;
 #     the legacy single-key BRIDGE_VAULT_PUBKEY remains for old/test chains.
+#     BRIDGE_BOOTSTRAP_STATES carries the L0 genesis bootstrap spec
+#     ("L0=0:<genesisHash>:<validatorSetHex>") in light-client mode and is
+#     forwarded to every ORDER node when set.
 #   Example deploy:
 #     k=/home/jcui/keys/validators
 #     export POS_VALIDATOR_KEYS="$(grep -h ^POS_VALIDATOR_KEY= $k/ordermatch-0.env $k/ordermatch-1.env | cut -d= -f2 | paste -sd, -)"
@@ -1163,6 +1166,9 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
+        if [ -n "${BRIDGE_BOOTSTRAP_STATES:-}" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
+        fi
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         # chainlength is already in the base args; a second --flag makes
         # Spring bind “true,true” and fail boolean conversion.

@@ -17,6 +17,8 @@ import net.bigtai.core.Utils;
 
 public class BridgeLightClientVerifierTest {
 
+    private static final Sha256Hash ROOT = Sha256Hash.of("confirmed-root".getBytes());
+
     private static ValidatorSetSnapshot.Validator entry(PQKey key, long weight) {
         return new ValidatorSetSnapshot.Validator(key.getPubKey(),
                 BigInteger.valueOf(weight));
@@ -34,7 +36,7 @@ public class BridgeLightClientVerifierTest {
         List<BridgeCheckpointCertificate.Signature> signatures = new ArrayList<>();
         // Digest is independent of signatures; build with a placeholder then replace.
         BridgeCheckpointCertificate unsigned = new BridgeCheckpointCertificate(chainId, prevEpoch,
-                prevHash, epoch, blockHash, nextHash, nextSet,
+                prevHash, epoch, blockHash, nextHash, ROOT, nextSet,
                 List.of(new BridgeCheckpointCertificate.Signature(
                         new byte[] { 1 }, new byte[] { 1 })));
         Sha256Hash digest = unsigned.signingDigest();
@@ -42,7 +44,7 @@ public class BridgeLightClientVerifierTest {
             signatures.add(sign(signer, digest));
         }
         return new BridgeCheckpointCertificate(chainId, prevEpoch, prevHash, epoch, blockHash,
-                nextHash, nextSet, signatures);
+                nextHash, ROOT, nextSet, signatures);
     }
 
     private static ValidatorSetSnapshot snapshot(PQKey... keys) {
@@ -147,13 +149,15 @@ public class BridgeLightClientVerifierTest {
         // Same signatures bound to another chain must fail verification.
         BridgeCheckpointCertificate otherChain = new BridgeCheckpointCertificate("OTHER", 0,
                 valid.getPreviousCheckpointHash(), 1, valid.getBlockHash(),
-                valid.getNextValidatorSetHash(), valid.getNextValidatorSet(), valid.getSignatures());
+                valid.getNextValidatorSetHash(), ROOT, valid.getNextValidatorSet(),
+                valid.getSignatures());
         assertThrows(BridgeLightClientException.class,
                 () -> BridgeCheckpointVerifier.advance(state, otherChain));
 
         BridgeCheckpointCertificate wrongPrevious = new BridgeCheckpointCertificate("L1", 0,
                 Sha256Hash.of("other-genesis".getBytes()), 1, valid.getBlockHash(),
-                valid.getNextValidatorSetHash(), valid.getNextValidatorSet(), valid.getSignatures());
+                valid.getNextValidatorSetHash(), ROOT, valid.getNextValidatorSet(),
+                valid.getSignatures());
         assertThrows(BridgeLightClientException.class,
                 () -> BridgeCheckpointVerifier.advance(state, wrongPrevious));
 
@@ -166,7 +170,7 @@ public class BridgeLightClientVerifierTest {
         forged.set(0, new BridgeCheckpointCertificate.Signature(a.getPubKey(), new byte[] { 1 }));
         BridgeCheckpointCertificate badSig = new BridgeCheckpointCertificate("L1", 0,
                 valid.getPreviousCheckpointHash(), 1, valid.getBlockHash(),
-                valid.getNextValidatorSetHash(), valid.getNextValidatorSet(), forged);
+                valid.getNextValidatorSetHash(), ROOT, valid.getNextValidatorSet(), forged);
         assertThrows(BridgeLightClientException.class,
                 () -> BridgeCheckpointVerifier.advance(state, badSig));
     }

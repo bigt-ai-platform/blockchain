@@ -57,6 +57,11 @@ public class OrderMatchL1Params extends MainNetParams {
         // default.
         setStablecoinPolicyDelay((int) Math.max(1L, 2L * getSlotsPerEpoch()));
         setStablecoinPolicyActivationChainlength(STABLECOIN_POLICY_ACTIVATION_CHAINLENGTH);
+        setBridgeLightClientEnabled(true);
+        String bridgeVault = net.bigtai.layer0.params.Layer0Params.BRIDGE_VAULT_SCRIPTS.get(chainId);
+        if (bridgeVault != null) {
+            setBridgeVaultScripts(java.util.Map.of(chainId, bridgeVault));
+        }
         validateActivationHeights(this);
         loadShippedIssuanceKey();
     }
