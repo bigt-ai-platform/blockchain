@@ -123,6 +123,41 @@ Do NOT do any of the following:
 
 ---
 
+## 3a. Bridge light client after the re-cut (2026-12-24 review)
+
+Both chains run the decentralized bridge light client, which is **genesis-fixed**
+(`bridgeLightClientEnabled` is part of the genesis digest of `Layer0Params` and
+`OrderMatchL1Params`). Two consequences for this reset:
+
+1. **Every node must run the image with `SlotDataCodec` v5.** A store written by
+   a version-4 node is refused by the replay preflight
+   (`ConsensusHistoryPreflight`), so L0 and every L1 chain are re-cut from
+   genesis; a v4 chain cannot be upgraded in place.
+2. **Every node needs the source chain's bootstrap spec**, supplied identically
+   to every node of the chain through `BRIDGE_BOOTSTRAP_STATES` (or
+   `-Dbridge.bootstrapStates`), format
+   `chainId=epoch:checkpointHashHex:validatorSetHex;...`:
+   - on L0: one `chainId=<L1 chain id>` entry per source L1 chain, e.g.
+     `ordermatch=0:<L1 genesis hash>:<L1 validator set hex>`;
+   - on L1: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
+
+   The spec is what `getBridgeBootstrapState` returns (`{"text": "0:<hash>:<set>"}`)
+   on the SOURCE chain (or `BridgeProofService.buildBootstrapSpec`). Bootstrap
+   states are deliberately NOT part of the genesis hash (only the P2P consensus
+   digest commits them), so they can be added after the cut - but a node without
+   its spec fails closed (no mint, no anchor), and nodes with different specs do
+   not handshake.
+
+Order of work after the cut: cut L0, read L0's spec, cut ORDER with
+`BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 hash>:<L0 set>`, read ORDER's spec, then
+restart every L0 node with `BRIDGE_BOOTSTRAP_STATES=ordermatch=0:<ORDER hash>:<ORDER set>`.
+Verify `getBridgeState` on both chains, then run the bridge drill (local
+harness: `RemoteBridgeDrillIT`, see
+`plan/verification/2026-12-24-bridge-review/README.md`) before opening the
+bridge to users.
+
+---
+
 ## 4. Known loss: pre-reset pegged-in funds cannot return to L0
 
 **Peg-out runs on L0 against the L0 store** (`PegOutRetryService` — "the L0

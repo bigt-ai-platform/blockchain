@@ -170,7 +170,22 @@ Key requirements:
       printed by `reset`.
 - [ ] `prod-order.sh reset --yes` (default carry-over).
 - [ ] Confirm the three files were staged and checksum-verified on every host.
+- [ ] Bridge light client (2026-12-24 review): the fresh ORDER genesis enables
+      the light client (`OrderMatchL1Params`), so every node needs L0's
+      bootstrap spec, identical everywhere:
+      `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 genesis hash>:<L0 validator set hex>`
+      (the spec is `getBridgeBootstrapState` on L0, `{"text": "0:<hash>:<set>"}`),
+      and L0 needs `ordermatch=0:<ORDER genesis hash>:<ORDER set>` after this
+      reset. Bootstrap states are handshake facts, not part of the genesis
+      hash, so they can be added after the cut; without them the bridge fails
+      closed and a mismatch between nodes breaks the handshake. ORDER also needs
+      `anchor.l0Url`/`anchor.l0Urls` pointing at the fresh L0.
+- [ ] Every node must run the `SlotDataCodec` v5 image: a version-4 store is
+      refused by the replay preflight, so the ORDER chain is re-cut from genesis
+      rather than upgraded.
 - [ ] Stake the validators (`add-validator.sh register --chain order`).
 - [ ] `prod-order.sh big-report` shows the live total and every address at or
       above the snapshot.
+- [ ] Run the bridge drill (lock, mint, burn, anchor, release) before opening
+      the bridge: see `plan/verification/2026-12-24-bridge-review/README.md`.
 - [ ] Investigate any per-address drift before announcing the chain back.
