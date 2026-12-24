@@ -138,7 +138,8 @@ Both chains run the decentralized bridge light client, which is **genesis-fixed*
    `-Dbridge.bootstrapStates`), format
    `chainId=epoch:checkpointHashHex:validatorSetHex;...`:
    - on L0: one `chainId=<L1 chain id>` entry per source L1 chain, e.g.
-     `ordermatch=0:<L1 genesis hash>:<L1 validator set hex>`;
+     `ordermatch=0:<L1 genesis hash>:<L1 validator set hex>` (separate multiple
+     L1 chains with `;`);
    - on L1: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
 
    The spec is what `getBridgeBootstrapState` returns (`{"text": "0:<hash>:<set>"}`)
