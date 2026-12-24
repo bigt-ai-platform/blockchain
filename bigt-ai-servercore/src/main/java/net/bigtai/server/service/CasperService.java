@@ -7208,7 +7208,7 @@ public class CasperService {
                     log.info("Checkpoint justified: epoch={}, block={}, votedStake={}/{}",
                             epoch, target.blockHash, votedStake, totalStake);
                 } else {
-                    log.debug("Checkpoint not justified: epoch={}, votedStake={}/{} (need {})",
+                    log.debug("Checkpoint not justified: epoch={}, block={}, votedStake={}/{} (need {})",
                             epoch, target.blockHash, votedStake, totalStake, twoThirds);
                 }
             }
