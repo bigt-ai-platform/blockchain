@@ -40,6 +40,25 @@ import net.bigtai.utils.OkHttp3Util;
 public class AnchorService {
 
     private static final Logger logger = LoggerFactory.getLogger(AnchorService.class);
+    /** N3: bound the number of distinct L0-state anchor plans built per post. */
+    private static final int MAX_L0_ANCHOR_PLANS = 8;
+    /** Review fix: cap decoded states accepted from one untrusted endpoint. */
+    private static final int MAX_L0_STATES_PER_ENDPOINT = 8;
+    /** Review fix: bound untrusted L0 burn-claim verification work per pass. */
+    private static final int MAX_L0_BURN_ROWS_VERIFIED = 8;
+    private static final long L0_BURN_VERIFY_BUDGET_MS =
+            Long.getLong("bridge.l0BurnVerifyBudgetMs", 5_000L);
+    private static final long L0_RECORD_VERIFY_BUDGET_MS =
+            Long.getLong("bridge.l0RecordVerifyBudgetMs", 5_000L);
+
+    /** Raised when the bounded L0 verification budget is exhausted. */
+    static final class L0VerifyBudgetExceededException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        L0VerifyBudgetExceededException(String message) {
+            super(message);
+        }
+    }
 
     @Autowired
     private AnchorConfiguration anchorConfiguration;
@@ -103,12 +122,6 @@ public class AnchorService {
             return;
         }
 
-        Sha256Hash l1RewardHeadHash;
-        long l1Height;
-        long targetEpoch = -1L;
-        Sha256Hash lightClientConfirmedRoot = null;
-        java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates =
-                new ArrayList<>();
         if (lightClientMode) {
             Block tip = store.get(maxConfirmedReward.getBlockHash());
             net.bigtai.server.service.CasperService.ChainFinalityAnchor fin =
@@ -119,9 +132,18 @@ public class AnchorService {
                 return;
             }
             java.util.List<String> l0UrlsForState = anchorConfiguration.getEffectiveL0Urls();
-            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> l0States =
-                    fetchL0LightClientStates(l0UrlsForState, networkParameters.getChainId());
-            if (l0States.isEmpty()) {
+            java.util.List<java.util.List<
+                    net.bigtai.bridge.lightclient.BridgeLightClientState>> l0StateBatches =
+                    fetchL0LightClientStateBatches(l0UrlsForState, networkParameters.getChainId());
+            boolean anyL0State = false;
+            for (java.util.List<
+                    net.bigtai.bridge.lightclient.BridgeLightClientState> batch : l0StateBatches) {
+                if (batch != null && !batch.isEmpty()) {
+                    anyL0State = true;
+                    break;
+                }
+            }
+            if (!anyL0State) {
                 logger.debug("L0 trusted light-client state unavailable, skipping anchor post");
                 return;
             }
@@ -137,28 +159,44 @@ public class AnchorService {
             // gap advance in budget-sized anchors instead of stalling forever.
             // N3: L0 endpoints are untrusted availability relays. Try every
             // decoded candidate state; a lying endpoint cannot stop anchor
-            // posting by advertising an unusable epoch/checkpoint.
-            L0AnchorPlan plan = selectL0AnchorPlan(l0States, fin.epoch(), finCheckpoint, store);
-            if (plan == null) {
+            // posting by advertising an unusable epoch/checkpoint. Build and
+            // submit an anchor for each distinct usable state (within a bound),
+            // because a stale state can still build a locally valid plan that
+            // L0 rejects, and a too-new real checkpoint can be locally valid
+            // while not yet accepted by L0; the honest state must still be sent.
+            java.util.List<L0AnchorPlan> plans =
+                    selectL0AnchorPlansByEndpoint(l0StateBatches, fin.epoch(), finCheckpoint,
+                            store);
+            if (plans.isEmpty()) {
                 logger.debug("Cannot build any bridge certificate update from L0 state candidates "
                         + "up to finalized epoch {}", fin.epoch());
                 return;
             }
-            certificates = plan.furthest.getCertificates();
-            targetEpoch = plan.fields.getEpoch();
-            l1RewardHeadHash = plan.fields.getCheckpointBlock();
-            lightClientConfirmedRoot = plan.fields.getConfirmedBlocksRoot();
-            try {
-                l1Height = Math.multiplyExact(targetEpoch, networkParameters.getSlotsPerEpoch());
-            } catch (ArithmeticException overflow) {
-                logger.warn("Finalized checkpoint chainlength overflows, skipping anchor post");
-                return;
+            for (L0AnchorPlan plan : plans) {
+                long targetEpoch = plan.fields.getEpoch();
+                long l1Height;
+                try {
+                    l1Height = Math.multiplyExact(targetEpoch,
+                            networkParameters.getSlotsPerEpoch());
+                } catch (ArithmeticException overflow) {
+                    logger.warn("Finalized checkpoint chainlength overflows, skipping anchor plan");
+                    continue;
+                }
+                buildAndPostAnchor(store, signerKeys, true, plan.fields.getCheckpointBlock(),
+                        l1Height, targetEpoch, plan.fields.getConfirmedBlocksRoot(),
+                        plan.furthest.getCertificates());
             }
-        } else {
-            l1RewardHeadHash = maxConfirmedReward.getBlockHash();
-            l1Height = maxConfirmedReward.getChainLength();
+            return;
         }
+        buildAndPostAnchor(store, signerKeys, false, maxConfirmedReward.getBlockHash(),
+                maxConfirmedReward.getChainLength(), -1L, null, List.of());
+    }
 
+    private void buildAndPostAnchor(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
+            boolean lightClientMode, Sha256Hash l1RewardHeadHash, long l1Height, long targetEpoch,
+            Sha256Hash lightClientConfirmedRoot,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates)
+            throws Exception {
         List<Sha256Hash> confirmedHashes;
         Sha256Hash confirmedRoot;
         if (lightClientMode) {
@@ -262,13 +300,40 @@ public class AnchorService {
                 anchor.getChainId(), l1Height);
 
         java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
-        if (!l0Urls.isEmpty()) {
-            try {
-                OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.batchBlock.name()), b.bitcoinSerialize());
-                logger.info("Anchor block posted to L0: {}", b.getHashAsString());
-            } catch (Exception e) {
-                logger.warn("Failed to post anchor to L0 at {}: {}", l0Urls, e.getMessage());
+        postAnchorToL0Endpoints(b, l0Urls);
+    }
+
+    /**
+     * N3: L0 endpoints are independent untrusted relays. Post the anchor to
+     * EVERY configured endpoint on its own; a lying first endpoint that answers
+     * 200 {} and drops the block must not prevent the honest endpoint from
+     * receiving it.
+     */
+    private void postAnchorToL0Endpoints(Block block, java.util.List<String> l0Urls) {
+        if (l0Urls == null || l0Urls.isEmpty()) {
+            return;
+        }
+        int posted = 0;
+        for (String base : l0Urls) {
+            if (base == null || base.isBlank()) {
+                continue;
             }
+            try {
+                String url = AnchorConfiguration.paths(java.util.List.of(base),
+                        ReqCmd.batchBlock.name())[0];
+                OkHttp3Util.post(url, block.bitcoinSerialize());
+                posted++;
+            } catch (Exception e) {
+                logger.warn("Failed to post anchor {} to L0 endpoint {}: {}",
+                        block.getHashAsString(), base, e.getMessage());
+            }
+        }
+        if (posted > 0) {
+            logger.info("Anchor block {} posted to {}/{} L0 endpoint(s)",
+                    block.getHashAsString(), posted, l0Urls.size());
+        } else {
+            logger.warn("Failed to post anchor {} to any L0 endpoint at {}",
+                    block.getHashAsString(), l0Urls);
         }
     }
 
@@ -504,14 +569,7 @@ public class AnchorService {
             throw new BlockInvalidException(
                     "Cannot read L0 bridge light-client state for " + anchor.getChainId(), e);
         }
-        if (anchor.getCheckpointEpoch() < current.getEpoch()
-                || (anchor.getCheckpointEpoch() == current.getEpoch()
-                        && !anchor.getL1RewardHeadHash().equals(current.getCheckpointHash()))) {
-            throw new BlockInvalidException(
-                    "Anchor checkpoint " + anchor.getCheckpointEpoch()
-                            + " must advance or confirm the L0 light-client state (current epoch "
-                            + current.getEpoch() + ")");
-        }
+        validateNewAnchorPosition(anchor, current.getEpoch(), current.getCheckpointHash());
     }
 
     /**
@@ -541,16 +599,42 @@ public class AnchorService {
         }
         net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
                 states.get(states.size() - 1);
-        if (anchor.getCheckpointEpoch() < branchLatest.getEpoch()
-                || (anchor.getCheckpointEpoch() == branchLatest.getEpoch()
-                        && !anchor.getL1RewardHeadHash().equals(
-                                branchLatest.getCheckpointHash()))) {
-            throw new BlockInvalidException(
-                    "Anchor checkpoint " + anchor.getCheckpointEpoch()
-                            + " is behind or forks the branch light-client state (epoch "
-                            + branchLatest.getEpoch() + ")");
-        }
+        validateNewAnchorPosition(anchor, branchLatest.getEpoch(),
+                branchLatest.getCheckpointHash());
         validateAnchorInternal(anchor, store, states, true);
+    }
+
+    /**
+     * R1 (2026-12-25 review): an empty anchor for epoch E confirming first used
+     * to advance the L0 state to E+1 and invalidate the honest anchor for E that
+     * carries the burns, starving withdrawals for free. A checkpoint behind the
+     * latest state is now allowed ONLY when the anchor carries at least one
+     * burn, and the shared verifier still enforces the recent-start window,
+     * branch conflict rejection and finality linkage. An empty anchor behind the
+     * latest state remains invalid, and a same-epoch fork is always invalid.
+     * Shared by validation and confirmation.
+     */
+    private static void validateNewAnchorPosition(LayerAnchor anchor, long latestEpoch,
+            Sha256Hash latestCheckpoint) throws BlockInvalidException {
+        long anchorEpoch = anchor.getCheckpointEpoch();
+        if (anchorEpoch > latestEpoch) {
+            return;
+        }
+        if (anchorEpoch == latestEpoch) {
+            if (latestCheckpoint == null
+                    || !latestCheckpoint.equals(anchor.getL1RewardHeadHash())) {
+                throw new BlockInvalidException(
+                        "Anchor checkpoint " + anchorEpoch
+                                + " forks the branch light-client state at the same epoch");
+            }
+            return;
+        }
+        if (anchor.getBurns() == null || anchor.getBurns().isEmpty()) {
+            throw new BlockInvalidException(
+                    "Anchor checkpoint " + anchorEpoch + " is behind the branch light-client "
+                            + "state (epoch " + latestEpoch
+                            + "); an empty anchor cannot lag the state");
+        }
     }
 
     private void validateLightClientAnchor(LayerAnchor anchor, BlockStoreInterface store,
@@ -976,7 +1060,8 @@ public class AnchorService {
      * a repeated burn anyway, so a missing/excluded burn never becomes a
      * consensus fact here.
      */
-    java.util.Set<String> fetchConfirmedL0BurnIdentities(BlockStoreInterface store) {
+    java.util.Set<String> fetchConfirmedL0BurnIdentities(BlockStoreInterface store)
+            throws BlockStoreException {
         java.util.Set<String> out = new java.util.HashSet<>();
         if (anchorConfiguration == null || networkParameters == null) {
             return out;
@@ -986,90 +1071,63 @@ public class AnchorService {
             return out;
         }
         String chainId = networkParameters.getChainId();
-        long fromHeight = 0L;
-        String fromBlockHash = null;
-        java.util.Set<String> seenRows = new java.util.HashSet<>();
+        long deadlineNanos = System.nanoTime() + L0_BURN_VERIFY_BUDGET_MS * 1_000_000L;
+        int verifiedBurnRows = 0;
         try {
-            for (int page = 0; page < 20; page++) {
-                java.util.HashMap<String, Object> params = new java.util.HashMap<>();
-                params.put("chainId", chainId);
-                params.put("sinceHeight", fromHeight);
-                params.put("limit", 100);
-                if (fromBlockHash != null) {
-                    params.put("sinceBlockHash", fromBlockHash);
+            // R2: query and page every endpoint independently. A lying first
+            // endpoint answering [] must not hide settled burns from the honest
+            // endpoint. Conflicting copies remain separate and each confirmed
+            // claim is verified before its burns are excluded.
+            List<AnchorRecord> rows = L0AnchorFetcher.fetchAllPages(l0Urls, chainId, 0L,
+                    Json.jsonmapper());
+            for (AnchorRecord record : rows) {
+                if (record == null || record.getBlockHash() == null
+                        || !chainId.equals(record.getChainId())) {
+                    continue;
                 }
-                byte[] resp = OkHttp3Util.post(
-                        AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
-                        Json.jsonmapper().writeValueAsString(params).getBytes());
-                List<AnchorRecord> rows = Json.jsonmapper().readValue(resp,
-                        new com.fasterxml.jackson.core.type.TypeReference<List<AnchorRecord>>() {});
-                if (rows == null || rows.isEmpty()) {
-                    break;
+                if (!record.isConfirmed()) {
+                    continue;
                 }
-                long maxHeight = fromHeight;
-                int added = 0;
-                for (AnchorRecord record : rows) {
-                    if (record == null || record.getBlockHash() == null
-                            || !chainId.equals(record.getChainId())) {
-                        continue;
+                // F7: the L0 endpoint's "confirmed" claim is untrusted.
+                // Exclude a burn only when the anchor record's inclusion in
+                // a finalized L0 checkpoint is verified. On legacy
+                // (light-client disabled) chains the endpoint remains the
+                // explicit trust anchor.
+                boolean lightClientMode = networkParameters != null
+                        && networkParameters.isBridgeLightClientEnabled();
+                String burnJson = record.getBurnJson();
+                boolean hasBurns = burnJson != null && !burnJson.trim().isEmpty()
+                        && !"[]".equals(burnJson.trim());
+                if (lightClientMode && hasBurns) {
+                    if (verifiedBurnRows >= MAX_L0_BURN_ROWS_VERIFIED
+                            || System.nanoTime() >= deadlineNanos) {
+                        throw new L0VerifyBudgetExceededException(
+                                "L0 confirmed burn-claim verification budget exhausted");
                     }
-                    if (record.getL1Height() > maxHeight) {
-                        maxHeight = record.getL1Height();
-                    }
-                    String identity = record.getBlockHash().toString() + ":" + record.getL1Height();
-                    if (!seenRows.add(identity)) {
-                        continue;
-                    }
-                    added++;
-                    if (!record.isConfirmed()) {
-                        continue;
-                    }
-                    // F7: the L0 endpoint's "confirmed" claim is untrusted.
-                    // Exclude a burn only when the anchor record's inclusion in
-                    // a finalized L0 checkpoint is verified. On legacy
-                    // (light-client disabled) chains the endpoint remains the
-                    // explicit trust anchor.
-                    boolean lightClientMode = networkParameters != null
-                            && networkParameters.isBridgeLightClientEnabled();
-                    String burnJson = record.getBurnJson();
-                    boolean hasBurns = burnJson != null && !burnJson.trim().isEmpty()
-                            && !"[]".equals(burnJson.trim());
-                    if (lightClientMode && hasBurns
-                            && !verifyL0AnchorRecord(record, l0Urls, store)) {
+                    verifiedBurnRows++;
+                    if (!verifyL0AnchorRecord(record, l0Urls, store, deadlineNanos)) {
                         logger.warn("Ignoring unverified L0 confirmed-anchor burn claim for "
                                 + "chain {} block {} at height {}", record.getChainId(),
                                 record.getBlockHash(), record.getL1Height());
                         continue;
                     }
-                    try {
-                        for (LayerAnchor.AnchorBurn burn : AnchorBurnList.parse(record.getBurnJson())) {
-                            if (burn != null) {
-                                out.add(burnIdentity(burn));
-                            }
+                }
+                try {
+                    for (LayerAnchor.AnchorBurn burn : AnchorBurnList.parse(record.getBurnJson())) {
+                        if (burn != null) {
+                            out.add(burnIdentity(burn));
                         }
-                    } catch (Exception parseFailure) {
-                        logger.debug("Cannot parse L0 anchor burnJson for {}: {}",
-                                record.getBlockHash(), parseFailure.getMessage());
                     }
-                }
-                if (rows.size() < 100 || added == 0) {
-                    break;
-                }
-                AnchorRecord last = rows.get(rows.size() - 1);
-                if (last.getBlockHash() == null) {
-                    break;
-                }
-                long nextHeight = last.getL1Height();
-                String nextHash = last.getBlockHash().toString();
-                if (nextHeight == fromHeight && java.util.Objects.equals(nextHash, fromBlockHash)) {
-                    break;
-                }
-                fromHeight = nextHeight;
-                fromBlockHash = nextHash;
-                if (maxHeight < fromHeight) {
-                    break;
+                } catch (Exception parseFailure) {
+                    logger.debug("Cannot parse L0 anchor burnJson for {}: {}",
+                            record.getBlockHash(), parseFailure.getMessage());
                 }
             }
+        } catch (L0VerifyBudgetExceededException budget) {
+            // Fail closed: an unverified burn may already be committed on L0,
+            // and re-embedding it would make every later anchor invalid.
+            throw new BlockStoreException(
+                    "L0 confirmed burn set is unverified; deferring anchor post", budget);
         } catch (Exception e) {
             logger.debug("Cannot read confirmed L0 anchors for burn exclusion: {}", e.getMessage());
         }
@@ -1081,42 +1139,103 @@ public class AnchorService {
             java.util.List<String> l0Urls, String sourceChainId) {
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
                 new ArrayList<>();
+        for (java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> batch
+                : fetchL0LightClientStateBatches(l0Urls, sourceChainId)) {
+            for (net.bigtai.bridge.lightclient.BridgeLightClientState state : batch) {
+                if (state != null && !states.contains(state)) {
+                    states.add(state);
+                }
+            }
+        }
+        return states;
+    }
+
+    /**
+     * Review fix: fetch states per endpoint, keeping endpoint identity so plan
+     * selection can be fair. One endpoint can contribute at most
+     * {@link #MAX_L0_STATES_PER_ENDPOINT} decoded states.
+     */
+    java.util.List<java.util.List<
+            net.bigtai.bridge.lightclient.BridgeLightClientState>> fetchL0LightClientStateBatches(
+            java.util.List<String> l0Urls, String sourceChainId) {
+        java.util.List<java.util.List<
+                net.bigtai.bridge.lightclient.BridgeLightClientState>> batches =
+                new ArrayList<>();
         if (l0Urls == null || l0Urls.isEmpty() || sourceChainId == null) {
-            return states;
+            return batches;
         }
         Map<String, Object> request = new HashMap<>();
         request.put("sourceChainId", sourceChainId);
         for (String base : l0Urls) {
+            final java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
+                    endpointStates = new java.util.ArrayList<>();
             try {
-                // getBridgeState answers with the dataHex binary envelope; query
-                // each endpoint independently so one lying reply cannot stop
-                // failover to an honest one.
-                net.bigtai.bridge.lightclient.BridgeLightClientState[] holder =
-                        new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
+                // R3: prefer the bounded recent-trusted state list so an
+                // orphaned checkpoint can fall back to an earlier trusted
+                // state. Each endpoint is queried independently.
                 BridgeHttp.postBinary(java.util.List.of(base),
-                        ReqCmd.getBridgeState.name(), request, raw -> {
+                        ReqCmd.getBridgeStates.name(), request, raw -> {
                             try {
-                                net.bigtai.bridge.lightclient.BridgeLightClientState state =
+                                java.util.List<
+                                        net.bigtai.bridge.lightclient.BridgeLightClientState> recent =
                                         net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                                .decode(raw);
-                                if (state == null
-                                        || !sourceChainId.equals(state.getChainId())) {
+                                                .decodeStateList(raw);
+                                if (recent == null || recent.isEmpty()
+                                        || recent.size() > MAX_L0_STATES_PER_ENDPOINT) {
                                     return false;
                                 }
-                                holder[0] = state;
+                                for (net.bigtai.bridge.lightclient.BridgeLightClientState state
+                                        : recent) {
+                                    if (state == null
+                                            || !sourceChainId.equals(state.getChainId())) {
+                                        return false;
+                                    }
+                                }
+                                endpointStates.addAll(recent);
                                 return true;
                             } catch (Exception invalid) {
                                 return false;
                             }
                         });
-                if (holder[0] != null && !states.contains(holder[0])) {
-                    states.add(holder[0]);
+            } catch (Exception recentUnavailable) {
+                // Old endpoint: fall back to the single current state format.
+                try {
+                    // getBridgeState answers with the dataHex binary envelope;
+                    // query each endpoint independently so one lying reply
+                    // cannot stop failover to an honest one.
+                    net.bigtai.bridge.lightclient.BridgeLightClientState[] holder =
+                            new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
+                    BridgeHttp.postBinary(java.util.List.of(base),
+                            ReqCmd.getBridgeState.name(), request, raw -> {
+                                try {
+                                    net.bigtai.bridge.lightclient.BridgeLightClientState state =
+                                            net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                                    .decode(raw);
+                                    if (state == null
+                                            || !sourceChainId.equals(state.getChainId())) {
+                                        return false;
+                                    }
+                                    holder[0] = state;
+                                    return true;
+                                } catch (Exception invalid) {
+                                    return false;
+                                }
+                            });
+                    if (holder[0] != null) {
+                        endpointStates.add(holder[0]);
+                    }
+                } catch (Exception singleUnavailable) {
+                    logger.debug("L0 bridge state fetch failed from {}: {}",
+                            base, singleUnavailable.getMessage());
                 }
-            } catch (Exception e) {
-                logger.debug("L0 bridge state fetch failed from {}: {}", base, e.getMessage());
             }
+            if (endpointStates.size() > MAX_L0_STATES_PER_ENDPOINT) {
+                endpointStates.subList(MAX_L0_STATES_PER_ENDPOINT,
+                        endpointStates.size()).clear();
+            }
+            batches.add(endpointStates);
         }
-        return states;
+        return batches;
     }
 
     /** One usable L0-state -> certificate-chain -> checkpoint-fields plan. */
@@ -1143,46 +1262,127 @@ public class AnchorService {
     L0AnchorPlan selectL0AnchorPlan(
             java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> candidates,
             long finalizedEpoch, Sha256Hash finalizedCheckpoint, BlockStoreInterface store) {
-        if (candidates == null || candidates.isEmpty() || networkParameters == null) {
-            return null;
+        java.util.List<L0AnchorPlan> plans =
+                selectL0AnchorPlans(candidates, finalizedEpoch, finalizedCheckpoint, store);
+        return plans.isEmpty() ? null : plans.get(0);
+    }
+
+    /**
+     * N3: return one plan for EACH distinct usable L0 state (bounded by
+     * {@link #MAX_L0_ANCHOR_PLANS}). Trying only the first plan let a lying
+     * endpoint advertise a genuinely built state (stale beyond L0's window, or
+     * a real L1 checkpoint L0 has not yet accepted) and have L0 reject the only
+     * anchor submitted while the honest state was never tried.
+     */
+    java.util.List<L0AnchorPlan> selectL0AnchorPlans(
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> candidates,
+            long finalizedEpoch, Sha256Hash finalizedCheckpoint, BlockStoreInterface store) {
+        java.util.List<java.util.List<
+                net.bigtai.bridge.lightclient.BridgeLightClientState>> single = new ArrayList<>();
+        single.add(candidates);
+        return selectL0AnchorPlansByEndpoint(single, finalizedEpoch, finalizedCheckpoint, store);
+    }
+
+    /**
+     * Review fix: build at most one plan per target checkpoint per endpoint
+     * (an honest endpoint's eight historical states must not create eight
+     * anchors for one checkpoint), then select round-robin across endpoints up
+     * to {@link #MAX_L0_ANCHOR_PLANS}. Round-robin guarantees the honest
+     * endpoint's first plan is tried even when a lying first endpoint returns
+     * eight different usable checkpoints.
+     */
+    java.util.List<L0AnchorPlan> selectL0AnchorPlansByEndpoint(
+            java.util.List<java.util.List<
+                    net.bigtai.bridge.lightclient.BridgeLightClientState>> endpointCandidates,
+            long finalizedEpoch, Sha256Hash finalizedCheckpoint, BlockStoreInterface store) {
+        java.util.List<L0AnchorPlan> plans = new ArrayList<>();
+        if (endpointCandidates == null || endpointCandidates.isEmpty()
+                || networkParameters == null) {
+            return plans;
         }
-        for (net.bigtai.bridge.lightclient.BridgeLightClientState candidate : candidates) {
-            if (candidate == null) {
+        java.util.List<java.util.List<L0AnchorPlan>> perEndpoint = new ArrayList<>();
+        for (java.util.List<
+                net.bigtai.bridge.lightclient.BridgeLightClientState> candidates
+                : endpointCandidates) {
+            java.util.List<L0AnchorPlan> endpointPlans = new ArrayList<>();
+            if (candidates == null) {
+                perEndpoint.add(endpointPlans);
                 continue;
             }
-            if (finalizedEpoch < candidate.getEpoch()
-                    || (finalizedEpoch == candidate.getEpoch() && finalizedCheckpoint != null
-                            && !finalizedCheckpoint.equals(candidate.getCheckpointHash()))) {
-                logger.debug("Skipping unusable L0 state candidate at epoch {} "
-                        + "(local finalized epoch {})", candidate.getEpoch(), finalizedEpoch);
-                continue;
+            java.util.Set<String> seenStates = new java.util.HashSet<>();
+            java.util.Set<String> seenTargets = new java.util.HashSet<>();
+            for (net.bigtai.bridge.lightclient.BridgeLightClientState candidate : candidates) {
+                if (candidate == null) {
+                    continue;
+                }
+                String stateKey = candidate.getEpoch() + ":"
+                        + (candidate.getCheckpointHash() == null ? ""
+                                : candidate.getCheckpointHash().toString());
+                if (!seenStates.add(stateKey)) {
+                    continue;
+                }
+                if (finalizedEpoch < candidate.getEpoch()
+                        || (finalizedEpoch == candidate.getEpoch()
+                                && finalizedCheckpoint != null
+                                && !finalizedCheckpoint.equals(candidate.getCheckpointHash()))) {
+                    logger.debug("Skipping unusable L0 state candidate at epoch {} "
+                            + "(local finalized epoch {})", candidate.getEpoch(),
+                            finalizedEpoch);
+                    continue;
+                }
+                try {
+                    net.bigtai.bridge.lightclient.BridgeProofService.FurthestChain furthest =
+                            net.bigtai.bridge.lightclient.BridgeProofService
+                                    .buildFurthestCertificateChain(
+                                            networkParameters.getChainId(), candidate.getEpoch(),
+                                            candidate.getCheckpointHash(), finalizedEpoch,
+                                            networkParameters, store,
+                                            net.bigtai.bridge.lightclient.BridgeProofService
+                                                    .MAX_CERTIFICATE_CHAIN_BYTES);
+                    if (furthest == null) {
+                        continue;
+                    }
+                    net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields fields =
+                            net.bigtai.server.service.BridgeLightClientCommitments
+                                    .fieldsForBoundary(store, networkParameters,
+                                            furthest.getFinalizedEpoch(),
+                                            furthest.getFinalizedCheckpoint());
+                    if (fields == null) {
+                        continue;
+                    }
+                    String targetKey = fields.getEpoch() + ":"
+                            + fields.getCheckpointBlock() + ":"
+                            + fields.getConfirmedBlocksRoot();
+                    if (!seenTargets.add(targetKey)) {
+                        continue;
+                    }
+                    endpointPlans.add(new L0AnchorPlan(candidate, furthest, fields));
+                    if (endpointPlans.size() >= MAX_L0_ANCHOR_PLANS) {
+                        break;
+                    }
+                } catch (Exception unusable) {
+                    logger.debug("L0 state candidate epoch {} is unusable: {}",
+                            candidate.getEpoch(), unusable.getMessage());
+                }
             }
-            try {
-                net.bigtai.bridge.lightclient.BridgeProofService.FurthestChain furthest =
-                        net.bigtai.bridge.lightclient.BridgeProofService
-                                .buildFurthestCertificateChain(
-                                        networkParameters.getChainId(), candidate.getEpoch(),
-                                        candidate.getCheckpointHash(), finalizedEpoch,
-                                        networkParameters, store,
-                                        net.bigtai.bridge.lightclient.BridgeProofService
-                                                .MAX_CERTIFICATE_CHAIN_BYTES);
-                if (furthest == null) {
-                    continue;
+            perEndpoint.add(endpointPlans);
+        }
+        int maxPerEndpoint = 0;
+        for (java.util.List<L0AnchorPlan> endpointPlans : perEndpoint) {
+            maxPerEndpoint = Math.max(maxPerEndpoint, endpointPlans.size());
+        }
+        for (int round = 0; round < maxPerEndpoint && plans.size() < MAX_L0_ANCHOR_PLANS;
+                round++) {
+            for (java.util.List<L0AnchorPlan> endpointPlans : perEndpoint) {
+                if (round < endpointPlans.size()) {
+                    plans.add(endpointPlans.get(round));
+                    if (plans.size() >= MAX_L0_ANCHOR_PLANS) {
+                        break;
+                    }
                 }
-                net.bigtai.server.service.BridgeLightClientCommitments.CheckpointFields fields =
-                        net.bigtai.server.service.BridgeLightClientCommitments.fieldsForBoundary(
-                                store, networkParameters, furthest.getFinalizedEpoch(),
-                                furthest.getFinalizedCheckpoint());
-                if (fields == null) {
-                    continue;
-                }
-                return new L0AnchorPlan(candidate, furthest, fields);
-            } catch (Exception unusable) {
-                logger.debug("L0 state candidate epoch {} is unusable: {}",
-                        candidate.getEpoch(), unusable.getMessage());
             }
         }
-        return null;
+        return plans;
     }
 
     /**
@@ -1340,56 +1540,87 @@ public class AnchorService {
      */
     public boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
             BlockStoreInterface store) {
+        try {
+            return verifyL0AnchorRecord(record, l0Urls, store,
+                    System.nanoTime() + L0_RECORD_VERIFY_BUDGET_MS * 1_000_000L);
+        } catch (L0VerifyBudgetExceededException budget) {
+            logger.warn("L0 anchor verification budget exhausted for {}: {}",
+                    record == null ? null : record.getBlockHash(), budget.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Review fix: bounded verification. {@code deadlineNanos} is shared across
+     * trusted states and endpoints; exhausting it throws so a caller that must
+     * fail closed can defer instead of treating the claim as disproved.
+     */
+    public boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
+            BlockStoreInterface store, long deadlineNanos) {
         if (record == null || record.getBlockHash() == null || l0Urls == null || l0Urls.isEmpty()) {
             return false;
         }
         try {
-            net.bigtai.bridge.lightclient.BridgeLightClientState trusted =
-                    net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
-                            "L0", networkParameters, store);
-            java.util.Map<String, Object> request = new java.util.HashMap<>();
-            request.put("fromEpoch", trusted.getEpoch());
-            request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
-            request.put("targetEpoch", "latest");
-            request.put("lockBlockHash", record.getBlockHash().toString());
-            request.put("txIndex", 0);
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStates =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.recentTrustedStates(
+                            "L0", networkParameters, store,
+                            net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                    .MAX_RECENT_TRUSTED_STATES);
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[] verifiedHolder =
                     new net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[1];
-            try {
-                // getBridgeProof answers with the dataHex binary envelope; the
-                // shared client verifies each endpoint reply (finalized source
-                // checkpoint and inclusion of this exact record block) and
-                // fails over to the next endpoint otherwise.
-                net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
-                        ReqCmd.getBridgeProof.name(), request, candidate -> {
-                            try {
-                                net.bigtai.bridge.lightclient.BridgeProofBundle proof =
-                                        net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
-                                                candidate);
-                                if (!"L0".equals(proof.getSourceChainId())) {
+            for (net.bigtai.bridge.lightclient.BridgeLightClientState trusted : trustedStates) {
+                if (System.nanoTime() >= deadlineNanos) {
+                    throw new L0VerifyBudgetExceededException(
+                            "L0 proof verification deadline exceeded");
+                }
+                if (trusted == null || trusted.getCheckpointHash() == null) {
+                    continue;
+                }
+                java.util.Map<String, Object> request = new java.util.HashMap<>();
+                request.put("fromEpoch", trusted.getEpoch());
+                request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
+                request.put("targetEpoch", "latest");
+                request.put("lockBlockHash", record.getBlockHash().toString());
+                request.put("txIndex", 0);
+                try {
+                    // getBridgeProof answers with the dataHex binary envelope; the
+                    // shared client verifies each endpoint reply (finalized source
+                    // checkpoint and inclusion of this exact record block) and
+                    // fails over to the next endpoint otherwise.
+                    net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
+                            ReqCmd.getBridgeProof.name(), request, candidate -> {
+                                try {
+                                    net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                                            net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                                                    candidate);
+                                    if (!"L0".equals(proof.getSourceChainId())) {
+                                        return false;
+                                    }
+                                    net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                            .verifyFinalizedChain(proof.getSourceChainId(),
+                                                    proof.getCertificates(),
+                                                    proof.getCheckpointEpoch(),
+                                                    proof.getCheckpointHash(),
+                                                    proof.getConfirmedRoot(), networkParameters, store);
+                                    net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                                            proof.verifyAnchorBlock(networkParameters);
+                                    if (verified == null
+                                            || !record.getBlockHash().equals(verified.getBlockHash())) {
+                                        return false;
+                                    }
+                                    verifiedHolder[0] = verified;
+                                    return true;
+                                } catch (Exception invalid) {
                                     return false;
                                 }
-                                net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                        .verifyFinalizedChain(proof.getSourceChainId(),
-                                                proof.getCertificates(),
-                                                proof.getCheckpointEpoch(),
-                                                proof.getCheckpointHash(),
-                                                proof.getConfirmedRoot(), networkParameters, store);
-                                net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
-                                        proof.verifyAnchorBlock(networkParameters);
-                                if (verified == null
-                                        || !record.getBlockHash().equals(verified.getBlockHash())) {
-                                    return false;
-                                }
-                                verifiedHolder[0] = verified;
-                                return true;
-                            } catch (Exception invalid) {
-                                return false;
-                            }
-                        });
-            } catch (Exception e) {
-                logger.debug("L0 anchor proof fetch failed: {}", e.getMessage());
-                return false;
+                            }, deadlineNanos);
+                    if (verifiedHolder[0] != null) {
+                        break;
+                    }
+                } catch (Exception e) {
+                    logger.debug("L0 anchor proof fetch failed from trusted epoch {}: {}",
+                            trusted.getEpoch(), e.getMessage());
+                }
             }
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
                     verifiedHolder[0];
@@ -1426,6 +1657,8 @@ public class AnchorService {
                 return false;
             }
             return true;
+        } catch (L0VerifyBudgetExceededException budget) {
+            throw budget;
         } catch (Exception e) {
             logger.debug("L0 anchor record verification failed: {}", e.getMessage());
             return false;

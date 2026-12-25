@@ -126,6 +126,8 @@ public class AnchorWatcherService {
             List<AnchorRecord> l0Anchors = fetchAnchorsFromL0Pages(l0Urls, fetchFromHeight);
             boolean downgradedLocalAnchor = false;
             java.util.Set<String> fetchedHashes = new java.util.HashSet<>();
+            long verifyDeadlineNanos = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(5_000L);
             for (AnchorRecord l0Anchor : l0Anchors) {
                 if (l0Anchor.getBlockHash() != null) {
                     fetchedHashes.add(l0Anchor.getBlockHash().toString());
@@ -155,7 +157,16 @@ public class AnchorWatcherService {
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
                 if (lightClientMode) {
-                    if (!verifyL0AnchorRecord(l0Anchor, l0Urls, store)) {
+                    boolean verified;
+                    try {
+                        verified = anchorService.verifyL0AnchorRecord(l0Anchor, l0Urls, store,
+                                verifyDeadlineNanos);
+                    } catch (RuntimeException budget) {
+                        logger.warn("L0 anchor verification budget exhausted; deferring remaining "
+                                + "rows to the next watch pass: {}", budget.getMessage());
+                        break;
+                    }
+                    if (!verified) {
                         logger.warn("Rejected L0 anchor for chain {} at height {}: "
                                 + "L0 finality/inclusion proof failed",
                                 l0Anchor.getChainId(), l0Anchor.getL1Height());
@@ -196,8 +207,13 @@ public class AnchorWatcherService {
                         || fetchedHashes.contains(local.getBlockHash().toString())) {
                     continue;
                 }
-                AnchorRecord remote = fetchAnchorByBlockHash(l0Urls, local.getBlockHash());
-                if (remote != null && !remote.isConfirmed()) {
+                List<AnchorRecord> remoteRows = fetchAnchorsByBlockHash(l0Urls,
+                        local.getBlockHash());
+                boolean anyReported = !remoteRows.isEmpty();
+                boolean anyConfirmed = remoteRows.stream()
+                        .anyMatch(row -> row != null && local.getBlockHash().equals(row.getBlockHash())
+                                && row.isConfirmed());
+                if (anyReported && !anyConfirmed) {
                     store.updateAnchorConfirmedByBlockHash(local.getBlockHash(), false);
                     downgradedLocalAnchor = true;
                     logger.warn("Local anchor {} for chain {} at height {} was unconfirmed on L0 "
@@ -242,46 +258,10 @@ public class AnchorWatcherService {
      */
     List<AnchorRecord> fetchAnchorsFromL0Pages(java.util.List<String> l0Urls, long sinceHeight)
             throws Exception {
-        final int maxPages = 20;
-        List<AnchorRecord> all = new java.util.ArrayList<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        long fromHeight = sinceHeight;
-        String fromBlockHash = null;
-        for (int page = 0; page < maxPages; page++) {
-            long requestedHeight = fromHeight;
-            String requestedBlockHash = fromBlockHash;
-            List<AnchorRecord> rows = fetchAnchorsFromL0(l0Urls, fromHeight, fromBlockHash);
-            if (rows.isEmpty()) {
-                break;
-            }
-            long maxHeight = fromHeight;
-            for (AnchorRecord row : rows) {
-                if (row.getL1Height() > maxHeight) {
-                    maxHeight = row.getL1Height();
-                }
-                String identity = row.getBlockHash() != null
-                        ? row.getBlockHash().toString()
-                        : row.getChainId() + ":" + row.getL1Height() + ":" + row.getL1RewardHeadHash();
-                if (seen.add(identity)) {
-                    all.add(row);
-                }
-            }
-            if (rows.size() < 100) {
-                break;
-            }
-            AnchorRecord last = rows.get(rows.size() - 1);
-            if (last.getBlockHash() != null) {
-                fromHeight = last.getL1Height();
-                fromBlockHash = last.getBlockHash().toString();
-            } else {
-                fromHeight = maxHeight + 1;
-                fromBlockHash = null;
-            }
-            if (fromHeight == requestedHeight && java.util.Objects.equals(fromBlockHash, requestedBlockHash)) {
-                break;
-            }
-        }
-        return all;
+        // R2: every endpoint is queried and paged independently; results are
+        // merged by anchor block hash with conflicting copies retained.
+        return net.bigtai.bridge.L0AnchorFetcher.fetchAllPages(l0Urls,
+                networkParameters.getChainId(), sinceHeight, jsonmapper);
     }
 
     /**
@@ -299,41 +279,42 @@ public class AnchorWatcherService {
         return confirmed;
     }
 
-    private List<AnchorRecord> fetchAnchorsFromL0(java.util.List<String> l0Urls, long sinceHeight,
-            String sinceBlockHash) throws Exception {
-        java.util.HashMap<String, Object> params = new java.util.HashMap<>();
-        params.put("chainId", networkParameters.getChainId());
-        params.put("sinceHeight", sinceHeight);
-        params.put("limit", 100);
-        if (sinceBlockHash != null && !sinceBlockHash.isBlank()) {
-            params.put("sinceBlockHash", sinceBlockHash);
-        }
-        byte[] resp = OkHttp3Util.post(
-                net.bigtai.bridge.AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
-                jsonmapper.writeValueAsString(params).getBytes());
-        return jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
-    }
-
-    /** Targeted L0 lookup for one anchor block, used for rows below the fetch floor. */
-    private AnchorRecord fetchAnchorByBlockHash(java.util.List<String> l0Urls, Sha256Hash blockHash)
+    /**
+     * Targeted L0 lookup for one anchor block, used for rows below the fetch
+     * floor. R2: every endpoint is queried and conflicting copies are kept.
+     */
+    private List<AnchorRecord> fetchAnchorsByBlockHash(java.util.List<String> l0Urls,
+            Sha256Hash blockHash)
             throws Exception {
-        java.util.HashMap<String, Object> params = new java.util.HashMap<>();
-        params.put("chainId", networkParameters.getChainId());
-        params.put("blockHash", blockHash.toString());
-        params.put("limit", 1);
-        byte[] resp = OkHttp3Util.post(
-                net.bigtai.bridge.AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
-                jsonmapper.writeValueAsString(params).getBytes());
-        List<AnchorRecord> rows = jsonmapper.readValue(resp, new TypeReference<List<AnchorRecord>>() {});
-        if (rows == null) {
-            return null;
-        }
-        for (AnchorRecord row : rows) {
-            if (row != null && blockHash.equals(row.getBlockHash())) {
-                return row;
+        List<AnchorRecord> all = new java.util.ArrayList<>();
+        for (String base : l0Urls) {
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            try {
+                java.util.HashMap<String, Object> params = new java.util.HashMap<>();
+                params.put("chainId", networkParameters.getChainId());
+                params.put("blockHash", blockHash.toString());
+                params.put("limit", 1);
+                String normalized = base.trim().replaceAll("/+$", "");
+                String url = net.bigtai.bridge.AnchorConfiguration
+                        .paths(List.of(normalized), ReqCmd.getAnchors.name())[0];
+                byte[] resp = OkHttp3Util.post(url,
+                        jsonmapper.writeValueAsString(params).getBytes());
+                List<AnchorRecord> rows = jsonmapper.readValue(resp,
+                        new TypeReference<List<AnchorRecord>>() {});
+                if (rows != null) {
+                    for (AnchorRecord row : rows) {
+                        if (row != null && blockHash.equals(row.getBlockHash())) {
+                            all.add(row);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                logger.debug("Targeted L0 anchor lookup failed from {}: {}", base, e.getMessage());
             }
         }
-        return null;
+        return net.bigtai.bridge.L0AnchorFetcher.mergeRows(all);
     }
 
     /**

@@ -83,6 +83,31 @@ public class BridgeService {
     private final java.util.concurrent.ConcurrentHashMap<String, Object> vaultReleaseLocks =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * R6: operator partial-signature requests run off the vault lock on a
+     * bounded daemon pool. A hanging operator must neither hold the lock nor
+     * stop M other operators from completing the release.
+     */
+    private final java.util.concurrent.ExecutorService vaultOperatorPool =
+            java.util.concurrent.Executors.newCachedThreadPool(runnable -> {
+                Thread thread = new Thread(runnable, "bridge-vault-operator");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** Per-request operator signature budget; overridable for tests. */
+    static final long OPERATOR_SIGNATURE_TIMEOUT_MS = Long.getLong(
+            "bigtangle.bridgeOperatorTimeoutMs", 5000L);
+
+    /**
+     * R6: cap lock candidates accepted from one L0 balance reply so a hostile
+     * endpoint cannot grow memory or work without bound.
+     */
+    static final int MAX_BALANCE_OUTPUTS_PER_ENDPOINT = 1000;
+    /** Review fix: one server page; the per-poll output budget resumes next poll. */
+    static final int BALANCE_PAGE_LIMIT = 200;
+    static final String BALANCE_CURSOR_SERVICE = "bridge_balance_cursor";
+
     @Autowired
     private BridgeConfiguration bridgeConfiguration;
 
@@ -952,8 +977,31 @@ public class BridgeService {
      */
     private Transaction tryCombineVaultRelease(ReleaseContext ctx, BlockStoreInterface store)
             throws Exception {
+        collectVaultReleasePartials(ctx, store);
+        return combineStoredVaultRelease(ctx);
+    }
+
+    /** Combines already-stored partials when the threshold is met, else null. */
+    private Transaction combineStoredVaultRelease(ReleaseContext ctx) throws Exception {
         if (!isMultisigVault()) {
             return null;
+        }
+        if (vaultReleaseSignatureStore.count(ctx.request) < ctx.threshold) {
+            return null;
+        }
+        return VaultReleaseCombiner.combine(ctx.request, ctx.unsignedTx, ctx.vaultScript,
+                ctx.redeemScript, ctx.threshold, ctx.redeemPubKeys,
+                vaultReleaseSignatureStore.signaturesFor(ctx.request));
+    }
+
+    /**
+     * R6: local + configured operator partial collection. Requests run in
+     * parallel with a short overall deadline; as soon as the threshold is met
+     * the method returns without waiting for a slow or hanging operator.
+     */
+    private void collectVaultReleasePartials(ReleaseContext ctx, BlockStoreInterface store) {
+        if (!isMultisigVault()) {
+            return;
         }
         if (!localVaultSignerKeys().isEmpty()) {
             try {
@@ -964,35 +1012,76 @@ public class BridgeService {
                         ctx.request.getVaultRef(), localFailure.getMessage());
             }
         }
+        if (vaultReleaseSignatureStore.count(ctx.request) >= ctx.threshold) {
+            return;
+        }
         List<String> operatorUrls = bridgeConfiguration.getVaultOperatorUrls();
-        if (operatorUrls != null) {
-            for (String base : operatorUrls) {
-                String normalized = base == null ? null
-                        : base.trim().replaceAll("/+$", "");
-                if (normalized == null || normalized.isEmpty()) {
-                    continue;
-                }
-                try {
-                    String body = Json.jsonmapper().writeValueAsString(ctx.request);
-                    byte[] raw = OkHttp3Util.postString(
-                            normalized + "/" + ReqCmd.signVaultReleaseRequest.name(), body);
-                    VaultReleasePartialSignature partial =
-                            VaultReleasePartialSignature.fromBytes(raw);
-                    if (partial != null) {
-                        vaultReleaseSignatureStore.add(ctx.request, partial, ctx.redeemPubKeys);
-                    }
-                } catch (Exception remoteFailure) {
-                    logger.debug("Vault operator {} did not return a partial for {}: {}",
-                            normalized, ctx.request.getVaultRef(), remoteFailure.getMessage());
-                }
+        if (operatorUrls == null || operatorUrls.isEmpty()) {
+            return;
+        }
+        List<String> targets = new ArrayList<>();
+        for (String base : operatorUrls) {
+            String normalized = base == null ? null : base.trim().replaceAll("/+$", "");
+            if (normalized != null && !normalized.isEmpty() && !targets.contains(normalized)) {
+                targets.add(normalized);
             }
         }
-        if (vaultReleaseSignatureStore.count(ctx.request) < ctx.threshold) {
-            return null;
+        if (targets.isEmpty()) {
+            return;
         }
-        return VaultReleaseCombiner.combine(ctx.request, ctx.unsignedTx, ctx.vaultScript,
-                ctx.redeemScript, ctx.threshold, ctx.redeemPubKeys,
-                vaultReleaseSignatureStore.signaturesFor(ctx.request));
+        final String body;
+        try {
+            body = Json.jsonmapper().writeValueAsString(ctx.request);
+        } catch (Exception serializeFailure) {
+            logger.warn("Cannot serialize vault release request {}: {}",
+                    ctx.request.getVaultRef(), serializeFailure.getMessage());
+            return;
+        }
+        java.util.concurrent.CompletionService<VaultReleasePartialSignature> completions =
+                new java.util.concurrent.ExecutorCompletionService<>(vaultOperatorPool);
+        int submitted = 0;
+        for (String target : targets) {
+            final String operatorBase = target;
+            completions.submit(() -> {
+                byte[] raw = OkHttp3Util.postGossip(
+                        operatorBase + "/" + ReqCmd.signVaultReleaseRequest.name(),
+                        body.getBytes(StandardCharsets.UTF_8));
+                return VaultReleasePartialSignature.fromBytes(raw);
+            });
+            submitted++;
+        }
+        long deadline = System.nanoTime()
+                + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(OPERATOR_SIGNATURE_TIMEOUT_MS);
+        int completed = 0;
+        while (completed < submitted) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                logger.debug("Vault operator signature deadline reached for {} ({}/{} replies)",
+                        ctx.request.getVaultRef(), completed, submitted);
+                break;
+            }
+            try {
+                java.util.concurrent.Future<VaultReleasePartialSignature> future =
+                        completions.poll(remaining, java.util.concurrent.TimeUnit.NANOSECONDS);
+                if (future == null) {
+                    break;
+                }
+                completed++;
+                VaultReleasePartialSignature partial = future.get();
+                if (partial != null) {
+                    vaultReleaseSignatureStore.add(ctx.request, partial, ctx.redeemPubKeys);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception remoteFailure) {
+                logger.debug("Vault operator did not return a partial for {}: {}",
+                        ctx.request.getVaultRef(), remoteFailure.getMessage());
+            }
+            if (vaultReleaseSignatureStore.count(ctx.request) >= ctx.threshold) {
+                return;
+            }
+        }
     }
 
     private Sha256Hash submitVaultReleaseBlock(ReleaseContext ctx, Transaction signedTx,
@@ -1391,22 +1480,98 @@ public class BridgeService {
             return;
         }
         String pendingKey = pendingReleaseKey(vault);
+        ReleaseContext pendingMultisig = null;
         synchronized (releaseLock(pendingKey)) {
             if (handlePendingRelease(vault, burn.getVaultRef(), pendingKey, store) != null) {
                 return;
             }
-            releaseVaultBurnLocked(anchor, burn, vault, store);
+            // R6: all state checks and the pending-marker write stay under the
+            // per-vault lock; remote operator collection happens below, outside
+            // the lock, so one hanging operator cannot stall every other
+            // release or retry.
+            ReleaseContext ctx = prepareVaultRelease(anchor, burn, vault, store);
+            if (ctx == null) {
+                return;
+            }
+            if (canSignVaultRelease()) {
+                // Dev/legacy path: this node holds the full local threshold and
+                // signs all required signatures itself. Production C4 refuses
+                // this configuration at startup (validateColocatedVaultKeys).
+                if (!signVaultRelease(ctx.unsignedTx())) {
+                    logger.warn("Peg-out: vault release not signed (vault {}), skipping",
+                            burn.getVaultRef());
+                    return;
+                }
+                Sha256Hash releaseHash = submitVaultReleaseBlock(ctx, ctx.unsignedTx(), store);
+                logScheduledRelease(anchor, burn, ctx, releaseHash);
+                return;
+            }
+            if (isMultisigVault()) {
+                // C4: independent operators provide partial signatures. The
+                // request is strictly re-validated (confirmed finalized anchor,
+                // matching burn, unspent vault output) before collection.
+                try {
+                    ReleaseContext strict = validateVaultReleaseRequest(ctx.request(), store);
+                    Transaction already = combineStoredVaultRelease(strict);
+                    if (already != null) {
+                        Sha256Hash releaseHash =
+                                submitVaultReleaseBlock(strict, already, store);
+                        logScheduledRelease(anchor, burn, strict, releaseHash);
+                        return;
+                    }
+                    pendingMultisig = strict;
+                } catch (Exception invalid) {
+                    logger.info("Peg-out vault {} cannot request operator signatures: {}",
+                            burn.getVaultRef(), invalid.getMessage());
+                    return;
+                }
+            } else {
+                logger.warn("Peg-out: vault release not signed (vault {}), skipping",
+                        burn.getVaultRef());
+                return;
+            }
+        }
+        // R6: collect partial signatures outside the vault lock. A hanging
+        // operator is bounded by the short deadline and cannot prevent the M
+        // responding operators from completing the release.
+        if (pendingMultisig != null) {
+            collectVaultReleasePartials(pendingMultisig, store);
+            synchronized (releaseLock(pendingKey)) {
+                // Re-check pending state under the lock: a concurrent retry or
+                // another coordinator may have already written the release.
+                if (handlePendingRelease(vault, burn.getVaultRef(), pendingKey, store) != null) {
+                    return;
+                }
+                ReleaseContext fresh;
+                try {
+                    fresh = validateVaultReleaseRequest(pendingMultisig.request(), store);
+                } catch (Exception invalid) {
+                    logger.info("Peg-out vault {} release request no longer valid: {}",
+                            burn.getVaultRef(), invalid.getMessage());
+                    return;
+                }
+                Transaction signedTx = combineStoredVaultRelease(fresh);
+                if (signedTx == null) {
+                    logger.info("Peg-out vault {} waiting for {}/{} operator signatures; skipping",
+                            burn.getVaultRef(),
+                            vaultReleaseSignatureStore.count(fresh.request()),
+                            fresh.threshold());
+                    return;
+                }
+                Sha256Hash releaseHash = submitVaultReleaseBlock(fresh, signedTx, store);
+                logScheduledRelease(anchor, burn, fresh, releaseHash);
+            }
         }
     }
 
     /**
-     * F6: the release decision and pending-marker write run under the vault's
-     * per-vault lock. The caller already verified there is no live pending
-     * release; submitVaultReleaseBlock writes the marker before returning while
-     * the lock is still held.
+     * F6/R6: the release decision and pending-marker write run under the
+     * vault's per-vault lock. All non-network validation and deterministic
+     * transaction construction happen here; operator collection does not.
      */
-    private void releaseVaultBurnLocked(AnchorRecord anchor, LayerAnchor.AnchorBurn burn,
-            VaultRecord vault, BlockStoreInterface store) throws Exception {
+    private ReleaseContext prepareVaultRelease(AnchorRecord anchor,
+            LayerAnchor.AnchorBurn burn, VaultRecord vault, BlockStoreInterface store)
+            throws Exception {
         // R5: peg-out is ALL-OR-NOTHING per vault. A partial burn is rejected:
         // returning the remainder as a change output would strand it (the vault
         // record is marked spent, so the change UTXO would have no unspent
@@ -1414,12 +1579,12 @@ public class BridgeService {
         if (burn.getAmount() != vault.getAmount()) {
             logger.warn("Peg-out burn amount {} does not match vault amount {} for {} (partial burns rejected)",
                     burn.getAmount(), vault.getAmount(), burn.getVaultRef());
-            return;
+            return null;
         }
         if (!burn.getTokenIdHex().equals(vault.getTokenIdHex())) {
             logger.warn("Peg-out burn token {} does not match vault token {}",
                     burn.getTokenIdHex(), vault.getTokenIdHex());
-            return;
+            return null;
         }
 
         // FLOW INVARIANT (per token, per L1 chain): cumulative L1->L0 (released)
@@ -1435,64 +1600,24 @@ public class BridgeService {
             logger.warn("Peg-out {} amount {} exceeds the still-locked {} of token {} on chain {}; "
                     + "L1->L0 would exceed L0->L1, rejecting", burn.getVaultRef(), burn.getAmount(),
                     stillLocked, burn.getTokenIdHex(), anchor.getChainId());
-            return;
+            return null;
         }
 
-        ReleaseContext ctx;
         try {
             // Legacy local release keeps the historical permissive output
             // check (existing test fixtures omit the peg-in transaction);
             // coordinated C4 releases re-validate the unspent output before
             // any operator signs or any block is built.
-            ctx = resolveReleaseContext(anchor, burn, store, false);
+            return resolveReleaseContext(anchor, burn, store, false);
         } catch (VaultReleaseException invalid) {
             logger.warn("Peg-out burn {} on chain {} skipped: {}",
                     burn.getVaultRef(), anchor.getChainId(), invalid.getMessage());
-            return;
+            return null;
         }
-        Transaction signedTx;
-        if (canSignVaultRelease()) {
-            // Dev/legacy path: this node holds the full local threshold and
-            // signs all required signatures itself. Production C4 refuses
-            // this configuration at startup (validateColocatedVaultKeys).
-            if (!signVaultRelease(ctx.unsignedTx())) {
-                logger.warn("Peg-out: vault release not signed (vault {}), skipping",
-                        burn.getVaultRef());
-                return;
-            }
-            signedTx = ctx.unsignedTx();
-        } else if (isMultisigVault()) {
-            // C4: independent operators provide partial signatures. The
-            // request is strictly re-validated (confirmed finalized anchor,
-            // matching burn, unspent vault output) before collection.
-            ReleaseContext strict;
-            try {
-                strict = validateVaultReleaseRequest(ctx.request(), store);
-            } catch (Exception invalid) {
-                logger.info("Peg-out vault {} cannot request operator signatures: {}",
-                        burn.getVaultRef(), invalid.getMessage());
-                return;
-            }
-            try {
-                signedTx = tryCombineVaultRelease(strict, store);
-            } catch (Exception combineFailure) {
-                logger.warn("Peg-out vault {} signature combination failed: {}",
-                        burn.getVaultRef(), combineFailure.getMessage());
-                return;
-            }
-            if (signedTx == null) {
-                logger.info("Peg-out vault {} waiting for {}/{} operator signatures; skipping",
-                        burn.getVaultRef(),
-                        vaultReleaseSignatureStore.count(ctx.request()),
-                        strict.threshold());
-                return;
-            }
-        } else {
-            logger.warn("Peg-out: vault release not signed (vault {}), skipping",
-                    burn.getVaultRef());
-            return;
-        }
-        Sha256Hash releaseHash = submitVaultReleaseBlock(ctx, signedTx, store);
+    }
+
+    private void logScheduledRelease(AnchorRecord anchor, LayerAnchor.AnchorBurn burn,
+            ReleaseContext ctx, Sha256Hash releaseHash) throws Exception {
         logger.info("Peg-out: scheduled {} to {} for vault {} in release block {} (burn from anchor {}:{})",
                 ctx.releaseInfo().getAmount(), burn.getRecipient(), burn.getVaultRef(), releaseHash,
                 anchor.getChainId(), anchor.getL1Height());
@@ -1955,9 +2080,14 @@ public class BridgeService {
             return;
         }
 
-        List<UTXO> outputs = getRemoteBalances(l0Urls);
+        List<UTXO> outputs = getRemoteBalances(l0Urls, store);
+        java.util.Set<String> issuedOutpoints = new java.util.HashSet<>();
         for (UTXO output : outputs) {
             try {
+                String outpointKey = output.getBlockHashHex() + ":" + output.getIndex();
+                if (issuedOutpoints.contains(outpointKey)) {
+                    continue;
+                }
                 // A ledger-preserving reset replays the old BIG ledger in
                 // genesis instead of re-minting each lock. Skip exactly those
                 // outpoints, or the same collateral would be minted twice.
@@ -2070,6 +2200,7 @@ public class BridgeService {
                         output.getBlockHash(), output.getIndex(), store, bridgeProof)) {
                     continue;
                 }
+                issuedOutpoints.add(outpointKey);
                 // C-2: do NOT write the issued marker before confirmation. The
                 // L1CrosstangleHandler writes it at confirm and removes it on
                 // unconfirm, keyed by the issuance block hash, so a reorged or
@@ -2284,49 +2415,61 @@ public class BridgeService {
     private byte[] fetchVerifiedL0Proof(java.util.List<String> l0Urls,
             Sha256Hash lockBlockHash, int txIndex, Sha256Hash expectedTxHash,
             BlockStoreInterface store) {
-        try {
-            net.bigtai.bridge.lightclient.BridgeLightClientState trusted =
-                    net.bigtai.bridge.lightclient.BridgeLightClientStore.current(
-                            "L0", networkParameters, store);
-            Map<String, Object> request = new HashMap<>();
-            request.put("fromEpoch", trusted.getEpoch());
-            request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
-            request.put("targetEpoch", "latest");
-            request.put("lockBlockHash", lockBlockHash.toString());
-            request.put("txIndex", txIndex);
-            // getBridgeProof answers with the dataHex binary envelope; the
-            // shared client verifies each endpoint reply (the bundle must
-            // finalize and prove this exact lock block) before accepting it and
-            // fails over to the next endpoint otherwise.
-            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request,
-                    candidate -> {
-                        try {
-                            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
-                                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(candidate);
-                            if (!"L0".equals(proof.getSourceChainId())
-                                    || proof.getCheckpointEpoch() <= 0) {
+        // R3: fall back through recent trusted states newest first so an
+        // orphaned justified checkpoint cannot freeze peg-in proofs.
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
+                net.bigtai.bridge.lightclient.BridgeLightClientStore.recentTrustedStates(
+                        "L0", networkParameters, store,
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                .MAX_RECENT_TRUSTED_STATES);
+        for (net.bigtai.bridge.lightclient.BridgeLightClientState trusted : starts) {
+            if (trusted == null || trusted.getCheckpointHash() == null) {
+                continue;
+            }
+            try {
+                Map<String, Object> request = new HashMap<>();
+                request.put("fromEpoch", trusted.getEpoch());
+                request.put("fromCheckpoint", trusted.getCheckpointHash().toString());
+                request.put("targetEpoch", "latest");
+                request.put("lockBlockHash", lockBlockHash.toString());
+                request.put("txIndex", txIndex);
+                // getBridgeProof answers with the dataHex binary envelope; the
+                // shared client verifies each endpoint reply (the bundle must
+                // finalize and prove this exact lock block) before accepting it and
+                // fails over to the next endpoint otherwise.
+                byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request,
+                        candidate -> {
+                            try {
+                                net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                                        net.bigtai.bridge.lightclient.BridgeProofBundle.parse(candidate);
+                                if (!"L0".equals(proof.getSourceChainId())
+                                        || proof.getCheckpointEpoch() <= 0) {
+                                    return false;
+                                }
+                                net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                        .verifyFinalizedChain(proof.getSourceChainId(),
+                                                proof.getCertificates(), proof.getCheckpointEpoch(),
+                                                proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                                                networkParameters, store);
+                                net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                                        proof.verifyBlock(networkParameters);
+                                return verified != null
+                                        && lockBlockHash.equals(verified.getBlockHash())
+                                        && verified.getTransaction() != null
+                                        && expectedTxHash.equals(verified.getTransaction().getHash());
+                            } catch (Exception invalid) {
                                 return false;
                             }
-                            net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                    .verifyFinalizedChain(proof.getSourceChainId(),
-                                            proof.getCertificates(), proof.getCheckpointEpoch(),
-                                            proof.getCheckpointHash(), proof.getConfirmedRoot(),
-                                            networkParameters, store);
-                            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
-                                    proof.verifyBlock(networkParameters);
-                            return verified != null
-                                    && lockBlockHash.equals(verified.getBlockHash())
-                                    && verified.getTransaction() != null
-                                    && expectedTxHash.equals(verified.getTransaction().getHash());
-                        } catch (Exception invalid) {
-                            return false;
-                        }
-                    });
-            return raw != null && raw.length > 0 ? raw : null;
-        } catch (Exception e) {
-            logger.debug("No verified L0 bridge proof for {}: {}", lockBlockHash, e.getMessage());
-            return null;
+                        });
+                if (raw != null && raw.length > 0) {
+                    return raw;
+                }
+            } catch (Exception e) {
+                logger.debug("No verified L0 bridge proof from trusted epoch {} for {}: {}",
+                        trusted.getEpoch(), lockBlockHash, e.getMessage());
+            }
         }
+        return null;
     }
 
     /**
@@ -2358,55 +2501,81 @@ public class BridgeService {
             lastUpdateBaseEpoch = current.getEpoch();
             lastUpdateBaseHash = current.getCheckpointHash().toString();
             lastUpdateAttemptMs = now;
-            Map<String, Object> request = new HashMap<>();
-            request.put("fromEpoch", current.getEpoch());
-            request.put("fromCheckpoint", current.getCheckpointHash().toString());
-            request.put("targetEpoch", "latest");
-            // getBridgeUpdate answers with the dataHex binary envelope; the
-            // shared client verifies each endpoint reply advances our trusted
-            // state before accepting it and fails over otherwise.
+            // R3: fall back through recent trusted states newest first so an
+            // orphaned justified checkpoint cannot freeze L0->L1 proofs.
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore.recentTrustedStates(
+                            "L0", networkParameters, store,
+                            net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                    .MAX_RECENT_TRUSTED_STATES);
             Object[] verifiedUpdate = new Object[1];
             net.bigtai.bridge.lightclient.BridgeLightClientState[] verifiedTarget =
                     new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
-            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request,
-                    candidate -> {
-                        try {
-                            net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
-                                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(
-                                            candidate);
-                            if (!"L0".equals(update.getSourceChainId())) {
-                                return false;
-                            }
-                            net.bigtai.bridge.lightclient.BridgeLightClientState target =
-                                    net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                            .verifyFinalizedFrom(current, update.getCertificates(),
-                                                    update.getCheckpointEpoch(),
-                                                    update.getCheckpointHash(),
-                                                    update.getConfirmedRoot(),
-                                                    update.getSourceChainId());
-                            if (target.getEpoch() <= current.getEpoch()) {
-                                return false;
-                            }
-                            long lag = Math.max(update.getCheckpointEpoch(),
-                                    current.getEpoch()) - current.getEpoch();
-                            if (lag > net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                    .maxStartLagEpochs(networkParameters)) {
-                                // F1: a proof starting from a trusted checkpoint
-                                // older than the withdrawal window can no longer
-                                // validate on the receiving chain. Do not build
-                                // an update block every node will reject.
-                                logger.info("L1 light-client update deferred: trusted checkpoint "
-                                        + "epoch {} is {} epochs behind target; a fresh bootstrap "
-                                        + "is required", current.getEpoch(), lag);
-                                return false;
-                            }
-                            verifiedUpdate[0] = update;
-                            verifiedTarget[0] = target;
-                            return true;
-                        } catch (Exception invalid) {
-                            return false;
-                        }
-                    });
+            byte[] raw = null;
+            for (net.bigtai.bridge.lightclient.BridgeLightClientState start : starts) {
+                if (start == null || start.getCheckpointHash() == null) {
+                    continue;
+                }
+                Map<String, Object> request = new HashMap<>();
+                request.put("fromEpoch", start.getEpoch());
+                request.put("fromCheckpoint", start.getCheckpointHash().toString());
+                request.put("targetEpoch", "latest");
+                try {
+                    // getBridgeUpdate answers with the dataHex binary envelope;
+                    // the shared client verifies each endpoint reply advances
+                    // our trusted state before accepting it and fails over
+                    // otherwise.
+                    raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request,
+                            candidate -> {
+                                try {
+                                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                                            net.bigtai.bridge.lightclient.BridgeLightClientUpdate
+                                                    .parse(candidate);
+                                    if (!"L0".equals(update.getSourceChainId())) {
+                                        return false;
+                                    }
+                                    net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                                            net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                                    .verifyFinalizedFrom(start,
+                                                            update.getCertificates(),
+                                                            update.getCheckpointEpoch(),
+                                                            update.getCheckpointHash(),
+                                                            update.getConfirmedRoot(),
+                                                            update.getSourceChainId());
+                                    if (target.getEpoch() <= current.getEpoch()) {
+                                        return false;
+                                    }
+                                    long lag = Math.max(update.getCheckpointEpoch(),
+                                            Math.max(current.getEpoch(), start.getEpoch()))
+                                            - start.getEpoch();
+                                    if (lag > net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                            .maxStartLagEpochs(networkParameters)) {
+                                        // F1: a proof starting from a trusted
+                                        // checkpoint older than the withdrawal
+                                        // window can no longer validate on the
+                                        // receiving chain. Do not build an
+                                        // update block every node will reject.
+                                        logger.info("L1 light-client update deferred: trusted "
+                                                + "checkpoint epoch {} is {} epochs behind target; "
+                                                + "a fresh bootstrap is required",
+                                                start.getEpoch(), lag);
+                                        return false;
+                                    }
+                                    verifiedUpdate[0] = update;
+                                    verifiedTarget[0] = target;
+                                    return true;
+                                } catch (Exception invalid) {
+                                    return false;
+                                }
+                            });
+                    if (raw != null && raw.length > 0 && verifiedUpdate[0] != null) {
+                        break;
+                    }
+                } catch (Exception unavailable) {
+                    logger.debug("No L1 light-client update from trusted epoch {}: {}",
+                            start.getEpoch(), unavailable.getMessage());
+                }
+            }
             if (raw == null || raw.length == 0 || verifiedUpdate[0] == null) {
                 return false;
             }
@@ -2438,7 +2607,8 @@ public class BridgeService {
         return vaultAddress().getHash160();
     }
 
-    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls) throws Exception {
+    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls,
+            BlockStoreInterface store) throws Exception {
         // Balance lookup is keyed on the output address' hash160, which for an
         // M-of-N vault is the P2SH hash of the redeem script — NOT the hash160 of
         // any single vault key. Using the single-key hash here silently skipped
@@ -2446,34 +2616,136 @@ public class BridgeService {
         // observed, so nothing was minted).
         List<String> keyStrHex = new ArrayList<>();
         keyStrHex.add(Utils.HEX.encode(vaultBalanceKeyHash160()));
-        byte[] body = Json.jsonmapper().writeValueAsString(keyStrHex)
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         // N3: L0 endpoints are untrusted availability relays. Query every
-        // endpoint and union the lock candidates, so a lying/hiding first
-        // endpoint cannot censor a lock that an honest endpoint reports. Each
-        // candidate still goes through the per-lock block/value/proof checks
-        // below; funds cannot be forged by adding an output here.
-        java.util.Map<String, UTXO> merged = new java.util.LinkedHashMap<>();
+        // endpoint and retain ALL lock candidates, including conflicting
+        // reports for the same outpoint (e.g. a lying first reply with
+        // confirmed=false or a wrong value). De-duplicating by outpoint with
+        // putIfAbsent let a lying first endpoint shadow the honest report.
+        // Each candidate still goes through the per-lock block/value/proof
+        // checks below; funds cannot be forged by adding an output here, and
+        // processPegInFromL0 stops after the first issued candidate per
+        // outpoint.
+        java.util.List<UTXO> candidates = new java.util.ArrayList<>();
         boolean anySuccess = false;
         Exception lastFailure = null;
         for (String base : l0Urls) {
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            String endpointKey = balanceCursorKey(base);
+            String cursor = loadBalanceCursor(store, endpointKey);
             try {
-                byte[] response = OkHttp3Util.post(
-                        AnchorConfiguration.paths(java.util.List.of(base),
-                                ReqCmd.getBalances.name()), body);
-                anySuccess = true;
-                GetBalancesResponse r = jsonmapper.readValue(response, GetBalancesResponse.class);
-                if (r == null || r.getOutputs() == null) {
-                    continue;
-                }
-                for (UTXO utxo : r.getOutputs()) {
-                    if (utxo == null || utxo.getValue() == null
-                            || utxo.getValue().getValue().signum() <= 0) {
-                        continue;
+                int processed = 0;
+                boolean endpointHadSuccess = false;
+                while (processed < MAX_BALANCE_OUTPUTS_PER_ENDPOINT) {
+                    java.util.Map<String, Object> pageRequest = new java.util.LinkedHashMap<>();
+                    pageRequest.put("keys", keyStrHex);
+                    pageRequest.put("limit", BALANCE_PAGE_LIMIT);
+                    if (cursor != null && !cursor.isBlank()) {
+                        String[] parts = cursor.split(":", 2);
+                        if (parts.length == 2) {
+                            pageRequest.put("afterTxHash", parts[0]);
+                            try {
+                                pageRequest.put("afterIndex", Long.parseLong(parts[1]));
+                            } catch (NumberFormatException malformed) {
+                                pageRequest.put("afterIndex", 0L);
+                            }
+                        }
                     }
-                    String key = utxo.getBlockHashHex() + ":" + utxo.getHashHex()
-                            + ":" + utxo.getIndex();
-                    merged.putIfAbsent(key, utxo);
+                    byte[] response = OkHttp3Util.post(
+                            AnchorConfiguration.paths(java.util.List.of(base),
+                                    ReqCmd.getBalances.name()),
+                            Json.jsonmapper().writeValueAsBytes(pageRequest));
+                    GetBalancesResponse r = jsonmapper.readValue(response,
+                            GetBalancesResponse.class);
+                    endpointHadSuccess = true;
+                    anySuccess = true;
+                    if (r == null || r.getOutputs() == null) {
+                        clearBalanceCursor(store, endpointKey);
+                        break;
+                    }
+                    java.util.List<UTXO> page = new java.util.ArrayList<>(r.getOutputs());
+                    if (r.getHasMore() == null) {
+                        // Legacy endpoint: it returned the full list and no
+                        // cursor metadata. Sort deterministically and resume
+                        // from our own cursor within the bounded work window.
+                        page.sort(java.util.Comparator
+                                .comparing((UTXO u) -> u.getTxHash() == null ? ""
+                                        : u.getTxHash().toString())
+                                .thenComparingLong(UTXO::getIndex));
+                        String cursorHash = null;
+                        long cursorIndex = -1L;
+                        if (cursor != null) {
+                            int sep = cursor.lastIndexOf(':');
+                            if (sep > 0) {
+                                cursorHash = cursor.substring(0, sep);
+                                try {
+                                    cursorIndex = Long.parseLong(cursor.substring(sep + 1));
+                                } catch (NumberFormatException malformed) {
+                                    cursorHash = null;
+                                }
+                            }
+                        }
+                        boolean reachedEnd = true;
+                        String lastKey = cursor;
+                        for (UTXO utxo : page) {
+                            if (utxo == null || utxo.getTxHash() == null) {
+                                continue;
+                            }
+                            if (cursorHash != null) {
+                                int cmp = utxo.getTxHash().toString().compareTo(cursorHash);
+                                if (cmp < 0 || (cmp == 0 && utxo.getIndex() <= cursorIndex)) {
+                                    continue;
+                                }
+                            }
+                            String rowKey = utxo.getTxHash() + ":" + utxo.getIndex();
+                            if (processed >= MAX_BALANCE_OUTPUTS_PER_ENDPOINT) {
+                                reachedEnd = false;
+                                break;
+                            }
+                            processed++;
+                            lastKey = rowKey;
+                            if (utxo.getValue() != null
+                                    && utxo.getValue().getValue().signum() > 0) {
+                                candidates.add(utxo);
+                            }
+                        }
+                        if (reachedEnd) {
+                            clearBalanceCursor(store, endpointKey);
+                        } else if (lastKey != null) {
+                            saveBalanceCursor(store, endpointKey, lastKey);
+                            cursor = lastKey;
+                        }
+                        break;
+                    }
+                    for (UTXO utxo : page) {
+                        processed++;
+                        if (utxo == null || utxo.getValue() == null
+                                || utxo.getValue().getValue().signum() <= 0) {
+                            continue;
+                        }
+                        candidates.add(utxo);
+                    }
+                    String nextCursor = r.getNextTxHash() != null && r.getNextIndex() != null
+                            ? r.getNextTxHash() + ":" + r.getNextIndex()
+                            : null;
+                    if (Boolean.TRUE.equals(r.getHasMore()) && nextCursor != null) {
+                        cursor = nextCursor;
+                        saveBalanceCursor(store, endpointKey, cursor);
+                        if (processed >= MAX_BALANCE_OUTPUTS_PER_ENDPOINT) {
+                            logger.debug("L0 balance scan from {} paused at {} outputs; resumes next poll",
+                                    base, processed);
+                            break;
+                        }
+                    } else {
+                        clearBalanceCursor(store, endpointKey);
+                        cursor = null;
+                        break;
+                    }
+                }
+                if (!endpointHadSuccess) {
+                    lastFailure = new IllegalStateException(
+                            "no balance page read from " + base);
                 }
             } catch (Exception e) {
                 lastFailure = e;
@@ -2483,7 +2755,53 @@ public class BridgeService {
         if (!anySuccess && lastFailure != null) {
             throw lastFailure;
         }
-        return new ArrayList<>(merged.values());
+        return candidates;
+    }
+
+    private String balanceCursorKey(String base) {
+        String chainId = networkParameters == null ? "" : networkParameters.getChainId();
+        return chainId + "|" + Sha256Hash.of(base.trim().replaceAll("/+$", "")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String loadBalanceCursor(BlockStoreInterface store, String key) {
+        if (store == null || key == null || key.isEmpty()) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(BALANCE_CURSOR_SERVICE, key);
+            if (raw == null || raw.length == 0) {
+                return null;
+            }
+            String value = new String(raw, java.nio.charset.StandardCharsets.UTF_8).trim();
+            return value.isEmpty() ? null : value;
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
+
+    private static void saveBalanceCursor(BlockStoreInterface store, String key, String value) {
+        if (store == null || key == null || key.isEmpty() || value == null) {
+            return;
+        }
+        try {
+            store.savePosState(BALANCE_CURSOR_SERVICE, key,
+                    value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception unwritable) {
+            // A lost cursor only means the next poll rescans from the start;
+            // the bounded work window still protects the node.
+        }
+    }
+
+    private static void clearBalanceCursor(BlockStoreInterface store, String key) {
+        if (store == null || key == null || key.isEmpty()) {
+            return;
+        }
+        try {
+            store.deletePosState(BALANCE_CURSOR_SERVICE, key);
+        } catch (Exception ignore) {
+            // best effort
+        }
     }
 
     /**
@@ -2495,15 +2813,42 @@ public class BridgeService {
     private Block getRemoteBlock(java.util.List<String> l0Urls, String blockHashHex) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("hashHex", blockHashHex);
-        byte[] data = OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.getBlockByHash.name()),
-                Json.jsonmapper().writeValueAsString(params));
-        Block block = networkParameters.getDefaultSerializer().makeBlock(data);
-        if (block == null || block.getHash() == null
-                || !block.getHashAsString().equalsIgnoreCase(blockHashHex)) {
-            throw new BlockStoreException(
-                    "L0 returned a block whose hash does not match the requested " + blockHashHex);
+        String requestBody = Json.jsonmapper().writeValueAsString(params);
+        Exception lastFailure = null;
+        // N3: verify each endpoint's block independently. Asking the shared
+        // failover helper for one reply stopped at the first syntactically
+        // valid response even when it was a wrong block or missing dataHex,
+        // aborting the lock on that poll instead of asking the honest endpoint.
+        for (String base : l0Urls) {
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            try {
+                String url = AnchorConfiguration.paths(java.util.List.of(base),
+                        ReqCmd.getBlockByHash.name())[0];
+                byte[] data = OkHttp3Util.postAndGetBlock(url, requestBody);
+                if (data == null || data.length == 0) {
+                    throw new BlockStoreException(
+                            "L0 endpoint " + base + " returned no block data for " + blockHashHex);
+                }
+                Block block = networkParameters.getDefaultSerializer().makeBlock(data);
+                if (block == null || block.getHash() == null
+                        || !block.getHashAsString().equalsIgnoreCase(blockHashHex)) {
+                    throw new BlockStoreException(
+                            "L0 endpoint " + base + " returned a block whose hash does not match "
+                                    + blockHashHex);
+                }
+                return block;
+            } catch (Exception e) {
+                lastFailure = e;
+                logger.debug("L0 block fetch failed from {} for {}: {}",
+                        base, blockHashHex, e.getMessage());
+            }
         }
-        return block;
+        if (lastFailure != null) {
+            throw lastFailure;
+        }
+        throw new BlockStoreException("Cannot fetch L0 block " + blockHashHex + ": no endpoints");
     }
 
     /**

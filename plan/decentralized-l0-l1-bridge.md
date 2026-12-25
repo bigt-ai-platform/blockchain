@@ -455,3 +455,66 @@ failing code is untouched by this pass and fixing it changes L0 consensus
 weight derivation, so it requires explicit approval and the shared fresh
 genesis cut. See `plan/verification/2026-12-25-bridge-review/README.md` for
 counts and evidence.
+
+### N3 failover follow-up (2026-12-25, ninth pass)
+
+- `AnchorService.postAnchor` now posts each anchor independently to every
+  configured L0 endpoint, so a lying first endpoint answering `200 {}` cannot
+  swallow the anchor.
+- `selectL0AnchorPlans` returns one plan per distinct usable L0 state (bounded
+  to 8), and `postAnchor` builds and submits an anchor for each plan, so a
+  stale first state or a real-but-too-new checkpoint cannot stop the honest
+  state from being offered to L0.
+- `BridgeService.getRemoteBalances` retains all per-endpoint lock candidates
+  (no first-reply-by-outpoint shadowing), and `processPegInFromL0` stops after
+  the first issued candidate per outpoint. `getRemoteBlock` verifies each
+  endpoint's block independently and fails over on a wrong hash or missing
+  `dataHex`.
+- Tests: `AnchorL0StateFailoverTest` (independent posting, stale-first and
+  too-new-first plans), `BridgeBalanceEndpointMergeTest` (false confirmed,
+  wrong value, wrong block). Mutations to first-success posting, first-plan
+  selection and first-reply-per-outpoint all fail these tests.
+- N4 inactivity-leak double subtraction (approved): `DatabaseFullBlockStore`
+  tracks bondless active rows whose weight base is the mutable stake row (no
+  block hash, no configured genesis seed) and skips re-subtracting the `v2`
+  weight-only leak delta that `applyInactivityLeak` already applied to that
+  row. Configured genesis seeds keep subtracting their deltas from the genesis
+  amount. Test: `BondlessLeakOnceDbTest`; `AttestationStallReproIT` passes
+  (4/4) and full `mvn -B verify` is green including L1. This changes L0
+  consensus weight derivation from genesis and requires the shared fresh-genesis
+  cut on every node.
+
+### Review fixes (2026-12-25, tenth pass: R1–R6)
+
+- **R1 anchor behind an empty anchor:** `AnchorService.validateNewAnchorPosition`
+  (shared by validation and confirmation) allows an anchor behind the latest
+  light-client epoch only when it carries at least one burn; empty lagging
+  anchors and same-epoch checkpoint forks remain invalid. Existing recent-start,
+  branch-conflict and finality checks are unchanged.
+- **R2 L0 endpoint merge:** `L0AnchorFetcher` queries/pages every endpoint
+  independently, dedupes exact rows by value, keeps conflicting copies and
+  sorts deterministically. `AnchorService.fetchConfirmedL0BurnIdentities` and
+  `AnchorWatcherService` use it.
+- **R3 orphaned trusted state fallback:** `BridgeLightClientStore.recentTrustedStates`
+  (bounded newest-first current/history/bootstrap) is exposed through
+  `ReqCmd.getBridgeStates` on L0/L1 dispatchers and used by L0 state fetching,
+  anchor verification, lock-proof fetch and light-client update; out-of-window
+  starts still fail.
+- **R4 snapshot splitting:** snapshot rows no longer truncate history; oversized
+  state lists are split into linked chunks under synthetic keys and
+  reconstructed identically, so old burn releases remain valid.
+- **R5 F5 slashing implementation:** `BridgeSigningRecord` + `SlashingService`
+  predicates + `ServiceBaseCheck`/`StakeService` evidence acceptance/apply +
+  `submitSlashingProof` support + honest signing guard in
+  `ValidatorDutyService`. This is a consensus acceptance change from genesis.
+- **R6 custody liveness and abuse limits:** operator signatures are collected
+  outside the vault lock with a bounded parallel deadline and early threshold
+  return, pending release is rechecked under the lock, balance candidates are
+  capped per endpoint, and the `processPegOut` endpoint is admin-gated plus
+  single-flight/rate-limited.
+
+Tests: `L0AnchorFetcherTest`, `BridgeLightClientStoreTest` R3/R4 cases,
+`BridgeSidecarSlashingTest`, `VaultReleaseCustodyTest` hanging-operator case;
+existing bridge/layer0/servercore targets pass. R1/R5 require the shared
+fresh-genesis, identical-image cut; no production deployment or multi-node
+drill was run from agent work.

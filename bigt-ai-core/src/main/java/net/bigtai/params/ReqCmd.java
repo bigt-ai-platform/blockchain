@@ -8,7 +8,7 @@ public enum ReqCmd {
 	// Block
 	submitTransaction, submitTransactions, getBlockByHash, getBlocksByHashList, findBlockEvaluation, searchBlockByBlockHashs, batchBlock,
 	// Bridge
-	processPegIn, processPegOut, getBridgeInfo, getBridgeState, getBridgeProof,
+	processPegIn, processPegOut, getBridgeInfo, getBridgeState, getBridgeStates, getBridgeProof,
 	getBridgeUpdate,
 	getBridgeBootstrapState,
 	// C4 decentralized vault custody: operator partial-signature protocol

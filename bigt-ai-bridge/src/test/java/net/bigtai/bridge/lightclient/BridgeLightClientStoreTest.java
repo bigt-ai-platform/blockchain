@@ -695,7 +695,7 @@ public class BridgeLightClientStoreTest {
     }
 
     @Test
-    public void oversizedSnapshotPrunesInsteadOfSilentlySkippingTheWrite() throws Exception {
+    public void oversizedSnapshotSplitsAcrossLinkedChunksWithoutDroppingHistory() throws Exception {
         PQKey a = PQKey.createNew();
         ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
         Sha256Hash cp0 = Sha256Hash.of("oversize-cp0".getBytes());
@@ -706,7 +706,8 @@ public class BridgeLightClientStoreTest {
         fake.params = params;
         BlockStoreInterface store = fake.proxy();
         List<BridgeLightClientState> many = new ArrayList<>();
-        for (int i = 0; i <= 65536; i++) {
+        many.add(new BridgeLightClientState("L0", 0, cp0, Sha256Hash.ZERO_HASH, set));
+        for (int i = 1; i <= 65536; i++) {
             many.add(new BridgeLightClientState("L0", i,
                     Sha256Hash.of(("oversize-cp-" + i).getBytes()),
                     Sha256Hash.of(("oversize-root-" + i).getBytes()), set));
@@ -720,10 +721,13 @@ public class BridgeLightClientStoreTest {
         byte[] raw = fake.posState.get(BridgeLightClientStore.SERVICE + "\u0000"
                 + "branch_a:L0:" + anchor);
         assertNotNull(raw,
-                "an oversized state list must be pruned and written, not silently dropped");
+                "an oversized state list must be written as linked chunks, not silently dropped");
         List<BridgeLightClientState> stored = BridgeLightClientStore.branchStates(
                 "L0", anchor, params, store);
-        assertTrue(stored.size() <= 65537);
+        assertEquals(many.size(), stored.size(),
+                "R4: splitting must not truncate any historical state");
+        assertEquals(0L, stored.get(0).getEpoch(),
+                "R4: the oldest state (needed by an old burn release) must remain");
         assertEquals(65536L, stored.get(stored.size() - 1).getEpoch());
     }
 
@@ -749,6 +753,173 @@ public class BridgeLightClientStoreTest {
         assertTrue(rejected.getMessage().contains("recent-start window"),
                 "a checkpoint older than the validator withdrawal delay cannot start a proof: "
                         + rejected.getMessage());
+    }
+
+    @Test
+    public void recentTrustedStatesExposeOlderTrustedCheckpointsNewestFirst() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("recent-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("recent-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("recent-cp2".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        TestBridgeStore fake = new TestBridgeStore();
+        fake.params = params;
+        BlockStoreInterface store = fake.proxy();
+        BridgeLightClientState s1 = new BridgeLightClientState("L0", 1, cp1,
+                Sha256Hash.of("recent-root-1".getBytes()), set);
+        BridgeLightClientState s2 = new BridgeLightClientState("L0", 2, cp2,
+                Sha256Hash.of("recent-root-2".getBytes()), set);
+        BridgeLightClientStore.apply("L0", s1, Sha256Hash.of("recent-anchor-1".getBytes()), store);
+        BridgeLightClientStore.apply("L0", s2, Sha256Hash.of("recent-anchor-2".getBytes()), store);
+
+        List<BridgeLightClientState> recent = BridgeLightClientStore.recentTrustedStates(
+                "L0", params, store, 8);
+        assertEquals(List.of(2L, 1L, 0L),
+                recent.stream().map(BridgeLightClientState::getEpoch).toList(),
+                "R3: current, verified history and bootstrap must be offered newest first");
+        assertEquals(2, BridgeLightClientStore.recentTrustedStates("L0", params, store, 2).size(),
+                "R3: the fallback list must stay bounded");
+        assertEquals(cp1, recent.get(1).getCheckpointHash(),
+                "R3: an earlier trusted state remains available after an orphaned latest state");
+    }
+
+    @Test
+    public void orphanedEpochFallsBackToCertifiedEpochsInEitherStateOrder() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("orphan-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("orphan-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("orphan-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("orphan-cp3".getBytes());
+        Sha256Hash orphanRoot = Sha256Hash.of("orphan-root-1".getBytes());
+        Sha256Hash root2 = Sha256Hash.of("orphan-root-2".getBytes());
+        Sha256Hash root3 = Sha256Hash.of("orphan-root-3".getBytes());
+        TestParams params = new TestParams();
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState orphan = new BridgeLightClientState("L0", 1, cp1,
+                orphanRoot, set);
+        BridgeCheckpointCertificate c02 = cert("L0", 0, cp0, 2, cp2, root2, set,
+                List.of(a));
+        BridgeCheckpointCertificate c23 = cert("L0", 2, cp2, 3, cp3, root3, set,
+                List.of(a));
+        BridgeLightClientState expected = new BridgeLightClientState("L0", 3, cp3, root3, set);
+
+        for (List<BridgeLightClientState> branchStates : List.of(
+                List.of(boot, orphan), List.of(orphan, boot))) {
+            BridgeLightClientState verified = BridgeLightClientStore.verifyFinalizedFromStates(
+                    "L0", branchStates, List.of(c02, c23), 2, cp2, root2, params);
+            assertEquals(expected, verified,
+                    "R3: a certified E+3 chain must resume from the trusted E=0 state even "
+                            + "when an orphaned E+1 checkpoint is in the branch snapshot");
+        }
+    }
+
+    private static ValidatorSetSnapshot uniqueSet(int seed) {
+        byte[] pubkey = new byte[8];
+        pubkey[4] = (byte) (seed >>> 24);
+        pubkey[5] = (byte) (seed >>> 16);
+        pubkey[6] = (byte) (seed >>> 8);
+        pubkey[7] = (byte) seed;
+        return ValidatorSetSnapshot.of(List.of(new ValidatorSetSnapshot.Validator(
+                pubkey, BigInteger.ONE)));
+    }
+
+    private static ValidatorSetSnapshot hugeSet(int seed, int keyLength) {
+        List<ValidatorSetSnapshot.Validator> entries = new ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            byte[] pubkey = new byte[keyLength];
+            pubkey[0] = (byte) (seed >>> 8);
+            pubkey[1] = (byte) seed;
+            pubkey[2] = (byte) (i >>> 8);
+            pubkey[3] = (byte) i;
+            entries.add(new ValidatorSetSnapshot.Validator(pubkey, BigInteger.ONE));
+        }
+        return ValidatorSetSnapshot.of(entries);
+    }
+
+    @Test
+    public void snapshotWithMoreValidatorSetsThanOneChunkRetainsEveryState() throws Exception {
+        Sha256Hash cp0 = Sha256Hash.of("sets-cp0".getBytes());
+        ValidatorSetSnapshot set0 = uniqueSet(0);
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set0.toByteArray())));
+        TestBridgeStore fake = new TestBridgeStore();
+        fake.params = params;
+        BlockStoreInterface store = fake.proxy();
+        List<BridgeLightClientState> many = new ArrayList<>();
+        many.add(new BridgeLightClientState("L0", 0, cp0, Sha256Hash.ZERO_HASH, set0));
+        for (int i = 1; i <= 4097; i++) {
+            many.add(new BridgeLightClientState("L0", i,
+                    Sha256Hash.of(("sets-cp-" + i).getBytes()),
+                    Sha256Hash.of(("sets-root-" + i).getBytes()), uniqueSet(i)));
+        }
+        Sha256Hash anchor = Sha256Hash.of("sets-anchor".getBytes());
+        Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, "L0", anchor, many, store);
+        long chunkRows = fake.posState.keySet().stream()
+                .filter(key -> key.equals(BridgeLightClientStore.SERVICE + "\u0000"
+                        + "branch_a:L0:" + anchor)
+                        || key.startsWith(BridgeLightClientStore.SERVICE + "\u0000"
+                                + "branch_a:L0:"))
+                .count();
+        assertTrue(chunkRows >= 2,
+                "R4: 4098 distinct validator sets exceed one chunk and must be linked");
+        List<BridgeLightClientState> loaded = BridgeLightClientStore.branchStates(
+                "L0", anchor, params, store);
+        assertEquals(many, loaded,
+                "R4: every state and its validator set must round-trip across chunk boundaries");
+        clearSnapshotCache();
+        assertEquals(many, BridgeLightClientStore.branchStates("L0", anchor, params, store),
+                "R4: a restarted node (cache cleared) must load the same states");
+    }
+
+    @Test
+    public void snapshotAboveByteLimitSplitsAndRoundTripsWithoutDroppingStates() throws Exception {
+        int keyLength = 15 * 1024;
+        Sha256Hash cp0 = Sha256Hash.of("bytes-cp0".getBytes());
+        ValidatorSetSnapshot set0 = hugeSet(0, keyLength);
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set0.toByteArray())));
+        TestBridgeStore fake = new TestBridgeStore();
+        fake.params = params;
+        BlockStoreInterface store = fake.proxy();
+        List<BridgeLightClientState> many = new ArrayList<>();
+        many.add(new BridgeLightClientState("L0", 0, cp0, Sha256Hash.ZERO_HASH, set0));
+        // 70 validator sets of just under 1 MiB each exceed the 64 MiB row cap.
+        for (int i = 1; i <= 70; i++) {
+            many.add(new BridgeLightClientState("L0", i,
+                    Sha256Hash.of(("bytes-cp-" + i).getBytes()),
+                    Sha256Hash.of(("bytes-root-" + i).getBytes()),
+                    hugeSet(i, keyLength)));
+        }
+        Sha256Hash anchor = Sha256Hash.of("bytes-anchor".getBytes());
+        Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, "L0", anchor, many, store);
+        byte[] head = fake.posState.get(BridgeLightClientStore.SERVICE + "\u0000"
+                + "branch_a:L0:" + anchor);
+        assertNotNull(head);
+        assertTrue(head.length < 64 * 1024 * 1024,
+                "R4: the head row must itself stay under the row byte cap");
+        assertEquals(71, BridgeLightClientStore.branchStates("L0", anchor, params, store).size(),
+                "R4: byte-limit splitting must not drop old states");
+        clearSnapshotCache();
+        assertEquals(many, BridgeLightClientStore.branchStates("L0", anchor, params, store),
+                "R4: byte-split chunk chain must reconstruct identically after restart");
     }
 
     @Test

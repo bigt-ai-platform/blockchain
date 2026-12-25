@@ -369,6 +369,33 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 			}
 			return true;
 		}
+		case getBridgeStates: {
+			// R3: bounded recent trusted states newest first, so a proof builder
+			// can fall back past an orphaned justified checkpoint.
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = reqStr.trim().isEmpty()
+					? new HashMap<>()
+					: Json.jsonmapper().readValue(reqStr, Map.class);
+			String sourceChainId = request.get("sourceChainId") != null
+					? request.get("sourceChainId").toString()
+					: "L0";
+			try {
+				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.recentTrustedStates(
+								sourceChainId, networkParameters, store,
+								net.bigtai.bridge.lightclient.BridgeLightClientStore
+										.MAX_RECENT_TRUSTED_STATES);
+				if (states == null || states.isEmpty()) {
+					throw new IllegalStateException("no trusted bridge state for " + sourceChainId);
+				}
+				this.outPointBinaryArray(httpServletResponse,
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.encodeStateList(states),
+						reqCmdName);
+			} catch (Exception e) {
+				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404), watch, reqCmdName);
+			}
+			return true;
+		}
 		default:
 			return false;
 		}

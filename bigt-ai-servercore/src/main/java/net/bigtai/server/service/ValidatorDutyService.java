@@ -1208,6 +1208,29 @@ public class ValidatorDutyService {
             Sha256Hash digest = net.bigtai.core.BridgeCheckpointDigest.signingDigest(
                     networkParameters.getChainId(), sourceEpoch, sourceCheckpoint, targetEpoch,
                     targetCheckpoint, ri.getValidatorSetHash(), root);
+            // F5 honest signing guard: a key signs at most ONE bridge digest per
+            // (chain, target epoch). Re-signing the identical digest is safe;
+            // signing a different commitment for the same target epoch would be
+            // slashable evidence of equivocation.
+            String guardKey = "bridge_sidecar_" + Sha256Hash.of(validatorKey.getPubKey())
+                    + "_" + Utils.HEX.encode(
+                            networkParameters.getChainId().getBytes(
+                                    java.nio.charset.StandardCharsets.UTF_8))
+                    + "_" + targetEpoch;
+            byte[] saved = store.getPosState("duty", guardKey);
+            if (saved != null && saved.length > 0) {
+                String previous = new String(saved,
+                        java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (!previous.equals(digest.toString())) {
+                    log.warn("Refusing conflicting bridge sidecar for {} epoch {}: already "
+                            + "signed {}", networkParameters.getChainId(), targetEpoch, previous);
+                    return null;
+                }
+            } else {
+                store.savePosState("duty", guardKey,
+                        digest.toString().getBytes(
+                                java.nio.charset.StandardCharsets.UTF_8));
+            }
             return validatorKey.sign(digest).serialize();
         } catch (Exception e) {
             log.debug("Bridge checkpoint sidecar unavailable for epoch {}: {}",

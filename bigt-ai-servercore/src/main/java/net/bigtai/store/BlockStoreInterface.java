@@ -107,6 +107,45 @@ public interface BlockStoreInterface {
 	List<UTXO> getOpenTransactionOutputs(List<Address> addresses) throws UTXOProviderException;
 
 	/**
+	 * Stable-cursor page of open transaction outputs for the given addresses,
+	 * ordered by {@code (transactionHash, outputIndex)}. {@code afterTxHash} /
+	 * {@code afterIndex} are exclusive; a null cursor starts at the beginning.
+	 * Used by balance endpoints that must not load an unbounded output set.
+	 */
+	default List<UTXO> getOpenTransactionOutputs(List<Address> addresses,
+			Sha256Hash afterTxHash, long afterIndex, int limit) throws UTXOProviderException {
+		List<UTXO> all = getOpenTransactionOutputs(addresses);
+		List<UTXO> sorted = new java.util.ArrayList<>();
+		if (all != null) {
+			for (UTXO utxo : all) {
+				if (utxo != null && utxo.getTxHash() != null) {
+					sorted.add(utxo);
+				}
+			}
+		}
+		sorted.sort(java.util.Comparator
+				.comparing((UTXO u) -> u.getTxHash().toString())
+				.thenComparingLong(UTXO::getIndex));
+		List<UTXO> out = new java.util.ArrayList<>();
+		if (limit <= 0) {
+			return out;
+		}
+		for (UTXO utxo : sorted) {
+			if (afterTxHash != null) {
+				int cmp = utxo.getTxHash().toString().compareTo(afterTxHash.toString());
+				if (cmp < 0 || (cmp == 0 && utxo.getIndex() <= afterIndex)) {
+					continue;
+				}
+			}
+			out.add(utxo);
+			if (out.size() >= limit) {
+				break;
+			}
+		}
+		return out;
+	}
+
+	/**
 	 * Same as {@link #getOpenTransactionOutputs(String)} but additionally resolves
 	 * the multisig display address via a join with {@code outputsmulti}. Only
 	 * needed for user-facing output display — the balance/spend paths match on

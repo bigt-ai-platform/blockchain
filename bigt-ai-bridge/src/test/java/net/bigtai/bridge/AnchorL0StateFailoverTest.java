@@ -120,6 +120,34 @@ class AnchorL0StateFailoverTest {
             server.start();
         }
 
+        L0Endpoint(List<BridgeLightClientState> states) throws Exception {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            byte[] statesBytes = states == null ? null
+                    : BridgeLightClientStore.encodeStateList(states);
+            server.createContext("/getBridgeStates", exchange -> {
+                stateRequests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                byte[] response = statesBytes == null
+                        ? Json.jsonmapper().writeValueAsBytes(Map.of("errorcode", 404))
+                        : Json.jsonmapper().writeValueAsBytes(Map.of(
+                                "dataHex", Utils.HEX.encode(statesBytes)));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+                exchange.close();
+            });
+            server.createContext("/batchBlock", exchange -> {
+                anchorPosts.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                byte[] response = "{}".getBytes();
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+                exchange.close();
+            });
+            server.start();
+        }
+
         String base() {
             return "http://127.0.0.1:" + server.getAddress().getPort();
         }
@@ -320,9 +348,199 @@ class AnchorL0StateFailoverTest {
             assertEquals(c01.getEpoch(), anchor.getCertificates().get(0).getEpoch());
             assertTrue(bad.stateRequests.get() >= 1, "the lying endpoint was queried");
             assertTrue(good.stateRequests.get() >= 1, "the honest endpoint was queried");
-            assertTrue(bad.anchorPosts.get() + good.anchorPosts.get() >= 1,
-                    "the anchor block was posted to L0");
+            assertEquals(1, good.anchorPosts.get(),
+                    "N3: every endpoint must receive the anchor independently; a lying first "
+                            + "endpoint answering 200 {} must not swallow it");
+            assertTrue(bad.anchorPosts.get() >= 1, "the lying first endpoint was also attempted");
         }
+    }
+
+    @Test
+    void staleFirstStateStillOffersTheHonestStateAnchor() throws Exception {
+        Scenario s = scenario();
+        BridgeLightClientState stale = new BridgeLightClientState(s.chainId(), 0,
+                s.cp0Block().getHash(), Sha256Hash.ZERO_HASH, s.set());
+        BridgeLightClientState honest = new BridgeLightClientState(s.chainId(), 2,
+                s.cp2Block().getHash(), s.root2(), s.set());
+        try (L0Endpoint staleEndpoint = new L0Endpoint(stale);
+                L0Endpoint honestEndpoint = new L0Endpoint(honest)) {
+            AnchorService service = service(s,
+                    List.of(staleEndpoint.base(), honestEndpoint.base()));
+
+            service.postAnchor(s.store());
+
+            assertEquals(2, s.saver().saved.size(),
+                    "N3: a stale first state and the honest state each get an anchor plan");
+            LayerAnchor first = LayerAnchor.parseCanonical(
+                    s.saver().saved.get(0).getTransactions().get(0).getData());
+            LayerAnchor second = LayerAnchor.parseCanonical(
+                    s.saver().saved.get(1).getTransactions().get(0).getData());
+            assertEquals(0L, first.getCertificates().get(0).getPreviousEpoch(),
+                    "first anchor starts from the stale first state");
+            assertEquals(2L, second.getCertificates().get(0).getPreviousEpoch(),
+                    "second anchor starts from the honest newer state");
+            assertEquals(3L, first.getCheckpointEpoch());
+            assertEquals(3L, second.getCheckpointEpoch());
+            assertEquals(2, honestEndpoint.anchorPosts.get(),
+                    "both independently built anchors reached the honest endpoint");
+        }
+    }
+
+    @Test
+    void tooNewFirstStateStillOffersTheHonestStateAnchor() throws Exception {
+        Scenario s = scenario();
+        BridgeLightClientState tooNew = new BridgeLightClientState(s.chainId(), 3,
+                s.cp3Block().getHash(), s.root3(), s.set());
+        BridgeLightClientState honest = new BridgeLightClientState(s.chainId(), 2,
+                s.cp2Block().getHash(), s.root2(), s.set());
+        try (L0Endpoint newEndpoint = new L0Endpoint(tooNew);
+                L0Endpoint honestEndpoint = new L0Endpoint(honest)) {
+            AnchorService service = service(s,
+                    List.of(newEndpoint.base(), honestEndpoint.base()));
+
+            service.postAnchor(s.store());
+
+            assertEquals(2, s.saver().saved.size(),
+                    "N3: a real but too-new checkpoint and the honest state each get an anchor plan");
+            LayerAnchor first = LayerAnchor.parseCanonical(
+                    s.saver().saved.get(0).getTransactions().get(0).getData());
+            LayerAnchor second = LayerAnchor.parseCanonical(
+                    s.saver().saved.get(1).getTransactions().get(0).getData());
+            assertEquals(3L, first.getCertificates().get(0).getPreviousEpoch(),
+                    "first anchor starts from the too-new checkpoint");
+            assertEquals(2L, second.getCertificates().get(0).getPreviousEpoch(),
+                    "second anchor starts from the honest state L0 can extend");
+            assertEquals(2, honestEndpoint.anchorPosts.get(),
+                    "both independently built anchors reached the honest endpoint");
+        }
+    }
+
+    @Test
+    void honestEndpointStateListCreatesOneAnchorPerTargetCheckpoint() throws Exception {
+        Scenario s = scenario();
+        List<BridgeLightClientState> states = List.of(
+                new BridgeLightClientState(s.chainId(), 4, s.cp3Block().getHash(),
+                        Sha256Hash.of("n3-dedupe-cp4".getBytes()), s.set()),
+                new BridgeLightClientState(s.chainId(), 3, s.cp3Block().getHash(),
+                        s.root3(), s.set()),
+                new BridgeLightClientState(s.chainId(), 2, s.cp2Block().getHash(),
+                        s.root2(), s.set()),
+                new BridgeLightClientState(s.chainId(), 1, s.cp1Block().getHash(),
+                        MerkleProof.computeRoot(List.of(s.cp1Block().getHash())), s.set()));
+        // Keep only states whose checkpoints exist in the locally persisted
+        // certificate chain (the epoch-4 synthetic checkpoint is unusable).
+        try (L0Endpoint honest = new L0Endpoint(states)) {
+            AnchorService service = service(s, List.of(honest.base()));
+            service.postAnchor(s.store());
+            assertEquals(1, s.saver().saved.size(),
+                    "all historical states converge on one target checkpoint and must "
+                            + "not create one anchor each");
+            assertEquals(1, honest.anchorPosts.get());
+        }
+    }
+
+    @Test
+    void oversizedEndpointStateListIsIgnoredAndHonestEndpointStillPosts() throws Exception {
+        Scenario s = scenario();
+        List<BridgeLightClientState> oversized = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            oversized.add(new BridgeLightClientState(s.chainId(), i,
+                    i == 0 ? s.cp0Block().getHash()
+                            : Sha256Hash.of(("n3-oversize-" + i).getBytes()),
+                    Sha256Hash.of(("n3-oversize-root-" + i).getBytes()), s.set()));
+        }
+        BridgeLightClientState honestState = new BridgeLightClientState(s.chainId(), 2,
+                s.cp2Block().getHash(), s.root2(), s.set());
+        try (L0Endpoint oversizedEndpoint = new L0Endpoint(oversized);
+                L0Endpoint honest = new L0Endpoint(honestState)) {
+            AnchorService service = service(s,
+                    List.of(oversizedEndpoint.base(), honest.base()));
+            service.postAnchor(s.store());
+            assertEquals(1, s.saver().saved.size(),
+                    "an oversized state list from one endpoint must not consume the plan budget");
+            assertEquals(1, honest.anchorPosts.get(),
+                    "the honest endpoint still receives the anchor");
+        }
+    }
+
+    private record Scenario(TestParams params, String chainId, ValidatorSetSnapshot set,
+            PQKey validator, Block cp0Block, Block cp1Block, Block cp2Block, Block cp3Block,
+            Sha256Hash root2, Sha256Hash root3, BlockStoreInterface store,
+            TXReward tipReward, FakeBlockSaveService saver) {
+    }
+
+    private static Scenario scenario() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setSlotsPerEpoch(32L);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        String chainId = params.getChainId();
+        Block cp0Block = boundaryBlock(params, 0L, Sha256Hash.ZERO_HASH, "n3-sc-cp0");
+        Block cp1Block = boundaryBlock(params, 32L, cp0Block.getHash(), "n3-sc-cp1");
+        Block cp2Block = boundaryBlock(params, 64L, cp1Block.getHash(), "n3-sc-cp2");
+        Block cp3Block = boundaryBlock(params, 96L, cp2Block.getHash(), "n3-sc-cp3");
+        Block tipBlock = boundaryBlock(params, 97L, cp3Block.getHash(), "n3-sc-tip");
+        Sha256Hash cp0 = cp0Block.getHash();
+        Sha256Hash cp1 = cp1Block.getHash();
+        Sha256Hash cp2 = cp2Block.getHash();
+        Sha256Hash cp3 = cp3Block.getHash();
+        Sha256Hash cp4 = Sha256Hash.of("n3-sc-cp4".getBytes());
+        Sha256Hash root1 = MerkleProof.computeRoot(List.of(cp1));
+        Sha256Hash root2 = MerkleProof.computeRoot(List.of(cp2));
+        Sha256Hash root3 = MerkleProof.computeRoot(List.of(cp3));
+        Sha256Hash root4 = MerkleProof.computeRoot(List.of(cp4));
+        params.setBridgeBootstrapStates(Map.of(chainId,
+                "0:" + cp0 + ":" + Utils.HEX.encode(set.toByteArray())));
+        BridgeCheckpointCertificate c01 = cert(chainId, 0, cp0, 1, cp1, root1, set, validator);
+        BridgeCheckpointCertificate c12 = cert(chainId, 1, cp1, 2, cp2, root2, set, validator);
+        BridgeCheckpointCertificate c23 = cert(chainId, 2, cp2, 3, cp3, root3, set, validator);
+        BridgeCheckpointCertificate c34 = cert(chainId, 3, cp3, 4, cp4, root4, set, validator);
+        Map<String, byte[]> pos = new HashMap<>();
+        for (BridgeCheckpointCertificate c : List.of(c01, c12, c23, c34)) {
+            String key = "link_" + chainId + ":"
+                    + c.getPreviousEpoch() + ":" + c.getPreviousCheckpointHash() + ":"
+                    + c.getEpoch() + ":" + c.getBlockHash();
+            pos.put(BridgeProofService.CERTIFICATE_SERVICE + "\u0000" + key, c.toByteArray());
+        }
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(cp0Block.getHash(), cp0Block);
+        blocks.put(cp1Block.getHash(), cp1Block);
+        blocks.put(cp2Block.getHash(), cp2Block);
+        blocks.put(cp3Block.getHash(), cp3Block);
+        blocks.put(tipBlock.getHash(), tipBlock);
+        Map<Long, TXReward> rewards = new HashMap<>();
+        rewards.put(0L, reward(cp0Block.getHash(), 0L));
+        rewards.put(32L, reward(cp1Block.getHash(), 32L));
+        rewards.put(64L, reward(cp2Block.getHash(), 64L));
+        rewards.put(96L, reward(cp3Block.getHash(), 96L));
+        pos.put("bridge_confirm\u0000c|" + Utils.HEX.encode(cp3Block.getHash().getBytes()),
+                confirmDelta());
+        String fold = "V|1\nH|" + tipBlock.getHash() + "|97|3|3|1\n";
+        pos.put("ancckpt\u0000fold_" + Utils.HEX.encode(tipBlock.getHash().getBytes()),
+                fold.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        List<StakeRecord> active = List.of(new StakeRecord(validator.getPubKey(),
+                BigInteger.TEN, new byte[32]));
+        BlockStoreInterface store = store(params, blocks, pos, rewards, active);
+        FakeBlockSaveService saver = new FakeBlockSaveService();
+        return new Scenario(params, chainId, set, validator, cp0Block, cp1Block, cp2Block,
+                cp3Block, root2, root3, store, reward(tipBlock.getHash(), 97L), saver);
+    }
+
+    private static AnchorService service(Scenario s, List<String> l0Urls) throws Exception {
+        AnchorConfiguration anchorConfig = new AnchorConfiguration();
+        anchorConfig.setActive(true);
+        anchorConfig.setL0Urls(l0Urls);
+        FakeCacheBlockService cache = new FakeCacheBlockService();
+        cache.maxReward = s.tipReward();
+        AnchorService service = new AnchorService();
+        set(service, "anchorConfiguration", anchorConfig);
+        set(service, "networkParameters", s.params());
+        set(service, "cacheBlockService", cache);
+        set(service, "blockSaveService", s.saver());
+        set(service, "cacheBlockPrototypeService", new FakeBlockPrototype(s.params()));
+        return service;
     }
 
     @Test

@@ -80,7 +80,10 @@ public class LeakBranchVisibilityDbTest {
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         pubkey = Sha256Hash.of("fin-n1-seed".getBytes()).getBytes();
-        StakeRecord seed = new StakeRecord(pubkey, BigInteger.valueOf(40), null);
+        BigInteger seedAmount = BigInteger.valueOf(40);
+        System.setProperty(GenesisValidatorSeeds.PROPERTY,
+                Utils.HEX.encode(pubkey) + ":" + seedAmount);
+        StakeRecord seed = new StakeRecord(pubkey, seedAmount, null);
         seed.setActivatedEpoch(0);
 
         shared = beacon(genesis, 640);
@@ -109,6 +112,7 @@ public class LeakBranchVisibilityDbTest {
 
     @AfterEach
     public void tearDown() throws Exception {
+        System.clearProperty(GenesisValidatorSeeds.PROPERTY);
         if (storeX != null) {
             storeX.close();
         }

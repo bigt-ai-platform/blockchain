@@ -12,8 +12,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BridgeSigningRecord;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
 
 @Service
@@ -85,6 +90,30 @@ public class SlashingService {
     public void releaseProof(AttestationData a, AttestationData b) {
         if (isWellFormedEvidence(a) && isWellFormedEvidence(b)) {
             handledProofs.remove(proofKey(a, b));
+        }
+    }
+
+    /**
+     * F5: claim a bridge-sidecar evidence key exactly once per process before
+     * the expensive signature verification or block proposal.
+     */
+    public boolean claimProofKey(String key) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        if (!handledProofs.add("key|" + key)) {
+            return false;
+        }
+        if (handledProofs.size() > MAX_HANDLED_PROOFS) {
+            handledProofs.clear();
+        }
+        return true;
+    }
+
+    /** Releases a bridge-sidecar claim whose submission failed. */
+    public void releaseProofKey(String key) {
+        if (key != null && !key.isEmpty()) {
+            handledProofs.remove("key|" + key);
         }
     }
 
@@ -503,6 +532,237 @@ public class SlashingService {
                 || isSurroundVote(a, b)
                 || RandaoService.isWithholding(a, b)
                 || RandaoService.isWithholding(b, a);
+    }
+
+    /** Parses one bridge signing record from a JSON map/string or an instance. */
+    public static BridgeSigningRecord parseBridgeSigningRecord(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof BridgeSigningRecord record) {
+            return record;
+        }
+        try {
+            if (raw instanceof Map<?, ?>) {
+                return net.bigtai.utils.Json.jsonmapper().convertValue(raw,
+                        BridgeSigningRecord.class);
+            }
+            if (raw instanceof String text) {
+                return net.bigtai.utils.Json.jsonmapper().readValue(text,
+                        BridgeSigningRecord.class);
+            }
+        } catch (Exception malformed) {
+            return null;
+        }
+        return null;
+    }
+
+    /** Map/JSON overload of {@link #isSlashableBridgeSidecar(BridgeSigningRecord, BridgeSigningRecord, BlockStoreInterface, NetworkParameters)}. */
+    public static boolean isSlashableBridgeSidecar(Object record1, Object record2,
+            BlockStoreInterface store, NetworkParameters params) {
+        return isSlashableBridgeSidecar(parseBridgeSigningRecord(record1),
+                parseBridgeSigningRecord(record2), store, params);
+    }
+
+    /**
+     * F5 predicate 1: two valid bridge checkpoint records by the same signer
+     * for the same source chain and target epoch commit to different digests.
+     * The digest is recomputed from the evidence fields and each signature is
+     * verified; a malformed, wrong-key or non-verifying record is not
+     * evidence. Different chains are never a conflict.
+     */
+    public static boolean isSlashableBridgeSidecar(BridgeSigningRecord record1,
+            BridgeSigningRecord record2, BlockStoreInterface store, NetworkParameters params) {
+        if (record1 == null || record2 == null) {
+            return false;
+        }
+        if (!record1.structurallyValid() || !record2.structurallyValid()) {
+            return false;
+        }
+        String chainId = record1.getChainId();
+        if (!chainId.equals(record2.getChainId())) {
+            return false;
+        }
+        if (params != null && params.getChainId() != null
+                && !params.getChainId().equals(chainId)) {
+            return false;
+        }
+        String signer1 = record1.signerPubkeyHex();
+        String signer2 = record2.signerPubkeyHex();
+        if (signer1 == null || !signer1.equals(signer2)) {
+            return false;
+        }
+        if (record1.getEpoch() != record2.getEpoch()) {
+            return false;
+        }
+        if (!record1.verifySignature() || !record2.verifySignature()) {
+            return false;
+        }
+        Sha256Hash digest1 = record1.digest();
+        Sha256Hash digest2 = record2.digest();
+        if (digest1 == null || digest2 == null
+                || java.util.Arrays.equals(digest1.getBytes(), digest2.getBytes())) {
+            return false;
+        }
+        return record1.getPreviousEpoch() != record2.getPreviousEpoch()
+                || !java.util.Objects.equals(record1.previousCheckpointHash(),
+                        record2.previousCheckpointHash())
+                || !java.util.Objects.equals(record1.checkpointHash(),
+                        record2.checkpointHash())
+                || !java.util.Objects.equals(record1.validatorSetHashValue(),
+                        record2.validatorSetHashValue())
+                || !java.util.Objects.equals(record1.confirmedBlocksRootValue(),
+                        record2.confirmedBlocksRootValue());
+    }
+
+    /**
+     * Branch finality from an explicit reward tip. Consensus validation must
+     * pass the confirming branch tip; never read the node's local confirmed
+     * tip. Missing ancestry throws a retryable exception.
+     */
+    public static CasperService.ChainFinalityAnchor finalizedAnchorForBranch(Block branchTip,
+            BlockStoreInterface store, NetworkParameters params) {
+        if (branchTip == null || store == null || params == null) {
+            return null;
+        }
+        return CasperService.finalizedAnchorOnAncestry(branchTip, store,
+                Math.max(1L, params.getSlotsPerEpoch()));
+    }
+
+    /** Local proposal pre-check helper: finality at this node's confirmed tip. */
+    public static CasperService.ChainFinalityAnchor finalizedAnchorAtLocalTip(
+            BlockStoreInterface store, NetworkParameters params) {
+        if (store == null || params == null) {
+            return null;
+        }
+        TXReward tip = store.getMaxConfirmedReward();
+        if (tip == null || tip.getBlockHash() == null) {
+            return null;
+        }
+        return finalizedAnchorForBranch(store.get(tip.getBlockHash()), store, params);
+    }
+
+    /** Map/JSON overload of {@link #contradictsFinalizedCheckpoint(BridgeSigningRecord, CasperService.ChainFinalityAnchor, BlockStoreInterface, NetworkParameters)}. */
+    public static boolean contradictsFinalizedCheckpoint(Object record,
+            CasperService.ChainFinalityAnchor finalizedAnchor, BlockStoreInterface store,
+            NetworkParameters params) {
+        return contradictsFinalizedCheckpoint(parseBridgeSigningRecord(record), finalizedAnchor,
+                store, params);
+    }
+
+    /**
+     * F5 predicate 2 (review fix): one valid record at or below the BRANCH's
+     * finalized epoch. A record for a competing checkpoint at that epoch is an
+     * honest losing-fork vote when it was signed before finality, so a single
+     * record whose checkpoint differs from the canonical finalized boundary is
+     * NOT slashable. Only a record that names the exact canonical finalized
+     * boundary but commits a different deterministic confirmed-blocks root or
+     * validator-set hash is self-contradictory evidence. Conflicting
+     * checkpoints are caught by predicate 1 (two signed records).
+     *
+     * <p>The finalized anchor is derived from the branch being validated; the
+     * evidence's {@code finalizedEpoch} field is ignored. Missing branch data
+     * throws {@link net.bigtai.server.data.TransientCheckException} so the
+     * caller defers instead of marking the block permanently invalid.</p>
+     */
+    public static boolean contradictsFinalizedCheckpoint(BridgeSigningRecord record,
+            CasperService.ChainFinalityAnchor finalizedAnchor, BlockStoreInterface store,
+            NetworkParameters params) {
+        if (record == null || store == null || params == null || finalizedAnchor == null
+                || finalizedAnchor.epoch() <= 0 || finalizedAnchor.blockHash() == null) {
+            return false;
+        }
+        if (!record.structurallyValid() || !record.verifySignature()) {
+            return false;
+        }
+        if (params.getChainId() != null && !params.getChainId().equals(record.getChainId())) {
+            return false;
+        }
+        if (record.getEpoch() > finalizedAnchor.epoch()) {
+            return false;
+        }
+        Sha256Hash canonicalBoundary = canonicalBoundaryAt(record.getEpoch(), finalizedAnchor,
+                store, params);
+        if (canonicalBoundary == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "canonical branch boundary is unavailable at epoch " + record.getEpoch());
+        }
+        if (!canonicalBoundary.equals(record.checkpointHash())) {
+            // A lone vote for a competing checkpoint at an unfinalized-time
+            // epoch is not evidence of equivocation; predicate 1 requires two
+            // distinct signed digests.
+            return false;
+        }
+        try {
+            long slots = Math.max(1L, params.getSlotsPerEpoch());
+            long chainlength = BridgeLightClientCommitments.checkpointChainlength(
+                    record.getEpoch(), slots);
+            if (chainlength > 0) {
+                Sha256Hash canonicalRoot = BridgeLightClientCommitments.confirmedRootForBoundary(
+                        store, canonicalBoundary, chainlength);
+                if (canonicalRoot == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "canonical confirmed-blocks root is unavailable at epoch "
+                                    + record.getEpoch());
+                }
+                if (!canonicalRoot.equals(record.confirmedBlocksRootValue())) {
+                    return true;
+                }
+            }
+            Block canonicalBlock = store.get(canonicalBoundary);
+            if (canonicalBlock != null && canonicalBlock.getTransactions() != null
+                    && !canonicalBlock.getTransactions().isEmpty()
+                    && canonicalBlock.getTransactions().get(0).getData() != null) {
+                RewardInfo rewardInfo = new RewardInfo().parseChecked(
+                        canonicalBlock.getTransactions().get(0).getData());
+                if (rewardInfo == null || rewardInfo.getValidatorSetHash() == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "canonical validator-set commitment is unavailable at epoch "
+                                    + record.getEpoch());
+                }
+                if (!rewardInfo.getValidatorSetHash().equals(record.validatorSetHashValue())) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (net.bigtai.server.data.TransientCheckException transientRead) {
+            throw transientRead;
+        } catch (Exception unavailable) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "canonical finalized boundary facts are unreadable at epoch "
+                            + record.getEpoch(), unavailable);
+        }
+    }
+
+    /**
+     * Branch canonical boundary at {@code epoch}, derived ONLY from the
+     * finalized branch anchor's reward ancestry. No node-local confirmed row
+     * or local tip is consulted.
+     */
+    private static Sha256Hash canonicalBoundaryAt(long epoch,
+            CasperService.ChainFinalityAnchor finalizedAnchor, BlockStoreInterface store,
+            NetworkParameters params) {
+        if (epoch < 0 || store == null || params == null || finalizedAnchor == null) {
+            return null;
+        }
+        if (epoch == finalizedAnchor.epoch()) {
+            return finalizedAnchor.blockHash();
+        }
+        long slots = Math.max(1L, params.getSlotsPerEpoch());
+        try {
+            Sha256Hash boundary = CasperService.epochBoundaryHash(epoch,
+                    finalizedAnchor.blockHash(), finalizedAnchor.chainlength(), slots, store);
+            if (boundary == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "branch boundary is unavailable at epoch " + epoch);
+            }
+            return boundary;
+        } catch (net.bigtai.server.data.TransientCheckException transientRead) {
+            throw transientRead;
+        } catch (Exception unavailable) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch boundary is unreadable at epoch " + epoch, unavailable);
+        }
     }
 
     /**

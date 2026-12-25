@@ -1297,7 +1297,70 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		try {
 			@SuppressWarnings("unchecked")
 			Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
-			if (Boolean.TRUE.equals(data.get("proposal"))) {
+			if (data.get("bridgeSigning1") != null) {
+				net.bigtai.core.BridgeSigningRecord record1 =
+						net.bigtai.server.service.SlashingService
+								.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+				if (record1 == null) {
+					throw new BlockInvalidException("SLASHING bridge proof malformed");
+				}
+				if (data.get("bridgeSigning2") != null) {
+					net.bigtai.core.BridgeSigningRecord record2 =
+							net.bigtai.server.service.SlashingService
+									.parseBridgeSigningRecord(data.get("bridgeSigning2"));
+					if (!net.bigtai.server.service.SlashingService.isSlashableBridgeSidecar(
+							record1, record2, store, networkParameters)) {
+						throw new BlockInvalidException(
+								"SLASHING bridge proof is not a conflicting valid signature pair");
+					}
+				} else {
+					// R5 (review fix): finality is the BRANCH's finalized
+					// epoch, never the epoch claimed by the evidence. A
+					// single record for a competing checkpoint is an honest
+					// losing-fork vote; only a self-contradictory record for
+					// the exact canonical finalized boundary is slashable.
+					if (store == null) {
+						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+					}
+					Sha256Hash slashAnchor = referenceSlashAnchor != null
+							? referenceSlashAnchor : block.getPrevBlockHash();
+					Block branchTip = store.get(slashAnchor);
+					if (branchTip == null) {
+						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+					}
+					net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
+							net.bigtai.server.service.SlashingService.finalizedAnchorForBranch(
+									branchTip, store, networkParameters);
+					if (!net.bigtai.server.service.SlashingService
+							.contradictsFinalizedCheckpoint(record1, branchFinality,
+									store, networkParameters)) {
+						throw new BlockInvalidException(
+								"SLASHING bridge proof does not contradict the canonical "
+										+ "finalized checkpoint");
+					}
+				}
+				if (store != null) {
+					long offenceTarget = record1.getPreviousEpoch();
+					if (offenceTarget < 0) {
+						throw new BlockInvalidException(
+								"SLASHING bridge proof has no previous epoch");
+					}
+					try {
+						Sha256Hash slashAnchor = referenceSlashAnchor;
+						if (slashAnchor == null) {
+							slashAnchor = block.getPrevBlockHash();
+						}
+						if (!slashAppliesToActiveValidator(store, slashAnchor,
+								record1.signerPubkeyBytes(), offenceTarget)) {
+							throw new BlockInvalidException(
+									"SLASHING bridge proof does not apply to an active validator "
+											+ "at that epoch");
+						}
+					} catch (net.bigtai.server.data.TransientCheckException e) {
+						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
+					}
+				}
+			} else if (Boolean.TRUE.equals(data.get("proposal"))) {
 				// Proposal equivocation: two different signed BEACONS for the
 				// same slot, both authentic under the elected proposer's key.
 				// C-9: the signature covers the whole-beacon commitment, so the

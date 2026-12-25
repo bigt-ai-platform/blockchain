@@ -400,12 +400,53 @@ public abstract class BaseDispatcherController implements DisposableBean {
 					return;
 				}
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
-				List<String> keyStrHex000 = Json.jsonmapper().readValue(reqStr, List.class);
+				Object parsedRequest = Json.jsonmapper().readValue(reqStr, Object.class);
 				Set<byte[]> pubKeyHashs = new HashSet<>();
-				for (String keyStrHex : keyStrHex000) {
-					pubKeyHashs.add(Utils.HEX.decode(keyStrHex));
+				AbstractResponse response;
+				if (parsedRequest instanceof Map<?, ?> pagedRequest) {
+					// Review fix: stable-cursor page request. Legacy clients that
+					// send a JSON array keep the original full-list behaviour.
+					@SuppressWarnings("unchecked")
+					Map<String, Object> request = (Map<String, Object>) pagedRequest;
+					Object keysRaw = request.get("keys");
+					if (keysRaw instanceof List<?> keys) {
+						for (Object key : keys) {
+							if (key != null) {
+								pubKeyHashs.add(Utils.HEX.decode(key.toString()));
+							}
+						}
+					}
+					int limit = intParam(request, "limit", OutputService.OUTPUT_PAGE_DEFAULT,
+							1, OutputService.OUTPUT_PAGE_MAX);
+					Sha256Hash afterTxHash = null;
+					Object afterRaw = request.get("afterTxHash");
+					if (afterRaw != null && !afterRaw.toString().isBlank()) {
+						try {
+							afterTxHash = Sha256Hash.wrap(afterRaw.toString().trim());
+						} catch (RuntimeException malformedCursor) {
+							afterTxHash = null;
+						}
+					}
+					long afterIndex = 0L;
+					Object indexRaw = request.get("afterIndex");
+					if (indexRaw instanceof Number number) {
+						afterIndex = number.longValue();
+					} else if (indexRaw != null) {
+						try {
+							afterIndex = Long.parseLong(indexRaw.toString().trim());
+						} catch (NumberFormatException malformedIndex) {
+							afterIndex = 0L;
+						}
+					}
+					response = walletService.getAccountBalanceInfoPage(pubKeyHashs,
+							afterTxHash, afterIndex, limit, store);
+				} else {
+					List<String> keyStrHex000 = (List<String>) parsedRequest;
+					for (String keyStrHex : keyStrHex000) {
+						pubKeyHashs.add(Utils.HEX.decode(keyStrHex));
+					}
+					response = walletService.getAccountBalanceInfo(pubKeyHashs, store);
 				}
-				AbstractResponse response = walletService.getAccountBalanceInfo(pubKeyHashs, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -936,7 +977,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	 */
 	private static final Set<ReqCmd> SENSITIVE_ADMIN_COMMANDS = Set.of(
 			ReqCmd.regSubtangle, ReqCmd.updateSubtangle, ReqCmd.adjustHeight,
-			ReqCmd.addAccessGrant, ReqCmd.deleteAccessGrant);
+			ReqCmd.addAccessGrant, ReqCmd.deleteAccessGrant, ReqCmd.processPegOut);
 
 	private boolean isSensitivePosCommand(ReqCmd reqCmd) {
 		return SENSITIVE_POS_COMMANDS.contains(reqCmd)

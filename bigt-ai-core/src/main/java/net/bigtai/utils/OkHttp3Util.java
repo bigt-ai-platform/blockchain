@@ -108,6 +108,21 @@ public class OkHttp3Util {
     public static byte[] post(String url, byte[] b) throws IOException {
         logger.debug("start:  " + url);
         OkHttpClient client = getOkHttpClient();
+        return postWithClient(url, b, client);
+    }
+
+    /**
+     * Bounded-timeout byte POST for untrusted side endpoints (bridge relay /
+     * proof fetches). The default client allows minutes; one lying endpoint
+     * must not park a caller for that long.
+     */
+    public static byte[] post(String url, byte[] b, long timeoutMillis) throws IOException {
+        logger.debug("start:  " + url);
+        return postWithClient(url, b, clientWithTimeout(timeoutMillis));
+    }
+
+    private static byte[] postWithClient(String url, byte[] b, OkHttpClient client)
+            throws IOException {
         RequestBody body = RequestBody.create(MediaType.parse("application/octet-stream"), b);
         Request request = new Request.Builder().url(url).post(body).build();
         Response response = client.newCall(request).execute();
@@ -139,6 +154,14 @@ public class OkHttp3Util {
             return null;
         }
 
+    }
+
+    public static byte[] postAndGetBlock(String url, String s, long timeoutMillis)
+            throws IOException {
+        HashMap<String, Object> result = Json.jsonmapper().readValue(
+                postString(url, s, timeoutMillis), HashMap.class);
+        String dataHex = (String) result.get("dataHex");
+        return dataHex != null ? Utils.HEX.decode(dataHex) : null;
     }
 
     /**
@@ -177,6 +200,16 @@ public class OkHttp3Util {
     public static byte[] postString(String url, String s) throws IOException {
         logger.debug("start:  " + url );
         OkHttpClient client = getOkHttpClient();
+        return postStringWithClient(url, s, client);
+    }
+
+    public static byte[] postString(String url, String s, long timeoutMillis) throws IOException {
+        logger.debug("start:  " + url);
+        return postStringWithClient(url, s, clientWithTimeout(timeoutMillis));
+    }
+
+    private static byte[] postStringWithClient(String url, String s, OkHttpClient client)
+            throws IOException {
         RequestBody body = RequestBody.create(MediaType.parse("application/octet-stream; charset=utf-8"), s);
         Request request = new Request.Builder().url(url).post(body).build();
         Response response = client.newCall(request).execute();
@@ -192,6 +225,16 @@ public class OkHttp3Util {
             response.close();
             response.body().close();
         }
+    }
+
+    private static OkHttpClient clientWithTimeout(long timeoutMillis) {
+        long bounded = Math.max(1L, timeoutMillis);
+        return getOkHttpClient().newBuilder()
+                .connectTimeout(Math.min(connectTimeoutSec * 1000L, bounded), TimeUnit.MILLISECONDS)
+                .writeTimeout(bounded, TimeUnit.MILLISECONDS)
+                .readTimeout(bounded, TimeUnit.MILLISECONDS)
+                .callTimeout(bounded, TimeUnit.MILLISECONDS)
+                .build();
     }
 
     /**

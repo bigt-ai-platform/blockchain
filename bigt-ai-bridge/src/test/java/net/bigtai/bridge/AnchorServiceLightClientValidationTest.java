@@ -121,4 +121,61 @@ class AnchorServiceLightClientValidationTest {
         tampered.setCertificates(List.of(cert1, cert2));
         assertThrows(Exception.class, () -> service.validateAnchor(tampered, store));
     }
+
+    @Test
+    void laggingAnchorCarryingABurnValidatesAndConfirmsDespiteNewerState() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("lag-genesis".getBytes());
+        Sha256Hash checkpoint1 = Sha256Hash.of("lag-checkpoint-1".getBytes());
+        Sha256Hash checkpoint2 = Sha256Hash.of("lag-checkpoint-2".getBytes());
+        Sha256Hash root1 = MerkleProof.computeRoot(List.of(checkpoint1));
+        Sha256Hash root2 = MerkleProof.computeRoot(List.of(checkpoint2));
+        params.setBridgeBootstrapStates(Map.of("ordermatch",
+                "0:" + checkpoint0 + ":" + Utils.HEX.encode(set.toByteArray())));
+        Sha256Hash digest1 = BridgeCheckpointDigest.signingDigest("ordermatch", 0, checkpoint0,
+                1, checkpoint1, set.getHash(), root1);
+        BridgeCheckpointCertificate cert1 = new BridgeCheckpointCertificate("ordermatch", 0,
+                checkpoint0, 1, checkpoint1, set.getHash(), root1, set,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(digest1).serialize())));
+        Sha256Hash digest2 = BridgeCheckpointDigest.signingDigest("ordermatch", 1, checkpoint1,
+                2, checkpoint2, set.getHash(), root2);
+        BridgeCheckpointCertificate cert2 = new BridgeCheckpointCertificate("ordermatch", 1,
+                checkpoint1, 2, checkpoint2, set.getHash(), root2, set,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(digest2).serialize())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        AnchorService service = service(params);
+        BridgeLightClientState state2 = new BridgeLightClientState("ordermatch", 2,
+                checkpoint2, root2, set);
+        BridgeLightClientStore.apply("ordermatch", state2,
+                Sha256Hash.of("later-anchor-block".getBytes()), store);
+
+        LayerAnchor lagging = new LayerAnchor("ordermatch", "ordermatch:32", checkpoint1, 32,
+                root1, null, MerkleProof.buildProofFor(List.of(checkpoint1), checkpoint1), null);
+        lagging.setCheckpointEpoch(1);
+        lagging.setCertificates(List.of(cert1, cert2));
+        LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
+                Sha256Hash.of("vault-block".getBytes()) + ":0",
+                net.bigtai.core.Address.fromHash160(params,
+                        validator.getPubKeyHash()).toBase58(),
+                1000L, Utils.HEX.encode(new byte[32]));
+        lagging.setBurns(List.of(burn));
+
+        service.validateNewAnchor(lagging, store);
+        service.validateAnchor(lagging, store);
+
+        LayerAnchor emptyLagging = new LayerAnchor("ordermatch", "ordermatch:32", checkpoint1, 32,
+                root1, null, MerkleProof.buildProofFor(List.of(checkpoint1), checkpoint1), null);
+        emptyLagging.setCheckpointEpoch(1);
+        emptyLagging.setCertificates(List.of(cert1, cert2));
+        assertThrows(BlockStoreException.class,
+                () -> service.validateNewAnchor(emptyLagging, store),
+                "R1: an empty anchor behind the latest state must stay invalid");
+    }
 }

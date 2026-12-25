@@ -2169,6 +2169,52 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		}
 	}
 
+	@Override
+	public List<UTXO> getOpenTransactionOutputs(List<Address> addresses,
+			Sha256Hash afterTxHash, long afterIndex, int limit) throws UTXOProviderException {
+		if (addresses == null || addresses.isEmpty() || limit <= 0) {
+			return new ArrayList<>();
+		}
+		int boundedLimit = Math.min(limit, 5000);
+		List<UTXO> outputs = new ArrayList<>();
+		try {
+			StringBuilder sql = new StringBuilder(SELECT_TRANSACTION_OUTPUTS_SQL_BASE_NO_MULTI);
+			sql.append(" WHERE ").append(OUTPUTS_CONFIRMED)
+					.append(" = true and spent = false and outputs.toaddress IN (");
+			for (int i = 0; i < addresses.size(); i++) {
+				sql.append("?,");
+			}
+			sql.setLength(sql.length() - 1);
+			sql.append(")");
+			if (afterTxHash != null) {
+				sql.append(" AND (outputs.hash > ? OR (outputs.hash = ? AND outputs.outputindex > ?))");
+			}
+			sql.append(" ORDER BY outputs.hash, outputs.outputindex LIMIT ?");
+
+			try (PreparedStatement s = getConnection().prepareStatement(sql.toString())) {
+				int idx = 1;
+				for (Address address : addresses) {
+					s.setString(idx++, address.toString());
+				}
+				if (afterTxHash != null) {
+					s.setBytes(idx++, afterTxHash.getBytes());
+					s.setBytes(idx++, afterTxHash.getBytes());
+					s.setLong(idx++, afterIndex);
+				}
+				s.setInt(idx, boundedLimit);
+				try (ResultSet results = s.executeQuery()) {
+					while (results.next()) {
+						outputs.add(setUTXO(Sha256Hash.wrap(results.getBytes("hash")),
+								results.getLong("outputindex"), results, false));
+					}
+				}
+			}
+			return outputs;
+		} catch (SQLException ex) {
+			throw new UTXOProviderException(ex);
+		}
+	}
+
 	/**
 	 * Multisig display variant: joins {@code outputsmulti} so a
 	 * {@code minimumsign > 1} output reports its multi address, matching an

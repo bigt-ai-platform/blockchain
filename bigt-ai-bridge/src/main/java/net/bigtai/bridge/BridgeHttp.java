@@ -41,16 +41,40 @@ public final class BridgeHttp {
      */
     public static byte[] postBinary(List<String> bases, String reqCmd, Object request,
             java.util.function.Predicate<byte[]> verifier) throws IOException {
+        return postBinary(bases, reqCmd, request, verifier, Long.MAX_VALUE);
+    }
+
+    /**
+     * Review fix: bounded failover. {@code deadlineNanos} is an absolute
+     * {@link System#nanoTime()} deadline. Each attempt gets at most
+     * {@link #BOUNDED_ATTEMPT_TIMEOUT_MS} (and no more than the remaining
+     * budget), and no endpoint is attempted after the deadline.
+     */
+    public static byte[] postBinary(List<String> bases, String reqCmd, Object request,
+            java.util.function.Predicate<byte[]> verifier, long deadlineNanos)
+            throws IOException {
         if (bases == null || bases.isEmpty()) {
             throw new IOException("no bridge endpoints configured for " + reqCmd);
         }
+        boolean bounded = deadlineNanos != Long.MAX_VALUE;
         String body = Json.jsonmapper().writeValueAsString(request);
         Exception last = null;
         for (String base : bases) {
+            if (bounded && System.nanoTime() >= deadlineNanos) {
+                throw new IOException("bridge request " + reqCmd + " deadline exceeded");
+            }
             try {
                 // String overload: postAndGetBlock() decodes the dataHex envelope.
-                byte[] raw = OkHttp3Util.post(
-                        AnchorConfiguration.paths(List.of(base), reqCmd), body);
+                String url = AnchorConfiguration.paths(List.of(base), reqCmd)[0];
+                byte[] raw;
+                if (bounded) {
+                    long remainingMs = Math.max(1L,
+                            (deadlineNanos - System.nanoTime()) / 1_000_000L);
+                    raw = OkHttp3Util.postAndGetBlock(url, body,
+                            Math.min(BOUNDED_ATTEMPT_TIMEOUT_MS, remainingMs));
+                } else {
+                    raw = OkHttp3Util.postAndGetBlock(url, body);
+                }
                 if (raw != null && raw.length > 0) {
                     if (verifier == null || verifier.test(raw)) {
                         return raw;
@@ -66,4 +90,7 @@ public final class BridgeHttp {
         throw new IOException("bridge request " + reqCmd + " failed: "
                 + (last == null ? "no endpoint answered" : last.getMessage()), last);
     }
+
+    /** Upper bound for one bounded endpoint attempt (review fix). */
+    public static final long BOUNDED_ATTEMPT_TIMEOUT_MS = 3_000L;
 }

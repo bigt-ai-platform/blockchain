@@ -50,6 +50,8 @@ public final class BridgeLightClientStore {
     private static final int MAX_SNAPSHOT_STATES = 65536;
     private static final int MAX_SNAPSHOT_SETS = 4096;
     private static final int MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+    /** R3: bounded recent-trusted-state fallback exposed to proof builders. */
+    public static final int MAX_RECENT_TRUSTED_STATES = 8;
 
     /** Bounded cache keyed by source chain, kind and block hash. */
     private static final Map<String, List<BridgeLightClientState>> SNAPSHOT_CACHE =
@@ -160,6 +162,146 @@ public final class BridgeLightClientStore {
         } catch (BlockStoreException e) {
             throw new BridgeLightClientException("cannot read bridge light-client history", e);
         }
+    }
+
+    /**
+     * R3 (2026-12-25 review): the stored state can be an orphaned justified
+     * target (E+1) that no certificate extends after the branch finalizes
+     * through E to E+2. Return the recent trusted states (current, verified
+     * history and bootstrap), newest first and bounded, so proof builders can
+     * fall back to an earlier trusted checkpoint without a fresh bootstrap.
+     */
+    public static List<BridgeLightClientState> recentTrustedStates(String sourceChainId,
+            NetworkParameters params, BlockStoreInterface store, int limit) {
+        List<BridgeLightClientState> candidates = new ArrayList<>();
+        if (sourceChainId == null || store == null) {
+            return candidates;
+        }
+        try {
+            BridgeLightClientState cur = storedOrNull(sourceChainId, store);
+            if (cur != null) {
+                candidates.add(cur);
+            }
+        } catch (Exception ignoredCurrent) {
+            // history/bootstrap may still be readable
+        }
+        int historyFetchCap = Math.max(1, Math.min(limit <= 0 ? MAX_RECENT_TRUSTED_STATES : limit,
+                MAX_RECENT_TRUSTED_STATES));
+        String historyPrefix = "history:" + sourceChainId + ":";
+        try {
+            // Review fix: query only the newest history rows. The keys-only
+            // read avoids materializing and decoding every historical state
+            // value on every getBridgeStates / proof fetch.
+            java.util.Set<String> keys = store.getPosStateKeysByServicePrefix(SERVICE,
+                    historyPrefix);
+            if (keys != null) {
+                java.util.List<String> ordered = new ArrayList<>(keys);
+                ordered.sort((left, right) -> {
+                    int cmp = Long.compare(historyEpochOf(right, historyPrefix),
+                            historyEpochOf(left, historyPrefix));
+                    return cmp != 0 ? cmp : right.compareTo(left);
+                });
+                int fetched = 0;
+                for (String key : ordered) {
+                    if (fetched >= historyFetchCap) {
+                        break;
+                    }
+                    byte[] raw = store.getPosState(SERVICE, key);
+                    if (raw == null || raw.length == 0) {
+                        continue;
+                    }
+                    fetched++;
+                    try {
+                        BridgeLightClientState state = decode(raw);
+                        if (state != null && sourceChainId.equals(state.getChainId())) {
+                            candidates.add(state);
+                        }
+                    } catch (Exception ignoredRow) {
+                        // a malformed history row is not a trusted checkpoint
+                    }
+                }
+            } else {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(SERVICE,
+                        historyPrefix);
+                if (rows != null) {
+                    for (byte[] raw : rows.values()) {
+                        if (raw == null || raw.length == 0) {
+                            continue;
+                        }
+                        try {
+                            BridgeLightClientState state = decode(raw);
+                            if (state != null && sourceChainId.equals(state.getChainId())) {
+                                candidates.add(state);
+                            }
+                        } catch (Exception ignoredRow) {
+                            // a malformed history row is not a trusted checkpoint
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignoredHistory) {
+            // current/bootstrap remain available
+        }
+        try {
+            BridgeLightClientState boot = bootstrap(params, sourceChainId);
+            if (boot != null) {
+                candidates.add(boot);
+            }
+        } catch (Exception ignoredBootstrap) {
+            // no bootstrap configured
+        }
+        candidates.sort(java.util.Comparator
+                .comparingLong(BridgeLightClientState::getEpoch).reversed()
+                .thenComparing(s -> s.getCheckpointHash() == null ? ""
+                        : s.getCheckpointHash().toString())
+                .thenComparing(s -> s.getConfirmedBlocksRoot() == null ? ""
+                        : s.getConfirmedBlocksRoot().toString()));
+        List<BridgeLightClientState> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int cap = Math.max(1, Math.min(limit <= 0 ? MAX_RECENT_TRUSTED_STATES : limit,
+                MAX_RECENT_TRUSTED_STATES));
+        for (BridgeLightClientState state : candidates) {
+            if (state == null) {
+                continue;
+            }
+            String key = state.getEpoch() + "|" + state.getCheckpointHash() + "|"
+                    + state.getConfirmedBlocksRoot() + "|"
+                    + (state.getValidatorSet() == null ? "" : state.getValidatorSet().getHash());
+            if (seen.add(key)) {
+                out.add(state);
+                if (out.size() >= cap) {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static long historyEpochOf(String key, String historyPrefix) {
+        if (key == null || !key.startsWith(historyPrefix)) {
+            return Long.MIN_VALUE;
+        }
+        int start = historyPrefix.length();
+        int end = key.indexOf(':', start);
+        if (end <= start) {
+            return Long.MIN_VALUE;
+        }
+        try {
+            return Long.parseLong(key.substring(start, end));
+        } catch (NumberFormatException malformed) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    /** R3: binary encoding for the bounded recent-trusted-state endpoint. */
+    public static byte[] encodeStateList(List<BridgeLightClientState> states) {
+        return encodeStates(states);
+    }
+
+    /** R3: decode a bounded recent-trusted-state list. */
+    public static List<BridgeLightClientState> decodeStateList(byte[] raw)
+            throws BridgeLightClientException {
+        return decodeStates(raw);
     }
 
     /**
@@ -771,78 +913,136 @@ public final class BridgeLightClientStore {
      * so storage is linear in the number of anchor transitions instead of
      * storing the whole state list (and a full validator set per state) at
      * every beacon.
+     *
+     * <p>R4 (2026-12-25 review): a single snapshot row used to silently drop
+     * historical states when it exceeded a state, validator-set or byte limit,
+     * so nodes with different snapshot histories could disagree and an old
+     * burn's release could become invalid. Encode one chunk that fits the
+     * per-row limits; callers split large state lists across linked chunks.</p>
      */
     private static byte[] encodeSnapshotRecord(boolean full, int depth,
-            Sha256Hash parentBeacon, List<BridgeLightClientState> states) {
-        try {
-            List<BridgeLightClientState> safeStates = states == null
-                    ? new ArrayList<>() : new ArrayList<>(states);
-            if (safeStates.size() > MAX_SNAPSHOT_STATES) {
-                // keep the latest states only
-                safeStates = new ArrayList<>(safeStates.subList(
-                        safeStates.size() - MAX_SNAPSHOT_STATES, safeStates.size()));
-            }
-            java.util.LinkedHashMap<String, Integer> setIndex = new java.util.LinkedHashMap<>();
-            List<byte[]> sets = new ArrayList<>();
-            List<Integer> stateSetIdx = new ArrayList<>();
-            for (BridgeLightClientState state : safeStates) {
-                byte[] setBytes = state.getValidatorSet().toByteArray();
-                String key = Utils.HEX.encode(net.bigtai.core.Sha256Hash.of(setBytes).getBytes());
-                Integer idx = setIndex.get(key);
-                if (idx == null) {
-                    if (sets.size() >= MAX_SNAPSHOT_SETS) {
-                        if (safeStates.size() <= 1) {
-                            throw new IOException("too many validator sets in snapshot");
-                        }
-                        return encodeSnapshotRecord(full, depth, parentBeacon,
-                                List.of(safeStates.get(safeStates.size() - 1)));
-                    }
-                    idx = sets.size();
-                    setIndex.put(key, idx);
-                    sets.add(setBytes);
-                }
-                stateSetIdx.add(idx);
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(baos);
-            out.writeInt(SNAPSHOT_RECORD_VERSION);
-            out.writeBoolean(full);
-            out.writeInt(depth);
-            out.write((parentBeacon == null ? Sha256Hash.ZERO_HASH : parentBeacon).getBytes());
-            out.writeInt(safeStates.size());
-            out.writeInt(sets.size());
-            for (byte[] setBytes : sets) {
-                out.writeInt(setBytes.length);
-                out.write(setBytes);
-            }
-            for (int i = 0; i < safeStates.size(); i++) {
-                BridgeLightClientState state = safeStates.get(i);
-                writeString(out, state.getChainId());
-                out.writeLong(state.getEpoch());
-                out.write(state.getCheckpointHash().getBytes());
-                out.write(state.getConfirmedBlocksRoot().getBytes());
-                out.writeInt(stateSetIdx.get(i));
-            }
-            out.flush();
-            byte[] encoded = baos.toByteArray();
-            if (encoded.length > MAX_SNAPSHOT_BYTES) {
-                if (safeStates.size() <= 1) {
-                    throw new IOException("single bridge snapshot state exceeds size limit");
-                }
-                // Never silently drop the cache write: retain the newest state
-                // (the one future transition needs) and log the prune.
-                List<BridgeLightClientState> latest = safeStates.isEmpty()
-                        ? new ArrayList<>()
-                        : new ArrayList<>(List.of(safeStates.get(safeStates.size() - 1)));
-                org.slf4j.LoggerFactory.getLogger(BridgeLightClientStore.class)
-                        .warn("Bridge branch snapshot exceeded {} bytes; pruning {} historical states",
-                                MAX_SNAPSHOT_BYTES, Math.max(0, safeStates.size() - latest.size()));
-                return encodeSnapshotRecord(full, depth, parentBeacon, latest);
-            }
-            return encoded;
-        } catch (IOException e) {
-            throw new IllegalStateException("cannot encode bridge snapshot record", e);
+            Sha256Hash parentBeacon, List<BridgeLightClientState> states) throws IOException {
+        List<BridgeLightClientState> safeStates = states == null
+                ? new ArrayList<>() : new ArrayList<>(states);
+        if (safeStates.size() > MAX_SNAPSHOT_STATES) {
+            throw new IOException("bridge snapshot chunk exceeds state limit: "
+                    + safeStates.size());
         }
+        java.util.LinkedHashMap<String, Integer> setIndex = new java.util.LinkedHashMap<>();
+        List<byte[]> sets = new ArrayList<>();
+        List<Integer> stateSetIdx = new ArrayList<>();
+        for (BridgeLightClientState state : safeStates) {
+            byte[] setBytes = state.getValidatorSet().toByteArray();
+            String key = Utils.HEX.encode(net.bigtai.core.Sha256Hash.of(setBytes).getBytes());
+            Integer idx = setIndex.get(key);
+            if (idx == null) {
+                if (sets.size() >= MAX_SNAPSHOT_SETS) {
+                    throw new IOException("bridge snapshot chunk exceeds validator-set limit");
+                }
+                idx = sets.size();
+                setIndex.put(key, idx);
+                sets.add(setBytes);
+            }
+            stateSetIdx.add(idx);
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(baos);
+        out.writeInt(SNAPSHOT_RECORD_VERSION);
+        out.writeBoolean(full);
+        out.writeInt(depth);
+        out.write((parentBeacon == null ? Sha256Hash.ZERO_HASH : parentBeacon).getBytes());
+        out.writeInt(safeStates.size());
+        out.writeInt(sets.size());
+        for (byte[] setBytes : sets) {
+            out.writeInt(setBytes.length);
+            out.write(setBytes);
+        }
+        for (int i = 0; i < safeStates.size(); i++) {
+            BridgeLightClientState state = safeStates.get(i);
+            writeString(out, state.getChainId());
+            out.writeLong(state.getEpoch());
+            out.write(state.getCheckpointHash().getBytes());
+            out.write(state.getConfirmedBlocksRoot().getBytes());
+            out.writeInt(stateSetIdx.get(i));
+        }
+        out.flush();
+        byte[] encoded = baos.toByteArray();
+        if (encoded.length > MAX_SNAPSHOT_BYTES) {
+            throw new IOException("bridge snapshot chunk exceeds byte limit: " + encoded.length);
+        }
+        return encoded;
+    }
+
+    /** Synthetic key for a split snapshot chunk of {@code branchAnchor}. */
+    private static Sha256Hash snapshotChunkHash(Sha256Hash branchAnchor, int index) {
+        return Sha256Hash.of(("bridge-snapshot-chunk|" + branchAnchor + "|" + index)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Partitions states into row-sized groups that respect the state and
+     * validator-set limits. Large groups are then split again until each
+     * encoded chunk fits the byte limit. No state is ever dropped.
+     */
+    private static List<List<BridgeLightClientState>> partitionSnapshotStates(
+            List<BridgeLightClientState> states) throws IOException {
+        List<BridgeLightClientState> all = states == null
+                ? new ArrayList<>() : new ArrayList<>(states);
+        if (all.isEmpty()) {
+            List<List<BridgeLightClientState>> empty = new ArrayList<>();
+            empty.add(new ArrayList<>());
+            return empty;
+        }
+        List<List<BridgeLightClientState>> groups = new ArrayList<>();
+        List<BridgeLightClientState> current = new ArrayList<>();
+        java.util.Set<String> currentSets = new java.util.HashSet<>();
+        for (BridgeLightClientState state : all) {
+            if (state == null) {
+                continue;
+            }
+            String setKey = Utils.HEX.encode(net.bigtai.core.Sha256Hash.of(
+                    state.getValidatorSet().toByteArray()).getBytes());
+            boolean newSet = !currentSets.contains(setKey);
+            if (!current.isEmpty() && (current.size() >= MAX_SNAPSHOT_STATES
+                    || (newSet && currentSets.size() >= MAX_SNAPSHOT_SETS))) {
+                groups.add(current);
+                current = new ArrayList<>();
+                currentSets = new java.util.HashSet<>();
+                newSet = true;
+            }
+            current.add(state);
+            if (newSet) {
+                currentSets.add(setKey);
+            }
+        }
+        if (!current.isEmpty()) {
+            groups.add(current);
+        }
+        List<List<BridgeLightClientState>> sizeBounded = new ArrayList<>();
+        for (List<BridgeLightClientState> group : groups) {
+            splitToByteLimit(group, sizeBounded);
+        }
+        return sizeBounded;
+    }
+
+    private static void splitToByteLimit(List<BridgeLightClientState> group,
+            List<List<BridgeLightClientState>> out) throws IOException {
+        if (group.isEmpty()) {
+            out.add(group);
+            return;
+        }
+        try {
+            encodeSnapshotRecord(false, 0, null, group);
+            out.add(group);
+            return;
+        } catch (IOException tooLarge) {
+            if (group.size() <= 1) {
+                throw tooLarge;
+            }
+        }
+        int mid = group.size() / 2;
+        splitToByteLimit(new ArrayList<>(group.subList(0, mid)), out);
+        splitToByteLimit(new ArrayList<>(group.subList(mid, group.size())), out);
     }
 
     private static final class SnapshotRecord {
@@ -1101,12 +1301,47 @@ public final class BridgeLightClientStore {
                     }
                 }
             }
-            byte[] encoded = full
-                    ? encodeSnapshotRecord(true, 0, null,
-                            fullStates != null ? fullStates : introduced)
-                    : encodeSnapshotRecord(false, depth, link, introduced);
-            writable.savePosState(SERVICE,
-                    snapshotKey(anchorKind, sourceChainId, branchAnchor), encoded);
+            List<BridgeLightClientState> target = full
+                    ? (fullStates != null ? fullStates : introduced)
+                    : introduced;
+            List<List<BridgeLightClientState>> chunks = partitionSnapshotStates(target);
+            List<byte[]> encodings = new ArrayList<>(chunks.size());
+            for (int i = 0; i < chunks.size(); i++) {
+                boolean chunkFull = full && i == 0;
+                int chunkDepth = i == 0
+                        ? (full ? 0 : depth)
+                        : (full ? i : depth + i);
+                Sha256Hash chunkParent = i == 0
+                        ? (full ? null : link)
+                        : snapshotChunkHash(branchAnchor, i - 1);
+                encodings.add(encodeSnapshotRecord(chunkFull, chunkDepth,
+                        chunkParent, chunks.get(i)));
+            }
+            // R4: a large state list is spread over linked chunks under
+            // synthetic keys; only the newest chunk is stored at the branch
+            // anchor so the loader walks head -> ... -> base. Track all chunks
+            // so a write failure can be rolled back instead of leaving a
+            // partially linked list behind.
+            List<Sha256Hash> writtenKeys = new ArrayList<>(encodings.size());
+            try {
+                for (int i = 0; i < encodings.size(); i++) {
+                    boolean head = i == encodings.size() - 1;
+                    Sha256Hash key = head ? branchAnchor : snapshotChunkHash(branchAnchor, i);
+                    writtenKeys.add(key);
+                    writable.savePosState(SERVICE,
+                            snapshotKey(anchorKind, sourceChainId, key), encodings.get(i));
+                }
+            } catch (Exception partial) {
+                for (int i = writtenKeys.size() - 1; i >= 0; i--) {
+                    try {
+                        writable.deletePosState(SERVICE,
+                                snapshotKey(anchorKind, sourceChainId, writtenKeys.get(i)));
+                    } catch (Exception ignoredRollback) {
+                        // cache rows are unreachable without the head row
+                    }
+                }
+                throw partial;
+            }
             SNAPSHOT_CACHE.remove(snapshotCacheKey(anchorKind, sourceChainId, branchAnchor));
         } catch (Exception e) {
             // snapshot is a deterministic cache; lazy recomputation covers it

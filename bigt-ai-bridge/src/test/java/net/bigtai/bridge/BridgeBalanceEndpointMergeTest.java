@@ -80,8 +80,14 @@ class BridgeBalanceEndpointMergeTest {
     private static final class L0Endpoint implements AutoCloseable {
         final HttpServer server;
         final AtomicInteger balanceRequests = new AtomicInteger();
+        final AtomicInteger blockRequests = new AtomicInteger();
 
         L0Endpoint(byte[] balancesJson, Block lockBlock) throws Exception {
+            this(balancesJson, Json.jsonmapper().writeValueAsBytes(Map.of(
+                    "dataHex", Utils.HEX.encode(lockBlock.bitcoinSerialize()))));
+        }
+
+        L0Endpoint(byte[] balancesJson, byte[] blockResponseBody) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/getBalances", exchange -> {
                 balanceRequests.incrementAndGet();
@@ -92,12 +98,11 @@ class BridgeBalanceEndpointMergeTest {
                 exchange.close();
             });
             server.createContext("/getBlockByHash", exchange -> {
+                blockRequests.incrementAndGet();
                 exchange.getRequestBody().readAllBytes();
-                byte[] response = Json.jsonmapper().writeValueAsBytes(Map.of(
-                        "dataHex", Utils.HEX.encode(lockBlock.bitcoinSerialize())));
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, response.length);
-                exchange.getResponseBody().write(response);
+                exchange.sendResponseHeaders(200, blockResponseBody.length);
+                exchange.getResponseBody().write(blockResponseBody);
                 exchange.close();
             });
             server.start();
@@ -111,6 +116,115 @@ class BridgeBalanceEndpointMergeTest {
         public void close() {
             server.stop(0);
         }
+    }
+
+    /** Review fix fixture: a paged endpoint honoring the stable output cursor. */
+    private static final class PagedL0Endpoint implements AutoCloseable {
+        final HttpServer server;
+        final AtomicInteger balanceRequests = new AtomicInteger();
+        final List<UTXO> outputs;
+        final Block lockBlock;
+
+        PagedL0Endpoint(List<UTXO> outputs, Block lockBlock) throws Exception {
+            this.outputs = new ArrayList<>(outputs);
+            this.lockBlock = lockBlock;
+            this.outputs.sort(java.util.Comparator
+                    .comparing((UTXO u) -> u.getTxHash() == null ? "" : u.getTxHash().toString())
+                    .thenComparingLong(UTXO::getIndex));
+            byte[] blockResponse = Json.jsonmapper().writeValueAsBytes(Map.of(
+                    "dataHex", Utils.HEX.encode(lockBlock.bitcoinSerialize())));
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/getBalances", exchange -> {
+                balanceRequests.incrementAndGet();
+                byte[] requestBody = exchange.getRequestBody().readAllBytes();
+                @SuppressWarnings("unchecked")
+                Map<String, Object> request = Json.jsonmapper().readValue(requestBody, Map.class);
+                String afterHash = request.get("afterTxHash") == null ? null
+                        : request.get("afterTxHash").toString();
+                long afterIndex = request.get("afterIndex") instanceof Number number
+                        ? number.longValue() : 0L;
+                int limit = request.get("limit") instanceof Number number
+                        ? number.intValue() : BridgeService.BALANCE_PAGE_LIMIT;
+                List<UTXO> filtered = new ArrayList<>();
+                for (UTXO utxo : outputs) {
+                    if (afterHash != null) {
+                        int cmp = utxo.getTxHash().toString().compareTo(afterHash);
+                        if (cmp < 0 || (cmp == 0 && utxo.getIndex() <= afterIndex)) {
+                            continue;
+                        }
+                    }
+                    filtered.add(utxo);
+                }
+                boolean hasMore = filtered.size() > limit;
+                List<UTXO> page = hasMore ? new ArrayList<>(filtered.subList(0, limit)) : filtered;
+                Map<String, Object> response = new HashMap<>();
+                response.put("outputs", page);
+                response.put("hasMore", hasMore);
+                if (!page.isEmpty()) {
+                    UTXO last = page.get(page.size() - 1);
+                    response.put("nextTxHash", last.getTxHash().toString());
+                    response.put("nextIndex", last.getIndex());
+                }
+                byte[] json = Json.jsonmapper().writeValueAsBytes(response);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                exchange.getResponseBody().write(json);
+                exchange.close();
+            });
+            server.createContext("/getBlockByHash", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, blockResponse.length);
+                exchange.getResponseBody().write(blockResponse);
+                exchange.close();
+            });
+            server.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private static Sha256Hash hashBelow(String upperHex, int marker) {
+        byte[] raw = new byte[32];
+        // Fixed deterministic outpoint key: all leading bytes zero except the
+        // last four, which are below any realistic lock tx hash prefix.
+        raw[28] = (byte) (marker >>> 24);
+        raw[29] = (byte) (marker >>> 16);
+        raw[30] = (byte) (marker >>> 8);
+        raw[31] = (byte) marker;
+        Sha256Hash candidate = Sha256Hash.wrap(raw);
+        if (candidate.toString().compareTo(upperHex) >= 0) {
+            raw[0] = (byte) 0xff;
+            // Not actually below; callers only use this helper with the
+            // fixture's lock hash and assert the ordering precondition.
+            candidate = Sha256Hash.wrap(raw);
+        }
+        return candidate;
+    }
+
+    private static UTXO copyUtxo(UTXO source, boolean confirmed, Coin value) {
+        UTXO out = new UTXO();
+        out.setBlockHash(source.getBlockHash());
+        out.setHash(source.getTxHash());
+        out.setIndex(source.getIndex());
+        out.setValue(value);
+        out.setTokenid(source.getTokenId());
+        out.setAddress(source.getAddress());
+        out.setScript(source.getScript());
+        out.setConfirmed(confirmed);
+        out.setSpent(source.isSpent());
+        return out;
+    }
+
+    private static byte[] balancesJson(UTXO... outputs) throws Exception {
+        return Json.jsonmapper().writeValueAsBytes(Map.of("outputs", List.of(outputs)));
     }
 
     private record Fixture(TestParams params, TestBridgeStore fake, Address vaultAddress,
@@ -209,6 +323,69 @@ class BridgeBalanceEndpointMergeTest {
     }
 
     @Test
+    void firstReplyWithFalseConfirmedFlagDoesNotHideTheConfirmedLock() throws Exception {
+        Fixture f = fixture();
+        UTXO unconfirmed = copyUtxo(f.lockUtxo(), false, f.lockUtxo().getValue());
+        byte[] lyingBalances = balancesJson(unconfirmed);
+        try (L0Endpoint lying = new L0Endpoint(lyingBalances, f.lockBlock());
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(lying.base(), honest.base()));
+
+            f.service().processPegInFromL0(f.fake().proxy());
+
+            assertEquals(1, f.saver().saved.size(),
+                    "a lying first confirmed=false reply must not shadow the honest lock");
+            assertTrue(lying.balanceRequests.get() >= 1);
+            assertTrue(honest.balanceRequests.get() >= 1);
+        }
+    }
+
+    @Test
+    void firstReplyWithWrongValueDoesNotHideTheHonestLock() throws Exception {
+        Fixture f = fixture();
+        UTXO wrongValue = copyUtxo(f.lockUtxo(), true,
+                Coin.valueOf(AMOUNT * 2, NetworkParameters.BIGT_AI_TOKENID));
+        byte[] lyingBalances = balancesJson(wrongValue);
+        try (L0Endpoint lying = new L0Endpoint(lyingBalances, f.lockBlock());
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(lying.base(), honest.base()));
+
+            f.service().processPegInFromL0(f.fake().proxy());
+
+            assertEquals(1, f.saver().saved.size(),
+                    "a lying first wrong-value reply must not shadow the honest lock");
+            assertTrue(lying.balanceRequests.get() >= 1);
+            assertTrue(honest.balanceRequests.get() >= 1);
+        }
+    }
+
+    @Test
+    void wrongBlockFromFirstEndpointDoesNotHideTheHonestBlock() throws Exception {
+        Fixture f = fixture();
+        Block wrongBlock = UtilGeneseBlock.createGenesis(f.params());
+        if (wrongBlock.getHash().equals(f.lockBlock().getHash())) {
+            wrongBlock = Block.createBlock(f.params(), wrongBlock, wrongBlock);
+            wrongBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        }
+        byte[] wrongBlockResponse = Json.jsonmapper().writeValueAsBytes(Map.of(
+                "dataHex", Utils.HEX.encode(wrongBlock.bitcoinSerialize())));
+        try (L0Endpoint lying = new L0Endpoint(f.lockBalancesJson(), wrongBlockResponse);
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(lying.base(), honest.base()));
+
+            f.service().processPegInFromL0(f.fake().proxy());
+
+            assertEquals(1, f.saver().saved.size(),
+                    "a wrong block from the first endpoint must not hide the honest block");
+            assertTrue(lying.blockRequests.get() >= 1, "the lying block endpoint was queried");
+            assertTrue(honest.blockRequests.get() >= 1, "the honest block endpoint was queried");
+        }
+    }
+
+    @Test
     void onlyBadEndpointsMintNothing() throws Exception {
         Fixture f = fixture();
         try (L0Endpoint hiding = new L0Endpoint(f.emptyBalancesJson(), f.lockBlock())) {
@@ -220,6 +397,43 @@ class BridgeBalanceEndpointMergeTest {
             assertEquals(0, f.saver().saved.size(),
                     "a lock reported by no endpoint must not mint");
             assertTrue(hiding.balanceRequests.get() >= 1);
+        }
+    }
+
+    @Test
+    void balanceCapResumesPastThousandOutputsOnTheNextPoll() throws Exception {
+        Fixture f = fixture();
+        List<UTXO> rows = new ArrayList<>();
+        int decoys = BridgeService.MAX_BALANCE_OUTPUTS_PER_ENDPOINT;
+        String lockHash = f.lockTx().getHash().toString();
+        for (int i = 0; i < decoys; i++) {
+            Sha256Hash decoyHash = hashBelow(lockHash, i + 1);
+            assertTrue(decoyHash.toString().compareTo(lockHash) < 0,
+                    "test fixture requires decoys ordered before the lock output");
+            UTXO decoy = copyUtxo(f.lockUtxo(), false, f.lockUtxo().getValue());
+            decoy.setHash(decoyHash);
+            decoy.setBlockHash(Sha256Hash.of(("decoy-block-" + i).getBytes()));
+            decoy.setIndex(0);
+            rows.add(decoy);
+        }
+        rows.add(f.lockUtxo());
+        try (PagedL0Endpoint endpoint = new PagedL0Endpoint(rows, f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Url(endpoint.base());
+
+            f.service().processPegInFromL0(f.fake().proxy());
+            assertEquals(0, f.saver().saved.size(),
+                    "the first poll sees only the bounded 1000-output window; the honest lock is after it");
+            assertNotNull(f.fake().posState.get(BridgeService.BALANCE_CURSOR_SERVICE
+                    + "\u0000" + f.params().getChainId() + "|"
+                    + Sha256Hash.of(endpoint.base().getBytes())),
+                    "the poll must persist a stable resume cursor");
+
+            f.service().processPegInFromL0(f.fake().proxy());
+            assertEquals(1, f.saver().saved.size(),
+                    "the next poll resumes past the cap and mints the hidden honest lock exactly once");
+            assertTrue(endpoint.balanceRequests.get() >= 6,
+                    "five bounded pages in poll one plus the resumed page");
         }
     }
 

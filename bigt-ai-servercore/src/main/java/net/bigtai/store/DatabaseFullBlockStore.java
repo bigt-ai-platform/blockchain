@@ -4245,6 +4245,7 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			}
 		}
 		List<StakeRecord> list = new ArrayList<>();
+		java.util.Set<String> mutableBasePubkeys = new java.util.HashSet<>();
 		// C-7 (2026-12-04 review): the active set for epoch E must be the set
 		// as it stood at E's BOUNDARY, not at this anchor's tip. Otherwise an
 		// exit or slash applied LATER removes the validator from every earlier
@@ -4336,9 +4337,19 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			// already-justified epoch, un-justifying it on some nodes only.
 			BigInteger foldedAmount = validationFoldedAmounts.get(
 					net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+			BigInteger branchAmount = branchBondAmount(r, anchorHash, positionBound, contextStore);
 			r.setAmount(seedFallbackAmount != null ? seedFallbackAmount
-					: foldedAmount != null ? foldedAmount
-					: branchBondAmount(r, anchorHash, positionBound, contextStore));
+					: foldedAmount != null ? foldedAmount : branchAmount);
+			if (seedFallbackAmount == null && foldedAmount == null
+					&& r.getBlockHash() == null
+					&& genesisSeedAmount(r.getPubkey(), contextStore) == null) {
+				// N4 (2026-12-25 review): a bondless row with no configured
+				// genesis seed derives its weight from its mutable stored
+				// amount, and applyInactivityLeak already lowered that row
+				// (recording a v2 delta for revert/visibility). Subtracting
+				// the same weight-only delta again would apply the leak twice.
+				mutableBasePubkeys.add(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+			}
 			list.add(r);
 		}
 		// H3 (2026-12-09 review): the amount above is the chain-derived PRE-leak
@@ -4351,7 +4362,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		// anchor's ancestry (and within the read's position bound) may reduce the
 		// weight. A delta recorded on a different branch used to reduce the same
 		// validator here, so two nodes computed different proposer weights.
-		applyWeightOnlyLeakDeltas(list, currentEpoch, anchorHash, positionBound, contextStore);
+		applyWeightOnlyLeakDeltas(list, currentEpoch, anchorHash, positionBound, contextStore,
+				mutableBasePubkeys);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
 		// F2: ONE shared active-validator cap, applied after lifecycle filtering.
@@ -4466,7 +4478,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	 * chain.
 	 */
 	private void applyWeightOnlyLeakDeltas(List<StakeRecord> active, long currentEpoch,
-			Sha256Hash anchorHash, long positionBound, BlockStoreInterface contextStore) {
+			Sha256Hash anchorHash, long positionBound, BlockStoreInterface contextStore,
+			java.util.Set<String> mutableBasePubkeys) {
 		if (active == null || active.isEmpty() || currentEpoch < 0 || anchorHash == null) {
 			return;
 		}
@@ -4516,7 +4529,11 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 			if (r == null || r.getPubkey() == null) {
 				continue;
 			}
-			BigInteger delta = applied.get(net.bigtai.core.Utils.HEX.encode(r.getPubkey()));
+			String pubkeyHex = net.bigtai.core.Utils.HEX.encode(r.getPubkey());
+			if (mutableBasePubkeys != null && mutableBasePubkeys.contains(pubkeyHex)) {
+				continue; // N4: the mutable row already reflects its applied leak
+			}
+			BigInteger delta = applied.get(pubkeyHex);
 			if (delta == null || delta.signum() <= 0) {
 				continue;
 			}

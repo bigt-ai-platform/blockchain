@@ -543,6 +543,95 @@ class VaultReleaseCustodyTest {
     }
 
     @Test
+    void hangingOperatorDoesNotBlockWhenOtherOperatorsRespond() throws Exception {
+        Fixture f = fixture(2);
+        BridgeService coordinator = service(f, false);
+        BridgeService op1 = service(f, false, 0);
+        BridgeService op2 = service(f, false, 1);
+        CountDownLatch releaseHang = new CountDownLatch(1);
+        com.sun.net.httpserver.HttpServer op1Server = null;
+        com.sun.net.httpserver.HttpServer op2Server = null;
+        com.sun.net.httpserver.HttpServer hangingServer = null;
+        try {
+            op1Server = signingServer(op1, f);
+            op2Server = signingServer(op2, f);
+            hangingServer = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            hangingServer.createContext("/" + net.bigtai.params.ReqCmd.signVaultReleaseRequest.name(),
+                    exchange -> {
+                        exchange.getRequestBody().readAllBytes();
+                        try {
+                            releaseHang.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        byte[] body = new byte[0];
+                        exchange.sendResponseHeaders(200, body.length);
+                        exchange.getResponseBody().write(body);
+                        exchange.close();
+                    });
+            hangingServer.setExecutor(Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "hanging-operator");
+                t.setDaemon(true);
+                return t;
+            }));
+            hangingServer.start();
+
+            configOf(coordinator).setVaultOperatorUrls(List.of(
+                    "http://127.0.0.1:" + op1Server.getAddress().getPort(),
+                    "http://127.0.0.1:" + hangingServer.getAddress().getPort(),
+                    "http://127.0.0.1:" + op2Server.getAddress().getPort()));
+            long started = System.nanoTime();
+            coordinator.processPegOut(f.anchor(), f.store());
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertEquals(1, saverOf(coordinator).saved.size(),
+                    "R6: M responding operators must complete the release without the hanging one");
+            assertTrue(elapsedMs < 4_000L,
+                    "R6: operator collection must not wait for the hanging operator, elapsed="
+                            + elapsedMs + "ms");
+        } finally {
+            releaseHang.countDown();
+            for (com.sun.net.httpserver.HttpServer server
+                    : new com.sun.net.httpserver.HttpServer[] { op1Server, op2Server, hangingServer }) {
+                if (server != null) {
+                    server.stop(0);
+                }
+            }
+        }
+    }
+
+    private static com.sun.net.httpserver.HttpServer signingServer(BridgeService operator, Fixture f)
+            throws Exception {
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/" + net.bigtai.params.ReqCmd.signVaultReleaseRequest.name(),
+                exchange -> {
+                    try {
+                        byte[] body = exchange.getRequestBody().readAllBytes();
+                        VaultReleaseRequest request = VaultReleaseRequest.fromBytes(body);
+                        VaultReleasePartialSignature partial =
+                                operator.signVaultReleaseRequest(request, f.store());
+                        byte[] response = partial.toBytes();
+                        exchange.sendResponseHeaders(200, response.length);
+                        exchange.getResponseBody().write(response);
+                    } catch (Exception failure) {
+                        byte[] response = ("error:" + failure.getMessage()).getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(400, response.length);
+                        exchange.getResponseBody().write(response);
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.setExecutor(Executors.newFixedThreadPool(2, r -> {
+            Thread t = new Thread(r, "operator-signer");
+            t.setDaemon(true);
+            return t;
+        }));
+        server.start();
+        return server;
+    }
+
+    @Test
     void requestAndPartialRoundTripOverTheWire() throws Exception {
         Fixture f = fixture(2);
         BridgeService coordinator = service(f, false);

@@ -256,6 +256,15 @@ public class StakeService {
                     return "lifecycle:proposal-slot:" + sd.getSlot();
                 }
                 Object att1 = data.get("attestation1");
+                if (data.get("bridgeSigning1") != null) {
+                    net.bigtai.core.BridgeSigningRecord record =
+                            SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+                    byte[] pk = record == null ? null : record.signerPubkeyBytes();
+                    if (pk == null || pk.length == 0) {
+                        return null;
+                    }
+                    return "lifecycle:" + Utils.HEX.encode(pk);
+                }
                 if (att1 == null) {
                     return null;
                 }
@@ -3696,7 +3705,17 @@ public class StakeService {
             byte[] pubkey;
             long offencePositionBound;
             long offencePositionForGenerationCheck;
-            if (Boolean.TRUE.equals(data.get("proposal"))) {
+            if (data.get("bridgeSigning1") != null) {
+                net.bigtai.core.BridgeSigningRecord record =
+                        SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+                if (record == null) {
+                    return false;
+                }
+                pubkey = record.signerPubkeyBytes();
+                long offenceEpoch = Math.max(0L, record.getPreviousEpoch());
+                offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+                offencePositionForGenerationCheck = offenceEpoch * slotsPerEpoch;
+            } else if (Boolean.TRUE.equals(data.get("proposal"))) {
                 Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
                 Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
                 net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
@@ -3799,7 +3818,16 @@ public class StakeService {
             long slotsPerEpoch = Math.max(1L, params != null ? params.getSlotsPerEpoch() : 1L);
             byte[] pubkey;
             long offencePositionBound;
-            if (Boolean.TRUE.equals(data.get("proposal"))) {
+            if (data.get("bridgeSigning1") != null) {
+                net.bigtai.core.BridgeSigningRecord record =
+                        SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+                if (record == null) {
+                    return false;
+                }
+                pubkey = record.signerPubkeyBytes();
+                long offenceEpoch = Math.max(0L, record.getPreviousEpoch());
+                offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+            } else if (Boolean.TRUE.equals(data.get("proposal"))) {
                 Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
                 Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
                 net.bigtai.core.SlotData sd1 = slotDataOfBeacon(b1);
@@ -4648,6 +4676,28 @@ public class StakeService {
         }
         String reporterHex = data.get("reporter") instanceof String ? (String) data.get("reporter") : null;
         try {
+            if (data.get("bridgeSigning1") != null) {
+                net.bigtai.core.BridgeSigningRecord r1 =
+                        SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+                if (r1 == null || r1.digest() == null) {
+                    return null;
+                }
+                if (data.get("bridgeSigning2") != null) {
+                    net.bigtai.core.BridgeSigningRecord r2 =
+                            SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning2"));
+                    if (r2 == null || r2.digest() == null) {
+                        return null;
+                    }
+                    return pairEvidenceHash("bridge-sidecar", r1.digest(),
+                            r1.signatureBytes(), r2.digest(), r2.signatureBytes(), reporterHex);
+                }
+                // R5 review fix: finalizedEpoch is untrusted evidence input and
+                // is ignored by consensus (finality comes from the branch).
+                // Keeping it out of the identity prevents replayed markers for
+                // the same record with different claimed epochs.
+                return singleEvidenceHash("bridge-finality", r1.digest(),
+                        r1.signatureBytes(), reporterHex);
+            }
             if (Boolean.TRUE.equals(data.get("proposal"))) {
                 Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
                 Block b2 = parseEvidenceBeacon(data.get("beacon2"), params);
@@ -4659,6 +4709,40 @@ public class StakeService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static long parseEvidenceLong(Object raw) {
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof String text) {
+            try {
+                return Long.parseLong(text.trim());
+            } catch (NumberFormatException invalid) {
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private static Sha256Hash singleEvidenceHash(String kind, Sha256Hash digest, byte[] signature,
+            String reporterHex) {
+        if (digest == null) {
+            return null;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (DataOutputStream dos = new DataOutputStream(out)) {
+            dos.write(kind.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            dos.write(digest.getBytes());
+            byte[] sig = signature == null ? new byte[0] : signature;
+            dos.writeInt(sig.length);
+            dos.write(sig);
+            String reporter = reporterHex == null ? "" : reporterHex.toLowerCase(java.util.Locale.ROOT);
+            dos.write(reporter.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return Sha256Hash.of(out.toByteArray());
     }
 
     /** Hex encoding of a beacon carried inside proposal-equivocation evidence. */
@@ -4954,6 +5038,67 @@ public class StakeService {
         blockSaveService.saveBlock(b, store);
         log.info("Slashing block proposed for pubkey={}: {}",
                 Utils.HEX.encode(att1.getValidatorPubkey()), b.getHashAsString());
+    }
+
+    /**
+     * F5: propose a BLOCKTYPE_SLASHING block carrying bridge sidecar evidence
+     * ({@code bridgeSigning1} + either conflicting {@code bridgeSigning2} or
+     * {@code finalizedEpoch}). The endpoint path pre-verifies the evidence;
+     * this method re-checks the signatures/predicate so a direct caller cannot
+     * propose a malformed proof, and reuses the applied-evidence marker.
+     */
+    public void submitBridgeSlashing(Map<String, Object> evidence, BlockStoreInterface store)
+            throws Exception {
+        if (evidence == null || evidence.get("bridgeSigning1") == null) {
+            return;
+        }
+        net.bigtai.core.BridgeSigningRecord record1 =
+                SlashingService.parseBridgeSigningRecord(evidence.get("bridgeSigning1"));
+        if (record1 == null) {
+            return;
+        }
+        boolean slashable;
+        if (evidence.get("bridgeSigning2") != null) {
+            net.bigtai.core.BridgeSigningRecord record2 =
+                    SlashingService.parseBridgeSigningRecord(evidence.get("bridgeSigning2"));
+            slashable = SlashingService.isSlashableBridgeSidecar(record1, record2, store,
+                    networkParameters);
+        } else {
+            net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
+                    SlashingService.finalizedAnchorAtLocalTip(store, networkParameters);
+            slashable = SlashingService.contradictsFinalizedCheckpoint(record1,
+                    branchFinality, store, networkParameters);
+        }
+        if (!slashable) {
+            return;
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("bridgeSigning1", evidence.get("bridgeSigning1"));
+        if (evidence.get("bridgeSigning2") != null) {
+            data.put("bridgeSigning2", evidence.get("bridgeSigning2"));
+        }
+        byte[] reporter = localReporterPubkey();
+        if (reporter != null) {
+            data.put("reporter", Utils.HEX.encode(reporter));
+        }
+        byte[] payload = Json.jsonmapper().writeValueAsBytes(data);
+        Sha256Hash evidenceHash = evidenceHashOf(data, networkParameters);
+        if (isEvidenceApplied(evidenceHash, store)) {
+            log.info("Bridge sidecar slashing evidence {} already applied; not proposing a duplicate",
+                    evidenceHash == null ? "?" : evidenceHash);
+            return;
+        }
+        TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
+        Block head = store.get(maxConfirmedReward.getBlockHash());
+        Block b = Block.createBlock(networkParameters, head, head);
+        b.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName(SLASHING_DATA_CLASS);
+        tx.setData(payload);
+        b.addTransaction(tx);
+        blockSaveService.saveBlock(b, store);
+        log.info("Bridge sidecar slashing block proposed for pubkey={}: {}",
+                record1.signerPubkeyHex(), b.getHashAsString());
     }
 
     /**
@@ -5441,6 +5586,92 @@ public class StakeService {
                 return;
             }
         }
+        if (data.get("bridgeSigning1") != null) {
+            // F5: bridge sidecar conflict or finalized-checkpoint
+            // contradiction. The digest and both ML-DSA signatures are
+            // re-verified here; the validator must be active at the record's
+            // previous epoch and the offence must not predate its generation.
+            net.bigtai.core.BridgeSigningRecord record1 =
+                    SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+            if (record1 == null) {
+                return;
+            }
+            boolean slashable;
+            if (data.get("bridgeSigning2") != null) {
+                net.bigtai.core.BridgeSigningRecord record2 =
+                        SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning2"));
+                slashable = SlashingService.isSlashableBridgeSidecar(record1, record2,
+                        store, networkParameters);
+            } else {
+                Sha256Hash evidenceBranchAnchor = confirmingAnchor != null
+                        ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
+                Block branchTip = evidenceBranchAnchor == null ? null
+                        : store.get(evidenceBranchAnchor);
+                net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
+                        SlashingService.finalizedAnchorForBranch(branchTip, store,
+                                networkParameters);
+                slashable = SlashingService.contradictsFinalizedCheckpoint(record1,
+                        branchFinality, store, networkParameters);
+            }
+            if (!slashable) {
+                return; // forged / non-conflicting bridge evidence — ignore
+            }
+            byte[] pubkey = record1.signerPubkeyBytes();
+            if (pubkey == null || pubkey.length == 0) {
+                return;
+            }
+            long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
+            long offenceEpoch = Math.max(0L, record1.getPreviousEpoch());
+            long offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
+            Sha256Hash evidenceAnchor = confirmingAnchor != null
+                    ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
+            AncestryFold.BranchGeneration branchGen = branchGenerationAtOffence(pubkey,
+                    offencePositionBound, evidenceAnchor, store);
+            boolean branchHasHistory = branchHasLifecycleEvents(store, evidenceAnchor);
+            StakeRecord stake;
+            if (branchGen != null) {
+                if (branchGenerationReleasedBefore(branchGen, evidenceAnchor, store)) {
+                    consumeSlashNoOp(block, evidence, pubkey, "bond released before evidence",
+                            store, confirmingAnchor);
+                    return;
+                }
+                stake = stakeRecordFromGeneration(branchGen, store);
+                if (stake != null && store.getStakeDeposit(pubkey) == null) {
+                    store.saveStakeDeposit(stake);
+                }
+            } else if (branchHasHistory) {
+                consumeSlashNoOp(block, evidence, pubkey, "no live bond on branch", store,
+                        confirmingAnchor);
+                return;
+            } else {
+                stake = store.getStakeDeposit(pubkey);
+            }
+            if (stake == null) {
+                consumeSlashNoOp(block, evidence, pubkey, "no live bond on branch", store,
+                        confirmingAnchor);
+                return;
+            }
+            if (offencePredatesGeneration(block, stake, offenceEpoch * slotsPerEpoch, store)) {
+                consumeSlashNoOp(block, evidence, pubkey, "offence predates generation", store,
+                        confirmingAnchor);
+                return;
+            }
+            SlashProgress progress = readSlashProgress(block, store, confirmingAnchor);
+            boolean slashApplied = finishSlash(block, pubkey, stake, progress, data, evidence,
+                    burnPosition, confirmingAnchor, deferMints, store);
+            SlashProgress slashAfter = readSlashProgress(block, store, confirmingAnchor);
+            recordSlashOutcome(block, slashApplied ? "applied" : "noop", pubkey,
+                    slashApplied ? stake : null, store, confirmingAnchor, slashAfter,
+                    burnPosition, burnPosition,
+                    slashOutcomeWithdrawable(store, networkParameters, burnPosition));
+            if (!slashApplied) {
+                clearSlashingMintOutputs(block, store);
+            }
+            log.info("Validator slashed for conflicting bridge sidecar via consensus block {}: "
+                    + "pubkey={} applied={}", block.getHashAsString(),
+                    Utils.HEX.encode(pubkey), slashApplied);
+            return;
+        }
         if (Boolean.TRUE.equals(data.get("proposal"))) {
             // Proposal equivocation: two different signed beacons, same slot,
             // by the elected proposer — verified here by every node.
@@ -5909,6 +6140,11 @@ public class StakeService {
      */
     private byte[] slashingEvidencePubkey(Map<String, Object> data, Block block, BlockStoreInterface store) {
         try {
+            if (data.get("bridgeSigning1") != null) {
+                net.bigtai.core.BridgeSigningRecord record =
+                        SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
+                return record == null ? null : record.signerPubkeyBytes();
+            }
             if (data.get("attestation1") != null) {
                 AttestationData att1 = Json.jsonmapper().convertValue(data.get("attestation1"),
                         AttestationData.class);

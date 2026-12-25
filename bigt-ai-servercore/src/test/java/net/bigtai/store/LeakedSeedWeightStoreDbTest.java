@@ -92,13 +92,17 @@ public class LeakedSeedWeightStoreDbTest {
         store.updateBlockEvaluationConfirmed(anchor.getHash(), true);
 
         pubkey = Sha256Hash.of("h3-seed".getBytes()).getBytes();
-        StakeRecord seed = new StakeRecord(pubkey, BigInteger.valueOf(40), null);
+        BigInteger seedAmount = BigInteger.valueOf(40);
+        System.setProperty(GenesisValidatorSeeds.PROPERTY,
+                Utils.HEX.encode(pubkey) + ":" + seedAmount);
+        StakeRecord seed = new StakeRecord(pubkey, seedAmount, null);
         seed.setActivatedEpoch(0);
         store.saveStakeDeposit(seed);
     }
 
     @AfterEach
     public void tearDown() throws Exception {
+        System.clearProperty(GenesisValidatorSeeds.PROPERTY);
         if (store != null) {
             store.close();
         }

@@ -92,6 +92,77 @@ public class OutputService {
 		return GetBalancesResponse.create(tokens, filterToken(outputs), getTokename(outputs, store));
 	}
 
+	/**
+	 * Review fix: bounded, stable-cursor balance page for a set of address
+	 * hashes. Rows are ordered by (transactionHash, outputIndex); the cursor is
+	 * exclusive. {@code hasMore} / next cursor are returned so a client never
+	 * loses outputs past a per-poll work limit.
+	 */
+	public GetBalancesResponse getAccountBalanceInfoPage(Set<byte[]> pubKeyHashs,
+			Sha256Hash afterTxHash, long afterIndex, int limit, BlockStoreInterface store)
+			throws BlockStoreException {
+		GetBalancesResponse response = new GetBalancesResponse();
+		response.setOutputs(new ArrayList<>());
+		response.setHasMore(false);
+		if (pubKeyHashs == null || pubKeyHashs.isEmpty() || limit <= 0) {
+			return response;
+		}
+		int pageLimit = Math.min(limit, OUTPUT_PAGE_MAX);
+		List<Address> addresses = new ArrayList<>(pubKeyHashs.size());
+		for (byte[] key : pubKeyHashs) {
+			addresses.add(Address.fromHash160(networkParameters, key));
+		}
+		List<UTXO> rawRows;
+		try {
+			rawRows = store.getOpenTransactionOutputs(addresses, afterTxHash, afterIndex,
+					pageLimit + 1);
+		} catch (UTXOProviderException e) {
+			throw new BlockStoreException(e);
+		}
+		if (rawRows == null) {
+			rawRows = new ArrayList<>();
+		}
+		boolean hasMore = rawRows.size() > pageLimit;
+		List<UTXO> page = hasMore ? new ArrayList<>(rawRows.subList(0, pageLimit))
+				: new ArrayList<>(rawRows);
+		if (!page.isEmpty()) {
+			UTXO last = page.get(page.size() - 1);
+			if (last != null && last.getTxHash() != null) {
+				response.setNextTxHash(last.getTxHash().toString());
+				response.setNextIndex(last.getIndex());
+			}
+		}
+		response.setHasMore(hasMore);
+
+		List<UTXO> outputs = new ArrayList<>();
+		Map<String, Coin> values = new HashMap<>();
+		for (UTXO output : page) {
+			if (output == null || output.isSpent() || !output.isConfirmed()) {
+				continue;
+			}
+			if (output.isSpendPending()
+					&& (System.currentTimeMillis() - output.getSpendPendingTime())
+							<= SPEND_PENDING_TIMEOUT_MS) {
+				continue;
+			}
+			outputs.add(output);
+			Coin v = output.getValue();
+			if (v == null) {
+				continue;
+			}
+			if (values.containsKey(v.getTokenHex())) {
+				values.put(v.getTokenHex(), values.get(v.getTokenHex()).add(v));
+			} else {
+				values.put(v.getTokenHex(), v);
+			}
+		}
+		List<Coin> tokens = new ArrayList<>(values.values());
+		response.setBalance(tokens);
+		response.setOutputs(filterToken(outputs));
+		response.setTokennames(getTokename(outputs, store));
+		return response;
+	}
+
 	public AbstractResponse getAccountBalanceInfoFromAccount(Set<byte[]> pubKeyHashs,
 															 BlockStoreInterface store) throws BlockStoreException {
 

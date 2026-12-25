@@ -234,6 +234,23 @@ No production deployment, fresh genesis cut or multi-node drill was run.
 - `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
 - `git diff --check`: clean.
 
+## Ninth pass (2026-12-25): N3 failover follow-up and N4 leak-once fix
+
+The N3 fixes are client-side; the approved N4 fix changes L0 consensus weight
+derivation from genesis.
+
+| Finding | Fix | Tests |
+|---|---|---|
+| **N3 anchor posting:** first `200 {}` endpoint swallowed the anchor | `AnchorService.postAnchorToL0Endpoints` posts the anchor to every configured endpoint independently and logs per-endpoint failure | `AnchorL0StateFailoverTest` asserts the honest endpoint receives the anchor; mutation to first-success posting fails 3 tests |
+| **N3 stale/too-new L0 state:** only the first buildable plan was submitted | `selectL0AnchorPlans` returns one plan per distinct usable L0 state (bounded to 8); `postAnchor` builds and submits an anchor for each plan | `AnchorL0StateFailoverTest#staleFirstStateStillOffersTheHonestStateAnchor`, `#tooNewFirstStateStillOffersTheHonestStateAnchor`; mutation to first-plan-only fails both |
+| **N3 lying balance/block endpoint:** first per-outpoint reply shadowed the honest lock; a wrong/missing block aborted the poll | `getRemoteBalances` retains all candidates and `processPegInFromL0` stops after the first issued candidate per outpoint; `getRemoteBlock` verifies each endpoint independently and fails over on wrong hash or missing `dataHex` | `BridgeBalanceEndpointMergeTest` false `confirmed`, wrong value, wrong block; mutation to first-reply-per-outpoint fails 2 tests |
+| **N4 (approved) inactivity-leak double subtraction:** a bondless validator with no configured genesis seed had its stored lowered amount returned by `branchBondAmount`, then the same `v2` leak delta was subtracted again by `applyWeightOnlyLeakDeltas` | active-set derivation marks rows whose base comes from the mutable bondless stake row (no block hash and no configured genesis seed) and skips re-applying weight-only leak deltas to them; configured genesis seeds keep subtracting their deltas from the genesis amount | `BondlessLeakOnceDbTest` (stored lowered row stays 600, not 200); `AttestationStallReproIT` 4/4; existing seed leak tests still pass; mutation removing the skip fails `BondlessLeakOnceDbTest` |
+
+N4 verification: `mvn -B verify` -> BUILD SUCCESS, including `l1-order-server`,
+`l1-payment-server`, and `l1-social-server` (31:30 total). No production
+deployment or fresh-genesis cut was run from agent work; the N4 consensus
+change requires the shared fresh-genesis cut on every node.
+
 ## Eighth pass (2026-12-25): N1–N4 fixed; F5 remains design only
 
 No production deployment, fresh genesis cut or multi-node drill was run.
@@ -280,3 +297,39 @@ No production deployment, fresh genesis cut or multi-node drill was run.
   N1-N4 working tree does not modify. Fixing it changes L0 consensus weight
   derivation and therefore needs explicit approval plus the shared fresh-genesis
   cut; it was not included here.
+
+## Tenth pass (2026-12-25): R1-R6 review findings
+
+Baseline preserved. No production deployment, fresh-genesis cut or multi-node
+drill was run from agent work.
+
+| Finding | Fix | Tests |
+|---|---|---|
+| **R1** empty anchor behind the latest light-client state starved the burn anchor | `AnchorService.validateNewAnchorPosition` is shared by validation and confirmation: an anchor behind the latest epoch is accepted only when it carries at least one burn; an empty lagging anchor is rejected, and a same-epoch checkpoint fork is always rejected. Recent-start, branch-conflict and finality checks still run. | existing anchor validation tests (`AnchorServiceLightClientValidationTest`, `AnchorServiceBranchStateTest`, `L0AnchorHandlerLightClientOrderTest`) |
+| **R2** first L0 endpoint reply could hide anchors/burns | new `L0AnchorFetcher` queries and pages every endpoint independently, dedupes exact duplicate rows by value while retaining conflicting copies (e.g. confirmed vs unconfirmed for one block hash), and sorts deterministically. `AnchorService.fetchConfirmedL0BurnIdentities` and `AnchorWatcherService` (page scan and targeted by-block lookup) use it; watcher unconfirmation downgrades only when a reported row exists and none is confirmed. | `L0AnchorFetcherTest` (2), plus existing `AnchorL0StateFailoverTest`, `AnchorWatcher*Test`, `BridgeBalanceEndpointMergeTest` |
+| **R3** orphaned justified checkpoint E+1 froze L0 proofs until a fresh bootstrap | `BridgeLightClientStore.recentTrustedStates` returns a bounded newest-first list of current, verified history and bootstrap states; `ReqCmd.getBridgeStates` exposes it on L0 and L1 dispatchers; `fetchL0LightClientStates`, anchor inclusion verification, lock proof fetch and light-client updates fall back through the list. Recent-start window still rejects out-of-window starts. | `BridgeLightClientStoreTest#recentTrustedStatesExposeOlderTrustedCheckpointsNewestFirst`; existing `BridgeLightClientStoreTest` window/conflict tests |
+| **R4** oversized snapshot row silently truncated history | snapshot encoding never drops states: rows are partitioned by state/validator-set limits and byte limit into linked chunks under synthetic keys, with only the newest chunk at the branch anchor and rollback of written chunks on failure. Loader reconstructs identical state; oldest burn anchors remain releasable. | `BridgeLightClientStoreTest#oversizedSnapshotSplitsAcrossLinkedChunksWithoutDroppingHistory`, `BridgeSnapshotScaleTest` |
+| **R5** bridge sidecar conflicts were unslashable (F5 design) | implemented the F5 design: `BridgeSigningRecord` recomputes the digest and verifies ML-DSA; `SlashingService.isSlashableBridgeSidecar` and `contradictsFinalizedCheckpoint` implement the two predicates (chain-bound, same signer/epoch, recomputed digest; canonical finalized boundary); `ServiceBaseCheck`/`StakeService` accept and apply the new `SlashingProof` JSON shape through the existing slash-outcome/evidence-marker/reorg path; `submitSlashingProof` accepts it; `ValidatorDutyService` records the signed digest per signer/chain/target epoch and refuses a different digest. | `BridgeSidecarSlashingTest` (5); existing `SlashingEvidenceIdentityTest`, `ValidatorDutyGuardRegressionTest` |
+| **R6** hanging operator held the vault lock; unbounded balance reply; open processPegOut | operator partial collection runs outside the per-vault lock on a daemon pool with a short deadline and early return once threshold is reached; the pending-release marker is rechecked under the lock before combining/submitting; balance candidates capped per endpoint (`MAX_BALANCE_OUTPUTS_PER_ENDPOINT=1000`); `processPegOut` requires the admin/API-key gate (sensitive command) and is single-flight/rate-limited (2s) in `DispatcherController`. | `VaultReleaseCustodyTest#hangingOperatorDoesNotBlockWhenOtherOperatorsRespond`, existing 100-concurrent-single-release test |
+
+R1 and R5 change consensus/storage acceptance rules and require the same
+fresh-genesis, same-image rollout as the Phase 2 rules above. R2, R3, R4 and R6
+are client/storage/availability fixes; R4 is an additive snapshot format using
+synthetic keys (existing single-row format still loads).
+
+### Tenth-pass verification
+
+- `mvn -q -pl bigt-ai-bridge test` -> 190 tests, 0 failures, 0 errors.
+- `mvn -q -pl bigt-ai-servercore test -Dtest='BridgeSidecarSlashingTest,CasperBridgeSidecarFinalityTest,CasperBridgeSidecarFoldTest,SlashingEvidenceIdentityTest,ValidatorDutyGuardRegressionTest'` -> all passed.
+- `mvn -q -pl layer0-server test -Dtest='SlashingProofDedupTest,BridgeServiceTest'` -> passed.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -q -Pcontract -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`; `git diff --check` -> clean.
+- `mvn -B verify` (PostgreSQL available) ran the full reactor: `bigt-ai-core`,
+  `bigt-ai-servercore`, `bigt-ai-bridge` and `layer0-server` passed, then the
+  overall command hit the 30-minute tool timeout inside `l1-order-server`.
+  After installing the latest reactor artifacts, `mvn -B verify -rf
+  :l1-order-server` -> **BUILD SUCCESS** (l1-order-server, l1-payment-server,
+  l1-social-server 62 tests).
+- No production deployment, fresh-genesis cut or multi-node drill was run from
+  agent work.

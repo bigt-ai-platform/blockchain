@@ -109,6 +109,17 @@ public class DispatcherController extends BaseDispatcherController {
 	static final int DEFAULT_ANCHOR_QUERY_LIMIT = 100;
 	static final int MAX_ANCHOR_QUERY_LIMIT = 1000;
 
+	/**
+	 * R6: processPegOut scans every confirmed anchor and may contact vault
+	 * operators. Keep it single-flight and rate-limited so a caller cannot
+	 * queue unbounded scans or race release attempts.
+	 */
+	static final long PROCESS_PEG_OUT_MIN_INTERVAL_MS = 2000L;
+	private final java.util.concurrent.atomic.AtomicBoolean processPegOutRunning =
+			new java.util.concurrent.atomic.AtomicBoolean();
+	private final java.util.concurrent.atomic.AtomicLong processPegOutLastRunMs =
+			new java.util.concurrent.atomic.AtomicLong();
+
 	static int clampAnchorQueryLimit(Object requested) {
 		if (requested == null) {
 			return DEFAULT_ANCHOR_QUERY_LIMIT;
@@ -180,6 +191,15 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(503), watch, reqCmdName);
 				return true;
 			}
+			long now = System.currentTimeMillis();
+			if (now - processPegOutLastRunMs.get() < PROCESS_PEG_OUT_MIN_INTERVAL_MS
+					|| !processPegOutRunning.compareAndSet(false, true)) {
+				net.bigtai.response.AbstractResponse throttled =
+						net.bigtai.response.ErrorResponse.create(429);
+				throttled.setMessage("processPegOut is rate-limited; retry later");
+				this.outPrintJSONString(httpServletResponse, throttled, watch, reqCmdName);
+				return true;
+			}
 			// Process peg-out for confirmed anchors with an embedded burn.
 			// Anchors are keyed by their L1 chain id (NOT this node's own
 			// chain id, which on L0 is always "L0") — so iterate every
@@ -188,22 +208,27 @@ public class DispatcherController extends BaseDispatcherController {
 			// previously-failed peg-outs (F7).
 			int attempted = 0;
 			int failed = 0;
-			for (net.bigtai.server.data.AnchorRecord anchor : store.getAllAnchors()) {
-				if (anchor.isConfirmed() && anchor.getBurnJson() != null && !anchor.getBurnJson().isEmpty()) {
-					try {
-						bridgeService.processPegOut(anchor, store);
-						attempted++;
-					} catch (Exception e) {
-						failed++;
-						logger.warn("processPegOut failed for anchor {} on chain {} height {}: {}",
-								anchor.getBlockHash(), anchor.getChainId(), anchor.getL1Height(),
-								e.getMessage(), e);
+			try {
+				for (net.bigtai.server.data.AnchorRecord anchor : store.getAllAnchors()) {
+					if (anchor.isConfirmed() && anchor.getBurnJson() != null && !anchor.getBurnJson().isEmpty()) {
+						try {
+							bridgeService.processPegOut(anchor, store);
+							attempted++;
+						} catch (Exception e) {
+							failed++;
+							logger.warn("processPegOut failed for anchor {} on chain {} height {}: {}",
+									anchor.getBlockHash(), anchor.getChainId(), anchor.getL1Height(),
+									e.getMessage(), e);
+						}
 					}
 				}
+				logger.info("processPegOut: attempted {} confirmed anchor burns, {} failed", attempted, failed);
+				this.outPrintJSONString(httpServletResponse,
+						new net.bigtai.response.OkResponse(), watch, reqCmdName);
+			} finally {
+				processPegOutLastRunMs.set(System.currentTimeMillis());
+				processPegOutRunning.set(false);
 			}
-			logger.info("processPegOut: attempted {} confirmed anchor burns, {} failed", attempted, failed);
-			this.outPrintJSONString(httpServletResponse,
-					new net.bigtai.response.OkResponse(), watch, reqCmdName);
 			return true;
 		}
 		case getBridgeInfo: {
@@ -238,6 +263,33 @@ public class DispatcherController extends BaseDispatcherController {
 						reqCmdName);
 			} catch (Exception e) {
 				logger.warn("getBridgeState failed for source {}: {}", sourceChainId, e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
+			}
+			return true;
+		}
+		case getBridgeStates: {
+			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
+			Map<String, Object> request = reqStr.trim().isEmpty()
+					? new HashMap<>()
+					: Json.jsonmapper().readValue(reqStr, Map.class);
+			String sourceChainId = request.get("sourceChainId") != null
+					? request.get("sourceChainId").toString()
+					: networkParameters.getChainId();
+			try {
+				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.recentTrustedStates(
+								sourceChainId, networkParameters, store,
+								net.bigtai.bridge.lightclient.BridgeLightClientStore
+										.MAX_RECENT_TRUSTED_STATES);
+				if (states == null || states.isEmpty()) {
+					throw new IllegalStateException("no trusted bridge state for " + sourceChainId);
+				}
+				this.outPointBinaryArray(httpServletResponse,
+						net.bigtai.bridge.lightclient.BridgeLightClientStore.encodeStateList(states),
+						reqCmdName);
+			} catch (Exception e) {
+				logger.warn("getBridgeStates failed for source {}: {}", sourceChainId, e.getMessage());
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
 			}
@@ -506,8 +558,9 @@ public class DispatcherController extends BaseDispatcherController {
 		}
 		case submitSlashingProof: {
 			AttestationData att1 = null, att2 = null;
+			Map<String, Object> req = null;
 			try {
-				Map<String, Object> req = Json.jsonmapper().readValue(bodyByte, Map.class);
+				req = Json.jsonmapper().readValue(bodyByte, Map.class);
 				if (req.containsKey("attestation1")) {
 					att1 = Json.jsonmapper().convertValue(req.get("attestation1"), AttestationData.class);
 				}
@@ -517,6 +570,55 @@ public class DispatcherController extends BaseDispatcherController {
 			} catch (Exception e) {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
+				return true;
+			}
+			if (req != null && req.get("bridgeSigning1") != null) {
+				net.bigtai.core.BridgeSigningRecord record1 =
+						SlashingService.parseBridgeSigningRecord(req.get("bridgeSigning1"));
+				if (record1 == null) {
+					this.outPrintJSONString(httpServletResponse,
+							net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);
+					return true;
+				}
+				net.bigtai.core.BridgeSigningRecord record2 = req.get("bridgeSigning2") != null
+						? SlashingService.parseBridgeSigningRecord(req.get("bridgeSigning2"))
+						: null;
+				String proofKey = record1.digest() + "|" + record1.getSignature()
+						+ "|" + (record2 != null
+								? record2.digest() + "|" + record2.getSignature()
+								: "fin=branch");
+				if (!slashingService.claimProofKey(proofKey)) {
+					this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
+					return true;
+				}
+				boolean slashable;
+				boolean submitted = false;
+				try {
+					if (record2 != null) {
+						slashable = SlashingService.isSlashableBridgeSidecar(record1, record2,
+								store, networkParameters);
+					} else {
+						// R5 review fix: never trust a caller-supplied
+						// finalizedEpoch. Use the node's branch-finalized anchor.
+						net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
+								SlashingService.finalizedAnchorAtLocalTip(store,
+										networkParameters);
+						slashable = SlashingService.contradictsFinalizedCheckpoint(record1,
+								branchFinality, store, networkParameters);
+					}
+					if (!slashable) {
+						this.outPrintJSONString(httpServletResponse,
+								net.bigtai.response.ErrorResponse.create(403), watch, reqCmdName);
+						return true;
+					}
+					stakeService.submitBridgeSlashing(req, store);
+					submitted = true;
+				} finally {
+					if (!submitted) {
+						slashingService.releaseProofKey(proofKey);
+					}
+				}
+				this.outPrintJSONString(httpServletResponse, OkResponse.create(), watch, reqCmdName);
 				return true;
 			}
 			// A slashing proof must carry TWO attestations from the SAME
