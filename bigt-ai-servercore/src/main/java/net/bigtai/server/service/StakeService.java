@@ -4059,6 +4059,8 @@ public class StakeService {
                     "branch beacon fact could not be cleared for " + beaconHash, e);
         }
         net.bigtai.server.service.base.ReferenceVerdicts.clearOutcomesForBeacon(store, beaconHash);
+        net.bigtai.server.service.BridgeLightClientCommitments
+                .clearConfirmedReferences(beaconHash, store);
         try {
             AncestryCheckpointIndex.clearForBeacon(store, beaconHash);
         } catch (UnsupportedOperationException ignore) {

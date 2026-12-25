@@ -93,6 +93,26 @@ public class BridgeProofBundleTest {
                 + " (got " + tx.bitcoinSerialize().length + ")");
     }
 
+    private static Transaction paddedTx(TestParams params, int targetSize,
+            String dataClassName) throws Exception {
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(dataClassName);
+        int dataLen = Math.max(0, targetSize - tx.bitcoinSerialize().length);
+        for (int i = 0; i < 12; i++) {
+            tx.setData(new byte[dataLen]);
+            int actual = tx.bitcoinSerialize().length;
+            if (actual == targetSize) {
+                return tx;
+            }
+            dataLen += targetSize - actual;
+            if (dataLen < 0) {
+                throw new IllegalStateException("target transaction size too small: " + targetSize);
+            }
+        }
+        throw new IllegalStateException("could not size transaction to " + targetSize
+                + " (got " + tx.bitcoinSerialize().length + ")");
+    }
+
     private static Block singletonBlock(TestParams params, BlockType type, Transaction tx) {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block block = Block.createBlock(params, genesis, genesis);
@@ -148,6 +168,27 @@ public class BridgeProofBundleTest {
         Block overBlock = singletonBlock(params, BlockType.BLOCKTYPE_CROSSTANGLE, overTx);
         assertNull(bundleFor(overBlock, overTx).verifyBlock(params),
                 "H2: a source message over the proof budget must be rejected");
+    }
+
+    @Test
+    public void oversizedLayerAnchorIsProvenByAnchorProofNotLockProof() throws Exception {
+        TestParams params = new TestParams();
+        Transaction anchorTx = paddedTx(params,
+                BridgeProofService.MAX_SOURCE_MESSAGE_BYTES + 1, "LayerAnchor");
+        Block anchorBlock = singletonBlock(params, BlockType.BLOCKTYPE_CROSSTANGLE, anchorTx);
+        BridgeProofBundle anchorBundle = bundleFor(anchorBlock, anchorTx);
+        assertNull(anchorBundle.verifyBlock(params),
+                "C1 regression: the lock/burn proof path keeps the 104 KiB source cap");
+        BridgeProofBundle.VerifiedLock anchorVerified = anchorBundle.verifyAnchorBlock(params);
+        assertNotNull(anchorVerified,
+                "C1 regression: LayerAnchor proofs are exempt from the source-message cap");
+        assertEquals(anchorBlock.getHash(), anchorVerified.getBlockHash());
+
+        Transaction lockTx = paddedTx(params,
+                BridgeProofService.MAX_SOURCE_MESSAGE_BYTES + 1, "PegInInfo");
+        Block lockBlock = singletonBlock(params, BlockType.BLOCKTYPE_CROSSTANGLE, lockTx);
+        assertNull(bundleFor(lockBlock, lockTx).verifyAnchorBlock(params),
+                "verifyAnchorBlock must still require a LayerAnchor transaction");
     }
 
     @Test

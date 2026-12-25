@@ -115,6 +115,21 @@ public final class BridgeProofBundle {
      * the checkpoint and the parsed block. Returns null when any check fails.
      */
     public VerifiedLock verifyBlock(NetworkParameters params) {
+        return verifyBlockInternal(params, true, false);
+    }
+
+    /**
+     * Verifies a LayerAnchor block inclusion proof. L0 consensus deliberately
+     * exempts LayerAnchor transactions from the source-message cap (they carry
+     * their own certificate and burn-proof budget up to MAX_TX_BYTES), so the
+     * lock/burn size cap must not be applied to an anchor inclusion proof.
+     */
+    public VerifiedLock verifyAnchorBlock(NetworkParameters params) {
+        return verifyBlockInternal(params, false, true);
+    }
+
+    private VerifiedLock verifyBlockInternal(NetworkParameters params,
+            boolean enforceSourceMessageCap, boolean requireLayerAnchor) {
         try {
             Block block = params.getDefaultSerializer().makeBlock(blockBytes);
             if (block == null || block.getBlockType() != net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE
@@ -126,8 +141,15 @@ public final class BridgeProofBundle {
                 return null;
             }
             Transaction sole = block.getTransactions().get(0);
-            if (sole == null || sole.bitcoinSerialize().length
-                    > BridgeProofService.MAX_SOURCE_MESSAGE_BYTES) {
+            if (sole == null) {
+                return null;
+            }
+            if (requireLayerAnchor && !"LayerAnchor".equals(sole.getDataClassName())) {
+                return null;
+            }
+            if (enforceSourceMessageCap
+                    && sole.bitcoinSerialize().length
+                            > BridgeProofService.MAX_SOURCE_MESSAGE_BYTES) {
                 return null;
             }
             Sha256Hash computedRoot = block.computedMerkleRoot();

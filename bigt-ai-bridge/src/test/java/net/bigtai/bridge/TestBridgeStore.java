@@ -12,6 +12,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UTXO;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.server.data.VaultRecord;
 import net.bigtai.store.BlockStoreInterface;
@@ -30,6 +31,7 @@ public final class TestBridgeStore {
     public final List<VaultRecord> vaults = new ArrayList<>();
     public final Map<Sha256Hash, AnchorRecord> anchors = new LinkedHashMap<>();
     public TXReward maxReward;
+    public NetworkParameters params;
 
     public BlockStoreInterface proxy() {
         return (BlockStoreInterface) Proxy.newProxyInstance(
@@ -160,6 +162,8 @@ public final class TestBridgeStore {
                         }
                         case "getMaxConfirmedReward":
                             return maxReward;
+                        case "getParams":
+                            return params;
                         case "getRewardConfirmedAtHeight":
                             return null;
                         case "getRewardChainLength":

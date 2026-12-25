@@ -381,7 +381,7 @@ public class AnchorWatcherService {
                                                 proof.getCheckpointHash(),
                                                 proof.getConfirmedRoot(), networkParameters, store);
                                 net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
-                                        proof.verifyBlock(networkParameters);
+                                        proof.verifyAnchorBlock(networkParameters);
                                 if (verified == null
                                         || !record.getBlockHash().equals(verified.getBlockHash())) {
                                     return false;

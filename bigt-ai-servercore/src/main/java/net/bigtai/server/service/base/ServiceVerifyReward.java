@@ -1259,6 +1259,12 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			// or unconfirmed beacon never leaves a branch summary behind.
 			ReferenceVerdicts.recordOutcomes(store, newChainlengthBlock.getHash(), referenceSlashAnchor,
 					referenceVerdict);
+			// H4: persist only this beacon's confirmed-reference delta after
+			// the branch summary exists, so light-client roots derive
+			// incrementally without full reward-ancestry body walks.
+			net.bigtai.server.service.BridgeLightClientCommitments
+					.recordConfirmedReferences(newChainlengthBlock, acceptedReferences,
+							networkParameters, store);
 			// C1b: apply the PoS transitions of the blocks this beacon just
 			// confirmed, in chainlength order, at the confirming beacon's chain
 			// epoch. Vetoed references take no transition.
@@ -1274,6 +1280,9 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		} finally {
 			clearSettlementReferences(newChainlengthBlock.getHash());
 		}
+		// H4: snapshot AFTER recordOutcomes/confirmation writes, never before.
+		net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry
+				.onBeaconConfirmed(newChainlengthBlock, true, store);
 
 		// Record the per-slot marker only after this beacon actually confirmed:
 		// a failed confirm must leave the slot reopenable (see sameSlotGateEntry).

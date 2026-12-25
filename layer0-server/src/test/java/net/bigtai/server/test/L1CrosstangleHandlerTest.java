@@ -286,15 +286,16 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
     }
 
     @Test
-    public void testAcceptsDataOnlyCrosstangle() throws Exception {
-        // A non-anchor data-only message has no outputs and is not a mint, so
-        // it passes (LayerAnchor itself is validated separately).
+    public void testRejectsUnknownDataOnlyCrosstangle() throws Exception {
+        // H3: only KNOWN bridge data-only messages (BridgeLightClientUpdate,
+        // LayerAnchor) may be free zero-input, zero-output transactions. An
+        // arbitrary class such as BridgeMemo must not bypass consensus.
         Transaction tx = new Transaction(networkParameters);
         tx.setDataClassName("BridgeMemo");
         tx.setData("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         SolidityState state = check(crosstangleBlock(tx));
-        assertEquals(SolidityState.State.Success, state.getState(),
-                "a data-only CROSSTANGLE message must be accepted");
+        assertTrue(state.isFailState(),
+                "an unknown data-only CROSSTANGLE message must be rejected");
     }
 
     @Test

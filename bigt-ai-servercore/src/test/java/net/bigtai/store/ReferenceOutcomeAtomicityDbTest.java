@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,8 +40,10 @@ import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.ServiceVerifyReward;
+import net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry;
 
 /**
  * Crash before vs after the outcome summary is written must leave the same
@@ -137,6 +140,65 @@ public class ReferenceOutcomeAtomicityDbTest {
                 ReferenceVerdicts.OUTCOME_SERVICE, beaconHex + "|");
         assertEquals(yRows.keySet(), xRows.keySet(),
                 "per-reference outcome rows must match an uninterrupted node");
+    }
+
+    @Test
+    public void snapshotHookRunsAfterOutcomesWithPrunedAncestors() throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block parent = reward(genesis, null, 5);
+        Block ref1 = transfer(parent);
+        Block parentBeacon = reward(parent, ref1, 6);
+        Block ref2 = transfer(parentBeacon);
+        Block childBeacon = reward(parentBeacon, ref2, 7);
+        put(storeX, parent, true, 5);
+        put(storeX, ref1, false, -1);
+        put(storeX, parentBeacon, false, 6);
+        put(storeX, ref2, false, -1);
+        put(storeX, childBeacon, false, 7);
+
+        AtomicInteger hookCalls = new AtomicInteger();
+        AtomicInteger summaryVisible = new AtomicInteger();
+        try {
+            BridgeBeaconSnapshotHookRegistry.register((beacon, confirmed, store) -> {
+                if (!confirmed || (!beacon.getHash().equals(parentBeacon.getHash())
+                        && !beacon.getHash().equals(childBeacon.getHash()))) {
+                    return;
+                }
+                try {
+                    String summaryKey = "sum|" + Utils.HEX.encode(beacon.getHash().getBytes());
+                    if (store.getPosState(ReferenceVerdicts.OUTCOME_SERVICE, summaryKey) == null) {
+                        throw new AssertionError(
+                                "snapshot hook ran before the branch summary was written");
+                    }
+                    summaryVisible.incrementAndGet();
+                    long chainlength = beacon.getHash().equals(parentBeacon.getHash()) ? 6 : 7;
+                    List<Sha256Hash> confirmedRefs = BridgeLightClientCommitments
+                            .confirmedBlocksAt(store, beacon.getHash(), chainlength);
+                    if (!confirmedRefs.contains(beacon.getHash())
+                            || (beacon.getHash().equals(childBeacon.getHash())
+                                    && !confirmedRefs.contains(ref1.getHash()))) {
+                        throw new AssertionError(
+                                "delta-derived confirmed set is incomplete at " + beacon.getHash());
+                    }
+                    hookCalls.incrementAndGet();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            confirmOn(storeX, parentBeacon, null);
+            // Prune the old beacon body: the child's delta must not need it.
+            try (java.sql.PreparedStatement ps = storeX.getConnection().prepareStatement(
+                    "UPDATE blocks SET block = ''::bytea WHERE hash = ?")) {
+                ps.setBytes(1, parentBeacon.getHash().getBytes());
+                ps.executeUpdate();
+            }
+            confirmOn(storeX, childBeacon, null);
+        } finally {
+            BridgeBeaconSnapshotHookRegistry.clear();
+        }
+        assertEquals(2, hookCalls.get(),
+                "the hook must run after outcomes for both real confirmations");
+        assertEquals(2, summaryVisible.get());
     }
 
     private BlockStoreInterface failAfterRefoutWrite(PostgreSQLFullBlockStore real,

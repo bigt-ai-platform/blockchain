@@ -250,6 +250,27 @@ public final class ReferenceVerdicts {
         return store instanceof ValidationView;
     }
 
+    /**
+     * The accepted block that won {@code conflictKey} on the branch ending at
+     * {@code branchAnchor}, from the branch's cumulative outcome summary. A
+     * consensus reader must use this instead of a node-local pos_state marker:
+     * two nodes with different local confirmation rows derive the same winner.
+     * Missing branch data raises a deferrable exception.
+     */
+    public static Sha256Hash branchConflictWinner(BlockStoreInterface store,
+            Sha256Hash branchAnchor, String conflictKey) throws BlockStoreException {
+        if (store == null || branchAnchor == null || conflictKey == null
+                || conflictKey.isEmpty()) {
+            throw new VerificationException.MissingDependencyException(
+                    "branch conflict lookup requires a branch anchor and key");
+        }
+        BranchState state = new BranchState();
+        ServiceBase base = validationBase(store, validationBaseOf(store));
+        boolean allowUnconfirmedParent = isValidationView(store);
+        loadBranchSummary(store, branchAnchor, state, base, allowUnconfirmedParent);
+        return state.winners.get(keyHash(conflictKey));
+    }
+
     /** Base carried by a validation view, or null for a plain store. */
     static ServiceBase validationBaseOf(BlockStoreInterface store) {
         return store instanceof ValidationView view ? view.validationBase() : null;

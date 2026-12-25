@@ -119,6 +119,11 @@ public class L0AnchorHandler implements BlockTypeHandler {
                                     : block.getTransactions().size()) + ")");
         }
         for (Transaction tx : block.getTransactions()) {
+            // H2: a bridge lock is exactly one input paying one vault output.
+            // BridgeService records a VaultRecord only for that shape, so a
+            // lock with change outputs would mint on L1 without any L0 row to
+            // release its burn from.
+            validatePegInLockShape(tx, params);
             // H2: cap lock/message transactions to the proof budget. A release
             // is not proven on L1 and may be larger (M-of-N vault scriptSig);
             // an anchor carries its own proof and is capped by MAX_TX_BYTES.
@@ -259,6 +264,44 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 // against the confirming beacon's reward ancestry, so every
                 // node reaches the same verdict with different local rows.
             }
+        }
+    }
+
+    private static void validatePegInLockShape(Transaction tx, NetworkParameters params)
+            throws BlockInvalidException {
+        if (tx == null || !"PegInInfo".equals(tx.getDataClassName())) {
+            return;
+        }
+        if (tx.getInputs() == null || tx.getInputs().size() != 1
+                || tx.getOutputs() == null || tx.getOutputs().size() != 1) {
+            throw new BlockInvalidException(
+                    "PegInInfo lock must have exactly one input and one vault output");
+        }
+        String chainId = null;
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> info = tx.getData() == null ? null
+                    : net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(), Map.class);
+            Object declared = info == null ? null : info.get("chainId");
+            chainId = declared == null ? null : declared.toString();
+        } catch (Exception e) {
+            throw new BlockInvalidException("PegInInfo payload is malformed", e);
+        }
+        if (chainId == null || chainId.isEmpty()) {
+            throw new BlockInvalidException("PegInInfo lock must declare its destination chain id");
+        }
+        String vaultScript = params == null || params.getBridgeVaultScripts() == null ? null
+                : params.getBridgeVaultScripts().get(chainId);
+        if (vaultScript == null || vaultScript.trim().isEmpty()) {
+            throw new BlockInvalidException(
+                    "PegInInfo lock names a chain with no genesis-fixed vault: " + chainId);
+        }
+        TransactionOutput out = tx.getOutput(0);
+        if (out == null || out.getScriptPubKey() == null
+                || !Utils.HEX.encode(out.getScriptPubKey().getProgram())
+                        .equalsIgnoreCase(vaultScript.trim())) {
+            throw new BlockInvalidException(
+                    "PegInInfo lock output must pay the chain's genesis-fixed vault script");
         }
     }
 

@@ -28,6 +28,7 @@ import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
+import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
@@ -647,6 +648,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                     validateLayerAnchorOnL1(tx, store);
                     continue;
                 }
+                if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
+                    // A zero-input, zero-output message must be a KNOWN
+                    // data-only bridge message (the two handled above). Any
+                    // other data class would otherwise bypass consensus for
+                    // free.
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE zero-input data-only message has unknown data class: "
+                                    + tx.getDataClassName());
+                }
                 validateIssuance(tx, block, store);
                 String lock = issuanceLock(tx);
                 if (lock != null && !blockLocks.add(lock)) {
@@ -675,7 +685,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      * data-only message for free.
      */
     private void validateLayerAnchorOnL1(Transaction tx, BlockStoreInterface store)
-            throws BlockInvalidException {
+            throws Exception {
         if (tx.getData() == null) {
             throw new BlockInvalidException("LayerAnchor transaction has no data payload");
         }
@@ -729,7 +739,251 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             for (LayerAnchor.AnchorBurn burn : anchor.getBurns()) {
                 validateAnchorBurnShape(burn);
             }
+            verifyLayerAnchorAgainstChain(anchor, store);
+            try {
+                AnchorService.validateBurnProofs(anchor, networkParameters);
+            } catch (BlockInvalidException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor burn proofs are invalid: "
+                                + e.getMessage(), e);
+            }
         }
+    }
+
+    /**
+     * H3: a self-anchor recorded on this L1 chain must describe THIS chain's
+     * own finalized state, not an unconstrained made-up head. Every
+     * certificate link is verified against the chain's real checkpoint block,
+     * confirmed-block root and active validator set, and the signatures must
+     * form a chain with a finality link out of the anchor checkpoint.
+     */
+    private void verifyLayerAnchorAgainstChain(LayerAnchor anchor, BlockStoreInterface store)
+            throws Exception {
+        long slots = networkParameters.getSlotsPerEpoch();
+        if (slots <= 0) {
+            throw new BlockInvalidException("bridge anchor validation requires slotsPerEpoch");
+        }
+        long anchorEpoch = anchor.getCheckpointEpoch();
+        long anchorHeight = Math.multiplyExact(anchorEpoch, slots);
+        if (anchorHeight != anchor.getL1Height()) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE LayerAnchor height does not match its checkpoint epoch");
+        }
+        java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certs =
+                anchor.getCertificates();
+        // Structural link/finality check first so a made-up one-certificate
+        // anchor fails deterministically without requiring old chain bodies.
+        net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first = certs.get(0);
+        if (first == null || first.getPreviousCheckpointHash() == null) {
+            throw new BlockInvalidException("L1 CROSSTANGLE LayerAnchor first certificate is malformed");
+        }
+        long cursorEpoch = first.getPreviousEpoch();
+        Sha256Hash cursorCheckpoint = first.getPreviousCheckpointHash();
+        boolean hasFinalityLink = false;
+        for (net.bigtai.bridge.lightclient.BridgeCheckpointCertificate cert : certs) {
+            if (cert == null || cert.getBlockHash() == null
+                    || cert.getConfirmedBlocksRoot() == null) {
+                throw new BlockInvalidException("L1 CROSSTANGLE LayerAnchor certificate is malformed");
+            }
+            if (!anchor.getChainId().equals(cert.getChainId())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor certificate names another chain");
+            }
+            if (cert.getPreviousEpoch() != cursorEpoch
+                    || !cursorCheckpoint.equals(cert.getPreviousCheckpointHash())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor certificates do not form a chain");
+            }
+            if (cert.getEpoch() <= cert.getPreviousEpoch()) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor certificate does not advance its epoch");
+            }
+            if (cert.getPreviousEpoch() == anchorEpoch && cert.getEpoch() == anchorEpoch + 1
+                    && anchor.getL1RewardHeadHash().equals(cert.getPreviousCheckpointHash())) {
+                hasFinalityLink = true;
+            }
+            cursorEpoch = cert.getEpoch();
+            cursorCheckpoint = cert.getBlockHash();
+        }
+        if (!hasFinalityLink) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE LayerAnchor checkpoint epoch " + anchorEpoch
+                            + " has no finality link in its certificate chain");
+        }
+        try {
+            // The anchor's claimed checkpoint must be the chain's real
+            // checkpoint block and confirmed-block root at that epoch.
+            Sha256Hash actualAnchorCheckpoint = chainCheckpointAtEpoch(anchorEpoch,
+                    anchor.getL1RewardHeadHash(), store);
+            if (!actualAnchorCheckpoint.equals(anchor.getL1RewardHeadHash())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor head is not this chain's checkpoint block");
+            }
+            Sha256Hash actualAnchorRoot = BridgeLightClientCommitments
+                    .confirmedRootForBoundary(store, actualAnchorCheckpoint, anchorHeight);
+            if (actualAnchorRoot == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "L1 CROSSTANGLE LayerAnchor confirmed-block root is unavailable");
+            }
+            if (!actualAnchorRoot.equals(anchor.getConfirmedRoot())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE LayerAnchor confirmed root does not match this chain");
+            }
+            long startEpoch = first.getPreviousEpoch();
+            Sha256Hash startCheckpoint = chainCheckpointAtEpoch(startEpoch,
+                    first.getPreviousCheckpointHash(), store);
+            Sha256Hash startRoot = startEpoch == 0 ? Sha256Hash.ZERO_HASH
+                    : BridgeLightClientCommitments.confirmedRootForBoundary(store,
+                            startCheckpoint, Math.multiplyExact(startEpoch, slots));
+            if (startRoot == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "L1 CROSSTANGLE LayerAnchor start checkpoint root is unavailable");
+            }
+            net.bigtai.bridge.lightclient.ValidatorSetSnapshot startSet =
+                    chainValidatorSetAt(startEpoch, startCheckpoint, store);
+            net.bigtai.bridge.lightclient.BridgeLightClientState state =
+                    new net.bigtai.bridge.lightclient.BridgeLightClientState(
+                            anchor.getChainId(), startEpoch, startCheckpoint, startRoot, startSet);
+            for (net.bigtai.bridge.lightclient.BridgeCheckpointCertificate cert : certs) {
+                long targetEpoch = cert.getEpoch();
+                long targetHeight = Math.multiplyExact(targetEpoch, slots);
+                Sha256Hash actualTarget = chainCheckpointAtEpoch(targetEpoch,
+                        cert.getBlockHash(), store);
+                if (!actualTarget.equals(cert.getBlockHash())) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE LayerAnchor certificate target is not this chain's checkpoint");
+                }
+                Sha256Hash actualTargetRoot = BridgeLightClientCommitments
+                        .confirmedRootForBoundary(store, actualTarget, targetHeight);
+                if (actualTargetRoot == null) {
+                    throw new VerificationException.MissingDependencyException(
+                            "L1 CROSSTANGLE LayerAnchor certificate checkpoint root is unavailable");
+                }
+                if (!actualTargetRoot.equals(cert.getConfirmedBlocksRoot())) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE LayerAnchor certificate committed root does not match this chain");
+                }
+                net.bigtai.bridge.lightclient.ValidatorSetSnapshot actualNextSet =
+                        chainValidatorSetAt(targetEpoch, actualTarget, store);
+                if (!actualNextSet.getHash().equals(cert.getNextValidatorSetHash())) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE LayerAnchor certificate validator set does not match this chain");
+                }
+                if (cert.getNextValidatorSet() != null
+                        && !cert.getNextValidatorSet().equals(actualNextSet)) {
+                    throw new BlockInvalidException(
+                            "L1 CROSSTANGLE LayerAnchor carries a forged validator set");
+                }
+                state = net.bigtai.bridge.lightclient.BridgeCheckpointVerifier
+                        .advance(state, cert);
+            }
+        } catch (BlockInvalidException | VerificationException e) {
+            throw e;
+        } catch (net.bigtai.exception.BlockStoreException e) {
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE LayerAnchor chain data is unavailable: " + e.getMessage());
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE LayerAnchor chain data is unavailable: " + e.getMessage());
+        } catch (Exception e) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE LayerAnchor verification failed: " + e.getMessage(), e);
+        }
+    }
+
+    private Sha256Hash chainCheckpointAtEpoch(long epoch, Sha256Hash candidate,
+            BlockStoreInterface store) throws Exception {
+        long slots = networkParameters.getSlotsPerEpoch();
+        long chainlength = Math.multiplyExact(epoch, slots);
+        if (epoch == 0) {
+            return BridgeLightClientCommitments.genesisCheckpointHash(store, networkParameters);
+        }
+        net.bigtai.core.TXReward reward = store.getRewardConfirmedAtHeight(chainlength);
+        if (reward != null && reward.getBlockHash() != null) {
+            return reward.getBlockHash();
+        }
+        if (candidate == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "checkpoint hash unavailable at epoch " + epoch);
+        }
+        Block block = store.get(candidate);
+        if (block == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "checkpoint block unavailable at epoch " + epoch + ": " + candidate);
+        }
+        if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            if (epoch == 0) {
+                return candidate;
+            }
+            throw new BlockInvalidException(
+                    "checkpoint candidate at epoch " + epoch + " is the genesis block");
+        }
+        net.bigtai.core.RewardInfo info;
+        try {
+            info = new net.bigtai.core.RewardInfo()
+                    .parseChecked(block.getTransactions().get(0).getData());
+        } catch (Exception e) {
+            throw new BlockInvalidException(
+                    "checkpoint candidate at epoch " + epoch + " is not a reward beacon", e);
+        }
+        if (info == null || info.getChainlength() != chainlength) {
+            throw new BlockInvalidException(
+                    "checkpoint candidate at epoch " + epoch + " has wrong chainlength");
+        }
+        return candidate;
+    }
+
+    private net.bigtai.bridge.lightclient.ValidatorSetSnapshot chainValidatorSetAt(long epoch,
+            Sha256Hash checkpointHash, BlockStoreInterface store) throws Exception {
+        long slots = networkParameters.getSlotsPerEpoch();
+        long chainlength = Math.multiplyExact(epoch, slots);
+        java.util.List<net.bigtai.core.StakeRecord> active;
+        if (epoch == 0) {
+            active = net.bigtai.bridge.lightclient.BridgeProofService
+                    .genesisActiveValidators(store, networkParameters);
+            if (active == null || active.isEmpty()) {
+                net.bigtai.bridge.lightclient.BridgeLightClientState boot =
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.bootstrap(
+                                networkParameters, networkParameters.getChainId());
+                if (boot != null && boot.getValidatorSet() != null) {
+                    return boot.getValidatorSet();
+                }
+            }
+        } else {
+            Block boundary = store.get(checkpointHash);
+            if (boundary == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "checkpoint block unavailable at epoch " + epoch + ": " + checkpointHash);
+            }
+            net.bigtai.core.RewardInfo info = new net.bigtai.core.RewardInfo()
+                    .parseChecked(boundary.getTransactions().get(0).getData());
+            if (info == null || info.getPrevRewardHash() == null) {
+                throw new BlockInvalidException(
+                        "checkpoint header is unreadable at epoch " + epoch);
+            }
+            active = BridgeLightClientCommitments.activeValidatorsForBoundary(
+                    store, epoch, info.getPrevRewardHash(), chainlength);
+        }
+        if (active == null || active.isEmpty()) {
+            throw new BlockInvalidException(
+                    "no active validator set for checkpoint epoch " + epoch);
+        }
+        net.bigtai.bridge.lightclient.ValidatorSetSnapshot snapshot =
+                net.bigtai.bridge.lightclient.ValidatorSetSnapshot.fromStakeRecords(active);
+        if (epoch > 0) {
+            Block boundary = store.get(checkpointHash);
+            net.bigtai.core.RewardInfo info = new net.bigtai.core.RewardInfo()
+                    .parseChecked(boundary.getTransactions().get(0).getData());
+            if (info != null && info.getValidatorSetHash() != null
+                    && !info.getValidatorSetHash().equals(snapshot.getHash())) {
+                throw new BlockInvalidException(
+                        "checkpoint validator set does not match its committed hash at epoch "
+                                + epoch);
+            }
+        }
+        return snapshot;
     }
 
     private void validateAnchorBurnShape(LayerAnchor.AnchorBurn burn) throws BlockInvalidException {
@@ -801,7 +1055,12 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 throw new BlockInvalidException(
                         "L1 CROSSTANGLE issuance must have exactly one output (the lock-backed mint)");
             }
-            return;
+            // Known data-only classes (BridgeLightClientUpdate, LayerAnchor)
+            // are dispatched before this method. Anything else with no output
+            // is an unknown free message, not a protocol payload.
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE zero-input message has unknown data class: "
+                            + tx.getDataClassName());
         }
         if (!ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
             throw new BlockInvalidException(
@@ -1026,14 +1285,22 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE proven lock transaction is not a vault lock");
         }
-        Long lockIndex = canonicalLockIndex(data.get(LOCK_INDEX_KEY));
-        if (lockIndex == null || lockIndex < 0 || lockIndex >= lockTx.getOutputs().size()) {
+        // H2: L0 consensus and BridgeService.validatePegIn only record/redeem a
+        // one-input, one-vault-output lock at index 0. A multi-input/output
+        // lock or a non-zero lockIndex has no L0 VaultRecord (and its burn
+        // vaultRef must end in :0), so it must never mint on L1.
+        if (lockTx.getInputs().size() != 1 || lockTx.getOutputs().size() != 1) {
             throw new BlockInvalidException(
-                    "L1 CROSSTANGLE lockIndex is not a valid output of the lock transaction");
+                    "L1 CROSSTANGLE proven lock must have exactly one input and one vault output");
+        }
+        Long lockIndex = canonicalLockIndex(data.get(LOCK_INDEX_KEY));
+        if (lockIndex == null || lockIndex != 0L) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE lockIndex must be 0 (the single vault output)");
         }
         Long lockAmount = positiveLong(data.get(LOCK_AMOUNT_KEY));
         Object lockToken = data.get(LOCK_TOKEN_ID_KEY);
-        TransactionOutput vaultOut = lockTx.getOutput((int) (long) lockIndex);
+        TransactionOutput vaultOut = lockTx.getOutput(0);
         if (lockAmount == null || lockToken == null
                 || vaultOut.getValue() == null
                 || vaultOut.getValue().getValue().compareTo(java.math.BigInteger.valueOf(lockAmount)) != 0
@@ -1528,63 +1795,53 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         if (lockKey == null) {
             throw new BlockInvalidException("L1 CROSSTANGLE burn has no lock identity");
         }
-        byte[] issuedMarker = store.getPosState(ISSUED_LOCK_SERVICE, ISSUED_LOCK_PREFIX + lockKey);
-        if (issuedMarker == null || issuedMarker.length == 0) {
+        Sha256Hash branchAnchor = ReferenceVerdicts.branchAnchorOf(store);
+        if (branchAnchor == null && !ReferenceVerdicts.isBranchOverlay(store)) {
+            // A consensus burn verdict must be derived from the block's own
+            // branch. Without an ancestry anchor there is no branch fact to
+            // read: defer instead of consulting node-local marker rows.
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE burn validation has no branch anchor");
+        }
+        Sha256Hash issuerBlock = ReferenceVerdicts.branchConflictWinner(store, branchAnchor,
+                "crosstangle-lock:" + lockKey);
+        if (issuerBlock == null) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE burn redeems a lock that was never issued: " + lockKey);
         }
-        // A burn already committed by ANOTHER block is a replay.
+        // A burn already committed by ANOTHER block on this branch is a replay.
         String burnKey = "crosstangle-burn:" + burn.getChainId() + ":"
                 + burn.getVaultRef().toLowerCase(java.util.Locale.ROOT);
-        byte[] burned = store.getPosState(ISSUED_LOCK_SERVICE, BURN_PREFIX + burnKey);
         Sha256Hash thisBlock = txBlock == null ? null : txBlock.getHash();
-        if (burned != null && burned.length > 0 && thisBlock != null
-                && !java.util.Arrays.equals(burned, thisBlock.getBytes())) {
+        Sha256Hash burnerBlock = ReferenceVerdicts.branchConflictWinner(store, branchAnchor, burnKey);
+        if (burnerBlock != null && thisBlock != null && !burnerBlock.equals(thisBlock)) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE burn was already committed by another block: " + burnKey);
         }
+        Block block;
+        try {
+            block = store.get(issuerBlock);
+        } catch (BlockStoreException e) {
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE burn issuing block is not readable: " + issuerBlock
+                            + ": " + e.getMessage());
+        }
+        if (block == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE burn issuing block is unavailable: " + issuerBlock);
+        }
         Long lockAmount = null;
         String lockToken = null;
-        byte[] infoRaw = store.getPosState(ISSUED_LOCK_SERVICE,
-                ISSUED_LOCK_INFO_PREFIX + lockKey);
-        if (infoRaw != null && infoRaw.length > 0) {
-            IssuedLockInfo info = decodeIssuedLockInfo(infoRaw);
-            if (info != null) {
-                lockAmount = info.amount;
-                lockToken = info.tokenIdHex;
-            }
-        }
-        if (lockAmount == null || lockToken == null) {
-            // Backward-compatible fallback for markers written before the info
-            // row existed: derive amount/token from the issuing block's mint.
-            Sha256Hash issuerBlock = namedHashOrNull(issuedMarker);
-            if (issuerBlock == null) {
-                throw new BlockInvalidException(
-                        "L1 CROSSTANGLE burn lock marker is malformed: " + lockKey);
-            }
-            Block block;
-            try {
-                block = store.get(issuerBlock);
-            } catch (BlockStoreException e) {
-                throw new VerificationException.MissingDependencyException(
-                        "L1 CROSSTANGLE burn issuing block is not readable: " + issuerBlock
-                                + ": " + e.getMessage());
-            }
-            if (block == null) {
-                throw new VerificationException.MissingDependencyException(
-                        "L1 CROSSTANGLE burn issuing block is unavailable: " + issuerBlock);
-            }
-            for (Transaction issuanceTx : block.getTransactions()) {
-                if (issuanceTx != null && lockKey.equals(issuanceLock(issuanceTx))) {
-                    Map<String, Object> data = readIssuanceData(issuanceTx);
-                    Long amount = data == null ? null : positiveLong(data.get(LOCK_AMOUNT_KEY));
-                    Object token = data == null ? null : data.get(LOCK_TOKEN_ID_KEY);
-                    if (amount != null && token != null) {
-                        lockAmount = amount;
-                        lockToken = token.toString();
-                    }
-                    break;
+        for (Transaction issuanceTx : block.getTransactions()) {
+            if (issuanceTx != null && lockKey.equals(issuanceLock(issuanceTx))) {
+                Map<String, Object> data = readIssuanceData(issuanceTx);
+                Long amount = data == null ? null : positiveLong(data.get(LOCK_AMOUNT_KEY));
+                Object token = data == null ? null : data.get(LOCK_TOKEN_ID_KEY);
+                if (amount != null && token != null) {
+                    lockAmount = amount;
+                    lockToken = token.toString();
                 }
+                break;
             }
         }
         if (lockAmount == null || lockToken == null) {

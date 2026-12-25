@@ -614,6 +614,12 @@ public class AnchorService {
     }
 
     private void validateBurnProofs(LayerAnchor anchor) throws BlockStoreException {
+        validateBurnProofs(anchor, networkParameters);
+    }
+
+    /** Shared burn-inclusion proof check for L0 anchors and L1 self-anchors. */
+    static void validateBurnProofs(LayerAnchor anchor, NetworkParameters params)
+            throws BlockStoreException {
         List<LayerAnchor.AnchorBurn> burns = anchor.getBurns();
         List<net.bigtai.bridge.lightclient.BridgeBlockProof> proofs = anchor.getBurnProofs();
         if (proofs == null) {
@@ -630,7 +636,7 @@ public class AnchorService {
                 throw new BlockInvalidException("Anchor burn proof is missing");
             }
             net.bigtai.bridge.lightclient.BridgeBlockProof.VerifiedBlock verified =
-                    proof.verify(networkParameters, anchor.getConfirmedRoot());
+                    proof.verify(params, anchor.getConfirmedRoot());
             if (verified == null) {
                 throw new BlockInvalidException(
                         "Anchor burn transaction inclusion proof is invalid");
@@ -898,6 +904,12 @@ public class AnchorService {
                 }
             }
         }
+        // C1 regression: an anchor this node never stored locally (for example
+        // because an earlier large anchor was rejected) may already be
+        // confirmed on L0. Re-embedding its burns makes L0 veto every later
+        // anchor on the repeated anchor-burn key, including new burns they
+        // carry, so exclude burns from L0's confirmed anchor records too.
+        committed.addAll(fetchConfirmedL0BurnIdentities());
         List<Sha256Hash> sorted = new ArrayList<>(hashes);
         sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
         java.util.List<ConfirmedBurn> burns = new ArrayList<>();
@@ -947,6 +959,96 @@ public class AnchorService {
             }
         }
         return burns;
+    }
+
+    /**
+     * Burns already committed by L0-confirmed anchors for this chain. The L0
+     * endpoint is untrusted for acceptance, but using its confirmed anchor
+     * records only to avoid repeating a burn is safe: L0 independently vetoes
+     * a repeated burn anyway, so a missing/excluded burn never becomes a
+     * consensus fact here.
+     */
+    private java.util.Set<String> fetchConfirmedL0BurnIdentities() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (anchorConfiguration == null || networkParameters == null) {
+            return out;
+        }
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        if (l0Urls == null || l0Urls.isEmpty()) {
+            return out;
+        }
+        String chainId = networkParameters.getChainId();
+        long fromHeight = 0L;
+        String fromBlockHash = null;
+        java.util.Set<String> seenRows = new java.util.HashSet<>();
+        try {
+            for (int page = 0; page < 20; page++) {
+                java.util.HashMap<String, Object> params = new java.util.HashMap<>();
+                params.put("chainId", chainId);
+                params.put("sinceHeight", fromHeight);
+                params.put("limit", 100);
+                if (fromBlockHash != null) {
+                    params.put("sinceBlockHash", fromBlockHash);
+                }
+                byte[] resp = OkHttp3Util.post(
+                        AnchorConfiguration.paths(l0Urls, ReqCmd.getAnchors.name()),
+                        Json.jsonmapper().writeValueAsString(params).getBytes());
+                List<AnchorRecord> rows = Json.jsonmapper().readValue(resp,
+                        new com.fasterxml.jackson.core.type.TypeReference<List<AnchorRecord>>() {});
+                if (rows == null || rows.isEmpty()) {
+                    break;
+                }
+                long maxHeight = fromHeight;
+                int added = 0;
+                for (AnchorRecord record : rows) {
+                    if (record == null || record.getBlockHash() == null
+                            || !chainId.equals(record.getChainId())) {
+                        continue;
+                    }
+                    if (record.getL1Height() > maxHeight) {
+                        maxHeight = record.getL1Height();
+                    }
+                    String identity = record.getBlockHash().toString() + ":" + record.getL1Height();
+                    if (!seenRows.add(identity)) {
+                        continue;
+                    }
+                    added++;
+                    if (!record.isConfirmed()) {
+                        continue;
+                    }
+                    try {
+                        for (LayerAnchor.AnchorBurn burn : AnchorBurnList.parse(record.getBurnJson())) {
+                            if (burn != null) {
+                                out.add(burnIdentity(burn));
+                            }
+                        }
+                    } catch (Exception parseFailure) {
+                        logger.debug("Cannot parse L0 anchor burnJson for {}: {}",
+                                record.getBlockHash(), parseFailure.getMessage());
+                    }
+                }
+                if (rows.size() < 100 || added == 0) {
+                    break;
+                }
+                AnchorRecord last = rows.get(rows.size() - 1);
+                if (last.getBlockHash() == null) {
+                    break;
+                }
+                long nextHeight = last.getL1Height();
+                String nextHash = last.getBlockHash().toString();
+                if (nextHeight == fromHeight && java.util.Objects.equals(nextHash, fromBlockHash)) {
+                    break;
+                }
+                fromHeight = nextHeight;
+                fromBlockHash = nextHash;
+                if (maxHeight < fromHeight) {
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("Cannot read confirmed L0 anchors for burn exclusion: {}", e.getMessage());
+        }
+        return out;
     }
 
     /** Fetches the trusted light-client state that L0 holds for this source chain. */

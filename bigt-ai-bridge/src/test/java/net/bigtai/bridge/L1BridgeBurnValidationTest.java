@@ -128,7 +128,58 @@ class L1BridgeBurnValidationTest {
     private SolidityState checkRaw(TestBridgeStore fake, Transaction tx) {
         L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
         return handler.checkFull(SolidityContext.builder()
-                .block(blockFor(tx)).store(fake.proxy()).throwExceptions(true).build());
+                .block(blockFor(tx)).store(fake.proxy())
+                .branchAnchor(branchAnchor(fake))
+                .throwExceptions(true).build());
+    }
+
+    private static final java.util.Map<TestBridgeStore,
+            java.util.LinkedHashMap<String, Sha256Hash>> BRANCH_WINNERS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final Sha256Hash BURN_BRANCH_ANCHOR =
+            Sha256Hash.of("burn-branch-anchor".getBytes());
+
+    private Sha256Hash branchAnchor(TestBridgeStore fake) {
+        if (!BRANCH_WINNERS.containsKey(fake)) {
+            BRANCH_WINNERS.put(fake, new java.util.LinkedHashMap<>());
+            writeSummary(fake);
+        }
+        return BURN_BRANCH_ANCHOR;
+    }
+
+    private void writeSummary(TestBridgeStore fake) {
+        java.util.LinkedHashMap<String, Sha256Hash> winners = BRANCH_WINNERS.get(fake);
+        StringBuilder sb = new StringBuilder("B|1\n");
+        java.util.Set<Sha256Hash> accepted = new java.util.LinkedHashSet<>();
+        if (winners != null) {
+            for (java.util.Map.Entry<String, Sha256Hash> e : winners.entrySet()) {
+                String keyHash = Sha256Hash.of(e.getKey().getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8)).toString();
+                sb.append("W|").append(keyHash).append('|').append(e.getValue()).append('\n');
+                accepted.add(e.getValue());
+            }
+        }
+        for (Sha256Hash h : accepted) {
+            sb.append("A|").append(h).append('\n');
+        }
+        fake.posState.put(
+                net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE + "\u0000"
+                        + "sum|" + Utils.HEX.encode(BURN_BRANCH_ANCHOR.getBytes()),
+                net.bigtai.server.service.base.ReferenceVerdicts
+                        .frameSummary(sb.toString()));
+    }
+
+    private void seedBranchWinner(TestBridgeStore fake, String conflictKey,
+            Sha256Hash blockHash) {
+        branchAnchor(fake);
+        BRANCH_WINNERS.get(fake).put(conflictKey, blockHash);
+        writeSummary(fake);
+    }
+
+    private void clearBranchWinner(TestBridgeStore fake, String conflictKey) {
+        branchAnchor(fake);
+        BRANCH_WINNERS.get(fake).remove(conflictKey);
+        writeSummary(fake);
     }
 
     /** H1 fixture: baseline conservation tests seed the matching issued lock. */
@@ -158,22 +209,21 @@ class L1BridgeBurnValidationTest {
             if (lockKey == null) {
                 return;
             }
-            byte[] blockHash = Sha256Hash.of(("issuer-" + lockKey).getBytes()).getBytes();
-            fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
-                    + L1CrosstangleHandler.ISSUED_LOCK_PREFIX + lockKey,
-                    java.util.Arrays.copyOf(blockHash, blockHash.length));
-            byte[] token = tokenIdHex.toLowerCase(java.util.Locale.ROOT)
-                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-            java.io.DataOutputStream out = new java.io.DataOutputStream(baos);
-            out.write(blockHash);
-            out.writeLong(amount);
-            out.writeInt(token.length);
-            out.write(token);
-            out.flush();
-            fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
-                    + L1CrosstangleHandler.ISSUED_LOCK_INFO_PREFIX + lockKey,
-                    baos.toByteArray());
+            Transaction issuance = new Transaction(params);
+            issuance.setDataClassName("IssueWrappedToken");
+            issuance.setData(Utils.HEX.decode("01"));
+            issuance.addOutput(Coin.valueOf(amount, Utils.HEX.decode(tokenIdHex)),
+                    Address.fromHash160(params, PQKey.createNew().getPubKeyHash()));
+            java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+            data.put("chainId", info.getChainId());
+            data.put("lockBlockHash", parts[0]);
+            data.put("lockIndex", Long.parseLong(parts[1]));
+            data.put("lockAmount", amount);
+            data.put("lockTokenId", tokenIdHex);
+            issuance.setData(net.bigtai.utils.Json.jsonmapper().writeValueAsBytes(data));
+            Block issuer = blockFor(issuance);
+            fake.blocks.put(issuer.getHash(), issuer);
+            seedBranchWinner(fake, "crosstangle-lock:" + lockKey, issuer.getHash());
         } catch (Exception ignored) {
             // negative fixtures expect a different rejection reason
         }
@@ -303,6 +353,38 @@ class L1BridgeBurnValidationTest {
     }
 
     @Test
+    void nodeLocalBurnMarkersDoNotChangeTheBranchBurnVerdict() throws Exception {
+        TestBridgeStore nodeA = new TestBridgeStore();
+        TestBridgeStore nodeB = new TestBridgeStore();
+        Transaction tx = burnTx(nodeA, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
+                params.getChainId(), true);
+        nodeB.outputs.putAll(nodeA.outputs);
+        seedIssuedLockFor(nodeA, tx);
+        seedIssuedLockFor(nodeB, tx);
+        BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
+
+        // Same branch facts, different local confirmation rows.
+        nodeA.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
+                        + burnMarkerKey(info),
+                Sha256Hash.of("node-a-local-burn".getBytes()).getBytes());
+
+        assertFalse(checkRaw(nodeA, tx).isFailState(),
+                "a node-local burn marker must not veto a branch-valid burn (node A)");
+        assertFalse(checkRaw(nodeB, tx).isFailState(),
+                "a branch-valid burn must pass on a node without the local marker (node B)");
+
+        // Conversely, the branch fact vetoes identically on both nodes even
+        // when one node's local marker is absent.
+        String burnKey = "crosstangle-burn:" + info.getChainId() + ":"
+                + info.getVaultRef().toLowerCase(java.util.Locale.ROOT);
+        Sha256Hash branchBurner = Sha256Hash.of("branch-other-burner".getBytes());
+        seedBranchWinner(nodeA, burnKey, branchBurner);
+        seedBranchWinner(nodeB, burnKey, branchBurner);
+        assertTrue(checkRaw(nodeA, tx).isFailState());
+        assertTrue(checkRaw(nodeB, tx).isFailState());
+    }
+
+    @Test
     void repeatedBurnFailsAndMarkerIsUndoneOnReorg() throws Exception {
         TestBridgeStore fake = new TestBridgeStore();
         Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
@@ -311,13 +393,12 @@ class L1BridgeBurnValidationTest {
         seedIssuedLockFor(fake, tx);
         Block block = blockFor(tx);
         fake.blocks.put(block.getHash(), block);
-        fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
-                        + burnMarkerKey(info),
-                Sha256Hash.of("other-burn-block".getBytes()).getBytes());
+        String burnKey = "crosstangle-burn:" + info.getChainId() + ":"
+                + info.getVaultRef().toLowerCase(java.util.Locale.ROOT);
+        seedBranchWinner(fake, burnKey, Sha256Hash.of("other-burn-block".getBytes()));
         assertTrue(checkRaw(fake, tx).isFailState(),
                 "H1: a lock already burned by another block must not burn twice");
-        fake.posState.remove(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
-                + burnMarkerKey(info));
+        clearBranchWinner(fake, burnKey);
 
         L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
         SolidityContext confirmCtx = SolidityContext.builder().block(block)
@@ -326,9 +407,11 @@ class L1BridgeBurnValidationTest {
         handler.confirm(confirmCtx);
         assertEquals(block.getHash(), Sha256Hash.wrap(fake.posState.get(
                 L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000" + burnMarkerKey(info))));
+        seedBranchWinner(fake, burnKey, block.getHash());
         assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(blockFor(tx))
                 .blockHash(Sha256Hash.of("second-burn-block".getBytes())).chainlength(2)
-                .confirmation(true).store(fake.proxy()).build()) == false,
+                .confirmation(true).branchAnchor(branchAnchor(fake))
+                .store(fake.proxy()).build()) == false,
                 "H1: a second confirmed burn for the same lock must be vetoed");
 
         SolidityContext reorgCtx = SolidityContext.builder().block(block)

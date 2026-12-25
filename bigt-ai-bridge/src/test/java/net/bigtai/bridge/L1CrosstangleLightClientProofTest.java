@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -150,6 +151,47 @@ class L1CrosstangleLightClientProofTest {
         assertTrue(handler.checkFull(SolidityContext.builder().block(noProof).store(store)
                 .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
                 "H3: a canonical LayerAnchor without a valid SPV proof must be rejected on L1");
+
+        // H3: certificates that are structurally well-formed and signed by a
+        // random validator key still must not validate a made-up anchor head.
+        PQKey fakeValidator = PQKey.createNew();
+        ValidatorSetSnapshot fakeSet = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(fakeValidator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash fakeHead = genesis.getHash();
+        Sha256Hash fakeNext = Sha256Hash.of("fake-anchor-next".getBytes());
+        Sha256Hash fakeRoot = Sha256Hash.of("fake-anchor-root".getBytes());
+        BridgeCheckpointCertificate fake1 = cert(params.getChainId(), 0,
+                Sha256Hash.of("fake-genesis".getBytes()), 1, fakeHead, fakeRoot, fakeSet,
+                fakeValidator);
+        BridgeCheckpointCertificate fake2 = cert(params.getChainId(), 1, fakeHead, 2,
+                fakeNext, Sha256Hash.of("fake-root-2".getBytes()), fakeSet, fakeValidator);
+        long fakeSlots = params.getSlotsPerEpoch();
+        LayerAnchor fakeAnchor = new LayerAnchor(params.getChainId(),
+                params.getChainId() + ":" + fakeSlots, fakeHead, fakeSlots, fakeRoot, null,
+                new net.bigtai.core.MerkleProof(), null);
+        fakeAnchor.setCheckpointEpoch(1);
+        fakeAnchor.setCertificates(new ArrayList<>(List.of(fake1, fake2)));
+        Block fakeBlock = Block.createBlock(params, genesis, genesis);
+        fakeBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction fakeTx = new Transaction(params);
+        fakeTx.setDataClassName("LayerAnchor");
+        fakeTx.setData(fakeAnchor.toByteArray());
+        fakeBlock.addTransaction(fakeTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(fakeBlock).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "H3: a well-formed fake certificate chain must not self-anchor on L1");
+
+        // H3 data-only gate: only known bridge data classes may be free
+        // zero-input, zero-output messages.
+        Block unknownData = Block.createBlock(params, genesis, genesis);
+        unknownData.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction unknownTx = new Transaction(params);
+        unknownTx.setDataClassName("FreeDataMessage");
+        unknownTx.setData(new byte[] { 9, 9 });
+        unknownData.addTransaction(unknownTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(unknownData).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "H3: an unknown zero-input zero-output data class must not be free");
     }
 
     @Test

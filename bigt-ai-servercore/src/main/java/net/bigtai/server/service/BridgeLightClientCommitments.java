@@ -2,8 +2,10 @@ package net.bigtai.server.service;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -16,6 +18,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
@@ -36,6 +39,9 @@ public final class BridgeLightClientCommitments {
     private static final Map<BlockStoreInterface, ConcurrentHashMap<Sha256Hash, Sha256Hash>> ROOT_CACHE =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final int MAX_CACHE_ENTRIES = 256;
+    private static final String CONFIRM_SERVICE = "bridge_confirm";
+    private static final String CONFIRM_PREFIX = "c|";
+    private static final Sha256Hash NO_PARENT = Sha256Hash.ZERO_HASH;
 
     private BridgeLightClientCommitments() {
     }
@@ -190,6 +196,138 @@ public final class BridgeLightClientCommitments {
         return params == null ? null : UtilGeneseBlock.createGenesis(params).getHash();
     }
 
+    /**
+     * Persist only the references THIS beacon confirmed (a small per-beacon
+     * delta) plus its reward parent. {@link #confirmedBlocksAt} folds these
+     * rows without walking old beacon bodies, so the confirmed set grows
+     * linearly in storage instead of re-deriving a cumulative list at every
+     * checkpoint.
+     */
+    public static void recordConfirmedReferences(Block beacon,
+            Collection<Sha256Hash> acceptedReferences, NetworkParameters params,
+            BlockStoreInterface store) {
+        if (beacon == null || beacon.getHash() == null || store == null) {
+            return;
+        }
+        try {
+            Sha256Hash parent = null;
+            if (beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()
+                    && beacon.getTransactions().get(0) != null
+                    && beacon.getTransactions().get(0).getData() != null) {
+                try {
+                    RewardInfo ri = new RewardInfo().parseChecked(
+                            beacon.getTransactions().get(0).getData());
+                    parent = ri == null ? null : ri.getPrevRewardHash();
+                } catch (Exception ignored) {
+                    parent = null;
+                }
+            }
+            if (parent == null || parent.equals(Sha256Hash.ZERO_HASH)) {
+                parent = NO_PARENT;
+            } else {
+                Sha256Hash genesis = null;
+                try {
+                    genesis = genesisCheckpointHash(store, params);
+                } catch (Exception ignored) {
+                    genesis = null;
+                }
+                if (genesis != null && genesis.equals(parent)) {
+                    parent = NO_PARENT;
+                }
+            }
+            TreeSet<Sha256Hash> unique = new TreeSet<>();
+            if (acceptedReferences != null) {
+                for (Sha256Hash hash : acceptedReferences) {
+                    if (hash != null) {
+                        unique.add(hash);
+                    }
+                }
+            }
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.io.DataOutputStream out = new java.io.DataOutputStream(baos);
+            out.writeInt(1);
+            out.write(parent.getBytes());
+            out.writeInt(unique.size());
+            for (Sha256Hash hash : unique) {
+                out.write(hash.getBytes());
+            }
+            out.flush();
+            store.savePosState(CONFIRM_SERVICE,
+                    CONFIRM_PREFIX + Utils.HEX.encode(beacon.getHash().getBytes()),
+                    baos.toByteArray());
+        } catch (UnsupportedOperationException ignored) {
+            // minimal fixture store: body fallback remains
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BridgeLightClientCommitments.class)
+                    .debug("confirmed-reference delta not recorded for {}: {}",
+                            beacon.getHash(), e.getMessage());
+        }
+    }
+
+    /** Drop the per-beacon confirmed-reference delta when a beacon is unconfirmed. */
+    public static void clearConfirmedReferences(Sha256Hash beacon, BlockStoreInterface store) {
+        if (beacon == null || store == null) {
+            return;
+        }
+        try {
+            store.deletePosState(CONFIRM_SERVICE,
+                    CONFIRM_PREFIX + Utils.HEX.encode(beacon.getBytes()));
+        } catch (UnsupportedOperationException ignored) {
+            // minimal fixture store
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BridgeLightClientCommitments.class)
+                    .debug("confirmed-reference delta not cleared for {}: {}",
+                            beacon, e.getMessage());
+        }
+    }
+
+    private record ConfirmDelta(Sha256Hash parent, List<Sha256Hash> references) {
+    }
+
+    private static ConfirmDelta readConfirmDelta(BlockStoreInterface store, Sha256Hash beacon) {
+        if (store == null || beacon == null) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = store.getPosState(CONFIRM_SERVICE,
+                    CONFIRM_PREFIX + Utils.HEX.encode(beacon.getBytes()));
+        } catch (UnsupportedOperationException ignored) {
+            return null;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirmed-reference delta is unreadable at " + beacon, e);
+        }
+        if (raw == null || raw.length < 40) {
+            return null;
+        }
+        try {
+            java.io.DataInputStream in = new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(raw));
+            int version = in.readInt();
+            if (version != 1) {
+                return null;
+            }
+            byte[] parentBytes = new byte[Sha256Hash.LENGTH];
+            in.readFully(parentBytes);
+            Sha256Hash parent = Sha256Hash.wrap(parentBytes);
+            int count = in.readInt();
+            if (count < 0 || count > 100_000) {
+                return null;
+            }
+            List<Sha256Hash> refs = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                byte[] hash = new byte[Sha256Hash.LENGTH];
+                in.readFully(hash);
+                refs.add(Sha256Hash.wrap(hash));
+            }
+            return new ConfirmDelta(NO_PARENT.equals(parent) ? null : parent, refs);
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirmed-reference delta is malformed at " + beacon, e);
+        }
+    }
+
     public static List<Sha256Hash> confirmedBlocksAt(BlockStoreInterface store,
             Sha256Hash boundaryHash, long chainlength) throws BlockStoreException {
         if (store == null || boundaryHash == null || chainlength <= 0) {
@@ -203,15 +341,28 @@ public final class BridgeLightClientCommitments {
         // reorg-safe (a reorg changes the boundary hash).
         java.util.TreeSet<Sha256Hash> sorted = new java.util.TreeSet<>();
         try {
-            java.util.Set<Sha256Hash> confirmed =
-                    net.bigtai.server.service.base.SettlementReferences
-                            .confirmedBlocksOnAncestry(boundaryHash, store, Integer.MAX_VALUE);
-            if (confirmed != null) {
-                for (Sha256Hash h : confirmed) {
-                    if (h != null) {
-                        sorted.add(h);
+            Sha256Hash cursor = boundaryHash;
+            java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+            while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)
+                    && visited.add(cursor)) {
+                ConfirmDelta delta = readConfirmDelta(store, cursor);
+                if (delta == null) {
+                    // Legacy beacon without a recorded delta: fall back to the
+                    // deterministic reward-ancestry walk from here.
+                    java.util.Set<Sha256Hash> confirmed =
+                            net.bigtai.server.service.base.SettlementReferences
+                                    .confirmedBlocksOnAncestry(cursor, store, Integer.MAX_VALUE);
+                    if (confirmed != null) {
+                        for (Sha256Hash h : confirmed) {
+                            if (h != null) {
+                                sorted.add(h);
+                            }
+                        }
                     }
+                    break;
                 }
+                sorted.addAll(delta.references());
+                cursor = delta.parent();
             }
         } catch (net.bigtai.exception.VerificationException.MissingDependencyException e) {
             throw new BlockStoreException(

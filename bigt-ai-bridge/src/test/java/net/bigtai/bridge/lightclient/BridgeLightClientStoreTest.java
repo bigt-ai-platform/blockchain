@@ -10,16 +10,24 @@ import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.bridge.TestBridgeStore;
 import net.bigtai.core.BridgeCheckpointDigest;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.store.BlockStoreInterface;
 
 public class BridgeLightClientStoreTest {
@@ -429,6 +437,7 @@ public class BridgeLightClientStoreTest {
         Sha256Hash cp1 = Sha256Hash.of("snap-cp1".getBytes());
         Sha256Hash root1 = Sha256Hash.of("snap-r1".getBytes());
         TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
         params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
                 + Utils.HEX.encode(set.toByteArray())));
         Map<String, byte[]> pos = new HashMap<>();
@@ -449,6 +458,120 @@ public class BridgeLightClientStoreTest {
         List<BridgeLightClientState> states = BridgeLightClientStore.branchStates(
                 "L0", branchAnchor, params, store);
         assertEquals(expected, states);
+    }
+
+    private static Block rewardBeacon(TestParams params, Sha256Hash prevReward,
+            long chainlength, List<Sha256Hash> refs) throws Exception {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = Block.createBlock(params, genesis, genesis);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("RewardInfo");
+        tx.setData(new RewardInfo(prevReward, new HashSet<>(refs), chainlength).toByteArray());
+        beacon.addTransaction(tx);
+        beacon.invalidateTransactionHashes();
+        return beacon;
+    }
+
+    @Test
+    public void confirmedBlocksAtFoldsPerBeaconDeltasWithoutOldBodies() throws Exception {
+        TestParams params = new TestParams();
+        TestBridgeStore fake = new TestBridgeStore();
+        BlockStoreInterface store = fake.proxy();
+        Sha256Hash ref1 = Sha256Hash.of("delta-ref-1".getBytes());
+        Sha256Hash ref2 = Sha256Hash.of("delta-ref-2".getBytes());
+        Sha256Hash genesisHash = UtilGeneseBlock.createGenesis(params).getHash();
+        Block beacon1 = rewardBeacon(params, genesisHash, 1, List.of(ref1));
+        Block beacon2 = rewardBeacon(params, beacon1.getHash(), 2, List.of(ref2));
+        fake.blocks.put(beacon1.getHash(), beacon1);
+        fake.blocks.put(beacon2.getHash(), beacon2);
+        BridgeLightClientCommitments.recordConfirmedReferences(beacon1,
+                List.of(ref1), params, store);
+        BridgeLightClientCommitments.recordConfirmedReferences(beacon2,
+                List.of(ref2), params, store);
+
+        // A fullpruned node has neither old beacon body.
+        fake.blocks.clear();
+        List<Sha256Hash> confirmed = BridgeLightClientCommitments.confirmedBlocksAt(
+                store, beacon2.getHash(), 2);
+        assertTrue(confirmed.contains(ref1),
+                "the incremental delta must retain earlier confirmed references");
+        assertTrue(confirmed.contains(ref2));
+        assertTrue(confirmed.contains(beacon2.getHash()));
+        assertTrue(!confirmed.contains(beacon1.getHash()),
+                "a beacon is not a settlement reference");
+    }
+
+    @Test
+    public void perBeaconSnapshotStoresOnlyNewStatesAndReconstructsParentChain()
+            throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("perbeacon-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("perbeacon-cp1".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        TestBridgeStore fake = new TestBridgeStore();
+        fake.params = params;
+        BlockStoreInterface store = fake.proxy();
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState state1 = new BridgeLightClientState("L0", 1, cp1,
+                Sha256Hash.of("perbeacon-root-1".getBytes()), set);
+        Sha256Hash parentBeacon = Sha256Hash.of("perbeacon-parent".getBytes());
+        Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, "L0", parentBeacon, List.of(boot, state1), store);
+
+        Block child = rewardBeacon(params, parentBeacon, 2, List.of());
+        fake.blocks.put(child.getHash(), child);
+        BridgeLightClientStore.snapshotBeacon(child, true, store);
+
+        byte[] childRaw = fake.posState.get(BridgeLightClientStore.SERVICE + "\u0000"
+                + "branch_a:L0:" + child.getHash());
+        assertNotNull(childRaw, "the confirming beacon must persist its own snapshot");
+        assertTrue(childRaw.length < 256,
+                "a beacon snapshot stores only its introduced states, not full history");
+        List<BridgeLightClientState> states = BridgeLightClientStore.branchStates(
+                "L0", child.getHash(), params, store);
+        assertEquals(List.of(boot, state1), states);
+    }
+
+    @Test
+    public void oversizedSnapshotPrunesInsteadOfSilentlySkippingTheWrite() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("oversize-cp0".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        TestBridgeStore fake = new TestBridgeStore();
+        fake.params = params;
+        BlockStoreInterface store = fake.proxy();
+        List<BridgeLightClientState> many = new ArrayList<>();
+        for (int i = 0; i <= 65536; i++) {
+            many.add(new BridgeLightClientState("L0", i,
+                    Sha256Hash.of(("oversize-cp-" + i).getBytes()),
+                    Sha256Hash.of(("oversize-root-" + i).getBytes()), set));
+        }
+        Sha256Hash anchor = Sha256Hash.of("oversize-anchor".getBytes());
+        Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, "L0", anchor, many, store);
+        byte[] raw = fake.posState.get(BridgeLightClientStore.SERVICE + "\u0000"
+                + "branch_a:L0:" + anchor);
+        assertNotNull(raw,
+                "an oversized state list must be pruned and written, not silently dropped");
+        List<BridgeLightClientState> stored = BridgeLightClientStore.branchStates(
+                "L0", anchor, params, store);
+        assertTrue(stored.size() <= 65537);
+        assertEquals(65536L, stored.get(stored.size() - 1).getEpoch());
     }
 
 }
