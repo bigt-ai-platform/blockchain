@@ -91,6 +91,67 @@ public final class BridgeHttp {
                 + (last == null ? "no endpoint answered" : last.getMessage()), last);
     }
 
+    /**
+     * Per-endpoint bounded variant: every endpoint gets its own full timeout,
+     * so a slow or hanging first endpoint cannot consume the time budget that
+     * the honest second endpoint needs. Total time is bounded by
+     * {@code endpoints * perEndpointTimeoutMillis}.
+     */
+    public static byte[] postBinaryPerEndpoint(List<String> bases, String reqCmd,
+            Object request, java.util.function.Predicate<byte[]> verifier,
+            long perEndpointTimeoutMillis) throws IOException {
+        return postBinaryPerEndpoint(bases, reqCmd, request, verifier,
+                perEndpointTimeoutMillis, Long.MAX_VALUE);
+    }
+
+    /**
+     * Per-endpoint variant bounded by an overall poll deadline as well: each
+     * endpoint still gets its own budget, but no endpoint attempt starts after
+     * {@code deadlineNanos} and an attempt never runs past the remaining poll
+     * budget. A {@code deadlineNanos} of {@link Long#MAX_VALUE} disables the
+     * overall bound.
+     */
+    public static byte[] postBinaryPerEndpoint(List<String> bases, String reqCmd,
+            Object request, java.util.function.Predicate<byte[]> verifier,
+            long perEndpointTimeoutMillis, long deadlineNanos) throws IOException {
+        if (bases == null || bases.isEmpty()) {
+            throw new IOException("no bridge endpoints configured for " + reqCmd);
+        }
+        String body = Json.jsonmapper().writeValueAsString(request);
+        long timeoutMs = Math.max(1L, perEndpointTimeoutMillis);
+        boolean bounded = deadlineNanos != Long.MAX_VALUE;
+        Exception last = null;
+        for (String base : bases) {
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            try {
+                String url = AnchorConfiguration.paths(List.of(base), reqCmd)[0];
+                long attemptTimeoutMs = timeoutMs;
+                if (bounded) {
+                    long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+                    if (remainingMs <= 0) {
+                        throw new IOException("bridge request " + reqCmd + " deadline exceeded");
+                    }
+                    attemptTimeoutMs = Math.min(timeoutMs, Math.max(1L, remainingMs));
+                }
+                byte[] raw = OkHttp3Util.postAndGetBlock(url, body, attemptTimeoutMs);
+                if (raw != null && raw.length > 0) {
+                    if (verifier == null || verifier.test(raw)) {
+                        return raw;
+                    }
+                    last = new IOException("unverified bridge response from " + base + "/" + reqCmd);
+                    continue;
+                }
+                last = new IOException("empty bridge response from " + base + "/" + reqCmd);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw new IOException("bridge request " + reqCmd + " failed: "
+                + (last == null ? "no endpoint answered" : last.getMessage()), last);
+    }
+
     /** Upper bound for one bounded endpoint attempt (review fix). */
     public static final long BOUNDED_ATTEMPT_TIMEOUT_MS = 3_000L;
 }

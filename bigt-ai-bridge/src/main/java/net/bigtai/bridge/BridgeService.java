@@ -106,6 +106,18 @@ public class BridgeService {
     static final int MAX_BALANCE_OUTPUTS_PER_ENDPOINT = 1000;
     /** Review fix: one server page; the per-poll output budget resumes next poll. */
     static final int BALANCE_PAGE_LIMIT = 200;
+    /** Review fix: page cap even when every page is empty or repeats its cursor. */
+    static final int MAX_BALANCE_PAGES_PER_ENDPOINT =
+            (MAX_BALANCE_OUTPUTS_PER_ENDPOINT + BALANCE_PAGE_LIMIT - 1) / BALANCE_PAGE_LIMIT + 1;
+    /** Bounded HTTP time for bridge side requests (one endpoint attempt). */
+    static final long L0_REQUEST_TIMEOUT_MS =
+            Long.getLong("bridge.l0RequestTimeoutMs", 3_000L);
+    /** Overall wall-clock budget for one balance poll across endpoints. */
+    static final long BALANCE_POLL_BUDGET_MS =
+            Long.getLong("bridge.balancePollBudgetMs", 8_000L);
+    /** One deadline for an entire L1 bridge poll (balance, block and proof calls). */
+    static final long BRIDGE_POLL_BUDGET_MS =
+            Long.getLong("bridge.pollBudgetMs", 10_000L);
     static final String BALANCE_CURSOR_SERVICE = "bridge_balance_cursor";
 
     @Autowired
@@ -2080,9 +2092,14 @@ public class BridgeService {
             return;
         }
 
-        List<UTXO> outputs = getRemoteBalances(l0Urls, store);
+        long pollDeadlineNanos = System.nanoTime() + BRIDGE_POLL_BUDGET_MS * 1_000_000L;
+        List<UTXO> outputs = getRemoteBalances(l0Urls, store, pollDeadlineNanos);
         java.util.Set<String> issuedOutpoints = new java.util.HashSet<>();
         for (UTXO output : outputs) {
+            if (System.nanoTime() >= pollDeadlineNanos) {
+                logger.debug("Peg-in poll deadline reached; remaining locks deferred to next poll");
+                break;
+            }
             try {
                 String outpointKey = output.getBlockHashHex() + ":" + output.getIndex();
                 if (issuedOutpoints.contains(outpointKey)) {
@@ -2110,7 +2127,8 @@ public class BridgeService {
                 // confirmed. L0 confirmation is endpoint-claimed and reversible;
                 // a reorg after minting would leave wrapped supply unbacked.
                 if (!lightClientMode && bridgeConfiguration.isRequireFinality()
-                        && !isLockFinalizedOnL0(l0Urls, output.getBlockHashHex())) {
+                        && !isLockFinalizedOnL0(l0Urls, output.getBlockHashHex(),
+                                pollDeadlineNanos)) {
                     logger.debug("Vault lock {}:{} not yet finalized on L0, deferring mint",
                             output.getBlockHash(), output.getIndex());
                     continue;
@@ -2119,7 +2137,8 @@ public class BridgeService {
                 // N3: fetch the locking block and verify its hash matches the
                 // requested one — the block hash is a commitment to its content,
                 // so a MITM/compromised L0 cannot return a fabricated block.
-                Block remoteBlock = getRemoteBlock(l0Urls, output.getBlockHashHex());
+                Block remoteBlock = getRemoteBlock(l0Urls, output.getBlockHashHex(),
+                        pollDeadlineNanos);
                 if (remoteBlock.getTransactions() == null || remoteBlock.getTransactions().isEmpty()) {
                     continue;
                 }
@@ -2183,7 +2202,7 @@ public class BridgeService {
                 byte[] bridgeProof = null;
                 if (lightClientMode) {
                     bridgeProof = fetchVerifiedL0Proof(l0Urls, output.getBlockHash(),
-                            lockTxIndex, output.getTxHash(), store);
+                            lockTxIndex, output.getTxHash(), store, pollDeadlineNanos);
                     if (bridgeProof == null) {
                         logger.debug("Vault lock {}:{} has no finalized L0 light-client proof yet, "
                                 + "deferring mint", output.getBlockHash(), output.getIndex());
@@ -2414,7 +2433,7 @@ public class BridgeService {
      */
     private byte[] fetchVerifiedL0Proof(java.util.List<String> l0Urls,
             Sha256Hash lockBlockHash, int txIndex, Sha256Hash expectedTxHash,
-            BlockStoreInterface store) {
+            BlockStoreInterface store, long pollDeadlineNanos) {
         // R3: fall back through recent trusted states newest first so an
         // orphaned justified checkpoint cannot freeze peg-in proofs.
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
@@ -2425,6 +2444,10 @@ public class BridgeService {
         for (net.bigtai.bridge.lightclient.BridgeLightClientState trusted : starts) {
             if (trusted == null || trusted.getCheckpointHash() == null) {
                 continue;
+            }
+            if (System.nanoTime() >= pollDeadlineNanos) {
+                logger.debug("L0 proof poll deadline reached for {}", lockBlockHash);
+                break;
             }
             try {
                 Map<String, Object> request = new HashMap<>();
@@ -2437,7 +2460,8 @@ public class BridgeService {
                 // shared client verifies each endpoint reply (the bundle must
                 // finalize and prove this exact lock block) before accepting it and
                 // fails over to the next endpoint otherwise.
-                byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request,
+                byte[] raw = BridgeHttp.postBinaryPerEndpoint(l0Urls,
+                        ReqCmd.getBridgeProof.name(), request,
                         candidate -> {
                             try {
                                 net.bigtai.bridge.lightclient.BridgeProofBundle proof =
@@ -2460,7 +2484,7 @@ public class BridgeService {
                             } catch (Exception invalid) {
                                 return false;
                             }
-                        });
+                        }, L0_REQUEST_TIMEOUT_MS, pollDeadlineNanos);
                 if (raw != null && raw.length > 0) {
                     return raw;
                 }
@@ -2511,10 +2535,15 @@ public class BridgeService {
             Object[] verifiedUpdate = new Object[1];
             net.bigtai.bridge.lightclient.BridgeLightClientState[] verifiedTarget =
                     new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
+            long pollDeadlineNanos = System.nanoTime() + BRIDGE_POLL_BUDGET_MS * 1_000_000L;
             byte[] raw = null;
             for (net.bigtai.bridge.lightclient.BridgeLightClientState start : starts) {
                 if (start == null || start.getCheckpointHash() == null) {
                     continue;
+                }
+                if (System.nanoTime() >= pollDeadlineNanos) {
+                    logger.debug("L1 light-client update poll deadline reached");
+                    break;
                 }
                 Map<String, Object> request = new HashMap<>();
                 request.put("fromEpoch", start.getEpoch());
@@ -2525,7 +2554,8 @@ public class BridgeService {
                     // the shared client verifies each endpoint reply advances
                     // our trusted state before accepting it and fails over
                     // otherwise.
-                    raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request,
+                    raw = BridgeHttp.postBinaryPerEndpoint(l0Urls,
+                            ReqCmd.getBridgeUpdate.name(), request,
                             candidate -> {
                                 try {
                                     net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
@@ -2567,7 +2597,7 @@ public class BridgeService {
                                 } catch (Exception invalid) {
                                     return false;
                                 }
-                            });
+                            }, L0_REQUEST_TIMEOUT_MS, pollDeadlineNanos);
                     if (raw != null && raw.length > 0 && verifiedUpdate[0] != null) {
                         break;
                     }
@@ -2608,7 +2638,7 @@ public class BridgeService {
     }
 
     private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls,
-            BlockStoreInterface store) throws Exception {
+            BlockStoreInterface store, long pollDeadlineNanos) throws Exception {
         // Balance lookup is keyed on the output address' hash160, which for an
         // M-of-N vault is the P2SH hash of the redeem script — NOT the hash160 of
         // any single vault key. Using the single-key hash here silently skipped
@@ -2625,19 +2655,40 @@ public class BridgeService {
         // checks below; funds cannot be forged by adding an output here, and
         // processPegInFromL0 stops after the first issued candidate per
         // outpoint.
+        java.util.List<String> bases = new java.util.ArrayList<>();
+        for (String base : l0Urls) {
+            if (base != null && !base.isBlank() && !bases.contains(base)) {
+                bases.add(base);
+            }
+        }
         java.util.List<UTXO> candidates = new java.util.ArrayList<>();
         boolean anySuccess = false;
         Exception lastFailure = null;
-        for (String base : l0Urls) {
-            if (base == null || base.isBlank()) {
-                continue;
+        for (int endpointIndex = 0; endpointIndex < bases.size(); endpointIndex++) {
+            String base = bases.get(endpointIndex);
+            long now = System.nanoTime();
+            if (now >= pollDeadlineNanos) {
+                lastFailure = new IllegalStateException("balance poll deadline exceeded");
+                break;
             }
+            // Give each endpoint its own slice of the poll budget so a hanging
+            // first endpoint cannot consume the honest endpoint's time.
+            int endpointsLeft = bases.size() - endpointIndex;
+            long endpointDeadlineNanos = now
+                    + Math.max(1_000_000L,
+                            (pollDeadlineNanos - now) / Math.max(1, endpointsLeft));
             String endpointKey = balanceCursorKey(base);
             String cursor = loadBalanceCursor(store, endpointKey);
             try {
                 int processed = 0;
+                int pages = 0;
                 boolean endpointHadSuccess = false;
-                while (processed < MAX_BALANCE_OUTPUTS_PER_ENDPOINT) {
+                while (processed < MAX_BALANCE_OUTPUTS_PER_ENDPOINT
+                        && pages < MAX_BALANCE_PAGES_PER_ENDPOINT) {
+                    if (System.nanoTime() >= endpointDeadlineNanos) {
+                        break;
+                    }
+                    pages++;
                     java.util.Map<String, Object> pageRequest = new java.util.LinkedHashMap<>();
                     pageRequest.put("keys", keyStrHex);
                     pageRequest.put("limit", BALANCE_PAGE_LIMIT);
@@ -2652,10 +2703,13 @@ public class BridgeService {
                             }
                         }
                     }
-                    byte[] response = OkHttp3Util.post(
-                            AnchorConfiguration.paths(java.util.List.of(base),
-                                    ReqCmd.getBalances.name()),
-                            Json.jsonmapper().writeValueAsBytes(pageRequest));
+                    long remainingMs = Math.max(1L,
+                            (endpointDeadlineNanos - System.nanoTime()) / 1_000_000L);
+                    long requestTimeoutMs = Math.min(L0_REQUEST_TIMEOUT_MS, remainingMs);
+                    String balanceUrl = AnchorConfiguration.paths(java.util.List.of(base),
+                            ReqCmd.getBalances.name())[0];
+                    byte[] response = OkHttp3Util.post(balanceUrl,
+                            Json.jsonmapper().writeValueAsBytes(pageRequest), requestTimeoutMs);
                     GetBalancesResponse r = jsonmapper.readValue(response,
                             GetBalancesResponse.class);
                     endpointHadSuccess = true;
@@ -2718,6 +2772,13 @@ public class BridgeService {
                         }
                         break;
                     }
+                    if (page.isEmpty()) {
+                        // An empty page cannot make progress even if the endpoint
+                        // claims hasMore with a cursor. Stop before the page cap
+                        // could spin on repeated/backward cursors.
+                        clearBalanceCursor(store, endpointKey);
+                        break;
+                    }
                     for (UTXO utxo : page) {
                         processed++;
                         if (utxo == null || utxo.getValue() == null
@@ -2729,7 +2790,8 @@ public class BridgeService {
                     String nextCursor = r.getNextTxHash() != null && r.getNextIndex() != null
                             ? r.getNextTxHash() + ":" + r.getNextIndex()
                             : null;
-                    if (Boolean.TRUE.equals(r.getHasMore()) && nextCursor != null) {
+                    if (Boolean.TRUE.equals(r.getHasMore()) && nextCursor != null
+                            && cursorStrictlyAdvances(cursor, nextCursor)) {
                         cursor = nextCursor;
                         saveBalanceCursor(store, endpointKey, cursor);
                         if (processed >= MAX_BALANCE_OUTPUTS_PER_ENDPOINT) {
@@ -2738,6 +2800,10 @@ public class BridgeService {
                             break;
                         }
                     } else {
+                        if (Boolean.TRUE.equals(r.getHasMore())) {
+                            logger.debug("L0 balance scan from {} returned a non-advancing cursor "
+                                    + "({}); stopping this poll", base, nextCursor);
+                        }
                         clearBalanceCursor(store, endpointKey);
                         cursor = null;
                         break;
@@ -2756,6 +2822,31 @@ public class BridgeService {
             throw lastFailure;
         }
         return candidates;
+    }
+
+    /** True only when {@code next} is a well-formed cursor strictly after {@code current}. */
+    private static boolean cursorStrictlyAdvances(String current, String next) {
+        if (next == null || next.isBlank()) {
+            return false;
+        }
+        if (current == null || current.isBlank()) {
+            return true;
+        }
+        String[] cur = current.split(":", 2);
+        String[] nxt = next.split(":", 2);
+        if (cur.length != 2 || nxt.length != 2) {
+            return !next.equals(current);
+        }
+        long curIndex;
+        long nextIndex;
+        try {
+            curIndex = Long.parseLong(cur[1]);
+            nextIndex = Long.parseLong(nxt[1]);
+        } catch (NumberFormatException malformed) {
+            return !next.equals(current);
+        }
+        int cmp = nxt[0].compareTo(cur[0]);
+        return cmp > 0 || (cmp == 0 && nextIndex > curIndex);
     }
 
     private String balanceCursorKey(String base) {
@@ -2810,7 +2901,8 @@ public class BridgeService {
      * content, so a MITM/compromised L0 endpoint cannot substitute a different
      * block for the requested one.
      */
-    private Block getRemoteBlock(java.util.List<String> l0Urls, String blockHashHex) throws Exception {
+    private Block getRemoteBlock(java.util.List<String> l0Urls, String blockHashHex,
+            long pollDeadlineNanos) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("hashHex", blockHashHex);
         String requestBody = Json.jsonmapper().writeValueAsString(params);
@@ -2823,10 +2915,17 @@ public class BridgeService {
             if (base == null || base.isBlank()) {
                 continue;
             }
+            long remainingMs = (pollDeadlineNanos - System.nanoTime()) / 1_000_000L;
+            if (remainingMs <= 0) {
+                lastFailure = new BlockStoreException(
+                        "L0 block poll deadline exceeded for " + blockHashHex);
+                break;
+            }
             try {
                 String url = AnchorConfiguration.paths(java.util.List.of(base),
                         ReqCmd.getBlockByHash.name())[0];
-                byte[] data = OkHttp3Util.postAndGetBlock(url, requestBody);
+                byte[] data = OkHttp3Util.postAndGetBlock(url, requestBody,
+                        Math.min(L0_REQUEST_TIMEOUT_MS, remainingMs));
                 if (data == null || data.length == 0) {
                     throw new BlockStoreException(
                             "L0 endpoint " + base + " returned no block data for " + blockHashHex);
@@ -2857,19 +2956,51 @@ public class BridgeService {
      * for cold-start finality adoption, so the issuance gate below is consistent
      * with the rest of the L1's view of L0.
      */
-    private long getRemoteFinalizedChainLength(java.util.List<String> l0Urls) throws Exception {
-        byte[] response = OkHttp3Util.postString(AnchorConfiguration.paths(l0Urls, ReqCmd.getChainNumber.name()),
-                Json.jsonmapper().writeValueAsString(new java.util.HashMap<String, String>()));
+    private long getRemoteFinalizedChainLength(java.util.List<String> l0Urls,
+            long pollDeadlineNanos) throws Exception {
+        byte[] response = postBoundedStringPerEndpoint(l0Urls, ReqCmd.getChainNumber.name(),
+                Json.jsonmapper().writeValueAsString(new java.util.HashMap<String, String>()),
+                L0_REQUEST_TIMEOUT_MS, pollDeadlineNanos);
         GetTXRewardResponse r = jsonmapper.readValue(response, GetTXRewardResponse.class);
         return r != null && r.getFinalizedChainLength() != null ? r.getFinalizedChainLength() : -1L;
     }
 
+    /** One bounded request per L0 endpoint; first successful reply wins. */
+    private static byte[] postBoundedStringPerEndpoint(java.util.List<String> l0Urls, String req,
+            String body, long timeoutMs, long pollDeadlineNanos) throws Exception {
+        Exception lastFailure = null;
+        for (String base : l0Urls) {
+            if (base == null || base.isBlank()) {
+                continue;
+            }
+            long remainingMs = (pollDeadlineNanos - System.nanoTime()) / 1_000_000L;
+            if (remainingMs <= 0) {
+                throw new BlockStoreException("L0 poll deadline exceeded for " + req);
+            }
+            try {
+                String normalized = base.trim().replaceAll("/+$", "");
+                String url = AnchorConfiguration.paths(java.util.List.of(normalized), req)[0];
+                return OkHttp3Util.postString(url, body,
+                        Math.min(timeoutMs, remainingMs));
+            } catch (Exception e) {
+                lastFailure = e;
+            }
+        }
+        if (lastFailure != null) {
+            throw lastFailure;
+        }
+        throw new BlockStoreException("no L0 endpoint available for " + req);
+    }
+
     /** The L0 confirmed chainlength of the given block hash, or -1 when unknown. */
-    private long getRemoteBlockChainLength(java.util.List<String> l0Urls, String blockHashHex) throws Exception {
+    private long getRemoteBlockChainLength(java.util.List<String> l0Urls, String blockHashHex,
+            long pollDeadlineNanos) throws Exception {
         java.util.HashMap<String, Object> params = new java.util.HashMap<>();
         params.put("blockhashs", java.util.List.of(blockHashHex));
-        byte[] response = OkHttp3Util.postString(AnchorConfiguration.paths(l0Urls, ReqCmd.searchBlockByBlockHashs.name()),
-                Json.jsonmapper().writeValueAsString(params));
+        byte[] response = postBoundedStringPerEndpoint(l0Urls,
+                ReqCmd.searchBlockByBlockHashs.name(),
+                Json.jsonmapper().writeValueAsString(params), L0_REQUEST_TIMEOUT_MS,
+                pollDeadlineNanos);
         GetBlockEvaluationsResponse r = jsonmapper.readValue(response, GetBlockEvaluationsResponse.class);
         if (r != null && r.getEvaluations() != null) {
             for (net.bigtai.core.BlockEvaluationDisplay e : r.getEvaluations()) {
@@ -2887,13 +3018,15 @@ public class BridgeService {
      * FFG). Fails closed: any error or missing finality returns false, so a mint
      * is deferred until finality is actually observable.
      */
-    private boolean isLockFinalizedOnL0(java.util.List<String> l0Urls, String blockHashHex) {
+    private boolean isLockFinalizedOnL0(java.util.List<String> l0Urls, String blockHashHex,
+            long pollDeadlineNanos) {
         try {
-            long finalizedLength = getRemoteFinalizedChainLength(l0Urls);
+            long finalizedLength = getRemoteFinalizedChainLength(l0Urls, pollDeadlineNanos);
             if (finalizedLength <= 0) {
                 return false;
             }
-            long lockLength = getRemoteBlockChainLength(l0Urls, blockHashHex);
+            long lockLength = getRemoteBlockChainLength(l0Urls, blockHashHex,
+                    pollDeadlineNanos);
             return lockLength > 0 && lockLength <= finalizedLength;
         } catch (Exception e) {
             logger.warn("L0 finality check for lock {} failed: {}", blockHashHex, e.getMessage());

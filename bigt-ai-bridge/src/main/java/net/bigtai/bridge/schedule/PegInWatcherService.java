@@ -3,6 +3,7 @@ package net.bigtai.bridge.schedule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -44,6 +45,7 @@ public class PegInWatcherService {
     @Autowired
     private ServerConfiguration serverConfiguration;
 
+    @Async("bridgePollExecutor")
     @Scheduled(fixedDelayString = "${bridge.pegInPollMs:15000}")
     public void pollPegIns() {
         if (!bridgeConfiguration.isActive() || !scheduleConfiguration.isChainlength_active()

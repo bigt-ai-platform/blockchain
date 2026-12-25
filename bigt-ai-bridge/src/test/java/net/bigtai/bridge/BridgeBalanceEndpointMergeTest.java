@@ -2,6 +2,7 @@ package net.bigtai.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
@@ -295,6 +296,62 @@ class BridgeBalanceEndpointMergeTest {
                 lockUtxo, lockBalances, emptyBalances, service, saver);
     }
 
+
+    /** Hostile balance endpoint that never stops paging on its own. */
+    private static final class AbusivePagedEndpoint implements AutoCloseable {
+        enum Mode { EMPTY_HAS_MORE, REPEATED_CURSOR, BACKWARD_CURSOR }
+
+        final HttpServer server;
+        final AtomicInteger balanceRequests = new AtomicInteger();
+
+        AbusivePagedEndpoint(Mode mode, UTXO decoy) throws Exception {
+            byte[] decoyJson = Json.jsonmapper().writeValueAsBytes(Map.of());
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/getBalances", exchange -> {
+                int requestNo = balanceRequests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                if (requestNo > 20) {
+                    exchange.sendResponseHeaders(500, -1);
+                    exchange.close();
+                    return;
+                }
+                Map<String, Object> response = new HashMap<>();
+                if (mode == Mode.EMPTY_HAS_MORE) {
+                    response.put("outputs", List.of());
+                    response.put("hasMore", true);
+                    response.put("nextTxHash",
+                            Sha256Hash.of(("empty-" + requestNo).getBytes()).toString());
+                    response.put("nextIndex", 0L);
+                } else {
+                    response.put("outputs", List.of(decoy));
+                    response.put("hasMore", true);
+                    if (mode == Mode.REPEATED_CURSOR) {
+                        response.put("nextTxHash", "f".repeat(64));
+                        response.put("nextIndex", 1L);
+                    } else {
+                        response.put("nextTxHash", requestNo == 1 ? "f".repeat(64) : "0".repeat(63) + "1");
+                        response.put("nextIndex", requestNo == 1 ? 5L : 1L);
+                    }
+                }
+                byte[] json = Json.jsonmapper().writeValueAsBytes(response);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                exchange.getResponseBody().write(json);
+                exchange.close();
+            });
+            server.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
     @Test
     void hidingFirstEndpointStillMintsOnceFromTheHonestEndpoint() throws Exception {
         Fixture f = fixture();
@@ -437,6 +494,124 @@ class BridgeBalanceEndpointMergeTest {
         }
     }
 
+    @FunctionalInterface
+    private interface BalanceResponder {
+        Map<String, Object> respond(int requestNumber, Map<String, Object> request);
+    }
+
+    private static Map<String, Object> pageResponse(List<UTXO> outputs, boolean hasMore,
+            String nextTxHash, Long nextIndex) {
+        Map<String, Object> response = new HashMap<>();
+        response.put("outputs", outputs);
+        response.put("hasMore", hasMore);
+        if (nextTxHash != null) {
+            response.put("nextTxHash", nextTxHash);
+        }
+        if (nextIndex != null) {
+            response.put("nextIndex", nextIndex);
+        }
+        return response;
+    }
+
+    private static final class ScriptedBalanceEndpoint implements AutoCloseable {
+        final HttpServer server;
+        final AtomicInteger balanceRequests = new AtomicInteger();
+
+        ScriptedBalanceEndpoint(BalanceResponder responder, byte[] blockResponse)
+                throws Exception {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/getBalances", exchange -> {
+                byte[] body = exchange.getRequestBody().readAllBytes();
+                @SuppressWarnings("unchecked")
+                Map<String, Object> request = Json.jsonmapper().readValue(body, Map.class);
+                Map<String, Object> response = responder.respond(
+                        balanceRequests.incrementAndGet(), request);
+                byte[] json = Json.jsonmapper().writeValueAsBytes(response);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                exchange.getResponseBody().write(json);
+                exchange.close();
+            });
+            server.createContext("/getBlockByHash", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, blockResponse.length);
+                exchange.getResponseBody().write(blockResponse);
+                exchange.close();
+            });
+            server.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private static void assertBadPagerMintsOnce(BalanceResponder responder, String label)
+            throws Exception {
+        Fixture f = fixture();
+        byte[] blockResponse = Json.jsonmapper().writeValueAsBytes(Map.of(
+                "dataHex", Utils.HEX.encode(f.lockBlock().bitcoinSerialize())));
+        try (ScriptedBalanceEndpoint bad = new ScriptedBalanceEndpoint(responder, blockResponse);
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(bad.base(), honest.base()));
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                try {
+                    f.service().processPegInFromL0(f.fake().proxy());
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }, label + " must stop paging within the poll budget");
+            assertEquals(1, f.saver().saved.size(),
+                    label + ": the honest lock must mint exactly once");
+            assertTrue(bad.balanceRequests.get() <= 4,
+                    label + ": stop on the non-advancing page instead of paging on (requests="
+                            + bad.balanceRequests.get() + ")");
+            assertTrue(honest.balanceRequests.get() >= 1,
+                    label + ": the honest endpoint must be queried");
+        }
+    }
+
+    @Test
+    void emptyPageWithHasMoreStopsAndHonestLockMintsOnce() throws Exception {
+        String cursor = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assertBadPagerMintsOnce(
+                (requestNumber, request) -> pageResponse(List.of(), true, cursor, 0L),
+                "empty page with hasMore=true");
+    }
+
+    @Test
+    void repeatedCursorStopsAndHonestLockMintsOnce() throws Exception {
+        String cursor = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assertBadPagerMintsOnce((requestNumber, request) -> {
+            Object afterHash = request.get("afterTxHash");
+            Object afterIndex = request.get("afterIndex");
+            Long index = afterIndex instanceof Number number ? number.longValue() : 0L;
+            List<UTXO> page = java.util.Collections.singletonList(null);
+            if (afterHash instanceof String same) {
+                return pageResponse(page, true, same, index);
+            }
+            return pageResponse(page, true, cursor, 0L);
+        }, "repeated cursor");
+    }
+
+    @Test
+    void backwardCursorStopsAndHonestLockMintsOnce() throws Exception {
+        String high = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        String low = "0000000000000000000000000000000000000000000000000000000000000000";
+        assertBadPagerMintsOnce((requestNumber, request) ->
+                requestNumber == 1
+                        ? pageResponse(java.util.Collections.singletonList(null), true, high, 9L)
+                        : pageResponse(java.util.Collections.singletonList(null), true, low, 0L),
+                "backward cursor");
+    }
+
     private static AnchorConfiguration anchorConfiguration(BridgeService service) throws Exception {
         Field field = BridgeService.class.getDeclaredField("anchorConfiguration");
         field.setAccessible(true);
@@ -448,4 +623,48 @@ class BridgeBalanceEndpointMergeTest {
         field.setAccessible(true);
         field.set(target, value);
     }
+    @Test
+    void hostileEmptyPageWithHasMoreDoesNotSpinAndHonestLockMintsOnce() throws Exception {
+        assertAbusivePaginationEndsAndHonestLockMintsOnce(
+                AbusivePagedEndpoint.Mode.EMPTY_HAS_MORE);
+    }
+
+    @Test
+    void repeatedCursorDoesNotSpinAndHonestLockMintsOnce() throws Exception {
+        assertAbusivePaginationEndsAndHonestLockMintsOnce(
+                AbusivePagedEndpoint.Mode.REPEATED_CURSOR);
+    }
+
+    @Test
+    void backwardCursorDoesNotSpinAndHonestLockMintsOnce() throws Exception {
+        assertAbusivePaginationEndsAndHonestLockMintsOnce(
+                AbusivePagedEndpoint.Mode.BACKWARD_CURSOR);
+    }
+
+    private void assertAbusivePaginationEndsAndHonestLockMintsOnce(
+            AbusivePagedEndpoint.Mode mode) throws Exception {
+        Fixture f = fixture();
+        UTXO decoy = copyUtxo(f.lockUtxo(), false, f.lockUtxo().getValue());
+        decoy.setHash(Sha256Hash.of(("decoy-" + mode).getBytes()));
+        decoy.setBlockHash(Sha256Hash.of(("decoy-block-" + mode).getBytes()));
+        decoy.setIndex(0);
+        try (AbusivePagedEndpoint abusive = new AbusivePagedEndpoint(mode, decoy);
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(abusive.base(), honest.base()));
+
+            f.service().processPegInFromL0(f.fake().proxy());
+
+            assertEquals(1, f.saver().saved.size(),
+                    "the honest lock must mint exactly once despite the hostile paging ("
+                            + mode + ")");
+            assertTrue(abusive.balanceRequests.get()
+                            <= BridgeService.MAX_BALANCE_PAGES_PER_ENDPOINT + 1,
+                    "abusive paging must stop at the page bound, got "
+                            + abusive.balanceRequests.get() + " (" + mode + ")");
+            assertTrue(honest.balanceRequests.get() >= 1,
+                    "the honest endpoint must be queried after the abusive one (" + mode + ")");
+        }
+    }
+
 }

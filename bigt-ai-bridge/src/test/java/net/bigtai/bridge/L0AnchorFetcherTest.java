@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import com.sun.net.httpserver.HttpServer;
@@ -134,4 +135,70 @@ class L0AnchorFetcherTest {
             server.stop(0);
         }
     }
+    @Test
+    void slowFirstEndpointDoesNotStarveTheHonestSecondEndpoint() throws Exception {
+        String chainId = "L0";
+        AtomicInteger slowRequests = new AtomicInteger();
+        AtomicInteger honestRequests = new AtomicInteger();
+        HttpServer slow = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        slow.createContext("/" + ReqCmd.getAnchors.name(), exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            int page = slowRequests.incrementAndGet();
+            try {
+                Thread.sleep(1_600L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            List<AnchorRecord> rows = new ArrayList<>();
+            for (int i = 0; i < 100; i++) {
+                Sha256Hash blockHash = Sha256Hash.of(
+                        ("slow-" + page + "-" + i).getBytes());
+                rows.add(new AnchorRecord(chainId, Sha256Hash.of(("head-" + i).getBytes()),
+                        7L, Sha256Hash.of(("root-" + i).getBytes()), "sig", blockHash, false));
+            }
+            byte[] body = Json.jsonmapper().writeValueAsBytes(rows);
+            try {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (Exception ignored) {
+                // client moved on when its per-endpoint budget expired
+            } finally {
+                exchange.close();
+            }
+        });
+        slow.start();
+        Sha256Hash honestHash = Sha256Hash.of("honest-second-endpoint".getBytes());
+        AnchorRecord honestRow = new AnchorRecord(chainId,
+                Sha256Hash.of("honest-head".getBytes()), 8L,
+                Sha256Hash.of("honest-root".getBytes()), "sig", honestHash, true);
+        HttpServer honest = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        honest.createContext("/" + ReqCmd.getAnchors.name(), exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            honestRequests.incrementAndGet();
+            byte[] body = Json.jsonmapper().writeValueAsBytes(List.of(honestRow));
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        honest.start();
+        try {
+            L0AnchorFetcher.FetchResult result = L0AnchorFetcher.fetchAllPagesWithStatus(
+                    List.of(base(slow), base(honest)), chainId, 0L, Json.jsonmapper());
+
+            assertTrue(honestRequests.get() >= 1,
+                    "the honest endpoint must still be queried after the slow first endpoint");
+            assertTrue(result.getRows().stream()
+                            .anyMatch(row -> honestHash.equals(row.getBlockHash())),
+                    "the honest row must survive the slow first endpoint");
+            assertEquals(Boolean.FALSE, result.getEndpointComplete().get(base(slow)),
+                    "the slow endpoint's truncated scan must be reported incomplete");
+            assertEquals(Boolean.TRUE, result.getEndpointComplete().get(base(honest)));
+        } finally {
+            slow.stop(0);
+            honest.stop(0);
+        }
+    }
+
 }

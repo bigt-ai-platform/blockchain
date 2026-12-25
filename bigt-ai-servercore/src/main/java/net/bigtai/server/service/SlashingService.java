@@ -18,6 +18,7 @@ import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -631,7 +632,7 @@ public class SlashingService {
 
     /** Local proposal pre-check helper: finality at this node's confirmed tip. */
     public static CasperService.ChainFinalityAnchor finalizedAnchorAtLocalTip(
-            BlockStoreInterface store, NetworkParameters params) {
+            BlockStoreInterface store, NetworkParameters params) throws BlockStoreException {
         if (store == null || params == null) {
             return null;
         }

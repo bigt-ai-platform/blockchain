@@ -3,6 +3,7 @@ package net.bigtai.bridge.schedule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -46,6 +47,7 @@ public class AnchorPostService {
     @Autowired
     private NetworkParameters networkParameters;
 
+    @Async("bridgePollExecutor")
     @Scheduled(fixedDelayString = "${anchor.postIntervalMs:30000}")
     public void postAnchor() {
         if (!scheduleConfiguration.isChainlength_active()

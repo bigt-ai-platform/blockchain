@@ -5,6 +5,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -82,6 +83,7 @@ public class AnchorWatcherService {
     @Autowired(required = false)
     private BridgeConfiguration bridgeConfiguration;
 
+    @Async("bridgePollExecutor")
     @Scheduled(fixedDelayString = "${anchor.watchIntervalMs:60000}")
     public void watchAnchors() {
         if (!anchorConfiguration.isActive() || !scheduleConfiguration.isChainlength_active()
@@ -157,16 +159,22 @@ public class AnchorWatcherService {
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
                 if (lightClientMode) {
-                    boolean verified;
+                    net.bigtai.bridge.L0AnchorVerdict verdict;
                     try {
-                        verified = anchorService.verifyL0AnchorRecord(l0Anchor, l0Urls, store,
+                        verdict = anchorService.verifyL0AnchorRecord(l0Anchor, l0Urls, store,
                                 verifyDeadlineNanos);
                     } catch (RuntimeException budget) {
                         logger.warn("L0 anchor verification budget exhausted; deferring remaining "
                                 + "rows to the next watch pass: {}", budget.getMessage());
                         break;
                     }
-                    if (!verified) {
+                    if (verdict == net.bigtai.bridge.L0AnchorVerdict.UNKNOWN) {
+                        logger.warn("Deferring L0 anchor for chain {} at height {}: "
+                                + "L0 finality/inclusion proof unavailable",
+                                l0Anchor.getChainId(), l0Anchor.getL1Height());
+                        continue;
+                    }
+                    if (verdict != net.bigtai.bridge.L0AnchorVerdict.VERIFIED) {
                         logger.warn("Rejected L0 anchor for chain {} at height {}: "
                                 + "L0 finality/inclusion proof failed",
                                 l0Anchor.getChainId(), l0Anchor.getL1Height());
@@ -300,7 +308,8 @@ public class AnchorWatcherService {
                 String url = net.bigtai.bridge.AnchorConfiguration
                         .paths(List.of(normalized), ReqCmd.getAnchors.name())[0];
                 byte[] resp = OkHttp3Util.post(url,
-                        jsonmapper.writeValueAsString(params).getBytes());
+                        jsonmapper.writeValueAsString(params).getBytes(),
+                        net.bigtai.bridge.BridgeHttp.BOUNDED_ATTEMPT_TIMEOUT_MS);
                 List<AnchorRecord> rows = jsonmapper.readValue(resp,
                         new TypeReference<List<AnchorRecord>>() {});
                 if (rows != null) {
@@ -324,8 +333,8 @@ public class AnchorWatcherService {
      * checks that the record's anchored data matches the LayerAnchor payload
      * actually present in the proven L0 block.
      */
-    private boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
-            BlockStoreInterface store) {
+    private net.bigtai.bridge.L0AnchorVerdict verifyL0AnchorRecord(AnchorRecord record,
+            java.util.List<String> l0Urls, BlockStoreInterface store) {
         return anchorService.verifyL0AnchorRecord(record, l0Urls, store);
     }
 

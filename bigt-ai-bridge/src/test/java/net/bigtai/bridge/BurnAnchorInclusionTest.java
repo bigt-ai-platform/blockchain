@@ -80,13 +80,20 @@ class BurnAnchorInclusionTest {
         }
     }
 
+    private static String newRecipient(NetworkParameters params) {
+        return Address.fromHash160(params, PQKey.createNew().getPubKeyHash()).toBase58();
+    }
+
     private static Block burnBlock(NetworkParameters params, String tag) throws Exception {
+        return burnBlock(params, tag, newRecipient(params));
+    }
+
+    private static Block burnBlock(NetworkParameters params, String tag, String recipient)
+            throws Exception {
         Block block = Block.setBlock7(params,
                 Sha256Hash.of((tag + "-prev").getBytes()),
                 Sha256Hash.of((tag + "-branch").getBytes()),
                 BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
-        String recipient = Address.fromHash160(params, PQKey.createNew().getPubKeyHash())
-                .toBase58();
         Transaction tx = new Transaction(params);
         tx.setDataClassName(BridgeBurnInfo.DATA_CLASS);
         tx.setData(new BridgeBurnInfo(params.getChainId(), VAULT_REF, recipient, 1000L,
@@ -109,12 +116,14 @@ class BurnAnchorInclusionTest {
 
     private static AnchorRecord recordWithBurn(NetworkParameters params, Sha256Hash anchorBlock,
             String tag, boolean confirmed) throws Exception {
-        Block burn = burnBlock(params, tag);
+        return recordWithBurn(params, anchorBlock, tag, confirmed, newRecipient(params));
+    }
+
+    private static AnchorRecord recordWithBurn(NetworkParameters params, Sha256Hash anchorBlock,
+            String tag, boolean confirmed, String recipient) throws Exception {
         AnchorRecord record = new AnchorRecord(params.getChainId(),
                 Sha256Hash.of((tag + "-head").getBytes()), 10L,
                 Sha256Hash.of((tag + "-root").getBytes()), "sig", anchorBlock, confirmed);
-        String recipient = Address.fromHash160(params, PQKey.createNew().getPubKeyHash())
-                .toBase58();
         record.setBurnJson(AnchorBurnList.toJson(List.of(
                 new LayerAnchor.AnchorBurn(VAULT_REF, recipient, 1000L, TOKEN_HEX))));
         return record;
@@ -150,7 +159,7 @@ class BurnAnchorInclusionTest {
     }
 
     @Test
-    void unverifiedL0ConfirmedClaimDoesNotHideItsBurn() throws Exception {
+    void unverifiedL0ConfirmedClaimHoldsBackItsBurnThenOffersItAlone() throws Exception {
         TestParams params = new TestParams();
         params.setBridgeLightClientEnabled(true);
         byte[] pubkey = new byte[32];
@@ -162,13 +171,14 @@ class BurnAnchorInclusionTest {
                         + Utils.HEX.encode(set.toByteArray())));
 
         FakeStore fake = new FakeStore();
-        Block burn = burnBlock(params, "false-l0-claim");
+        String recipient = newRecipient(params);
+        Block burn = burnBlock(params, "false-l0-claim", recipient);
         fake.blocks.put(burn.getHash(), burn);
         fake.confirmed.add(burn.getHash());
 
         Sha256Hash claimedAnchorBlock = Sha256Hash.of("claimed-l0-anchor".getBytes());
         AnchorRecord claim = recordWithBurn(params, claimedAnchorBlock, "false-l0-claim",
-                true);
+                true, recipient);
         byte[] anchorsJson = Json.jsonmapper().writeValueAsBytes(List.of(claim));
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -195,10 +205,16 @@ class BurnAnchorInclusionTest {
             set(service, "networkParameters", params);
             set(service, "anchorConfiguration", config);
 
-            List<LayerAnchor.AnchorBurn> burns = collect(service, fake.proxy());
-            assertEquals(1, burns.size(),
-                    "an unverified L0 confirmed-anchor claim must not exclude its burn");
-            assertEquals(VAULT_REF, burns.get(0).getVaultRef());
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                List<LayerAnchor.AnchorBurn> held = collect(service, fake.proxy());
+                assertEquals(0, held.size(),
+                        "a proof fetch failure is UNKNOWN, not 'not settled': the burn must be "
+                                + "held back instead of re-embedded (attempt " + attempt + ")");
+            }
+            List<LayerAnchor.AnchorBurn> solo = collect(service, fake.proxy());
+            assertEquals(1, solo.size(),
+                    "after bounded UNKNOWN retries the burn is offered alone at a later height");
+            assertEquals(VAULT_REF, solo.get(0).getVaultRef());
         } finally {
             server.stop(0);
         }

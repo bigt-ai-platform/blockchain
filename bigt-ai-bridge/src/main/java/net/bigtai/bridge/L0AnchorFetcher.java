@@ -2,8 +2,8 @@ package net.bigtai.bridge;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,11 +26,14 @@ import net.bigtai.utils.OkHttp3Util;
  * first endpoint answering {@code []} (or an unconfirmed row) hid settled burns
  * and confirmed anchors from every later endpoint.
  *
- * <p>Each endpoint is queried and paged independently. Rows are merged by
+ * <p>Each endpoint is queried and paged independently with its own time budget
+ * (a slow first endpoint cannot starve an honest later one). Rows are merged by
  * anchor block hash while keeping conflicting copies (for example the same
  * block hash reported both confirmed and unconfirmed), and the result is
  * ordered deterministically so endpoint order cannot change a verdict. Every
- * caller still verifies a row before trusting its claim.</p>
+ * caller still verifies a row before trusting its claim, and the result
+ * reports whether each endpoint's scan actually finished so a truncated or
+ * failed scan is not mistaken for a complete absence.</p>
  */
 public final class L0AnchorFetcher {
 
@@ -40,7 +43,7 @@ public final class L0AnchorFetcher {
     private static final int MAX_PAGES = 20;
     /** Review fix: total rows accepted from one endpoint per fetch. */
     private static final int MAX_ROWS_PER_ENDPOINT = PAGE_LIMIT * MAX_PAGES;
-    /** Review fix: overall wall-clock budget for one endpoint's page scan. */
+    /** Review fix: per-endpoint wall-clock budget for one endpoint's page scan. */
     private static final long FETCH_BUDGET_MILLIS =
             Long.getLong("bridge.anchorFetchBudgetMs", 5_000L);
     private static final long REQUEST_TIMEOUT_MILLIS =
@@ -49,43 +52,135 @@ public final class L0AnchorFetcher {
     private L0AnchorFetcher() {
     }
 
+    /** Result of one round of endpoint scans. */
+    public static final class FetchResult {
+        private final List<AnchorRecord> rows;
+        private final Map<String, Boolean> endpointComplete;
+
+        FetchResult(List<AnchorRecord> rows, Map<String, Boolean> endpointComplete) {
+            this.rows = Collections.unmodifiableList(new ArrayList<>(rows));
+            this.endpointComplete = Collections.unmodifiableMap(
+                    new LinkedHashMap<>(endpointComplete));
+        }
+
+        public List<AnchorRecord> getRows() {
+            return rows;
+        }
+
+        /** Normalized endpoint base -> true when its page scan reached the end. */
+        public Map<String, Boolean> getEndpointComplete() {
+            return endpointComplete;
+        }
+
+        /** True only when every configured endpoint scan finished. */
+        public boolean isComplete() {
+            if (endpointComplete.isEmpty()) {
+                return false;
+            }
+            for (Boolean finished : endpointComplete.values()) {
+                if (!Boolean.TRUE.equals(finished)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public boolean anyEndpointCompleted() {
+            for (Boolean finished : endpointComplete.values()) {
+                if (Boolean.TRUE.equals(finished)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static final class EndpointScan {
+        final List<AnchorRecord> rows;
+        final boolean finished;
+
+        EndpointScan(List<AnchorRecord> rows, boolean finished) {
+            this.rows = rows;
+            this.finished = finished;
+        }
+    }
+
     /**
      * Fetches every page from every configured endpoint, starting at
-     * {@code sinceHeight}, and returns the merged rows.
+     * {@code sinceHeight}. Each endpoint gets its own fresh budget.
      */
     public static List<AnchorRecord> fetchAllPages(List<String> l0Urls, String chainId,
             long sinceHeight, ObjectMapper mapper) {
-        return fetchAllPages(l0Urls, chainId, sinceHeight, mapper,
-                System.nanoTime() + FETCH_BUDGET_MILLIS * 1_000_000L);
+        return fetchAllPagesWithStatus(l0Urls, chainId, sinceHeight, mapper, 0L).getRows();
     }
 
     /**
-     * Review fix: bounded variant. Each endpoint gets its own share of the
-     * budget; an oversized/lying reply cannot make one endpoint consume
-     * unbounded rows or time.
+     * Bounded variant kept for compatibility. The supplied absolute deadline is
+     * shared fairly across the remaining endpoints (each gets at least its
+     * proportional share, never the first endpoint consuming everything).
      */
     public static List<AnchorRecord> fetchAllPages(List<String> l0Urls, String chainId,
             long sinceHeight, ObjectMapper mapper, long deadlineNanos) {
-        List<AnchorRecord> rows = new ArrayList<>();
-        if (l0Urls == null || l0Urls.isEmpty()) {
-            return rows;
-        }
-        for (String base : l0Urls) {
-            String normalized = normalize(base);
-            if (normalized == null) {
-                continue;
-            }
-            if (System.nanoTime() >= deadlineNanos) {
-                logger.debug("L0 anchor fetch budget exhausted before endpoint {}", normalized);
-                break;
-            }
-            rows.addAll(fetchEndpointPages(normalized, chainId, sinceHeight, mapper,
-                    deadlineNanos));
-        }
-        return mergeRows(rows);
+        return fetchAllPagesWithStatus(l0Urls, chainId, sinceHeight, mapper, deadlineNanos)
+                .getRows();
     }
 
-    private static List<AnchorRecord> fetchEndpointPages(String base, String chainId,
+    /**
+     * Fetches every page from every configured endpoint with per-endpoint time
+     * budgets and reports whether each endpoint's scan finished. A
+     * {@code overallDeadlineNanos <= 0} gives each endpoint a fresh full budget;
+     * a positive deadline is divided across the endpoints still to scan so a
+     * slow first endpoint cannot starve an honest later one.
+     */
+    public static FetchResult fetchAllPagesWithStatus(List<String> l0Urls, String chainId,
+            long sinceHeight, ObjectMapper mapper) {
+        return fetchAllPagesWithStatus(l0Urls, chainId, sinceHeight, mapper, 0L);
+    }
+
+    public static FetchResult fetchAllPagesWithStatus(List<String> l0Urls, String chainId,
+            long sinceHeight, ObjectMapper mapper, long overallDeadlineNanos) {
+        List<AnchorRecord> rows = new ArrayList<>();
+        Map<String, Boolean> completion = new LinkedHashMap<>();
+        List<String> bases = new ArrayList<>();
+        if (l0Urls != null) {
+            for (String base : l0Urls) {
+                String normalized = normalize(base);
+                if (normalized != null && !bases.contains(normalized)) {
+                    bases.add(normalized);
+                }
+            }
+        }
+        if (bases.isEmpty()) {
+            return new FetchResult(rows, completion);
+        }
+        for (int i = 0; i < bases.size(); i++) {
+            String base = bases.get(i);
+            long now = System.nanoTime();
+            long endpointDeadline;
+            if (overallDeadlineNanos > 0) {
+                long remaining = overallDeadlineNanos - now;
+                if (remaining <= 0) {
+                    completion.put(base, false);
+                    continue;
+                }
+                int endpointsLeft = bases.size() - i;
+                long share = Math.max(1_000_000L, remaining / Math.max(1, endpointsLeft));
+                endpointDeadline = now + share;
+            } else {
+                endpointDeadline = now + FETCH_BUDGET_MILLIS * 1_000_000L;
+            }
+            EndpointScan scan = fetchEndpointPages(base, chainId, sinceHeight, mapper,
+                    endpointDeadline);
+            completion.put(base, scan.finished);
+            if (!scan.finished) {
+                logger.debug("L0 anchor scan from {} did not finish within its budget", base);
+            }
+            rows.addAll(scan.rows);
+        }
+        return new FetchResult(mergeRows(rows), completion);
+    }
+
+    private static EndpointScan fetchEndpointPages(String base, String chainId,
             long sinceHeight, ObjectMapper mapper, long deadlineNanos) {
         List<AnchorRecord> out = new ArrayList<>();
         long fromHeight = sinceHeight;
@@ -93,17 +188,16 @@ public final class L0AnchorFetcher {
         for (int page = 0; page < MAX_PAGES; page++) {
             if (System.nanoTime() >= deadlineNanos) {
                 logger.debug("L0 anchor page fetch budget exhausted from {}", base);
-                break;
+                return new EndpointScan(out, false);
             }
             long requestedHeight = fromHeight;
             String requestedBlockHash = fromBlockHash;
-            Map<String, Object> params = new HashMap<>();
-            params.put("chainId", chainId);
-            params.put("sinceHeight", fromHeight);
-            params.put("limit", PAGE_LIMIT);
-            if (fromBlockHash != null && !fromBlockHash.isBlank()) {
-                params.put("sinceBlockHash", fromBlockHash);
-            }
+            Map<String, Object> params = new HashMapBuilder()
+                    .put("chainId", chainId)
+                    .put("sinceHeight", fromHeight)
+                    .put("limit", PAGE_LIMIT)
+                    .putIfPresent("sinceBlockHash", fromBlockHash)
+                    .build();
             List<AnchorRecord> rows;
             try {
                 String url = base + "/" + ReqCmd.getAnchors.name();
@@ -114,27 +208,28 @@ public final class L0AnchorFetcher {
                 rows = mapper.readValue(resp, new TypeReference<List<AnchorRecord>>() { });
             } catch (Exception e) {
                 logger.debug("L0 anchor page fetch failed from {}: {}", base, e.getMessage());
-                break;
+                return new EndpointScan(out, false);
             }
             if (rows == null || rows.isEmpty()) {
-                break;
+                return new EndpointScan(out, true);
             }
             if (rows.size() > PAGE_LIMIT) {
                 // A reply larger than the requested page is an untrusted bulk
                 // flood, not a valid page: keep earlier pages and stop.
                 logger.warn("L0 anchor endpoint {} returned {} rows for page limit {}; ignoring page",
                         base, rows.size(), PAGE_LIMIT);
-                break;
+                return new EndpointScan(out, false);
             }
+            boolean truncated = false;
             if (out.size() + rows.size() > MAX_ROWS_PER_ENDPOINT) {
                 int room = Math.max(0, MAX_ROWS_PER_ENDPOINT - out.size());
                 rows = new ArrayList<>(rows.subList(0, Math.min(room, rows.size())));
+                truncated = true;
                 if (rows.isEmpty()) {
-                    break;
+                    return new EndpointScan(out, false);
                 }
             }
             long maxHeight = fromHeight;
-            boolean capped = out.size() + rows.size() >= MAX_ROWS_PER_ENDPOINT;
             for (AnchorRecord row : rows) {
                 if (row == null) {
                     continue;
@@ -144,12 +239,15 @@ public final class L0AnchorFetcher {
                 }
                 out.add(row);
             }
-            if (capped || rows.size() < PAGE_LIMIT) {
-                break;
+            if (truncated) {
+                return new EndpointScan(out, false);
+            }
+            if (rows.size() < PAGE_LIMIT) {
+                return new EndpointScan(out, true);
             }
             AnchorRecord last = rows.get(rows.size() - 1);
             if (last == null) {
-                break;
+                return new EndpointScan(out, false);
             }
             if (last.getBlockHash() != null) {
                 fromHeight = last.getL1Height();
@@ -160,10 +258,31 @@ public final class L0AnchorFetcher {
             }
             if (fromHeight == requestedHeight
                     && java.util.Objects.equals(fromBlockHash, requestedBlockHash)) {
-                break;
+                return new EndpointScan(out, false);
             }
         }
-        return out;
+        return new EndpointScan(out, false);
+    }
+
+    /** Small deterministic map builder so the request shape stays stable. */
+    private static final class HashMapBuilder {
+        private final Map<String, Object> values = new LinkedHashMap<>();
+
+        HashMapBuilder put(String key, Object value) {
+            values.put(key, value);
+            return this;
+        }
+
+        HashMapBuilder putIfPresent(String key, String value) {
+            if (value != null && !value.isBlank()) {
+                values.put(key, value);
+            }
+            return this;
+        }
+
+        Map<String, Object> build() {
+            return values;
+        }
     }
 
     /**
@@ -212,7 +331,7 @@ public final class L0AnchorFetcher {
         return merged;
     }
 
-    private static String rowValueKey(AnchorRecord row) {
+    static String rowValueKey(AnchorRecord row) {
         return String.join("|",
                 String.valueOf(row.getChainId()),
                 String.valueOf(row.getBlockHash()),

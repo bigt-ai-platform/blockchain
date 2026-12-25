@@ -23,6 +23,7 @@ import com.google.common.collect.Lists;
 
 import net.bigtai.core.Address;
 import net.bigtai.core.Coin;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Token;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.TransactionOutPoint;

@@ -18,7 +18,12 @@ import net.bigtai.bridge.lightclient.ValidatorSetSnapshot;
 import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockMerkleProof;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.TestParams;
@@ -130,8 +135,23 @@ class AnchorServiceLightClientValidationTest {
         ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
                 new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
         Sha256Hash checkpoint0 = Sha256Hash.of("lag-genesis".getBytes());
-        Sha256Hash checkpoint1 = Sha256Hash.of("lag-checkpoint-1".getBytes());
         Sha256Hash checkpoint2 = Sha256Hash.of("lag-checkpoint-2".getBytes());
+        String vaultRef =
+                "1111111111111111111111111111111111111111111111111111111111111111:0";
+        String tokenHex =
+                "2222222222222222222222222222222222222222222222222222222222222222";
+        String recipient = net.bigtai.core.Address.fromHash160(params,
+                validator.getPubKeyHash()).toBase58();
+        Block burnBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH,
+                Sha256Hash.ZERO_HASH, BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction burnTx = new Transaction(params);
+        burnTx.addInput(TransactionInput.fromScriptBytes(params, burnTx, new byte[0]));
+        burnTx.setDataClassName(BridgeBurnInfo.DATA_CLASS);
+        burnTx.setData(new BridgeBurnInfo("ordermatch", vaultRef, recipient, 1000L,
+                tokenHex).toBytes());
+        burnBlock.addTransaction(burnTx);
+        burnBlock.invalidateTransactionHashes();
+        Sha256Hash checkpoint1 = burnBlock.getHash();
         Sha256Hash root1 = MerkleProof.computeRoot(List.of(checkpoint1));
         Sha256Hash root2 = MerkleProof.computeRoot(List.of(checkpoint2));
         params.setBridgeBootstrapStates(Map.of("ordermatch",
@@ -161,11 +181,13 @@ class AnchorServiceLightClientValidationTest {
         lagging.setCheckpointEpoch(1);
         lagging.setCertificates(List.of(cert1, cert2));
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
-                Sha256Hash.of("vault-block".getBytes()) + ":0",
-                net.bigtai.core.Address.fromHash160(params,
-                        validator.getPubKeyHash()).toBase58(),
-                1000L, Utils.HEX.encode(new byte[32]));
+                vaultRef, recipient, 1000L, tokenHex);
+        BlockMerkleProof txProof = BlockMerkleProof.build(
+                List.of(burnTx.getWitnessHash()), 0);
+        MerkleProof blockProof = MerkleProof.buildProofFor(List.of(checkpoint1), checkpoint1);
         lagging.setBurns(List.of(burn));
+        lagging.setBurnProofs(List.of(new net.bigtai.bridge.lightclient.BridgeBlockProof(
+                burnBlock.bitcoinSerialize(), 0, txProof, blockProof)));
 
         service.validateNewAnchor(lagging, store);
         service.validateAnchor(lagging, store);

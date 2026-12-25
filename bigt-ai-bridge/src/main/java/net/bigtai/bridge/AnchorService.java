@@ -50,6 +50,29 @@ public class AnchorService {
             Long.getLong("bridge.l0BurnVerifyBudgetMs", 5_000L);
     private static final long L0_RECORD_VERIFY_BUDGET_MS =
             Long.getLong("bridge.l0RecordVerifyBudgetMs", 5_000L);
+    /** Per-endpoint proof request budget so a slow first endpoint cannot starve the honest one. */
+    private static final long L0_PROOF_ENDPOINT_TIMEOUT_MS =
+            Long.getLong("bridge.l0ProofEndpointTimeoutMs", BridgeHttp.BOUNDED_ATTEMPT_TIMEOUT_MS);
+    /**
+     * After this many UNKNOWN decisions a burn is no longer held back forever:
+     * it is offered alone in a later anchor so a repeated-burn veto can only
+     * cost that isolated anchor, never the other burns carried by this chain.
+     */
+    private static final int MAX_UNKNOWN_BURN_HOLD_BACKS =
+            Integer.getInteger("bridge.maxUnknownBurnRetries", 3);
+    /** Bounded per-endpoint anchor post so a hanging L0 endpoint cannot stall the poll. */
+    private static final long L0_POST_TIMEOUT_MS =
+            Long.getLong("bridge.l0PostTimeoutMs", BridgeHttp.BOUNDED_ATTEMPT_TIMEOUT_MS);
+
+    /** Verified/disproved L0 anchor claims keyed by the L0 anchor block hash. */
+    private final java.util.Map<Sha256Hash, CachedL0Verdict> l0RecordVerdicts =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Retry count for burns whose settled status is UNKNOWN. */
+    private final java.util.Map<String, Integer> unknownBurnAttempts =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedL0Verdict(String rowKey, L0AnchorVerdict verdict) {
+    }
 
     /** Raised when the bounded L0 verification budget is exhausted. */
     static final class L0VerifyBudgetExceededException extends RuntimeException {
@@ -217,6 +240,27 @@ public class AnchorService {
         }
         MerkleProof spvProof = MerkleProof.buildProofFor(confirmedHashes, l1RewardHeadHash);
 
+        // Review fix (finding 3): a burn whose L0 settled status is UNKNOWN is
+        // held back while the regular anchor still posts. After bounded retries
+        // it is offered ALONE, so any repeated-burn veto can only affect that
+        // isolated anchor and never the other burns carried here.
+        BurnPlan burnPlan = collectBurnPlan(store, l1Height, confirmedHashes);
+        if (!burnPlan.regular().isEmpty() || burnPlan.solo().isEmpty()) {
+            emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
+                    targetEpoch, confirmedRoot, spvProof, certificates, burnPlan.regular());
+        }
+        for (ConfirmedBurn soloBurn : burnPlan.solo()) {
+            emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
+                    targetEpoch, confirmedRoot, spvProof, certificates,
+                    java.util.List.of(soloBurn));
+        }
+    }
+
+    private void emitAnchorBlock(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
+            boolean lightClientMode, Sha256Hash l1RewardHeadHash, long l1Height, long targetEpoch,
+            Sha256Hash confirmedRoot, MerkleProof spvProof,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates,
+            java.util.List<ConfirmedBurn> confirmedBurns) throws Exception {
         LayerAnchor anchor = new LayerAnchor(networkParameters.getChainId(),
                 networkParameters.getChainId() + ":" + l1Height,
                 l1RewardHeadHash, l1Height, confirmedRoot, null, spvProof, null);
@@ -233,8 +277,6 @@ public class AnchorService {
         // transaction size. Each burn proof embeds its whole source block, so
         // an unbounded batch (or a 64-burn batch of large blocks) made every
         // anchor exceed the 1 MiB transaction cap and the backlog never shrank.
-        java.util.List<ConfirmedBurn> confirmedBurns =
-                collectConfirmedBurns(store, l1Height, confirmedHashes);
         int signatureBudget = 0;
         for (int i = 0; i < signerKeys.size(); i++) {
             signatureBudget += 8 * 1024;
@@ -321,7 +363,7 @@ public class AnchorService {
             try {
                 String url = AnchorConfiguration.paths(java.util.List.of(base),
                         ReqCmd.batchBlock.name())[0];
-                OkHttp3Util.post(url, block.bitcoinSerialize());
+                OkHttp3Util.post(url, block.bitcoinSerialize(), L0_POST_TIMEOUT_MS);
                 posted++;
             } catch (Exception e) {
                 logger.warn("Failed to post anchor {} to L0 endpoint {}: {}",
@@ -934,10 +976,19 @@ public class AnchorService {
             net.bigtai.bridge.lightclient.BridgeBlockProof proof) {
     }
 
+    /** Burns selected for one anchor pass: batched regular burns plus isolated retries. */
+    private record BurnPlan(List<ConfirmedBurn> regular, List<ConfirmedBurn> solo) {
+        List<ConfirmedBurn> combined() {
+            List<ConfirmedBurn> all = new ArrayList<>(regular);
+            all.addAll(solo);
+            return all;
+        }
+    }
+
     private List<LayerAnchor.AnchorBurn> collectConfirmedBurns(BlockStoreInterface store,
             long upToHeight) throws Exception {
         List<LayerAnchor.AnchorBurn> out = new ArrayList<>();
-        for (ConfirmedBurn burn : collectConfirmedBurns(store, upToHeight, null)) {
+        for (ConfirmedBurn burn : collectBurnPlan(store, upToHeight, null).combined()) {
             out.add(burn.burn());
         }
         return out;
@@ -962,46 +1013,107 @@ public class AnchorService {
      */
     private List<ConfirmedBurn> collectConfirmedBurns(BlockStoreInterface store, long upToHeight,
             List<Sha256Hash> confirmedHashes) throws Exception {
+        return collectBurnPlan(store, upToHeight, confirmedHashes).combined();
+    }
+
+    /**
+     * Latest review (finding 1): burn exclusion must not verify every historical
+     * L0 confirmed anchor row on every post (it threw after the ninth row with a
+     * burn) and must not turn an inconclusive proof fetch into "not settled".
+     * Resolve only burns actually waiting to be anchored, skip rows already
+     * settled locally, cache non-UNKNOWN verdicts by L0 block hash, and isolate
+     * burns whose status remains UNKNOWN until a bounded retry hands them to a
+     * solo anchor.
+     */
+    private BurnPlan collectBurnPlan(BlockStoreInterface store, long upToHeight,
+            List<Sha256Hash> confirmedHashes) throws Exception {
         if (upToHeight <= 0) {
-            return new ArrayList<>();
+            return new BurnPlan(new ArrayList<>(), new ArrayList<>());
         }
         List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, upToHeight);
         if (hashes == null || hashes.isEmpty()) {
-            return new ArrayList<>();
+            return new BurnPlan(new ArrayList<>(), new ArrayList<>());
         }
+        java.util.Set<Sha256Hash> locallySettledBlocks = new java.util.HashSet<>();
+        java.util.Set<String> committed = collectLocallyCommittedBurns(store, locallySettledBlocks);
+        List<ConfirmedBurn> candidates = scanConfirmedBurnCandidates(store, confirmedHashes,
+                hashes, committed);
+        if (candidates.isEmpty()) {
+            return new BurnPlan(new ArrayList<>(), new ArrayList<>());
+        }
+        boolean lightClientMode = networkParameters != null
+                && networkParameters.isBridgeLightClientEnabled();
+        if (!lightClientMode) {
+            return new BurnPlan(candidates, new ArrayList<>());
+        }
+        java.util.Map<String, L0AnchorVerdict> verdicts = resolvePendingBurnVerdicts(store,
+                candidates, locallySettledBlocks);
+        List<ConfirmedBurn> regular = new ArrayList<>();
+        List<ConfirmedBurn> solo = new ArrayList<>();
+        for (ConfirmedBurn candidate : candidates) {
+            String identity = burnIdentity(candidate.burn());
+            L0AnchorVerdict verdict = verdicts.get(identity);
+            if (verdict == L0AnchorVerdict.VERIFIED) {
+                unknownBurnAttempts.remove(identity);
+                continue;
+            }
+            if (verdict == L0AnchorVerdict.UNKNOWN) {
+                int attempts = unknownBurnAttempts.merge(identity, 1, Integer::sum);
+                if (attempts > MAX_UNKNOWN_BURN_HOLD_BACKS) {
+                    logger.warn("L0 settled status for burn {} stayed UNKNOWN after {} attempts; "
+                            + "offering it alone in a later anchor", identity, attempts);
+                    solo.add(candidate);
+                } else {
+                    logger.warn("Holding back burn {} because its L0 settled status is UNKNOWN "
+                            + "({}); other burns still anchor", identity, attempts);
+                }
+                continue;
+            }
+            unknownBurnAttempts.remove(identity);
+            regular.add(candidate);
+        }
+        return new BurnPlan(regular, solo);
+    }
+
+    private java.util.Set<String> collectLocallyCommittedBurns(BlockStoreInterface store,
+            java.util.Set<Sha256Hash> settledAnchorBlocks) throws BlockStoreException {
         java.util.Set<String> committed = new java.util.HashSet<>();
         List<AnchorRecord> existingAnchors = store.getAllAnchors();
-        if (existingAnchors != null) {
-            String chainId = networkParameters.getChainId();
-            for (AnchorRecord record : existingAnchors) {
-                if (record == null || chainId == null || !chainId.equals(record.getChainId())) {
-                    continue;
-                }
-                // F7: an unconfirmed local anchor row (for example a self-anchor
-                // whose L0 post failed or was reorged out) must never exclude a
-                // burn from later anchors.
-                if (!record.isConfirmed()) {
-                    continue;
-                }
-                try {
-                    for (LayerAnchor.AnchorBurn committedBurn
-                            : AnchorBurnList.parse(record.getBurnJson())) {
-                        if (committedBurn != null) {
-                            committed.add(burnIdentity(committedBurn));
-                        }
+        if (existingAnchors == null) {
+            return committed;
+        }
+        String chainId = networkParameters.getChainId();
+        for (AnchorRecord record : existingAnchors) {
+            if (record == null || chainId == null || !chainId.equals(record.getChainId())) {
+                continue;
+            }
+            // F7: an unconfirmed local anchor row (for example a self-anchor
+            // whose L0 post failed or was reorged out) must never exclude a
+            // burn from later anchors.
+            if (!record.isConfirmed()) {
+                continue;
+            }
+            if (record.getBlockHash() != null) {
+                settledAnchorBlocks.add(record.getBlockHash());
+            }
+            try {
+                for (LayerAnchor.AnchorBurn committedBurn
+                        : AnchorBurnList.parse(record.getBurnJson())) {
+                    if (committedBurn != null) {
+                        committed.add(burnIdentity(committedBurn));
                     }
-                } catch (Exception e) {
-                    logger.warn("Cannot parse burnJson for anchor record {}: {}",
-                            record.getBlockHash(), e.getMessage());
                 }
+            } catch (Exception e) {
+                logger.warn("Cannot parse burnJson for anchor record {}: {}",
+                        record.getBlockHash(), e.getMessage());
             }
         }
-        // C1 regression: an anchor this node never stored locally (for example
-        // because an earlier large anchor was rejected) may already be
-        // confirmed on L0. Re-embedding its burns makes L0 veto every later
-        // anchor on the repeated anchor-burn key, including new burns they
-        // carry, so exclude burns from L0's confirmed anchor records too.
-        committed.addAll(fetchConfirmedL0BurnIdentities(store));
+        return committed;
+    }
+
+    private List<ConfirmedBurn> scanConfirmedBurnCandidates(BlockStoreInterface store,
+            List<Sha256Hash> confirmedHashes, List<Sha256Hash> hashes,
+            java.util.Set<String> committed) throws BlockStoreException {
         List<Sha256Hash> sorted = new ArrayList<>(hashes);
         sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
         java.util.List<ConfirmedBurn> burns = new ArrayList<>();
@@ -1054,84 +1166,154 @@ public class AnchorService {
     }
 
     /**
-     * Burns already committed by L0-confirmed anchors for this chain. The L0
-     * endpoint is untrusted for acceptance, but using its confirmed anchor
-     * records only to avoid repeating a burn is safe: L0 independently vetoes
-     * a repeated burn anyway, so a missing/excluded burn never becomes a
-     * consensus fact here.
+     * Resolves the settled-on-L0 verdict per waiting burn identity. Only L0
+     * confirmed rows that actually carry a waiting burn are verified; a record
+     * already settled locally is skipped; the scan completion flag makes an
+     * incomplete endpoint scan UNKNOWN rather than a false "not settled".
      */
-    java.util.Set<String> fetchConfirmedL0BurnIdentities(BlockStoreInterface store)
-            throws BlockStoreException {
-        java.util.Set<String> out = new java.util.HashSet<>();
+    private java.util.Map<String, L0AnchorVerdict> resolvePendingBurnVerdicts(
+            BlockStoreInterface store, List<ConfirmedBurn> candidates,
+            java.util.Set<Sha256Hash> locallySettledAnchorBlocks) {
+        java.util.Map<String, L0AnchorVerdict> verdicts = new java.util.HashMap<>();
+        java.util.Set<String> pending = new java.util.HashSet<>();
+        for (ConfirmedBurn candidate : candidates) {
+            pending.add(burnIdentity(candidate.burn()));
+        }
         if (anchorConfiguration == null || networkParameters == null) {
-            return out;
+            return verdicts;
         }
         java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
         if (l0Urls == null || l0Urls.isEmpty()) {
-            return out;
+            return verdicts;
         }
         String chainId = networkParameters.getChainId();
+        L0AnchorFetcher.FetchResult fetched;
+        try {
+            fetched = L0AnchorFetcher.fetchAllPagesWithStatus(l0Urls, chainId, 0L,
+                    Json.jsonmapper());
+        } catch (Exception e) {
+            logger.debug("Cannot read L0 anchors for burn resolution: {}", e.getMessage());
+            for (String id : pending) {
+                verdicts.put(id, L0AnchorVerdict.UNKNOWN);
+            }
+            return verdicts;
+        }
+        List<AnchorRecord> rows = fetched.getRows();
+        java.util.Set<Sha256Hash> confirmedBlocks = new java.util.HashSet<>();
+        for (AnchorRecord row : rows) {
+            if (row != null && row.getBlockHash() != null && row.isConfirmed()
+                    && chainId.equals(row.getChainId())) {
+                confirmedBlocks.add(row.getBlockHash());
+            }
+        }
+        pruneL0RecordVerdictCache(confirmedBlocks, fetched.anyEndpointCompleted());
+
         long deadlineNanos = System.nanoTime() + L0_BURN_VERIFY_BUDGET_MS * 1_000_000L;
         int verifiedBurnRows = 0;
-        try {
-            // R2: query and page every endpoint independently. A lying first
-            // endpoint answering [] must not hide settled burns from the honest
-            // endpoint. Conflicting copies remain separate and each confirmed
-            // claim is verified before its burns are excluded.
-            List<AnchorRecord> rows = L0AnchorFetcher.fetchAllPages(l0Urls, chainId, 0L,
-                    Json.jsonmapper());
-            for (AnchorRecord record : rows) {
-                if (record == null || record.getBlockHash() == null
-                        || !chainId.equals(record.getChainId())) {
+        java.util.Set<String> verified = new java.util.HashSet<>();
+        java.util.Set<String> unknown = new java.util.HashSet<>();
+        for (AnchorRecord record : rows) {
+            if (record == null || record.getBlockHash() == null
+                    || !chainId.equals(record.getChainId()) || !record.isConfirmed()) {
+                continue;
+            }
+            if (locallySettledAnchorBlocks.contains(record.getBlockHash())) {
+                continue;
+            }
+            java.util.List<LayerAnchor.AnchorBurn> rowBurns;
+            try {
+                rowBurns = AnchorBurnList.parse(record.getBurnJson());
+            } catch (Exception parseFailure) {
+                logger.debug("Cannot parse L0 anchor burnJson for {}: {}",
+                        record.getBlockHash(), parseFailure.getMessage());
+                continue;
+            }
+            java.util.Set<String> matching = new java.util.HashSet<>();
+            for (LayerAnchor.AnchorBurn burn : rowBurns) {
+                if (burn == null) {
                     continue;
                 }
-                if (!record.isConfirmed()) {
-                    continue;
-                }
-                // F7: the L0 endpoint's "confirmed" claim is untrusted.
-                // Exclude a burn only when the anchor record's inclusion in
-                // a finalized L0 checkpoint is verified. On legacy
-                // (light-client disabled) chains the endpoint remains the
-                // explicit trust anchor.
-                boolean lightClientMode = networkParameters != null
-                        && networkParameters.isBridgeLightClientEnabled();
-                String burnJson = record.getBurnJson();
-                boolean hasBurns = burnJson != null && !burnJson.trim().isEmpty()
-                        && !"[]".equals(burnJson.trim());
-                if (lightClientMode && hasBurns) {
-                    if (verifiedBurnRows >= MAX_L0_BURN_ROWS_VERIFIED
-                            || System.nanoTime() >= deadlineNanos) {
-                        throw new L0VerifyBudgetExceededException(
-                                "L0 confirmed burn-claim verification budget exhausted");
-                    }
-                    verifiedBurnRows++;
-                    if (!verifyL0AnchorRecord(record, l0Urls, store, deadlineNanos)) {
-                        logger.warn("Ignoring unverified L0 confirmed-anchor burn claim for "
-                                + "chain {} block {} at height {}", record.getChainId(),
-                                record.getBlockHash(), record.getL1Height());
-                        continue;
-                    }
-                }
-                try {
-                    for (LayerAnchor.AnchorBurn burn : AnchorBurnList.parse(record.getBurnJson())) {
-                        if (burn != null) {
-                            out.add(burnIdentity(burn));
-                        }
-                    }
-                } catch (Exception parseFailure) {
-                    logger.debug("Cannot parse L0 anchor burnJson for {}: {}",
-                            record.getBlockHash(), parseFailure.getMessage());
+                String identity = burnIdentity(burn);
+                if (pending.contains(identity)) {
+                    matching.add(identity);
                 }
             }
-        } catch (L0VerifyBudgetExceededException budget) {
-            // Fail closed: an unverified burn may already be committed on L0,
-            // and re-embedding it would make every later anchor invalid.
-            throw new BlockStoreException(
-                    "L0 confirmed burn set is unverified; deferring anchor post", budget);
-        } catch (Exception e) {
-            logger.debug("Cannot read confirmed L0 anchors for burn exclusion: {}", e.getMessage());
+            if (matching.isEmpty()) {
+                continue;
+            }
+            L0AnchorVerdict verdict = cachedL0Verdict(record);
+            if (verdict == null) {
+                if (verifiedBurnRows >= MAX_L0_BURN_ROWS_VERIFIED
+                        || System.nanoTime() >= deadlineNanos) {
+                    unknown.addAll(matching);
+                    continue;
+                }
+                verifiedBurnRows++;
+                verdict = verifyL0AnchorRecord(record, l0Urls, store, deadlineNanos);
+                cacheL0Verdict(record, verdict);
+            }
+            if (verdict == L0AnchorVerdict.VERIFIED) {
+                for (LayerAnchor.AnchorBurn burn : rowBurns) {
+                    if (burn != null) {
+                        verified.add(burnIdentity(burn));
+                    }
+                }
+            } else if (verdict == L0AnchorVerdict.UNKNOWN) {
+                logger.warn("L0 settled-status proof unavailable for chain {} block {} at height {}",
+                        record.getChainId(), record.getBlockHash(), record.getL1Height());
+                unknown.addAll(matching);
+            }
         }
-        return out;
+        // An incomplete scan is not a complete read: absence of a matching row
+        // from one endpoint while another endpoint timed out/failed is still
+        // UNKNOWN for that burn, so it is held back instead of re-embedded.
+        // A matching row whose proof fetch failed is separately UNKNOWN above.
+        boolean scanComplete = fetched.isComplete();
+        for (String id : pending) {
+            if (verified.contains(id)) {
+                verdicts.put(id, L0AnchorVerdict.VERIFIED);
+            } else if (unknown.contains(id) || !scanComplete) {
+                verdicts.put(id, L0AnchorVerdict.UNKNOWN);
+            } else {
+                verdicts.put(id, L0AnchorVerdict.DISPROVED);
+            }
+        }
+        return verdicts;
+    }
+
+    private L0AnchorVerdict cachedL0Verdict(AnchorRecord record) {
+        if (record == null || record.getBlockHash() == null) {
+            return null;
+        }
+        CachedL0Verdict cached = l0RecordVerdicts.get(record.getBlockHash());
+        if (cached != null && L0AnchorFetcher.rowValueKey(record).equals(cached.rowKey())) {
+            return cached.verdict();
+        }
+        return null;
+    }
+
+    private void cacheL0Verdict(AnchorRecord record, L0AnchorVerdict verdict) {
+        if (record == null || record.getBlockHash() == null
+                || verdict == null || verdict == L0AnchorVerdict.UNKNOWN) {
+            return;
+        }
+        l0RecordVerdicts.put(record.getBlockHash(),
+                new CachedL0Verdict(L0AnchorFetcher.rowValueKey(record), verdict));
+    }
+
+    /**
+     * Drops cached verdicts for L0 blocks no longer reported confirmed, so a
+     * reorganized-out anchor cannot suppress its burn forever. Only done when
+     * at least one endpoint scan finished; an entirely failed scan is not
+     * evidence of a reorg.
+     */
+    private void pruneL0RecordVerdictCache(java.util.Set<Sha256Hash> confirmedBlockHashes,
+            boolean anyEndpointCompleted) {
+        if (!anyEndpointCompleted) {
+            return;
+        }
+        l0RecordVerdicts.keySet().removeIf(blockHash -> blockHash == null
+                || !confirmedBlockHashes.contains(blockHash));
     }
 
     /** Fetches every decodable L0 light-client state for this source chain. */
@@ -1173,7 +1355,7 @@ public class AnchorService {
                 // R3: prefer the bounded recent-trusted state list so an
                 // orphaned checkpoint can fall back to an earlier trusted
                 // state. Each endpoint is queried independently.
-                BridgeHttp.postBinary(java.util.List.of(base),
+                BridgeHttp.postBinaryPerEndpoint(java.util.List.of(base),
                         ReqCmd.getBridgeStates.name(), request, raw -> {
                             try {
                                 java.util.List<
@@ -1196,7 +1378,7 @@ public class AnchorService {
                             } catch (Exception invalid) {
                                 return false;
                             }
-                        });
+                        }, L0_PROOF_ENDPOINT_TIMEOUT_MS);
             } catch (Exception recentUnavailable) {
                 // Old endpoint: fall back to the single current state format.
                 try {
@@ -1205,7 +1387,7 @@ public class AnchorService {
                     // cannot stop failover to an honest one.
                     net.bigtai.bridge.lightclient.BridgeLightClientState[] holder =
                             new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
-                    BridgeHttp.postBinary(java.util.List.of(base),
+                    BridgeHttp.postBinaryPerEndpoint(java.util.List.of(base),
                             ReqCmd.getBridgeState.name(), request, raw -> {
                                 try {
                                     net.bigtai.bridge.lightclient.BridgeLightClientState state =
@@ -1220,7 +1402,7 @@ public class AnchorService {
                                 } catch (Exception invalid) {
                                     return false;
                                 }
-                            });
+                            }, L0_PROOF_ENDPOINT_TIMEOUT_MS);
                     if (holder[0] != null) {
                         endpointStates.add(holder[0]);
                     }
@@ -1537,28 +1719,29 @@ public class AnchorService {
      *
      * <p>F7: burn exclusion must depend on this verified inclusion proof, not
      * on the L0 endpoint's unverified "confirmed" flag.</p>
+     *
+     * <p>Review fix (finding 3): returns {@link L0AnchorVerdict#UNKNOWN} when
+     * the proof could not be fetched/checked in time instead of collapsing a
+     * fetch failure into "not settled" (which let a node re-embed an already
+     * committed burn and made L0 veto every later anchor). Each endpoint gets
+     * its own request timeout so a slow first endpoint cannot starve the
+     * honest second one.</p>
      */
-    public boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
+    public L0AnchorVerdict verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
             BlockStoreInterface store) {
-        try {
-            return verifyL0AnchorRecord(record, l0Urls, store,
-                    System.nanoTime() + L0_RECORD_VERIFY_BUDGET_MS * 1_000_000L);
-        } catch (L0VerifyBudgetExceededException budget) {
-            logger.warn("L0 anchor verification budget exhausted for {}: {}",
-                    record == null ? null : record.getBlockHash(), budget.getMessage());
-            return false;
-        }
+        return verifyL0AnchorRecord(record, l0Urls, store,
+                System.nanoTime() + L0_RECORD_VERIFY_BUDGET_MS * 1_000_000L);
     }
 
     /**
-     * Review fix: bounded verification. {@code deadlineNanos} is shared across
-     * trusted states and endpoints; exhausting it throws so a caller that must
-     * fail closed can defer instead of treating the claim as disproved.
+     * Bounded verification. {@code deadlineNanos} bounds the trusted-state
+     * attempts, while each endpoint proof request has its own timeout. An
+     * expired budget or failed fetch is UNKNOWN (defer), never DISPROVED.
      */
-    public boolean verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
+    public L0AnchorVerdict verifyL0AnchorRecord(AnchorRecord record, java.util.List<String> l0Urls,
             BlockStoreInterface store, long deadlineNanos) {
         if (record == null || record.getBlockHash() == null || l0Urls == null || l0Urls.isEmpty()) {
-            return false;
+            return L0AnchorVerdict.UNKNOWN;
         }
         try {
             java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStates =
@@ -1566,12 +1749,16 @@ public class AnchorService {
                             "L0", networkParameters, store,
                             net.bigtai.bridge.lightclient.BridgeLightClientStore
                                     .MAX_RECENT_TRUSTED_STATES);
+            if (trustedStates == null || trustedStates.isEmpty()) {
+                return L0AnchorVerdict.UNKNOWN;
+            }
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[] verifiedHolder =
                     new net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[1];
             for (net.bigtai.bridge.lightclient.BridgeLightClientState trusted : trustedStates) {
                 if (System.nanoTime() >= deadlineNanos) {
-                    throw new L0VerifyBudgetExceededException(
-                            "L0 proof verification deadline exceeded");
+                    logger.warn("L0 anchor verification budget exhausted for {}",
+                            record.getBlockHash());
+                    return L0AnchorVerdict.UNKNOWN;
                 }
                 if (trusted == null || trusted.getCheckpointHash() == null) {
                     continue;
@@ -1586,8 +1773,10 @@ public class AnchorService {
                     // getBridgeProof answers with the dataHex binary envelope; the
                     // shared client verifies each endpoint reply (finalized source
                     // checkpoint and inclusion of this exact record block) and
-                    // fails over to the next endpoint otherwise.
-                    net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
+                    // fails over to the next endpoint otherwise. Each endpoint has
+                    // its own timeout (finding 3: a slow first endpoint must not
+                    // consume the honest endpoint's budget).
+                    net.bigtai.bridge.BridgeHttp.postBinaryPerEndpoint(l0Urls,
                             ReqCmd.getBridgeProof.name(), request, candidate -> {
                                 try {
                                     net.bigtai.bridge.lightclient.BridgeProofBundle proof =
@@ -1613,7 +1802,7 @@ public class AnchorService {
                                 } catch (Exception invalid) {
                                     return false;
                                 }
-                            }, deadlineNanos);
+                            }, L0_PROOF_ENDPOINT_TIMEOUT_MS);
                     if (verifiedHolder[0] != null) {
                         break;
                     }
@@ -1625,21 +1814,27 @@ public class AnchorService {
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
                     verifiedHolder[0];
             if (verified == null) {
-                return false;
+                return L0AnchorVerdict.UNKNOWN;
             }
+            // The L0 proof proves this exact block is finalized. From here a
+            // mismatch means the remote record is fabricated, not unavailable.
             Block block = verified.getBlock();
             if (block == null || block.getTransactions() == null) {
-                return false;
+                return L0AnchorVerdict.DISPROVED;
             }
             net.bigtai.bridge.LayerAnchor anchor = null;
-            for (Transaction tx : block.getTransactions()) {
-                if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
-                    anchor = net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
-                    break;
+            try {
+                for (Transaction tx : block.getTransactions()) {
+                    if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                        anchor = net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
+                        break;
+                    }
                 }
+            } catch (Exception malformed) {
+                return L0AnchorVerdict.DISPROVED;
             }
             if (anchor == null) {
-                return false;
+                return L0AnchorVerdict.DISPROVED;
             }
             if (!java.util.Objects.equals(anchor.getChainId(), record.getChainId())
                     || !java.util.Objects.equals(anchor.getL1RewardHeadHash(),
@@ -1648,20 +1843,22 @@ public class AnchorService {
                     || !java.util.Objects.equals(anchor.getConfirmedRoot(),
                             record.getConfirmedRoot())
                     || anchor.getCheckpointEpoch() <= 0) {
-                return false;
+                return L0AnchorVerdict.DISPROVED;
             }
             java.util.List<LayerAnchor.AnchorBurn> anchorBurns = anchor.getBurns();
-            java.util.List<LayerAnchor.AnchorBurn> recordBurns =
-                    AnchorBurnList.parse(record.getBurnJson());
-            if (!anchorBurns.equals(recordBurns)) {
-                return false;
+            java.util.List<LayerAnchor.AnchorBurn> recordBurns;
+            try {
+                recordBurns = AnchorBurnList.parse(record.getBurnJson());
+            } catch (Exception malformed) {
+                return L0AnchorVerdict.DISPROVED;
             }
-            return true;
-        } catch (L0VerifyBudgetExceededException budget) {
-            throw budget;
+            if (!anchorBurns.equals(recordBurns)) {
+                return L0AnchorVerdict.DISPROVED;
+            }
+            return L0AnchorVerdict.VERIFIED;
         } catch (Exception e) {
-            logger.debug("L0 anchor record verification failed: {}", e.getMessage());
-            return false;
+            logger.debug("L0 anchor record verification unavailable: {}", e.getMessage());
+            return L0AnchorVerdict.UNKNOWN;
         }
     }
 }

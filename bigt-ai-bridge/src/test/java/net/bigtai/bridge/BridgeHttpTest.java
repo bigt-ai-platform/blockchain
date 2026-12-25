@@ -33,6 +33,10 @@ class BridgeHttpTest {
         final AtomicInteger requests = new AtomicInteger();
 
         OneShotServer(String body) throws IOException {
+            this(body, 0L);
+        }
+
+        OneShotServer(String body, long delayMillis) throws IOException {
             socket = new ServerSocket(0);
             Thread thread = new Thread(() -> {
                 while (!socket.isClosed()) {
@@ -50,6 +54,13 @@ class BridgeHttpTest {
                         for (int i = 0; i < contentLength; i++) {
                             if (in.read() < 0) {
                                 break;
+                            }
+                        }
+                        if (delayMillis > 0) {
+                            try {
+                                Thread.sleep(delayMillis);
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
                             }
                         }
                         byte[] payload = body.getBytes(StandardCharsets.UTF_8);
@@ -131,4 +142,22 @@ class BridgeHttpTest {
                     List.of(bad.base()), "getBridgeUpdate", Map.of()));
         }
     }
+    @Test
+    void slowFirstEndpointDoesNotConsumeTheHonestEndpointTimeoutBudget() throws Exception {
+        try (OneShotServer slow = new OneShotServer("{\"dataHex\":\"01\"}", 1_500L);
+                OneShotServer good = new OneShotServer("{\"dataHex\":\"0203\"}")) {
+            long start = System.nanoTime();
+            byte[] out = BridgeHttp.postBinaryPerEndpoint(List.of(slow.base(), good.base()),
+                    "getBridgeProof", Map.of(), null, 250L);
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+            assertArrayEquals(new byte[] { 0x02, 0x03 }, out,
+                    "the honest second endpoint must still answer after the slow first one");
+            assertTrue(slow.requests.get() >= 1, "the slow first endpoint was attempted");
+            assertTrue(good.requests.get() >= 1, "the honest second endpoint was queried");
+            assertTrue(elapsedMs < 1_400L,
+                    "each endpoint has its own timeout instead of sharing one deadline: "
+                            + elapsedMs + "ms");
+        }
+    }
+
 }
