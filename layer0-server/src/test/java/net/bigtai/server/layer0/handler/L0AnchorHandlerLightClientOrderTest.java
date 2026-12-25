@@ -17,6 +17,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.bridge.AnchorService;
 import net.bigtai.bridge.LayerAnchor;
 import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
 import net.bigtai.bridge.lightclient.BridgeLightClientState;
@@ -26,6 +27,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.Address;
+import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.UtilGeneseBlock;
@@ -34,7 +36,12 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.data.AnchorRecord;
+import net.bigtai.server.service.base.ServiceBaseCheck;
+import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.store.BlockStoreInterface;
+import static org.mockito.Mockito.mock;
 
 /**
  * Two valid anchors can be confirmed in either order within one beacon. A
@@ -50,6 +57,7 @@ class L0AnchorHandlerLightClientOrderTest {
 
     private static BlockStoreInterface posStore(Map<String, byte[]> pos,
             Map<Sha256Hash, Block> blocks) {
+        Map<Sha256Hash, AnchorRecord> anchors = new HashMap<>();
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 L0AnchorHandlerLightClientOrderTest.class.getClassLoader(),
                 new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
@@ -68,6 +76,19 @@ class L0AnchorHandlerLightClientOrderTest {
                         case "deletePosState":
                             pos.remove(args[0] + "\u0000" + args[1]);
                             return null;
+                        case "saveAnchor":
+                            anchors.put(((AnchorRecord) args[0]).getBlockHash(),
+                                    (AnchorRecord) args[0]);
+                            return null;
+                        case "getAnchorByBlockHash":
+                            return anchors.get(args[0]);
+                        case "updateAnchorConfirmedByBlockHash": {
+                            AnchorRecord anchor = anchors.get(args[0]);
+                            if (anchor != null) {
+                                anchor.setConfirmed((Boolean) args[1]);
+                            }
+                            return null;
+                        }
                         case "getPosStateByServicePrefix": {
                             String service = (String) args[0];
                             String prefix = (String) args[1];
@@ -167,6 +188,51 @@ class L0AnchorHandlerLightClientOrderTest {
         m.invoke(null, anchorKind, sourceChainId, beaconHash, states, store);
     }
 
+    private static AnchorService anchorService(TestParams params) throws Exception {
+        AnchorService service = new AnchorService();
+        java.lang.reflect.Field field = AnchorService.class.getDeclaredField("networkParameters");
+        field.setAccessible(true);
+        field.set(service, params);
+        java.lang.reflect.Field config = AnchorService.class.getDeclaredField("anchorConfiguration");
+        config.setAccessible(true);
+        config.set(service, new net.bigtai.bridge.AnchorConfiguration());
+        return service;
+    }
+
+    private static LayerAnchor lcAnchor(TestParams params, String chainId, long epoch,
+            Sha256Hash checkpoint, Sha256Hash root,
+            List<BridgeCheckpointCertificate> certs) {
+        long height = epoch * params.getSlotsPerEpoch();
+        LayerAnchor anchor = new LayerAnchor(chainId, chainId + ":" + height, checkpoint,
+                height, root, null, MerkleProof.buildProofFor(List.of(checkpoint), checkpoint),
+                null);
+        anchor.setCheckpointEpoch(epoch);
+        anchor.setCertificates(new ArrayList<>(certs));
+        return anchor;
+    }
+
+    private static SolidityContext confirmCtx(Block block, BlockStoreInterface store,
+            TestParams params, Sha256Hash confirmingBeacon, boolean confirm) {
+        ServiceBaseCheck base = new ServiceBaseCheck(mock(ServerConfiguration.class), params,
+                null, null);
+        return SolidityContext.builder().block(block).store(store)
+                .blockHash(block.getHash()).confirmation(confirm).chainlength(1L)
+                .confirmingBeacon(confirmingBeacon).branchAnchor(confirmingBeacon)
+                .base(base).build();
+    }
+
+    private static TestParams uniqueParams(String nodeChainId) {
+        // Static branch-state snapshots are keyed by source chain + branch block
+        // hash. Give each new fixture its own genesis hash so test methods in
+        // this JVM cannot reuse another fixture's cached snapshot.
+        return new TestParams() {
+            @Override
+            public String getChainId() {
+                return nodeChainId;
+            }
+        };
+    }
+
     @Test
     void olderAnchorAfterNewerIsANoOpAndEitherOrderEndsAtTheHigherState() throws Exception {
         TestParams params = new TestParams();
@@ -217,8 +283,96 @@ class L0AnchorHandlerLightClientOrderTest {
     }
 
     @Test
+    void fullConfirmationUsesBranchStatesInEitherOrderAndRollsBack() throws Exception {
+        TestParams params = uniqueParams("L0-n1-full-confirm");
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash[] cp = new Sha256Hash[8];
+        Sha256Hash[] root = new Sha256Hash[8];
+        for (int i = 0; i <= 7; i++) {
+            cp[i] = Sha256Hash.of(("n1-cp-" + i).getBytes());
+            root[i] = MerkleProof.computeRoot(List.of(cp[i]));
+        }
+        params.setBridgeBootstrapStates(Map.of("L1", "0:" + cp[0] + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+
+        BridgeCheckpointCertificate c03 = cert("L1", 0, cp[0], 3, cp[3], root[3], set, validator);
+        BridgeCheckpointCertificate c34 = cert("L1", 3, cp[3], 4, cp[4], root[4], set, validator);
+        BridgeCheckpointCertificate c05 = cert("L1", 0, cp[0], 5, cp[5], root[5], set, validator);
+        BridgeCheckpointCertificate c45 = cert("L1", 4, cp[4], 5, cp[5], root[5], set, validator);
+        BridgeCheckpointCertificate c56 = cert("L1", 5, cp[5], 6, cp[6], root[6], set, validator);
+        BridgeCheckpointCertificate c67 = cert("L1", 6, cp[6], 7, cp[7], root[7], set, validator);
+        LayerAnchor older = lcAnchor(params, "L1", 3, cp[3], root[3], List.of(c03, c34));
+        LayerAnchor newer = lcAnchor(params, "L1", 5, cp[5], root[5], List.of(c05, c56));
+        // Third anchor: its certificate chain starts from the OLDER anchor's
+        // target (epoch 4 / cp4), while its own checkpoint is the newer state.
+        LayerAnchor third = lcAnchor(params, "L1", 6, cp[6], root[6],
+                List.of(c45, c56, c67));
+        Block olderBlock = anchorBlock(params, older);
+        Block newerBlock = anchorBlock(params, newer);
+        Block thirdBlock = anchorBlock(params, third);
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon1 = beacon(params, genesis.getHash(), 1);
+        Block beacon2 = beacon(params, beacon1.getHash(), 2);
+        BridgeLightClientState boot = new BridgeLightClientState("L1", 0, cp[0],
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState state4 = new BridgeLightClientState("L1", 4, cp[4], root[4], set);
+        BridgeLightClientState state6 = new BridgeLightClientState("L1", 6, cp[6], root[6], set);
+
+        L0AnchorHandler handler = new L0AnchorHandler(anchorService(params), null);
+
+        // Order 1: newer confirms first, then older (the older target is a no-op
+        // and never enters node-local history).
+        Map<String, byte[]> pos1 = new HashMap<>();
+        Map<Sha256Hash, Block> blocks1 = new HashMap<>();
+        blocks1.put(genesis.getHash(), genesis);
+        blocks1.put(beacon1.getHash(), beacon1);
+        blocks1.put(beacon2.getHash(), beacon2);
+        BlockStoreInterface store1 = posStore(pos1, blocks1);
+        handler.confirm(confirmCtx(newerBlock, store1, params, beacon1.getHash(), true));
+        handler.confirm(confirmCtx(olderBlock, store1, params, beacon1.getHash(), true));
+        assertEquals(6, BridgeLightClientStore.current("L1", params, store1).getEpoch());
+        seedSnapshot(true, "L1", beacon1.getHash(), List.of(boot, state4, state6), store1);
+        handler.confirm(confirmCtx(thirdBlock, store1, params, beacon2.getHash(), true));
+        BridgeLightClientState afterThird1 = BridgeLightClientStore.current("L1", params, store1);
+        assertEquals(7, afterThird1.getEpoch());
+        assertEquals(cp[7], afterThird1.getCheckpointHash());
+        // Rollback restores the state from the previous beacon (epoch 6).
+        handler.confirm(confirmCtx(thirdBlock, store1, params, beacon2.getHash(), false));
+        BridgeLightClientState rolledBack1 = BridgeLightClientStore.current("L1", params, store1);
+        assertEquals(6, rolledBack1.getEpoch());
+        assertEquals(cp[6], rolledBack1.getCheckpointHash());
+
+        // Order 2: older confirms first, then newer.
+        Map<String, byte[]> pos2 = new HashMap<>();
+        Map<Sha256Hash, Block> blocks2 = new HashMap<>();
+        blocks2.put(genesis.getHash(), genesis);
+        blocks2.put(beacon1.getHash(), beacon1);
+        blocks2.put(beacon2.getHash(), beacon2);
+        BlockStoreInterface store2 = posStore(pos2, blocks2);
+        handler.confirm(confirmCtx(olderBlock, store2, params, beacon1.getHash(), true));
+        handler.confirm(confirmCtx(newerBlock, store2, params, beacon1.getHash(), true));
+        assertEquals(6, BridgeLightClientStore.current("L1", params, store2).getEpoch());
+        seedSnapshot(true, "L1", beacon1.getHash(), List.of(boot, state4, state6), store2);
+        handler.confirm(confirmCtx(thirdBlock, store2, params, beacon2.getHash(), true));
+        BridgeLightClientState afterThird2 = BridgeLightClientStore.current("L1", params, store2);
+        assertEquals(7, afterThird2.getEpoch());
+        assertEquals(cp[7], afterThird2.getCheckpointHash());
+        assertEquals(afterThird1, afterThird2,
+                "confirmation order must not change the resulting branch state");
+
+        handler.confirm(confirmCtx(thirdBlock, store2, params, beacon2.getHash(), false));
+        BridgeLightClientState rolledBack2 = BridgeLightClientStore.current("L1", params, store2);
+        assertEquals(rolledBack1, rolledBack2,
+                "rollback must restore the same previous state in either order");
+    }
+
+    @Test
     void confirmationVerifiesAgainstBranchStateInEitherOrderAndRollsBack() throws Exception {
-        TestParams params = new TestParams();
+        TestParams params = uniqueParams("L0-n1-confirm-verify");
         params.setBridgeLightClientEnabled(true);
         PQKey validator = PQKey.createNew();
         ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(

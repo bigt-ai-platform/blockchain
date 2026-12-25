@@ -204,7 +204,9 @@ public class LeakedSeedWeightStoreDbTest {
                 return r.getAmount();
             }
         }
-        return BigInteger.valueOf(-1);
+        // The active-set cap drops zero-effective-balance records, so a seed
+        // reduced to zero by a leak is absent rather than present with weight 0.
+        return BigInteger.ZERO;
     }
 
     private String deltaKey(long epoch) {

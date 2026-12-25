@@ -25,7 +25,6 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.script.Script;
-import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
@@ -626,11 +625,24 @@ public class L0AnchorHandler implements BlockTypeHandler {
         ServiceBaseConfirmation.queueBlockEvaluation(ctx.blockHash(), ctx.chainlength(), ctx.confirmation(),
                 ctx.store());
 		try {
+			NetworkParameters params = ctx.base() != null
+					? ctx.base().getNetworkParameters() : null;
+			boolean lightClient = params != null && params.isBridgeLightClientEnabled();
 			if (ctx.confirmation()) {
-				anchorService.processReceivedAnchor(ctx.block(), ctx.store());
-				applyLightClientState(ctx.block(), ctx.store(),
-						ctx.base() != null ? ctx.base().getNetworkParameters() : null,
-						ctx.branchAnchor());
+				if (lightClient) {
+					java.util.Map<String, java.util.List<
+							net.bigtai.bridge.lightclient.BridgeLightClientState>> branchStates =
+							branchStatesByChain(ctx.block(), ctx.store(), params,
+									ctx.branchAnchor());
+					// N1: verify and record against the confirming branch's
+					// states, never the node's local history.
+					anchorService.processReceivedAnchor(ctx.block(), ctx.store(), branchStates);
+					applyLightClientState(ctx.block(), ctx.store(), params, branchStates,
+							ctx.branchAnchor());
+				} else {
+					anchorService.processReceivedAnchor(ctx.block(), ctx.store());
+					applyLightClientState(ctx.block(), ctx.store(), params, ctx.branchAnchor());
+				}
 				if (bridgeService != null) {
                     // H-2/F2: a block re-confirmed after a reorg may have had
                     // its vault row deleted by the earlier unconfirm. Restore
@@ -648,16 +660,10 @@ public class L0AnchorHandler implements BlockTypeHandler {
 				rollbackLightClientState(ctx.block(), ctx.store());
 			}
             anchorService.confirmAnchor(ctx.block(), ctx.confirmation(), ctx.store());
-            if (ctx.confirmation()) {
-                // Settle the peg-out ONLY on actual chain confirmation — not at
-                // save time — so a reorged (unconfirmed) anchor can never release
-                // vault funds. processPegOut is a no-op when this node holds no
-                // matching vault.
-                AnchorRecord rec = ctx.store().getAnchorByBlockHash(ctx.blockHash());
-                if (rec != null && rec.isConfirmed() && bridgeService != null) {
-                    bridgeService.processPegOut(rec, ctx.store());
-                }
-            }
+            // N4: confirmation only records the anchor. PegOutRetryService
+            // performs the release afterwards, outside consensus confirmation,
+            // so operator HTTP calls and release-block construction cannot
+            // abort block confirmation.
         } catch (BlockStoreException e) {
             throw e;
         } catch (Exception e) {
@@ -687,33 +693,55 @@ public class L0AnchorHandler implements BlockTypeHandler {
 	 */
 	private void applyLightClientState(Block block, BlockStoreInterface store,
 			NetworkParameters params, Sha256Hash confirmingBeacon) throws Exception {
+		java.util.Map<String, java.util.List<
+				net.bigtai.bridge.lightclient.BridgeLightClientState>> branchStates =
+				confirmingBeacon == null ? null
+						: branchStatesByChain(block, store, params, confirmingBeacon);
+		applyLightClientState(block, store, params, branchStates, confirmingBeacon);
+	}
+
+	private java.util.Map<String, java.util.List<
+			net.bigtai.bridge.lightclient.BridgeLightClientState>> branchStatesByChain(
+			Block block, BlockStoreInterface store, NetworkParameters params,
+			Sha256Hash confirmingBeacon) throws Exception {
+		java.util.Map<String, java.util.List<
+				net.bigtai.bridge.lightclient.BridgeLightClientState>> branchStatesByChain =
+				new java.util.HashMap<>();
+		if (params == null || !params.isBridgeLightClientEnabled() || block == null
+				|| block.getTransactions() == null || confirmingBeacon == null) {
+			return branchStatesByChain;
+		}
+		Sha256Hash prev = net.bigtai.bridge.lightclient.BridgeLightClientStore
+				.previousRewardBeacon(confirmingBeacon, store);
+		// Derived per source chain (all anchors in the block share its chain).
+		for (Transaction tx : block.getTransactions()) {
+			if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
+				continue;
+			}
+			LayerAnchor parsed = LayerAnchor.parseCanonical(tx.getData());
+			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states;
+			if (prev == null) {
+				states = net.bigtai.bridge.lightclient.BridgeLightClientStore
+						.bootstrapStates(parsed.getChainId(), params);
+			} else {
+				states = net.bigtai.bridge.lightclient.BridgeLightClientStore
+						.branchStates(parsed.getChainId(), prev, params, store);
+			}
+			if (states != null) {
+				branchStatesByChain.put(parsed.getChainId(), states);
+			}
+		}
+		return branchStatesByChain;
+	}
+
+	private void applyLightClientState(Block block, BlockStoreInterface store,
+			NetworkParameters params,
+			java.util.Map<String, java.util.List<
+					net.bigtai.bridge.lightclient.BridgeLightClientState>> branchStatesByChain,
+			Sha256Hash confirmingBeacon) throws Exception {
 		if (params == null || !params.isBridgeLightClientEnabled() || block == null
 				|| block.getTransactions() == null) {
 			return;
-		}
-		java.util.Map<String, java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>>
-				branchStatesByChain = new java.util.HashMap<>();
-		if (confirmingBeacon != null) {
-			Sha256Hash prev = net.bigtai.bridge.lightclient.BridgeLightClientStore
-					.previousRewardBeacon(confirmingBeacon, store);
-			// Derived per source chain (all anchors in the block share its chain).
-			for (Transaction tx : block.getTransactions()) {
-				if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
-					continue;
-				}
-				LayerAnchor parsed = LayerAnchor.parseCanonical(tx.getData());
-				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states;
-				if (prev == null) {
-					states = net.bigtai.bridge.lightclient.BridgeLightClientStore
-							.bootstrapStates(parsed.getChainId(), params);
-				} else {
-					states = net.bigtai.bridge.lightclient.BridgeLightClientStore
-							.branchStates(parsed.getChainId(), prev, params, store);
-				}
-				if (states != null) {
-					branchStatesByChain.put(parsed.getChainId(), states);
-				}
-			}
 		}
 		for (Transaction tx : block.getTransactions()) {
 			if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
@@ -721,7 +749,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
 			}
 			LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
 			net.bigtai.bridge.lightclient.BridgeLightClientState target;
-			if (confirmingBeacon != null) {
+			if (branchStatesByChain != null) {
 				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
 						branchStatesByChain.get(anchor.getChainId());
 				if (states == null || states.isEmpty()) {
@@ -729,6 +757,9 @@ public class L0AnchorHandler implements BlockTypeHandler {
 							"Cannot read branch light-client state for " + anchor.getChainId());
 				}
 				target = verifyAnchorFromBranchStates(anchor, states, params);
+			} else if (confirmingBeacon != null) {
+				throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
+						"Cannot read branch light-client state for " + anchor.getChainId());
 			} else {
 				target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
 						anchor.getChainId(), anchor.getCertificates(),

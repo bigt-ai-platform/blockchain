@@ -185,7 +185,9 @@ public class LeakBranchVisibilityDbTest {
                 return r.getAmount();
             }
         }
-        return BigInteger.valueOf(-1);
+        // A leak that reduces the seed to zero effective balance removes it
+        // from the capped active set; absent therefore means weight zero.
+        return BigInteger.ZERO;
     }
 
     private PostgreSQLFullBlockStore newStore(String url) throws Exception {

@@ -397,3 +397,61 @@ L1 node must run the same image.
   `plan/verification/2026-12-25-bridge-review/README.md`.
 - F5 slashing remains design-only pending operator review; no production
   deployment or multi-node drill was run.
+
+### Review fixes (2026-12-25, eighth pass: N1–N4; F5 remains design only)
+
+These four fixes close the 2026-12-25 eighth-pass bridge review. N1, N2 and
+N4 change confirmation/acceptance behaviour and are from-genesis rules: every
+L0 and L1 node must run the same image on a fresh cut. No production deployment
+was run from agent work.
+
+- **N1 anchor confirmation used node-local history (critical):**
+  `L0AnchorHandler.confirm` now derives the confirming beacon's branch
+  light-client states from its reward parent and passes them through
+  `AnchorService.processReceivedAnchor` / `validateAndSaveAnchor`. Anchor
+  validation, recording and light-client apply all use those branch states;
+  a missing branch state fails closed instead of falling back to this node's
+  mutable current/history rows. Newer-first and older-first confirmations of
+  anchors in the same beacon, plus rollback, are covered end to end through
+  `confirm()` in `L0AnchorHandlerLightClientOrderTest`.
+- **N2 L1 self-anchor check read node-local checkpoint (critical):**
+  `L1CrosstangleHandler` derives every checkpoint from the block's own branch
+  anchor by walking reward ancestry (`prevRewardHash`) to the requested
+  chainlength; epoch 0 uses the deterministic genesis. Missing block/header or
+  incomplete ancestry throws `MissingDependencyException` (defer); a completed
+  ancestry that proves a different checkpoint throws `BlockInvalidException`.
+  No `getRewardConfirmedAtHeight` read remains in self-anchor checkpoint
+  validation. Tests: `L1SelfAnchorBranchCheckpointTest` (two local forks, forged
+  checkpoint, missing ancestry, epoch-0 local row ignored).
+- **N3 L0 endpoint failover censorship (high):** `AnchorService` queries each
+  L0 endpoint independently, collects every decodable state for the source
+  chain, and `selectL0AnchorPlan` tries each candidate against locally
+  buildable certificate chains and checkpoint fields, skipping lying/unusable
+  candidates. `BridgeService.getRemoteBalances` queries every endpoint,
+  unions lock candidates by outpoint, and still runs the existing block/value/
+  destination/proof validation on each lock. Tests:
+  `AnchorL0StateFailoverTest`, `BridgeBalanceEndpointMergeTest`.
+- **N4 peg-out work ran inside L0 confirmation (high):** consensus confirmation
+  now only records/confirms the anchor; it never calls `getAnchorByBlockHash`
+  or `BridgeService.processPegOut`, so operator HTTP failures and release-block
+  construction cannot abort confirmation. `PegOutRetryService` settles the
+  confirmed anchor afterwards and repeated retries reuse the one pending release
+  block. Tests: `AnchorConfirmRetryTest`,
+  `PegOutRetrySettlementTest`.
+- **F5 conflicting bridge signatures (high):** remains design-only per
+  `plan/bridge-sidecar-slashing-design-2026-12-25.md`; no slashing code was
+  added in this pass.
+
+Verification (PostgreSQL available): `mvn -q -DskipTests package`,
+`helper/check-layer-deps.sh`, `git diff --check`, all targeted N1–N4
+regression tests, and mutation checks where reverting each N1–N4 fix makes its
+new regression test fail. Full `mvn -B verify` passes `bigt-ai-core`,
+`bigt-ai-servercore` and `bigt-ai-bridge` but remains red in `layer0-server`
+on the pre-existing, unrelated
+`AttestationStallReproIT#laggardVoteFarBelowChainEpochMustStillCount`: the
+inactivity-leak v2 delta is subtracted from the already-updated stake row,
+driving a bondless validator to zero weight so the F2 cap removes it. The
+failing code is untouched by this pass and fixing it changes L0 consensus
+weight derivation, so it requires explicit approval and the shared fresh
+genesis cut. See `plan/verification/2026-12-25-bridge-review/README.md` for
+counts and evidence.

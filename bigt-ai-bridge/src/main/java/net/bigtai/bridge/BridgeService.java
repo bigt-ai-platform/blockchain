@@ -2446,18 +2446,44 @@ public class BridgeService {
         // observed, so nothing was minted).
         List<String> keyStrHex = new ArrayList<>();
         keyStrHex.add(Utils.HEX.encode(vaultBalanceKeyHash160()));
-        byte[] response = OkHttp3Util.post(AnchorConfiguration.paths(l0Urls, ReqCmd.getBalances.name()),
-                Json.jsonmapper().writeValueAsString(keyStrHex).getBytes());
-        GetBalancesResponse r = jsonmapper.readValue(response, GetBalancesResponse.class);
-        List<UTXO> list = new ArrayList<>();
-        if (r != null && r.getOutputs() != null) {
-            for (UTXO utxo : r.getOutputs()) {
-                if (utxo != null && utxo.getValue() != null && utxo.getValue().getValue().signum() > 0) {
-                    list.add(utxo);
+        byte[] body = Json.jsonmapper().writeValueAsString(keyStrHex)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // N3: L0 endpoints are untrusted availability relays. Query every
+        // endpoint and union the lock candidates, so a lying/hiding first
+        // endpoint cannot censor a lock that an honest endpoint reports. Each
+        // candidate still goes through the per-lock block/value/proof checks
+        // below; funds cannot be forged by adding an output here.
+        java.util.Map<String, UTXO> merged = new java.util.LinkedHashMap<>();
+        boolean anySuccess = false;
+        Exception lastFailure = null;
+        for (String base : l0Urls) {
+            try {
+                byte[] response = OkHttp3Util.post(
+                        AnchorConfiguration.paths(java.util.List.of(base),
+                                ReqCmd.getBalances.name()), body);
+                anySuccess = true;
+                GetBalancesResponse r = jsonmapper.readValue(response, GetBalancesResponse.class);
+                if (r == null || r.getOutputs() == null) {
+                    continue;
                 }
+                for (UTXO utxo : r.getOutputs()) {
+                    if (utxo == null || utxo.getValue() == null
+                            || utxo.getValue().getValue().signum() <= 0) {
+                        continue;
+                    }
+                    String key = utxo.getBlockHashHex() + ":" + utxo.getHashHex()
+                            + ":" + utxo.getIndex();
+                    merged.putIfAbsent(key, utxo);
+                }
+            } catch (Exception e) {
+                lastFailure = e;
+                logger.debug("L0 balance fetch failed from {}: {}", base, e.getMessage());
             }
         }
-        return list;
+        if (!anySuccess && lastFailure != null) {
+            throw lastFailure;
+        }
+        return new ArrayList<>(merged.values());
     }
 
     /**

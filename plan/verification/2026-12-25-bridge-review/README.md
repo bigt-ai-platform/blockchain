@@ -233,3 +233,50 @@ No production deployment, fresh genesis cut or multi-node drill was run.
 - `mvn -o -q -DskipTests package` (full reactor): exit 0.
 - `helper/check-layer-deps.sh`: `layer-dependency guard: OK`.
 - `git diff --check`: clean.
+
+## Eighth pass (2026-12-25): N1–N4 fixed; F5 remains design only
+
+No production deployment, fresh genesis cut or multi-node drill was run.
+
+| Finding | Fix | Tests / evidence |
+|---|---|---|
+| **N1 (critical)** anchor confirmation used node-local history and could abort a valid beacon | `L0AnchorHandler.confirm` derives branch states from the confirming beacon's reward parent and passes them to `AnchorService.processReceivedAnchor` / `validateAndSaveAnchor`; anchor validation, record save and light-client apply use those branch states. Missing branch state fails closed rather than consulting node-local rows. | `L0AnchorHandlerLightClientOrderTest#fullConfirmationUsesBranchStatesInEitherOrderAndRollsBack` (newer-first, older-first, third anchor starting from the older target, rollback parity) |
+| **N2 (critical)** L1 self-anchor read node-local checkpoint | `L1CrosstangleHandler` walks reward ancestry from the block's branch anchor (`prevRewardHash`) to the target chainlength and checks the candidate against that branch checkpoint. Epoch 0 uses deterministic genesis. Missing block/header/incomplete ancestry throws `MissingDependencyException`; proven mismatch throws `BlockInvalidException`. No `getRewardConfirmedAtHeight` read remains in self-anchor checkpoint validation. | `L1SelfAnchorBranchCheckpointTest`: two different local forks yield same branch checkpoint, forged checkpoint rejected, missing ancestry defers, epoch-0 local row ignored |
+| **N3 (high)** first decodable L0 reply could censor anchors or balances | `AnchorService` queries every L0 endpoint independently, collects all decodable states for the source chain, and `selectL0AnchorPlan` tries each against locally buildable certificate chains/checkpoint fields, skipping unusable/lying candidates. `BridgeService.getRemoteBalances` queries every endpoint and unions lock candidates by outpoint, preserving per-lock block/value/destination/light-client proof checks. | `AnchorL0StateFailoverTest` (lying first state skipped, honest second posts; only lying posts none), `BridgeBalanceEndpointMergeTest` (hiding first endpoint mints once from honest second; only bad endpoint mints nothing) |
+| **N4 (high, confirmed)** peg-out work ran inside consensus confirmation | `L0AnchorHandler.confirm` records/confirms the anchor only; it no longer reads `getAnchorByBlockHash` or calls `BridgeService.processPegOut`. `PegOutRetryService` settles the confirmed anchor afterwards and a repeated retry reuses the pending release block. | `AnchorConfirmRetryTest` (confirmation makes zero calls to a failing operator HTTP endpoint / no `processPegOut`), `PegOutRetrySettlementTest` (retry creates one release block; second retry creates none) |
+| **F5 (high)** bridge sidecar conflict slashing | Not implemented; remains design-only in `plan/bridge-sidecar-slashing-design-2026-12-25.md`. | no implementation |
+
+### Mutation checks (working tree restored after each)
+
+- N1: routing confirmation back through local-history `processReceivedAnchor(block, store)` made `L0AnchorHandlerLightClientOrderTest` fail (1 error, `fullConfirmationUsesBranchStatesInEitherOrderAndRollsBack`).
+- N2: restoring the local `getRewardConfirmedAtHeight` checkpoint read made `L1SelfAnchorBranchCheckpointTest` fail (2 failures).
+- N3 anchor: limiting `selectL0AnchorPlan` to the first candidate made `AnchorL0StateFailoverTest` fail (1 failure).
+- N3 balances: limiting `getRemoteBalances` to the first endpoint made `BridgeBalanceEndpointMergeTest` fail (1 failure).
+- N4: restoring `getAnchorByBlockHash` + `processPegOut` inside `confirm` made `AnchorConfirmRetryTest` fail (2 failures/errors, including the failing operator HTTP count).
+
+### Eighth-pass verification (2026-12-25)
+
+- `mvn -q -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- Targeted N1-N4 regressions (`AnchorL0StateFailoverTest`,
+  `BridgeBalanceEndpointMergeTest`, `L1SelfAnchorBranchCheckpointTest`,
+  `PegOutRetrySettlementTest`, `L0AnchorHandlerLightClientOrderTest`,
+  `AnchorConfirmRetryTest`) -> all passed.
+- Three pre-existing servercore DB fixtures were adjusted for the already
+  shipped F2 zero-weight active-validator cap (an absent zero-effective-balance
+  row means weight zero): `LeakedSeedWeightStoreDbTest`,
+  `LeakBranchVisibilityDbTest`, `PrunedAnchorSeedParityDbTest`.
+  `mvn -B verify` then passed the full `bigt-ai-core`, `bigt-ai-servercore`,
+  and `bigt-ai-bridge` modules.
+- Full `mvn -B verify` remains red in `layer0-server` on one pre-existing,
+  unrelated L0 test: `AttestationStallReproIT#laggardVoteFarBelowChainEpochMustStillCount`
+  (`chain stalled before reaching cl 320`). The chain stalls because a
+  weight-only inactivity-leak delta (v2 record) is subtracted in
+  `DatabaseFullBlockStore.applyWeightOnlyLeakDeltas` after
+  `CasperService.applyInactivityLeak` already updated the stake row amount; the
+  seed/bondless validator reaches zero weight and the F2 cap removes it. The
+  failing path is in `CasperService` / `DatabaseFullBlockStore`, which this
+  N1-N4 working tree does not modify. Fixing it changes L0 consensus weight
+  derivation and therefore needs explicit approval plus the shared fresh-genesis
+  cut; it was not included here.

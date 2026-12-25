@@ -745,6 +745,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         if (slots <= 0) {
             throw new BlockInvalidException("bridge anchor validation requires slotsPerEpoch");
         }
+        // N2: every checkpoint comparison is against the block's OWN branch,
+        // never this node's local confirmed-reward table (which can hold a
+        // different fork). Missing ancestry defers; only a proven mismatch is
+        // invalid.
+        Sha256Hash branchAnchor = ReferenceVerdicts.branchAnchorOf(store);
+        if (branchAnchor == null) {
+            throw new VerificationException.MissingDependencyException(
+                    "L1 CROSSTANGLE self-anchor branch anchor is unavailable");
+        }
         long anchorEpoch = anchor.getCheckpointEpoch();
         long anchorHeight = Math.multiplyExact(anchorEpoch, slots);
         if (anchorHeight != anchor.getL1Height()) {
@@ -796,7 +805,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             // The anchor's claimed checkpoint must be the chain's real
             // checkpoint block and confirmed-block root at that epoch.
             Sha256Hash actualAnchorCheckpoint = chainCheckpointAtEpoch(anchorEpoch,
-                    anchor.getL1RewardHeadHash(), store);
+                    anchor.getL1RewardHeadHash(), branchAnchor, store);
             if (!actualAnchorCheckpoint.equals(anchor.getL1RewardHeadHash())) {
                 throw new BlockInvalidException(
                         "L1 CROSSTANGLE LayerAnchor head is not this chain's checkpoint block");
@@ -813,7 +822,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
             long startEpoch = first.getPreviousEpoch();
             Sha256Hash startCheckpoint = chainCheckpointAtEpoch(startEpoch,
-                    first.getPreviousCheckpointHash(), store);
+                    first.getPreviousCheckpointHash(), branchAnchor, store);
             Sha256Hash startRoot = startEpoch == 0 ? Sha256Hash.ZERO_HASH
                     : BridgeLightClientCommitments.confirmedRootForBoundary(store,
                             startCheckpoint, Math.multiplyExact(startEpoch, slots));
@@ -830,7 +839,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 long targetEpoch = cert.getEpoch();
                 long targetHeight = Math.multiplyExact(targetEpoch, slots);
                 Sha256Hash actualTarget = chainCheckpointAtEpoch(targetEpoch,
-                        cert.getBlockHash(), store);
+                        cert.getBlockHash(), branchAnchor, store);
                 if (!actualTarget.equals(cert.getBlockHash())) {
                     throw new BlockInvalidException(
                             "L1 CROSSTANGLE LayerAnchor certificate target is not this chain's checkpoint");
@@ -874,45 +883,85 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     }
 
     private Sha256Hash chainCheckpointAtEpoch(long epoch, Sha256Hash candidate,
-            BlockStoreInterface store) throws Exception {
+            Sha256Hash branchAnchor, BlockStoreInterface store) throws Exception {
         long slots = networkParameters.getSlotsPerEpoch();
         long chainlength = Math.multiplyExact(epoch, slots);
         if (epoch == 0) {
-            return BridgeLightClientCommitments.genesisCheckpointHash(store, networkParameters);
+            // N2: the genesis checkpoint is a chain constant, never this
+            // node's mutable confirmed-reward row at height 0.
+            return net.bigtai.core.UtilGeneseBlock.createGenesis(networkParameters).getHash();
         }
-        net.bigtai.core.TXReward reward = store.getRewardConfirmedAtHeight(chainlength);
-        if (reward != null && reward.getBlockHash() != null) {
-            return reward.getBlockHash();
+        Sha256Hash onBranch = rewardHashAtChainlengthOnBranch(chainlength, branchAnchor, epoch,
+                store);
+        if (candidate != null && !candidate.equals(onBranch)) {
+            throw new BlockInvalidException(
+                    "L1 CROSSTANGLE checkpoint at epoch " + epoch
+                            + " is not this chain's checkpoint block on the branch");
         }
-        if (candidate == null) {
+        return onBranch;
+    }
+
+    /**
+     * Walks the branch's own reward ancestry from its anchor down to
+     * {@code chainlength}. A missing block/header or an ancestry that stops
+     * before the target defers; a block found at a different hash is the
+     * caller's proven mismatch.
+     */
+    private Sha256Hash rewardHashAtChainlengthOnBranch(long chainlength,
+            Sha256Hash branchAnchor, long epoch, BlockStoreInterface store) throws Exception {
+        if (branchAnchor == null) {
             throw new VerificationException.MissingDependencyException(
-                    "checkpoint hash unavailable at epoch " + epoch);
+                    "reward ancestry anchor unavailable for epoch " + epoch);
         }
-        Block block = store.get(candidate);
-        if (block == null) {
-            throw new VerificationException.MissingDependencyException(
-                    "checkpoint block unavailable at epoch " + epoch + ": " + candidate);
-        }
-        if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
-            if (epoch == 0) {
-                return candidate;
+        Sha256Hash cursor = branchAnchor;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && visited.add(cursor)) {
+            Block block;
+            try {
+                block = store.get(cursor);
+            } catch (BlockStoreException e) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unreadable at epoch " + epoch + ": "
+                                + e.getMessage());
             }
-            throw new BlockInvalidException(
-                    "checkpoint candidate at epoch " + epoch + " is the genesis block");
+            if (block == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unavailable at epoch " + epoch + ": " + cursor);
+            }
+            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                throw new BlockInvalidException(
+                        "reward ancestry ends at genesis before checkpoint epoch " + epoch);
+            }
+            if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unavailable at epoch " + epoch + ": " + cursor);
+            }
+            net.bigtai.core.RewardInfo info;
+            try {
+                info = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unreadable at epoch " + epoch + ": "
+                                + e.getMessage());
+            }
+            if (info == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry header unavailable at epoch " + epoch + ": " + cursor);
+            }
+            if (info.getChainlength() == chainlength) {
+                return cursor;
+            }
+            if (info.getChainlength() < chainlength) {
+                throw new BlockInvalidException(
+                        "reward ancestry at chainlength " + info.getChainlength()
+                                + " does not reach checkpoint epoch " + epoch
+                                + " (chainlength " + chainlength + ")");
+            }
+            cursor = info.getPrevRewardHash();
         }
-        net.bigtai.core.RewardInfo info;
-        try {
-            info = new net.bigtai.core.RewardInfo()
-                    .parseChecked(block.getTransactions().get(0).getData());
-        } catch (Exception e) {
-            throw new BlockInvalidException(
-                    "checkpoint candidate at epoch " + epoch + " is not a reward beacon", e);
-        }
-        if (info == null || info.getChainlength() != chainlength) {
-            throw new BlockInvalidException(
-                    "checkpoint candidate at epoch " + epoch + " has wrong chainlength");
-        }
-        return candidate;
+        throw new VerificationException.MissingDependencyException(
+                "reward ancestry is incomplete before checkpoint epoch " + epoch);
     }
 
     private net.bigtai.bridge.lightclient.ValidatorSetSnapshot chainValidatorSetAt(long epoch,

@@ -159,14 +159,18 @@ public class PrunedAnchorSeedParityDbTest {
                 ("v2:" + seedAmount + ":0:" + seedAmount)
                         .getBytes(StandardCharsets.UTF_8));
 
-        assertParity(anchor, 4L, 1, BigInteger.ZERO);
+        // A seed leaked to zero effective balance is dropped from the active
+        // set (the shared cap keeps only positive weights), so both nodes must
+        // expose no active seed.
+        assertParity(anchor, 4L, 0, null);
     }
 
     private void assertParity(Block anchor, long epoch, int expectedSize,
             BigInteger expectedSeedAmount) throws Exception {
         List<StakeRecord> full = store.getActiveStakeDepositsOnAncestryAtPosition(
                 epoch, anchor.getHash(), -1L);
-        assertEquals(expectedSize, full.size(), "full node active seed set");
+        List<StakeRecord> fullActive = positiveWeight(full);
+        assertEquals(expectedSize, fullActive.size(), "full node active seed set");
         if (expectedSeedAmount != null) {
             assertEquals(0, seedAmount(full).compareTo(expectedSeedAmount),
                     "full node seed weight");
@@ -179,11 +183,20 @@ public class PrunedAnchorSeedParityDbTest {
 
         BlockStoreInterface pruned = AncestryFold.branchDerivedActiveStore(store, List.of(), slots);
         List<StakeRecord> prunedRows = pruned.getActiveStakeDepositsOnAncestry(epoch, anchor.getHash());
-        assertEquals(expectedSize, prunedRows.size(), "pruned node active seed set");
+        List<StakeRecord> prunedActive = positiveWeight(prunedRows);
+        assertEquals(expectedSize, prunedActive.size(), "pruned node active seed set");
         if (expectedSeedAmount != null) {
             assertEquals(0, seedAmount(prunedRows).compareTo(expectedSeedAmount),
                     "pruned node seed weight");
         }
+    }
+
+    /** F2: a zero-effective-balance row is not an active validator. */
+    private static List<StakeRecord> positiveWeight(List<StakeRecord> rows) {
+        return rows.stream()
+                .filter(r -> r != null
+                        && net.bigtai.core.StakeWeights.effectiveBalance(r).signum() > 0)
+                .toList();
     }
 
     private BigInteger seedAmount(List<StakeRecord> rows) {
