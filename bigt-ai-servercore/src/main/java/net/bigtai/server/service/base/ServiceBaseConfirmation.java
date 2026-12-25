@@ -2853,6 +2853,10 @@ public abstract class ServiceBaseConfirmation extends ServiceBaseOrder {
 		// Set own output confirmed
 		blockStore.updateRewardConfirmed(block.getBlock().getHash(), confirm);
 		cacheBlockService.evictMaxConfirmedReward();
+		// C4/H4: let the bridge module persist/remove the branch light-client
+		// snapshot for this beacon. Cache write only; never consensus verdict.
+		net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry
+				.onBeaconConfirmed(block.getBlock(), confirm, blockStore);
 	}
 
 	public void confirmToken(BlockWrap block, boolean confirm, BlockStoreInterface blockStore)

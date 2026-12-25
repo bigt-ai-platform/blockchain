@@ -401,4 +401,50 @@ class BlockSaveServiceBatchShapeTest {
                 "L0 keeps its historical one-consolidated-block composition");
         org.junit.jupiter.api.Assertions.assertEquals(2, plainSaved.get(0).getTransactions().size());
     }
+    @Test
+    void crosstangleBatchMessagesAreSplitIntoOneMessageBlocks() throws Exception {
+        TestParams params = new OrderParams();
+        Block bridgeBatch = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction first = new Transaction(params);
+        first.setDataClassName("LayerAnchor");
+        first.setData(new byte[] { 1 });
+        Transaction second = new Transaction(params);
+        second.setDataClassName("BridgeBurnInfo");
+        second.setData(new byte[] { 2 });
+        bridgeBatch.addTransaction(first);
+        bridgeBatch.addTransaction(second);
+        BatchBlock row = batchRow(bridgeBatch);
+
+        DurableAdmissionStore store = org.mockito.Mockito.mock(DurableAdmissionStore.class);
+        org.mockito.Mockito.when(store.getBatchBlockList()).thenReturn(List.of(row));
+        StoreService storeService = org.mockito.Mockito.mock(StoreService.class);
+        org.mockito.Mockito.when(storeService.getStore()).thenReturn(store);
+        CacheBlockPrototypeService prototypes = org.mockito.Mockito.mock(CacheBlockPrototypeService.class);
+        org.mockito.Mockito.when(prototypes.getBlockPrototype(store))
+                .thenAnswer(invocation -> Block.setBlock7(params, Sha256Hash.ZERO_HASH,
+                        Sha256Hash.ZERO_HASH, BlockType.BLOCKTYPE_TRANSFER.name(), 0, 0));
+
+        List<Block> saved = new ArrayList<>();
+        BlockSaveService saver = new BlockSaveService() {
+            @Override
+            public void saveBatchBlock(Block block, BlockStoreInterface blockStore) {
+                saved.add(block);
+            }
+        };
+        saver.networkParameters = params;
+        saver.storeService = storeService;
+        saver.cacheBlockPrototypeService = prototypes;
+        saver.batchBlocks();
+
+        org.junit.jupiter.api.Assertions.assertEquals(2, saved.size(),
+                "C1/H2: each CROSSTANGLE message must get its own block");
+        for (Block block : saved) {
+            org.junit.jupiter.api.Assertions.assertEquals(BlockType.BLOCKTYPE_CROSSTANGLE,
+                    block.getBlockType());
+            org.junit.jupiter.api.Assertions.assertEquals(1, block.getTransactions().size(),
+                    "a bridge block must carry exactly one message");
+        }
+    }
+
 }

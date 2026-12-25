@@ -189,3 +189,18 @@ Key requirements:
 - [ ] Run the bridge drill (lock, mint, burn, anchor, release) before opening
       the bridge: see `plan/verification/2026-12-24-bridge-review/README.md`.
 - [ ] Investigate any per-address drift before announcing the chain back.
+
+
+---
+
+## Fresh-chain duty migration
+
+A fresh ORDER seed has `activatedEpoch=0 <= chainEpoch`, so
+`ValidatorDutyService` refuses its first vote and the chain never finalizes
+until it holds a duty guard row. `prod-order.sh reset --yes` now passes
+`-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0` to every
+node for the first start. If starting a freshly cut chain manually, export
+`ORDER_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"`
+(pair it with `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 hash>:<L0 set>`). Remove both
+properties once each seed has logged its first migration WARN and holds a
+guard row; never leave floor 0 configured on an established chain.

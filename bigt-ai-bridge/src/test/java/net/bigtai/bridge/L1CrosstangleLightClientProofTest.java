@@ -1,11 +1,14 @@
 package net.bigtai.bridge;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -25,6 +28,7 @@ import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.Coin;
 import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
@@ -41,12 +45,15 @@ import net.bigtai.utils.Json;
 
 class L1CrosstangleLightClientProofTest {
 
-    private static BlockStoreInterface posStore(Map<String, byte[]> pos) {
+    private static BlockStoreInterface posStore(Map<String, byte[]> pos,
+            Map<Sha256Hash, Block> blocks) {
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 L1CrosstangleLightClientProofTest.class.getClassLoader(),
                 new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
                     String name = method.getName();
                     switch (name) {
+                        case "get":
+                            return blocks.get(args[0]);
                         case "getPosState":
                             return pos.get(args[0] + "\u0000" + args[1]);
                         case "savePosState": {
@@ -93,6 +100,56 @@ class L1CrosstangleLightClientProofTest {
         tx.setData(Json.jsonmapper().writeValueAsBytes(data));
         tx.addOutput(Coin.valueOf(amount, NetworkParameters.BIGT_AI_TOKENID), beneficiary);
         return tx;
+    }
+
+
+    @Test
+    void junkLayerAnchorOnL1IsRejected() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Map<String, byte[]> pos = new HashMap<>();
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        BlockStoreInterface store = posStore(pos, blocks);
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
+
+        Block junk = Block.createBlock(params, genesis, genesis);
+        junk.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction junkTx = new Transaction(params);
+        junkTx.setDataClassName("LayerAnchor");
+        junkTx.setData(new byte[] { 1, 2, 3, 4 });
+        junk.addTransaction(junkTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(junk).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "H3: arbitrary LayerAnchor bytes must not be accepted for free on L1");
+
+        Block wrongChain = Block.createBlock(params, genesis, genesis);
+        wrongChain.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        LayerAnchor anchor = new LayerAnchor("other-chain", "other-chain:32",
+                Sha256Hash.of("head".getBytes()), 32, Sha256Hash.of("root".getBytes()), null,
+                new net.bigtai.core.MerkleProof(), null);
+        Transaction anchorTx = new Transaction(params);
+        anchorTx.setDataClassName("LayerAnchor");
+        anchorTx.setData(anchor.toByteArray());
+        wrongChain.addTransaction(anchorTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(wrongChain).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "H3: a LayerAnchor naming another chain must not be valid on L1");
+
+        Block noProof = Block.createBlock(params, genesis, genesis);
+        noProof.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        LayerAnchor bare = new LayerAnchor(params.getChainId(),
+                params.getChainId() + ":32", Sha256Hash.of("bare-head".getBytes()), 32,
+                Sha256Hash.of("bare-root".getBytes()), null, null, null);
+        bare.setCheckpointEpoch(1);
+        Transaction bareTx = new Transaction(params);
+        bareTx.setDataClassName("LayerAnchor");
+        bareTx.setData(bare.toByteArray());
+        noProof.addTransaction(bareTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(noProof).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "H3: a canonical LayerAnchor without a valid SPV proof must be rejected on L1");
     }
 
     @Test
@@ -152,13 +209,16 @@ class L1CrosstangleLightClientProofTest {
         String proofHex = Utils.HEX.encode(bundle.toByteArray());
 
         Map<String, byte[]> pos = new HashMap<>();
-        BlockStoreInterface store = posStore(pos);
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        BlockStoreInterface store = posStore(pos, blocks);
         L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
         Block mintBlock = Block.createBlock(params, genesis, genesis);
         mintBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
         mintBlock.addTransaction(issuance(params, beneficiary, amount, lockBlockHash, proofHex));
         SolidityState accepted = handler.checkFull(SolidityContext.builder()
-                .block(mintBlock).store(store).throwExceptions(true).build());
+                .block(mintBlock).store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build());
         assertFalse(accepted.isFailState(), "a valid L0 finality/inclusion proof must authorize minting");
 
         // Justified-but-not-final must be rejected by L1 mint validation.
@@ -169,21 +229,24 @@ class L1CrosstangleLightClientProofTest {
         nonFinalBlock.addTransaction(issuance(params, beneficiary, amount, lockBlockHash,
                 Utils.HEX.encode(nonFinal.toByteArray())));
         assertTrue(handler.checkFull(SolidityContext.builder().block(nonFinalBlock)
-                .store(store).throwExceptions(true).build()).isFailState(),
+                .store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build()).isFailState(),
                 "a justified but non-final checkpoint must not authorize a mint");
 
         Block missingProofBlock = Block.createBlock(params, genesis, genesis);
         missingProofBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
         missingProofBlock.addTransaction(issuance(params, beneficiary, amount, lockBlockHash, null));
         assertTrue(handler.checkFull(SolidityContext.builder().block(missingProofBlock)
-                .store(store).throwExceptions(true).build()).isFailState(),
+                .store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build()).isFailState(),
                 "light-client issuance without a proof must fail closed");
 
         Block wrongAmountBlock = Block.createBlock(params, genesis, genesis);
         wrongAmountBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
         wrongAmountBlock.addTransaction(issuance(params, beneficiary, amount + 1, lockBlockHash, proofHex));
         assertTrue(handler.checkFull(SolidityContext.builder().block(wrongAmountBlock)
-                .store(store).throwExceptions(true).build()).isFailState(),
+                .store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build()).isFailState(),
                 "a proof for a different lock amount must not authorize a larger mint");
 
         // C2: a standalone data-only light-client update advances the L1 view of
@@ -197,14 +260,156 @@ class L1CrosstangleLightClientProofTest {
         updateTx.setData(update.toByteArray());
         updateBlock.addTransaction(updateTx);
         assertFalse(handler.checkFull(SolidityContext.builder().block(updateBlock)
-                .store(store).throwExceptions(true).build()).isFailState(),
+                .store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build()).isFailState(),
                 "a valid standalone light-client update must be accepted");
 
-        BridgeLightClientStore.apply("L0",
-                new BridgeLightClientState("L0", 2, checkpoint2, root2, set0),
-                Sha256Hash.of("update-confirmed".getBytes()), store);
-        assertTrue(handler.checkFull(SolidityContext.builder().block(updateBlock)
-                .store(store).throwExceptions(true).build()).isFailState(),
-                "a light-client update that does not advance the state must be rejected");
+        // A tampered update target must still be rejected against branch state.
+        BridgeLightClientUpdate tamperedUpdate = new BridgeLightClientUpdate("L0", 1,
+                Sha256Hash.of("wrong-target".getBytes()), root,
+                List.of(certificate, finalityLink));
+        Block tamperedUpdateBlock = Block.createBlock(params, genesis, genesis);
+        tamperedUpdateBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction tamperedUpdateTx = new Transaction(params);
+        tamperedUpdateTx.setDataClassName(L1CrosstangleHandler.BRIDGE_UPDATE_DATA_CLASS);
+        tamperedUpdateTx.setData(tamperedUpdate.toByteArray());
+        tamperedUpdateBlock.addTransaction(tamperedUpdateTx);
+        assertTrue(handler.checkFull(SolidityContext.builder().block(tamperedUpdateBlock)
+                .store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build()).isFailState(),
+                "a light-client update whose target does not match its proof must be rejected");
     }
+
+    private static BridgeCheckpointCertificate cert(String chainId, long prevEpoch,
+            Sha256Hash prevCheckpoint, long epoch, Sha256Hash checkpoint, Sha256Hash root,
+            ValidatorSetSnapshot set, PQKey signer) {
+        Sha256Hash digest = BridgeCheckpointDigest.signingDigest(chainId, prevEpoch,
+                prevCheckpoint, epoch, checkpoint, set.getHash(), root);
+        return new BridgeCheckpointCertificate(chainId, prevEpoch, prevCheckpoint, epoch,
+                checkpoint, set.getHash(), root, set,
+                List.of(new BridgeCheckpointCertificate.Signature(signer.getPubKey(),
+                        signer.sign(digest).serialize())));
+    }
+
+    private static Block updateBlock(TestParams params, Block genesis,
+            BridgeLightClientUpdate update) throws Exception {
+        Block block = Block.createBlock(params, genesis, genesis);
+        block.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName(L1CrosstangleHandler.BRIDGE_UPDATE_DATA_CLASS);
+        tx.setData(update.toByteArray());
+        block.addTransaction(tx);
+        return block;
+    }
+
+    private static Block rewardBeacon(TestParams params, Sha256Hash prevReward, long chainlength) {
+        Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), chainlength, 0);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setDataClassName("RewardInfo");
+        rewardTx.setData(new RewardInfo(prevReward, new HashSet<>(), chainlength).toByteArray());
+        beacon.addTransaction(rewardTx);
+        return beacon;
+    }
+
+    private static SolidityContext confirmCtx(Block block, BlockStoreInterface store,
+            Sha256Hash confirmingBeacon, boolean confirm) {
+        return SolidityContext.builder().block(block).blockHash(block.getHash()).chainlength(1)
+                .confirmation(confirm).confirmingBeacon(confirmingBeacon).store(store).build();
+    }
+
+    private static void seedIssuanceSnapshot(String sourceChainId, Sha256Hash beaconHash,
+            List<BridgeLightClientState> states, BlockStoreInterface store) throws Exception {
+        Method m = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        m.setAccessible(true);
+        m.invoke(null, false, sourceChainId, beaconHash, states, store);
+    }
+
+    @Test
+    void standaloneUpdatesConfirmInEitherOrderAndReorgRestoresState() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("upd-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("upd-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("upd-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("upd-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("upd-cp4".getBytes());
+        Sha256Hash cp5 = Sha256Hash.of("upd-cp5".getBytes());
+        Sha256Hash cp6 = Sha256Hash.of("upd-cp6".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("upd-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("upd-r2".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("upd-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("upd-r4".getBytes());
+        Sha256Hash r5 = Sha256Hash.of("upd-r5".getBytes());
+        Sha256Hash r6 = Sha256Hash.of("upd-r6".getBytes());
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+
+        BridgeCheckpointCertificate c01 = cert("L0", 0, cp0, 1, cp1, r1, set, validator);
+        BridgeCheckpointCertificate c12 = cert("L0", 1, cp1, 2, cp2, r2, set, validator);
+        BridgeCheckpointCertificate c23 = cert("L0", 2, cp2, 3, cp3, r3, set, validator);
+        BridgeCheckpointCertificate c34 = cert("L0", 3, cp3, 4, cp4, r4, set, validator);
+        BridgeCheckpointCertificate c45 = cert("L0", 4, cp4, 5, cp5, r5, set, validator);
+        BridgeCheckpointCertificate c56 = cert("L0", 5, cp5, 6, cp6, r6, set, validator);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        BridgeLightClientUpdate u2 = new BridgeLightClientUpdate("L0", 1, cp1, r1,
+                List.of(c01, c12));
+        BridgeLightClientUpdate u4 = new BridgeLightClientUpdate("L0", 3, cp3, r3,
+                List.of(c01, c12, c23, c34));
+        BridgeLightClientUpdate u6 = new BridgeLightClientUpdate("L0", 5, cp5, r5,
+                List.of(c45, c56));
+        Block b2 = updateBlock(params, genesis, u2);
+        Block b4 = updateBlock(params, genesis, u4);
+        Block b6 = updateBlock(params, genesis, u6);
+        Block beacon1 = rewardBeacon(params, genesis.getHash(), 1);
+        Block beacon2 = rewardBeacon(params, beacon1.getHash(), 2);
+
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
+        TestBridgeStore fake1 = new TestBridgeStore();
+        fake1.blocks.put(genesis.getHash(), genesis);
+        fake1.blocks.put(beacon1.getHash(), beacon1);
+        fake1.blocks.put(beacon2.getHash(), beacon2);
+        handler.confirm(confirmCtx(b2, fake1.proxy(), beacon1.getHash(), true));
+        handler.confirm(confirmCtx(b4, fake1.proxy(), beacon1.getHash(), true));
+
+        TestBridgeStore fake2 = new TestBridgeStore();
+        fake2.blocks.put(genesis.getHash(), genesis);
+        fake2.blocks.put(beacon1.getHash(), beacon1);
+        fake2.blocks.put(beacon2.getHash(), beacon2);
+        handler.confirm(confirmCtx(b4, fake2.proxy(), beacon1.getHash(), true));
+        handler.confirm(confirmCtx(b2, fake2.proxy(), beacon1.getHash(), true));
+
+        BridgeLightClientState state4 = BridgeLightClientStore.current("L0", params,
+                fake1.proxy());
+        assertEquals(4, state4.getEpoch());
+        assertEquals(cp4, state4.getCheckpointHash());
+        assertEquals(state4, BridgeLightClientStore.current("L0", params, fake2.proxy()),
+                "C4: L1 update confirmation order must not change the resulting branch state");
+
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        List<BridgeLightClientState> snapshot = List.of(
+                boot, new BridgeLightClientState("L0", 2, cp2, r2, set), state4);
+        seedIssuanceSnapshot("L0", beacon1.getHash(), snapshot, fake1.proxy());
+        seedIssuanceSnapshot("L0", beacon1.getHash(), snapshot, fake2.proxy());
+        handler.confirm(confirmCtx(b6, fake1.proxy(), beacon2.getHash(), true));
+        handler.confirm(confirmCtx(b6, fake2.proxy(), beacon2.getHash(), true));
+        BridgeLightClientState state6 = BridgeLightClientStore.current("L0", params,
+                fake1.proxy());
+        assertEquals(6, state6.getEpoch());
+        assertEquals(cp6, state6.getCheckpointHash());
+        assertEquals(state6, BridgeLightClientStore.current("L0", params, fake2.proxy()));
+
+        handler.confirm(confirmCtx(b6, fake1.proxy(), beacon2.getHash(), false));
+        handler.confirm(confirmCtx(b6, fake2.proxy(), beacon2.getHash(), false));
+        assertEquals(state4, BridgeLightClientStore.current("L0", params, fake1.proxy()));
+        assertEquals(state4, BridgeLightClientStore.current("L0", params, fake2.proxy()),
+                "C4: unconfirming the L1 update restores the earlier branch state identically");
+    }
+
 }

@@ -74,6 +74,82 @@ public class BridgeProofBundleTest {
         assertNull(parsedBlockProof.verify(params, Sha256Hash.of("wrong-root".getBytes())));
     }
 
+
+    private static Transaction paddedTx(TestParams params, int targetSize) throws Exception {
+        Transaction tx = new Transaction(params);
+        int dataLen = Math.max(0, targetSize - tx.bitcoinSerialize().length);
+        for (int i = 0; i < 12; i++) {
+            tx.setData(new byte[dataLen]);
+            int actual = tx.bitcoinSerialize().length;
+            if (actual == targetSize) {
+                return tx;
+            }
+            dataLen += targetSize - actual;
+            if (dataLen < 0) {
+                throw new IllegalStateException("target transaction size too small: " + targetSize);
+            }
+        }
+        throw new IllegalStateException("could not size transaction to " + targetSize
+                + " (got " + tx.bitcoinSerialize().length + ")");
+    }
+
+    private static Block singletonBlock(TestParams params, BlockType type, Transaction tx) {
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block block = Block.createBlock(params, genesis, genesis);
+        block.setBlockType(type);
+        block.addTransaction(tx);
+        return block;
+    }
+
+    private static BridgeProofBundle bundleFor(Block block, Transaction tx) throws Exception {
+        Sha256Hash blockHash = block.getHash();
+        List<Sha256Hash> confirmed = List.of(blockHash);
+        Sha256Hash root = MerkleProof.computeRoot(confirmed);
+        MerkleProof blockProof = MerkleProof.buildProofFor(confirmed, blockHash);
+        BlockMerkleProof txProof = BlockMerkleProof.build(
+                List.of(tx.getWitnessHash()), 0);
+        return BridgeProofBundle.parse(new BridgeProofBundle("L0", 1,
+                Sha256Hash.of("checkpoint".getBytes()), root, List.of(),
+                block.bitcoinSerialize(), 0, txProof, blockProof).toByteArray());
+    }
+
+    @Test
+    public void transferBlockCarryingBurnPayloadIsNotAValidBurnProof() throws Exception {
+        TestParams params = new TestParams();
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("BridgeBurnInfo");
+        tx.setData(new byte[] { 1, 2, 3 });
+        Block block = singletonBlock(params, BlockType.BLOCKTYPE_TRANSFER, tx);
+        assertNull(bundleFor(block, tx).verifyBlock(params),
+                "C1: L0 must never accept a burn proof pointing at an ordinary TRANSFER block");
+
+        Sha256Hash blockHash = block.getHash();
+        List<Sha256Hash> confirmed = List.of(blockHash);
+        Sha256Hash root = MerkleProof.computeRoot(confirmed);
+        MerkleProof blockProof = MerkleProof.buildProofFor(confirmed, blockHash);
+        BlockMerkleProof txProof = BlockMerkleProof.build(List.of(tx.getWitnessHash()), 0);
+        BridgeBlockProof raw = new BridgeBlockProof(block.bitcoinSerialize(), 0, txProof,
+                blockProof);
+        assertNull(raw.verify(params, root),
+                "C1: the shared proof verifier must reject non-CROSSTANGLE blocks");
+    }
+
+    @Test
+    public void sourceMessageCapAcceptsMaximumAndRejectsOneByteOver() throws Exception {
+        TestParams params = new TestParams();
+        Transaction maxTx = paddedTx(params,
+                BridgeProofService.MAX_SOURCE_MESSAGE_BYTES);
+        Block maxBlock = singletonBlock(params, BlockType.BLOCKTYPE_CROSSTANGLE, maxTx);
+        assertNotNull(bundleFor(maxBlock, maxTx).verifyBlock(params),
+                "H2: a maximum-size bridge source message must fit the proof budget");
+
+        Transaction overTx = paddedTx(params,
+                BridgeProofService.MAX_SOURCE_MESSAGE_BYTES + 1);
+        Block overBlock = singletonBlock(params, BlockType.BLOCKTYPE_CROSSTANGLE, overTx);
+        assertNull(bundleFor(overBlock, overTx).verifyBlock(params),
+                "H2: a source message over the proof budget must be rejected");
+    }
+
     @Test
     public void proofBundleProvesTransactionAtIndexOtherThanZero() throws Exception {
         TestParams params = new TestParams();
@@ -101,9 +177,9 @@ public class BridgeProofBundleTest {
                 Sha256Hash.of("checkpoint".getBytes()), root, List.of(),
                 block.bitcoinSerialize(), 1, txProof, blockProof);
         BridgeProofBundle parsed = BridgeProofBundle.parse(bundle.toByteArray());
-        BridgeProofBundle.VerifiedLock verified = parsed.verifyBlock(params);
-        assertNotNull(verified);
-        assertEquals(blockHash, verified.getBlockHash());
-        assertEquals(lock.getHash(), verified.getTransaction().getHash());
+        // C1/H2: a CROSSTANGLE block with more than one transaction is never a
+        // valid proof target, even if the inclusion proof itself is correct.
+        assertNull(parsed.verifyBlock(params),
+                "a multi-message CROSSTANGLE block must not verify as a lock proof");
     }
 }

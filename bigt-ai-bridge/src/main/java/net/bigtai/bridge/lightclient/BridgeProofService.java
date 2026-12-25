@@ -50,6 +50,14 @@ public final class BridgeProofService {
      * JSON overhead), so the chain itself must stay well below that.
      */
     public static final int MAX_CERTIFICATE_CHAIN_BYTES = 380 * 1024;
+    /**
+     * H2 (latest review): consensus cap on a bridge source-message transaction
+     * (a lock or a burn) that must later be embedded in a proof. The source
+     * block bytes plus the certificate budget have to fit inside a 1 MiB
+     * outer transaction (hex doubles the bytes), so a message larger than this
+     * could never be proven and would strand its vault.
+     */
+    public static final int MAX_SOURCE_MESSAGE_BYTES = 104 * 1024;
 
     public static final String CERTIFICATE_SERVICE = "bridge_certificate";
     private static final String CERTIFICATE_PREFIX = "link_";

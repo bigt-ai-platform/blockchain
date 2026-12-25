@@ -33,6 +33,7 @@ import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.ReqCmd;
 import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.utils.Json;
@@ -239,31 +240,70 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 "no confirmed wrapped bc UTXO of " + AMOUNT + " sat minted by this drill on L1");
         String l0Recipient = Address.fromHash160(networkParameters, key.getPubKeyHash()).toBase58();
         String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
+        long burnFee = Long.getLong("bridge.drill.feeSat",
+                networkParameters.getDefaultFee());
+        BigInteger feeAmount = BigInteger.valueOf(burnFee);
+        UTXO feeSource = null;
+        if (burnFee > 0) {
+            // C2: a native BIG burn destroys AMOUNT and must PAY the chain fee
+            // on top of it; spend a separate confirmed output for the fee.
+            for (UTXO u : utxos(l1Url, key, true)) {
+                if (outpointKey(u).equals(outpointKey(burnSource))) {
+                    continue;
+                }
+                if (u.getValue().getValue().compareTo(feeAmount) >= 0) {
+                    feeSource = u;
+                    break;
+                }
+            }
+            assertNotNull(feeSource,
+                    "no separate confirmed L1 UTXO of " + feeAmount + " sat to pay the burn fee");
+        }
         Transaction burnTx = new Transaction(networkParameters);
         burnTx.setVersion(PQConstants.TX_PQ_VERSION);
         burnTx.setToAddressInSubtangle(key.getPubKeyHash());
         burnTx.setDataClassName(BridgeBurnInfo.DATA_CLASS);
         burnTx.setData(new BridgeBurnInfo(CHAIN_ID, vaultRef, l0Recipient,
                 AMOUNT.longValueExact(), tokenIdHex).toBytes());
-        FreeStandingTransactionOutput burnSourceOut =
-                new FreeStandingTransactionOutput(networkParameters, burnSource);
-        burnTx.addInput(burnSource.getBlockHash(), burnSourceOut);
-        burnTx.getInputs().get(0).getOutpoint().connectedOutput = burnSourceOut;
-        Sha256Hash burnSighash = burnTx.hashForSignature(0, burnSource.getScript().getProgram(),
-                Transaction.SigHash.ALL, false);
-        burnTx.getInputs().get(0).setScriptSig(
-                ScriptBuilder.createInputScriptForPQ(key.sign(burnSighash), key));
+        List<UTXO> burnInputs = new ArrayList<>();
+        burnInputs.add(burnSource);
+        if (feeSource != null) {
+            burnInputs.add(feeSource);
+        }
+        for (UTXO sourceUtxo : burnInputs) {
+            FreeStandingTransactionOutput connected =
+                    new FreeStandingTransactionOutput(networkParameters, sourceUtxo);
+            burnTx.addInput(sourceUtxo.getBlockHash(), connected);
+            burnTx.getInputs().get(burnTx.getInputs().size() - 1)
+                    .getOutpoint().connectedOutput = connected;
+        }
+        if (feeSource != null) {
+            BigInteger change = feeSource.getValue().getValue().subtract(feeAmount);
+            if (change.signum() > 0) {
+                burnTx.addOutput(new net.bigtai.core.Coin(change,
+                        NetworkParameters.BIGT_AI_TOKENID),
+                        Address.fromHash160(networkParameters, key.getPubKeyHash()));
+            }
+        }
+        for (int i = 0; i < burnInputs.size(); i++) {
+            UTXO sourceUtxo = burnInputs.get(i);
+            Sha256Hash burnSighash = burnTx.hashForSignature(i,
+                    sourceUtxo.getScript().getProgram(), Transaction.SigHash.ALL, false);
+            burnTx.getInputs().get(i).setScriptSig(
+                    ScriptBuilder.createInputScriptForPQ(key.sign(burnSighash), key));
+        }
         String burnTxId = burnTx.getHashAsString();
         l1Wallet.submitTransaction(burnTx);
-        log.info("burn submitted on L1: txid={} amount={} vaultRef={} recipient={}",
-                burnTxId, AMOUNT, vaultRef, l0Recipient);
+        log.info("burn submitted on L1: txid={} amount={} fee={} vaultRef={} recipient={}",
+                burnTxId, AMOUNT, feeAmount, vaultRef, l0Recipient);
         String burnStatus = waitForTxStatus(l1Url, burnTxId, "CONFIRMED", BURN_TIMEOUT_SEC);
         assertEquals("CONFIRMED", burnStatus, "burn transaction did not confirm on L1");
         log.info("burn confirmed on L1: {}", burnTxId);
         BigInteger l1AfterBurn = confirmedBig(l1Url, key);
-        log.info("L1 balance after burn: {} (expected {})", l1AfterBurn, l1AfterMint.subtract(AMOUNT));
-        assertEquals(l1AfterMint.subtract(AMOUNT), l1AfterBurn,
-                "L1 wrapped bc was not reduced by exactly the burned amount");
+        BigInteger expectedAfterBurn = l1AfterMint.subtract(AMOUNT).subtract(feeAmount);
+        log.info("L1 balance after burn: {} (expected {})", l1AfterBurn, expectedAfterBurn);
+        assertEquals(expectedAfterBurn, l1AfterBurn,
+                "L1 wrapped bc must decrease by exactly AMOUNT + the explicit fee");
 
         // --- 5) Anchor to L0 + 6) release on L0 -----------------------------
         Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
@@ -273,6 +313,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
                 l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
+        verifyWrappedSupplyMatchesVault(key, vaultAddress);
 
         log.info("BRIDGE DRILL OK: lock={} -> gap {}s (epoch {} -> {}) -> mint {} -> burn {} "
                         + "-> anchor {} -> release (L0 {} -> {})",
@@ -415,6 +456,73 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
 
     private static String outpointKey(UTXO u) {
         return u.getBlockHash().toString() + ":" + u.getIndex();
+    }
+
+    /**
+     * C2: every wrapped bc on L1 must be backed 1:1 by collateral still locked
+     * in the L0 vault. The burn fee is paid by the sender to validators, not
+     * minted on either side, so total wrapped supply and vault collateral
+     * return to the same value after lock -> mint -> burn -> anchor -> release.
+     */
+    private void verifyWrappedSupplyMatchesVault(PQKey key, String vaultAddress)
+            throws Exception {
+        BigInteger supply = BigInteger.ZERO;
+        BigInteger locked = BigInteger.ZERO;
+        long deadline = System.currentTimeMillis() + 120_000L;
+        do {
+            supply = openTokenSupply(l1Url, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
+            String vaultHash160 = Utils.HEX.encode(
+                    Address.fromBase58(networkParameters, vaultAddress).getHash160());
+            locked = confirmedTokenBalance(contextRoot, vaultHash160);
+            if (supply.equals(locked)) {
+                log.info("C2 supply check: wrapped L1 supply {} == L0 vault collateral {}",
+                        supply, locked);
+                return;
+            }
+            Thread.sleep(2000);
+        } while (System.currentTimeMillis() < deadline);
+        assertEquals(locked, supply,
+                "C2: wrapped L1 supply must equal locked L0 vault collateral");
+    }
+
+    private BigInteger confirmedTokenBalance(String baseUrl, String hash160Hex) throws Exception {
+        BigInteger sum = BigInteger.ZERO;
+        for (UTXO u : utxosByHash160(baseUrl, hash160Hex, true)) {
+            sum = sum.add(u.getValue().getValue());
+        }
+        return sum;
+    }
+
+    private BigInteger openTokenSupply(String baseUrl, String tokenIdHex) throws Exception {
+        BigInteger total = BigInteger.ZERO;
+        long offset = 0L;
+        for (int pageCount = 0; pageCount < 10_000; pageCount++) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("tokenid", tokenIdHex);
+            request.put("offset", offset);
+            request.put("count", 2000);
+            byte[] raw = post(baseUrl + ReqCmd.outputsOfTokenid.name(), request);
+            GetOutputsResponse page = Json.jsonmapper().readValue(raw, GetOutputsResponse.class);
+            if (page != null && page.getOutputs() != null) {
+                for (UTXO u : page.getOutputs()) {
+                    if (u == null || u.getValue() == null || u.isSpent()) {
+                        continue;
+                    }
+                    if (!Arrays.equals(NetworkParameters.BIGT_AI_TOKENID,
+                            u.getValue().getTokenid())) {
+                        continue;
+                    }
+                    total = total.add(u.getValue().getValue());
+                }
+            }
+            Long next = page == null ? null : page.getNextOffset();
+            boolean hasMore = page != null && Boolean.TRUE.equals(page.getHasMore());
+            if (!hasMore || next == null || next <= offset) {
+                break;
+            }
+            offset = next;
+        }
+        return total;
     }
 
     private String waitForVaultOutpoint(String vaultAddress, String txId, int timeoutSec) throws Exception {

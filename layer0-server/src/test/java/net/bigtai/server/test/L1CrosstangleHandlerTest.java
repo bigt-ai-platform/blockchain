@@ -287,14 +287,24 @@ public class L1CrosstangleHandlerTest extends AbstractIntegrationTest {
 
     @Test
     public void testAcceptsDataOnlyCrosstangle() throws Exception {
-        // A data-only message (e.g. a locally-created anchor) has no outputs and
-        // is not a mint, so it passes.
+        // A non-anchor data-only message has no outputs and is not a mint, so
+        // it passes (LayerAnchor itself is validated separately).
         Transaction tx = new Transaction(networkParameters);
-        tx.setDataClassName("LayerAnchor");
+        tx.setDataClassName("BridgeMemo");
         tx.setData("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         SolidityState state = check(crosstangleBlock(tx));
         assertEquals(SolidityState.State.Success, state.getState(),
                 "a data-only CROSSTANGLE message must be accepted");
+    }
+
+    @Test
+    public void testRejectsJunkLayerAnchorData() throws Exception {
+        // H3: a junk LayerAnchor used to be a free, valid data-only message.
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName("LayerAnchor");
+        tx.setData("{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(check(crosstangleBlock(tx)).isFailState(),
+                "junk LayerAnchor data must be rejected on L1");
     }
 
     @Test

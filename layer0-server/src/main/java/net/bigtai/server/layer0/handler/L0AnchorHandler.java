@@ -109,7 +109,29 @@ public class L0AnchorHandler implements BlockTypeHandler {
      */
     private void validateCrosstangle(Block block, BlockStoreInterface store, long slotsPerEpoch,
             NetworkParameters params, Sha256Hash branchAnchor) throws Exception {
+        // C1/H2: a bridge message is the sole transaction in a CROSSTANGLE
+        // block, so a lock/release/anchor can never be merged with another
+        // message and every lock's block identity is unique.
+        if (block.getTransactions() == null || block.getTransactions().size() != 1) {
+            throw new BlockInvalidException(
+                    "L0 CROSSTANGLE block must contain exactly one bridge message (got "
+                            + (block.getTransactions() == null ? 0
+                                    : block.getTransactions().size()) + ")");
+        }
         for (Transaction tx : block.getTransactions()) {
+            // H2: cap lock/message transactions to the proof budget. A release
+            // is not proven on L1 and may be larger (M-of-N vault scriptSig);
+            // an anchor carries its own proof and is capped by MAX_TX_BYTES.
+            String dataClass = tx.getDataClassName();
+            boolean anchorMessage = "LayerAnchor".equals(dataClass);
+            boolean releaseMessage = "VaultReleaseInfo".equals(dataClass);
+            if (!anchorMessage && !releaseMessage
+                    && tx.bitcoinSerialize().length
+                            > net.bigtai.bridge.lightclient.BridgeProofService.MAX_SOURCE_MESSAGE_BYTES) {
+                throw new BlockInvalidException(
+                        "L0 CROSSTANGLE message exceeds the bridge proof budget: "
+                                + tx.bitcoinSerialize().length);
+            }
             Map<String, Coin> valueIn = new HashMap<>();
             Map<String, Coin> valueOut = new HashMap<>();
             for (int j = 0; j < tx.getInputs().size(); j++) {
@@ -503,28 +525,57 @@ public class L0AnchorHandler implements BlockTypeHandler {
      */
     @Override
     public String referenceConflictKey(Block block) {
-        return anchorConflictKey(block);
+        java.util.List<String> keys = referenceConflictKeys(block);
+        return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    /**
+     * C3: an empty anchor must not veto an anchor carrying burns at the same
+     * height. Empty anchors stay unique by (chainId, height); an anchor with
+     * burns is keyed by each burn identity so one accepted burn cannot be
+     * embedded twice while an unrelated empty anchor does not conflict.
+     */
+    @Override
+    public java.util.List<String> referenceConflictKeys(Block block) {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                || block.getTransactions() == null) {
+            return keys;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
+                continue;
+            }
+            try {
+                LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
+                if (anchor.getChainId() == null || anchor.getChainId().isEmpty()
+                        || anchor.getL1Height() < 0) {
+                    return java.util.List.of();
+                }
+                java.util.List<LayerAnchor.AnchorBurn> burns = anchor.getBurns();
+                if (burns.isEmpty()) {
+                    keys.add("anchor-empty:" + anchor.getChainId() + ":" + anchor.getL1Height());
+                } else {
+                    for (LayerAnchor.AnchorBurn burn : burns) {
+                        if (burn == null) {
+                            continue;
+                        }
+                        keys.add("anchor-burn:" + anchor.getChainId() + ":"
+                                + burn.getVaultRef() + ":" + burn.getAmount() + ":"
+                                + burn.getTokenIdHex() + ":" + burn.getRecipient());
+                    }
+                }
+                return keys;
+            } catch (Exception e) {
+                return java.util.List.of();
+            }
+        }
+        return keys;
     }
 
     public static String anchorConflictKey(Block block) {
-        if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
-                || block.getTransactions() == null) {
-            return null;
-        }
-        for (Transaction tx : block.getTransactions()) {
-            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
-                try {
-                    LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
-                    if (anchor.getChainId() != null && anchor.getChainId().length() > 0
-                            && anchor.getL1Height() >= 0) {
-                        return "anchor:" + anchor.getChainId() + ":" + anchor.getL1Height();
-                    }
-                } catch (Exception ignore) {
-                    return null;
-                }
-            }
-        }
-        return null;
+        L0AnchorHandler handler = new L0AnchorHandler(null, null);
+        return handler.referenceConflictKey(block);
     }
 
     @Override
@@ -535,7 +586,8 @@ public class L0AnchorHandler implements BlockTypeHandler {
 			if (ctx.confirmation()) {
 				anchorService.processReceivedAnchor(ctx.block(), ctx.store());
 				applyLightClientState(ctx.block(), ctx.store(),
-						ctx.base() != null ? ctx.base().getNetworkParameters() : null);
+						ctx.base() != null ? ctx.base().getNetworkParameters() : null,
+						ctx.branchAnchor());
 				if (bridgeService != null) {
                     // H-2/F2: a block re-confirmed after a reorg may have had
                     // its vault row deleted by the earlier unconfirm. Restore
@@ -581,20 +633,65 @@ public class L0AnchorHandler implements BlockTypeHandler {
 
 	private void applyLightClientState(Block block, BlockStoreInterface store,
 			NetworkParameters params) throws Exception {
+		applyLightClientState(block, store, params, null);
+	}
+
+	/**
+	 * C4 (latest review): confirmation verifies each anchor against the same
+	 * branch-derived light-client states validation used, not the node's local
+	 * current/history rows. Two anchors in one beacon then confirm in either
+	 * order on every node.
+	 */
+	private void applyLightClientState(Block block, BlockStoreInterface store,
+			NetworkParameters params, Sha256Hash confirmingBeacon) throws Exception {
 		if (params == null || !params.isBridgeLightClientEnabled() || block == null
 				|| block.getTransactions() == null) {
 			return;
+		}
+		java.util.Map<String, java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>>
+				branchStatesByChain = new java.util.HashMap<>();
+		if (confirmingBeacon != null) {
+			Sha256Hash prev = net.bigtai.bridge.lightclient.BridgeLightClientStore
+					.previousRewardBeacon(confirmingBeacon, store);
+			// Derived per source chain (all anchors in the block share its chain).
+			for (Transaction tx : block.getTransactions()) {
+				if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
+					continue;
+				}
+				LayerAnchor parsed = LayerAnchor.parseCanonical(tx.getData());
+				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states;
+				if (prev == null) {
+					states = net.bigtai.bridge.lightclient.BridgeLightClientStore
+							.bootstrapStates(parsed.getChainId(), params);
+				} else {
+					states = net.bigtai.bridge.lightclient.BridgeLightClientStore
+							.branchStates(parsed.getChainId(), prev, params, store);
+				}
+				if (states != null) {
+					branchStatesByChain.put(parsed.getChainId(), states);
+				}
+			}
 		}
 		for (Transaction tx : block.getTransactions()) {
 			if (!"LayerAnchor".equals(tx.getDataClassName()) || tx.getData() == null) {
 				continue;
 			}
 			LayerAnchor anchor = LayerAnchor.parseCanonical(tx.getData());
-			net.bigtai.bridge.lightclient.BridgeLightClientState target =
-					net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
-							anchor.getChainId(), anchor.getCertificates(),
-							anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
-							anchor.getConfirmedRoot(), params, store);
+			net.bigtai.bridge.lightclient.BridgeLightClientState target;
+			if (confirmingBeacon != null) {
+				java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
+						branchStatesByChain.get(anchor.getChainId());
+				if (states == null || states.isEmpty()) {
+					throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
+							"Cannot read branch light-client state for " + anchor.getChainId());
+				}
+				target = verifyAnchorFromBranchStates(anchor, states);
+			} else {
+				target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
+						anchor.getChainId(), anchor.getCertificates(),
+						anchor.getCheckpointEpoch(), anchor.getL1RewardHeadHash(),
+						anchor.getConfirmedRoot(), params, store);
+			}
 			// A later anchor in the same beacon may already have advanced the
 			// state past this (valid) anchor's target. Confirmation order must
 			// not abort the block: an older or already-applied target is a no-op.
@@ -609,6 +706,33 @@ public class L0AnchorHandler implements BlockTypeHandler {
 			net.bigtai.bridge.lightclient.BridgeLightClientStore.apply(
 					anchor.getChainId(), target, block.getHash(), store);
 		}
+	}
+
+	private net.bigtai.bridge.lightclient.BridgeLightClientState verifyAnchorFromBranchStates(
+			LayerAnchor anchor,
+			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states)
+			throws Exception {
+		if (anchor.getCertificates() == null || anchor.getCertificates().isEmpty()) {
+			throw new BlockInvalidException("Anchor is missing bridge certificates");
+		}
+		net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
+				anchor.getCertificates().get(0);
+		net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
+		for (int i = states.size() - 1; i >= 0; i--) {
+			net.bigtai.bridge.lightclient.BridgeLightClientState candidate = states.get(i);
+			if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
+					&& candidate.getCheckpointHash().equals(first.getPreviousCheckpointHash())) {
+				start = candidate;
+				break;
+			}
+		}
+		if (start == null) {
+			throw new BlockInvalidException(
+					"Anchor certificate chain does not extend any branch checkpoint");
+		}
+		return net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
+				start, anchor.getCertificates(), anchor.getCheckpointEpoch(),
+				anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(), anchor.getChainId());
 	}
 
 	private void rollbackLightClientState(Block block, BlockStoreInterface store)

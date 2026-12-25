@@ -59,6 +59,24 @@ public final class TestBridgeStore {
                         case "deletePosState":
                             posState.remove(args[0] + "\u0000" + args[1]);
                             return null;
+                        case "getPosStateByServicePrefix": {
+                            String service = (String) args[0];
+                            String prefix = (String) args[1];
+                            Map<String, byte[]> out = new HashMap<>();
+                            for (Map.Entry<String, byte[]> entry : posState.entrySet()) {
+                                String key = entry.getKey();
+                                int sep = key.indexOf('\u0000');
+                                if (sep <= 0) {
+                                    continue;
+                                }
+                                String svc = key.substring(0, sep);
+                                String k = key.substring(sep + 1);
+                                if (svc.equals(service) && k.startsWith(prefix)) {
+                                    out.put(k, entry.getValue());
+                                }
+                            }
+                            return out;
+                        }
                         case "getVaultUTXOsByChainId": {
                             List<VaultRecord> out = new ArrayList<>();
                             for (VaultRecord v : vaults) {

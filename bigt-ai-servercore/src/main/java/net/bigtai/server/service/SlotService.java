@@ -1403,6 +1403,10 @@ public class SlotService {
             // already splits it out of its fee accumulator; the reward pool must
             // use the same rule.
             s = s.subtract(declaredBigEscrow(tx, params, settlementChainlength, s));
+            // C2 (latest review): a bridge burn destroys wrapped BIG; it is
+            // collateral released on L0, never validator fee revenue.
+            s = s.subtract(net.bigtai.server.service.BridgeBurnFeePolicyRegistry
+                    .burnedBigAmount(tx, params));
             if (s.signum() > 0) {
                 surplus = surplus.add(s);
             }

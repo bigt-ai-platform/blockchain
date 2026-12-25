@@ -1585,32 +1585,34 @@ public class BridgeService {
             request.put("lockBlockHash", lockBlockHash.toString());
             request.put("txIndex", txIndex);
             // getBridgeProof answers with the dataHex binary envelope; the
-            // shared client decodes it back to the raw bundle.
-            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request);
-            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
-                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(raw);
-            if (!"L0".equals(proof.getSourceChainId())) {
-                logger.warn("L0 bridge proof names source chain {} instead of L0",
-                        proof.getSourceChainId());
-                return null;
-            }
-            if (proof.getCheckpointEpoch() <= 0) {
-                logger.warn("L0 bridge proof does not name a finalized checkpoint epoch");
-                return null;
-            }
-            net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
-                    proof.getSourceChainId(), proof.getCertificates(),
-                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                    proof.getConfirmedRoot(), networkParameters, store);
-            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
-                    proof.verifyBlock(networkParameters);
-            if (verified == null || !lockBlockHash.equals(verified.getBlockHash())
-                    || verified.getTransaction() == null
-                    || !expectedTxHash.equals(verified.getTransaction().getHash())) {
-                logger.warn("L0 bridge proof does not prove lock block {}", lockBlockHash);
-                return null;
-            }
-            return raw;
+            // shared client verifies each endpoint reply (the bundle must
+            // finalize and prove this exact lock block) before accepting it and
+            // fails over to the next endpoint otherwise.
+            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeProof.name(), request,
+                    candidate -> {
+                        try {
+                            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(candidate);
+                            if (!"L0".equals(proof.getSourceChainId())
+                                    || proof.getCheckpointEpoch() <= 0) {
+                                return false;
+                            }
+                            net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                    .verifyFinalizedChain(proof.getSourceChainId(),
+                                            proof.getCertificates(), proof.getCheckpointEpoch(),
+                                            proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                                            networkParameters, store);
+                            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                                    proof.verifyBlock(networkParameters);
+                            return verified != null
+                                    && lockBlockHash.equals(verified.getBlockHash())
+                                    && verified.getTransaction() != null
+                                    && expectedTxHash.equals(verified.getTransaction().getHash());
+                        } catch (Exception invalid) {
+                            return false;
+                        }
+                    });
+            return raw != null && raw.length > 0 ? raw : null;
         } catch (Exception e) {
             logger.debug("No verified L0 bridge proof for {}: {}", lockBlockHash, e.getMessage());
             return null;
@@ -1651,24 +1653,43 @@ public class BridgeService {
             request.put("fromCheckpoint", current.getCheckpointHash().toString());
             request.put("targetEpoch", "latest");
             // getBridgeUpdate answers with the dataHex binary envelope; the
-            // shared client decodes it back to the raw update bytes.
-            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request);
-            if (raw == null || raw.length == 0) {
+            // shared client verifies each endpoint reply advances our trusted
+            // state before accepting it and fails over otherwise.
+            Object[] verifiedUpdate = new Object[1];
+            net.bigtai.bridge.lightclient.BridgeLightClientState[] verifiedTarget =
+                    new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
+            byte[] raw = BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeUpdate.name(), request,
+                    candidate -> {
+                        try {
+                            net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(
+                                            candidate);
+                            if (!"L0".equals(update.getSourceChainId())) {
+                                return false;
+                            }
+                            net.bigtai.bridge.lightclient.BridgeLightClientState target =
+                                    net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                            .verifyFinalizedFrom(current, update.getCertificates(),
+                                                    update.getCheckpointEpoch(),
+                                                    update.getCheckpointHash(),
+                                                    update.getConfirmedRoot(),
+                                                    update.getSourceChainId());
+                            if (target.getEpoch() <= current.getEpoch()) {
+                                return false;
+                            }
+                            verifiedUpdate[0] = update;
+                            verifiedTarget[0] = target;
+                            return true;
+                        } catch (Exception invalid) {
+                            return false;
+                        }
+                    });
+            if (raw == null || raw.length == 0 || verifiedUpdate[0] == null) {
                 return false;
             }
             net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
-                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(raw);
-            if (!"L0".equals(update.getSourceChainId())) {
-                return false;
-            }
-            net.bigtai.bridge.lightclient.BridgeLightClientState target =
-                    net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
-                            current, update.getCertificates(), update.getCheckpointEpoch(),
-                            update.getCheckpointHash(), update.getConfirmedRoot(),
-                            update.getSourceChainId());
-            if (target.getEpoch() <= current.getEpoch()) {
-                return false;
-            }
+                    (net.bigtai.bridge.lightclient.BridgeLightClientUpdate) verifiedUpdate[0];
+            net.bigtai.bridge.lightclient.BridgeLightClientState target = verifiedTarget[0];
             Block b = cacheBlockPrototypeService.getBlockPrototype(store);
             b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
             Transaction tx = new Transaction(networkParameters);

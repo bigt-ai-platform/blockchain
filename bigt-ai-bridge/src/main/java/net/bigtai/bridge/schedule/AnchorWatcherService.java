@@ -358,28 +358,47 @@ public class AnchorWatcherService {
             request.put("targetEpoch", "latest");
             request.put("lockBlockHash", record.getBlockHash().toString());
             request.put("txIndex", 0);
-            byte[] raw;
+            net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[] verifiedHolder =
+                    new net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock[1];
             try {
                 // getBridgeProof answers with the dataHex binary envelope; the
-                // shared client decodes it back to the raw bundle.
-                raw = net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
-                        ReqCmd.getBridgeProof.name(), request);
+                // shared client verifies each endpoint reply (finalized source
+                // checkpoint and inclusion of this exact record block) and
+                // fails over to the next endpoint otherwise.
+                net.bigtai.bridge.BridgeHttp.postBinary(l0Urls,
+                        ReqCmd.getBridgeProof.name(), request, candidate -> {
+                            try {
+                                net.bigtai.bridge.lightclient.BridgeProofBundle proof =
+                                        net.bigtai.bridge.lightclient.BridgeProofBundle.parse(
+                                                candidate);
+                                if (!"L0".equals(proof.getSourceChainId())) {
+                                    return false;
+                                }
+                                net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                        .verifyFinalizedChain(proof.getSourceChainId(),
+                                                proof.getCertificates(),
+                                                proof.getCheckpointEpoch(),
+                                                proof.getCheckpointHash(),
+                                                proof.getConfirmedRoot(), networkParameters, store);
+                                net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
+                                        proof.verifyBlock(networkParameters);
+                                if (verified == null
+                                        || !record.getBlockHash().equals(verified.getBlockHash())) {
+                                    return false;
+                                }
+                                verifiedHolder[0] = verified;
+                                return true;
+                            } catch (Exception invalid) {
+                                return false;
+                            }
+                        });
             } catch (Exception e) {
                 logger.debug("L0 anchor proof fetch failed: {}", e.getMessage());
                 return false;
             }
-            net.bigtai.bridge.lightclient.BridgeProofBundle proof =
-                    net.bigtai.bridge.lightclient.BridgeProofBundle.parse(raw);
-            if (!"L0".equals(proof.getSourceChainId())) {
-                return false;
-            }
-            net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
-                    proof.getSourceChainId(), proof.getCertificates(),
-                    proof.getCheckpointEpoch(), proof.getCheckpointHash(),
-                    proof.getConfirmedRoot(), networkParameters, store);
             net.bigtai.bridge.lightclient.BridgeProofBundle.VerifiedLock verified =
-                    proof.verifyBlock(networkParameters);
-            if (verified == null || !record.getBlockHash().equals(verified.getBlockHash())) {
+                    verifiedHolder[0];
+            if (verified == null) {
                 return false;
             }
             Block block = verified.getBlock();

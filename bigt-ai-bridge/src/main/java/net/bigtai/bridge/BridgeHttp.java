@@ -31,6 +31,16 @@ public final class BridgeHttp {
      * @throws IOException when every endpoint fails or returns no data
      */
     public static byte[] postBinary(List<String> bases, String reqCmd, Object request) throws IOException {
+        return postBinary(bases, reqCmd, request, null);
+    }
+
+    /**
+     * 2026-12-25 review: an endpoint that answers with non-empty garbage must
+     * not stop failover. Each reply is decoded and passed to {@code verifier};
+     * the first reply that verifies wins, otherwise the next endpoint is tried.
+     */
+    public static byte[] postBinary(List<String> bases, String reqCmd, Object request,
+            java.util.function.Predicate<byte[]> verifier) throws IOException {
         if (bases == null || bases.isEmpty()) {
             throw new IOException("no bridge endpoints configured for " + reqCmd);
         }
@@ -42,7 +52,11 @@ public final class BridgeHttp {
                 byte[] raw = OkHttp3Util.post(
                         AnchorConfiguration.paths(List.of(base), reqCmd), body);
                 if (raw != null && raw.length > 0) {
-                    return raw;
+                    if (verifier == null || verifier.test(raw)) {
+                        return raw;
+                    }
+                    last = new IOException("unverified bridge response from " + base + "/" + reqCmd);
+                    continue;
                 }
                 last = new IOException("empty bridge response from " + base + "/" + reqCmd);
             } catch (Exception e) {

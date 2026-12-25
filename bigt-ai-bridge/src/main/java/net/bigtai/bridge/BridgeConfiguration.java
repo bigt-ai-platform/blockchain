@@ -3,12 +3,22 @@ package net.bigtai.bridge;
 import java.util.ArrayList;
 import java.util.List;
 
+import jakarta.annotation.PostConstruct;
+
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConfigurationProperties(prefix = "bridge")
 public class BridgeConfiguration {
+
+    @PostConstruct
+    public void registerBridgeFeePolicy() {
+        net.bigtai.server.service.BridgeBurnFeePolicyRegistry.register(
+                new BridgeBurnFeePolicyImpl());
+        net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry.register(
+                new BridgeBeaconSnapshotRecorder());
+    }
 
     private boolean active = false;
     /** Single vault key (legacy). Use vaultPubKeyHexList for M-of-N. */

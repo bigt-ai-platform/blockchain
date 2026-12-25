@@ -11,10 +11,12 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -28,7 +30,17 @@ public final class BridgeLightClientStore {
     public static final String SERVICE = "bridge_light_client";
     private static final int FORMAT_VERSION = 1;
     private static final int JOURNAL_FORMAT_VERSION = 2;
+    private static final int SNAPSHOT_FORMAT_VERSION = 1;
     private static final int MAX_STATE_BYTES = 1 << 20;
+    private static final int MAX_SNAPSHOT_STATES = 65536;
+    private static final int MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
+
+    static {
+        // Register the beacon snapshot hook when the light-client store is
+        // used directly (tests, shells) as well as through Spring startup.
+        net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry.register(
+                new net.bigtai.bridge.BridgeBeaconSnapshotRecorder());
+    }
 
     private BridgeLightClientStore() {
         throw new AssertionError("no instances");
@@ -280,13 +292,33 @@ public final class BridgeLightClientStore {
      * Deterministic light-client states as of a branch anchor: bootstrap plus
      * every verified anchor confirmed on the branch (beacon ancestry), replayed
      * without reading this node's mutable current/history rows. C5: two nodes
-     * with different local bridge state derive the same branch states. Missing
-     * chain data throws (callers defer); malformed/invalid historical anchors
-     * are ignored deterministically.
+     * with different local bridge state derive the same branch states.
+     *
+     * <p>H4 (latest review): the derived state list is snapshotted per branch
+     * beacon in {@code pos_state}, so validation reads one row instead of
+     * walking the whole reward chain to genesis, and a fullpruned node does not
+     * need the old beacon bodies. Missing chain data throws (callers defer).</p>
      */
     public static List<BridgeLightClientState> branchStates(String sourceChainId,
             Sha256Hash branchAnchor, NetworkParameters params, BlockStoreInterface store)
             throws Exception {
+        return branchStatesInternal(true, sourceChainId, branchAnchor, params, store);
+    }
+
+    /**
+     * C5 for L1 mint validation: deterministic light-client states as of a
+     * branch anchor, replayed from the bridge proofs carried by confirmed
+     * issuance transactions on that branch. Never reads local current rows.
+     */
+    public static List<BridgeLightClientState> branchIssuanceStates(String sourceChainId,
+            Sha256Hash branchAnchor, NetworkParameters params, BlockStoreInterface store)
+            throws Exception {
+        return branchStatesInternal(false, sourceChainId, branchAnchor, params, store);
+    }
+
+    private static List<BridgeLightClientState> branchStatesInternal(boolean anchorKind,
+            String sourceChainId, Sha256Hash branchAnchor, NetworkParameters params,
+            BlockStoreInterface store) throws Exception {
         if (sourceChainId == null || params == null || store == null) {
             throw new BridgeLightClientException("missing branch bridge-state context");
         }
@@ -299,10 +331,103 @@ public final class BridgeLightClientStore {
             throw new net.bigtai.exception.VerificationException.MissingDependencyException(
                     "bridge branch anchor is unavailable for " + sourceChainId);
         }
-        java.util.Set<Sha256Hash> confirmed = net.bigtai.server.service.base.SettlementReferences
-                .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
-        List<Sha256Hash> hashes = new ArrayList<>(confirmed);
-        hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        String snapKey = snapshotKey(anchorKind, sourceChainId, branchAnchor);
+        try {
+            byte[] cached = store.getPosState(SERVICE, snapKey);
+            if (cached != null && cached.length > 0) {
+                return decodeStates(cached);
+            }
+        } catch (BlockStoreException e) {
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "bridge branch snapshot is not readable for " + branchAnchor + ": "
+                            + e.getMessage());
+        }
+
+        Block branchBlock = store.get(branchAnchor);
+        if (branchBlock == null) {
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                    "bridge branch block unavailable " + branchAnchor);
+        }
+        List<BridgeLightClientState> states;
+        if (branchBlock.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+            states = new ArrayList<>();
+            states.add(boot);
+        } else {
+            net.bigtai.core.RewardInfo reward;
+            try {
+                reward = new net.bigtai.core.RewardInfo().parseChecked(
+                        branchBlock.getTransactions().get(0).getData());
+            } catch (Exception e) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "bridge branch beacon header is unreadable: " + branchAnchor + ": "
+                                + e.getMessage());
+            }
+            if (reward == null) {
+                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
+                        "bridge branch beacon header is unreadable: " + branchAnchor);
+            }
+            Sha256Hash prev = reward.getPrevRewardHash();
+            List<BridgeLightClientState> parentStates = null;
+            if (prev == null
+                    || prev.equals(BridgeLightClientCommitments.genesisCheckpointHash(store, params))) {
+                parentStates = new ArrayList<>();
+                parentStates.add(boot);
+            } else {
+                try {
+                    byte[] cachedParent = store.getPosState(SERVICE,
+                            snapshotKey(anchorKind, sourceChainId, prev));
+                    if (cachedParent != null && cachedParent.length > 0) {
+                        parentStates = decodeStates(cachedParent);
+                    } else {
+                        Block prevBlock = store.get(prev);
+                        if (prevBlock != null && prevBlock.getBlockType()
+                                == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                            parentStates = new ArrayList<>();
+                            parentStates.add(boot);
+                        }
+                    }
+                } catch (Exception ignoredParent) {
+                    // fall through to the full ancestry walk
+                }
+            }
+            if (parentStates != null) {
+                java.util.Set<Sha256Hash> newConfirmed =
+                        net.bigtai.server.service.base.SettlementReferences
+                                .confirmedBlocksOnAncestry(branchAnchor, store, 1);
+                List<Sha256Hash> newHashes = sortedHashes(newConfirmed);
+                List<AnchorUpdate> updates = updatesFromHashes(anchorKind, sourceChainId,
+                        newHashes, store);
+                states = replayFromStates(parentStates, updates, sourceChainId);
+            } else {
+                java.util.Set<Sha256Hash> confirmed =
+                        net.bigtai.server.service.base.SettlementReferences
+                                .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
+                List<Sha256Hash> hashes = sortedHashes(confirmed);
+                List<AnchorUpdate> updates = updatesFromHashes(anchorKind, sourceChainId,
+                        hashes, store);
+                states = replayFinalizedStates(boot, updates, sourceChainId);
+            }
+        }
+        saveSnapshot(anchorKind, sourceChainId, branchAnchor, states, store);
+        return states;
+    }
+
+    private static List<Sha256Hash> sortedHashes(java.util.Set<Sha256Hash> hashes) {
+        List<Sha256Hash> out = new ArrayList<>();
+        if (hashes != null) {
+            for (Sha256Hash hash : hashes) {
+                if (hash != null) {
+                    out.add(hash);
+                }
+            }
+        }
+        out.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        return out;
+    }
+
+    private static List<AnchorUpdate> updatesFromHashes(boolean anchorKind,
+            String sourceChainId, List<Sha256Hash> hashes, BlockStoreInterface store)
+            throws Exception {
         List<AnchorUpdate> updates = new ArrayList<>();
         for (Sha256Hash hash : hashes) {
             net.bigtai.core.Block block = store.get(hash);
@@ -314,108 +439,298 @@ public final class BridgeLightClientStore {
                     || block.getTransactions() == null) {
                 continue;
             }
-            for (net.bigtai.core.Transaction tx : block.getTransactions()) {
-                if (tx == null || !"LayerAnchor".equals(tx.getDataClassName())
-                        || tx.getData() == null) {
-                    continue;
-                }
-                try {
-                    net.bigtai.bridge.LayerAnchor anchor =
-                            net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
-                    if (anchor != null && sourceChainId.equals(anchor.getChainId())
-                            && anchor.getCheckpointEpoch() >= 0
-                            && anchor.getL1RewardHeadHash() != null
-                            && anchor.getConfirmedRoot() != null) {
-                        updates.add(new AnchorUpdate(anchor.getCheckpointEpoch(),
-                                anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
-                                anchor.getCertificates()));
+            if (anchorKind) {
+                for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+                    if (tx == null || !"LayerAnchor".equals(tx.getDataClassName())
+                            || tx.getData() == null) {
+                        continue;
                     }
-                } catch (Exception ignored) {
-                    // malformed anchor payload is handled by block validation
+                    try {
+                        net.bigtai.bridge.LayerAnchor anchor =
+                                net.bigtai.bridge.LayerAnchor.parseCanonical(tx.getData());
+                        if (anchor != null && sourceChainId.equals(anchor.getChainId())
+                                && anchor.getCheckpointEpoch() >= 0
+                                && anchor.getL1RewardHeadHash() != null
+                                && anchor.getConfirmedRoot() != null) {
+                            updates.add(new AnchorUpdate(anchor.getCheckpointEpoch(),
+                                    anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
+                                    anchor.getCertificates()));
+                        }
+                    } catch (Exception ignored) {
+                        // malformed anchor payload is handled by block validation
+                    }
+                }
+            } else {
+                for (net.bigtai.core.Transaction tx : block.getTransactions()) {
+                    if (tx == null || tx.getData() == null) {
+                        continue;
+                    }
+                    if (net.bigtai.bridge.L1CrosstangleHandler
+                            .ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())) {
+                        try {
+                            @SuppressWarnings("unchecked")
+                            java.util.Map<String, Object> data =
+                                    net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(),
+                                            java.util.Map.class);
+                            Object raw = data == null ? null
+                                    : data.get(net.bigtai.bridge.L1CrosstangleHandler.BRIDGE_PROOF_KEY);
+                            if (raw == null) {
+                                continue;
+                            }
+                            BridgeProofBundle proof = BridgeProofBundle.parse(
+                                    Utils.HEX.decode(raw.toString()));
+                            if (proof != null && sourceChainId.equals(proof.getSourceChainId())) {
+                                updates.add(new AnchorUpdate(proof.getCheckpointEpoch(),
+                                        proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                                        proof.getCertificates()));
+                            }
+                        } catch (Exception ignored) {
+                            // malformed issuance proof is handled by block validation
+                        }
+                    } else if (net.bigtai.bridge.L1CrosstangleHandler
+                            .BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())) {
+                        try {
+                            BridgeLightClientUpdate update =
+                                    BridgeLightClientUpdate.parse(tx.getData());
+                            if (update != null
+                                    && sourceChainId.equals(update.getSourceChainId())) {
+                                updates.add(new AnchorUpdate(update.getCheckpointEpoch(),
+                                        update.getCheckpointHash(), update.getConfirmedRoot(),
+                                        update.getCertificates()));
+                            }
+                        } catch (Exception ignored) {
+                            // malformed light-client update is handled by block validation
+                        }
+                    }
                 }
             }
         }
-        return replayFinalizedStates(boot, updates, sourceChainId);
+        return updates;
+    }
+
+    private static String snapshotKey(boolean anchorKind, String sourceChainId,
+            Sha256Hash beaconHash) {
+        return (anchorKind ? "branch_a:" : "branch_i:") + sourceChainId + ":"
+                + (beaconHash == null ? "" : beaconHash.toString());
+    }
+
+    private static byte[] encodeStates(List<BridgeLightClientState> states) {
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(baos);
+            out.writeInt(SNAPSHOT_FORMAT_VERSION);
+            out.writeInt(states == null ? 0 : states.size());
+            if (states != null) {
+                for (BridgeLightClientState state : states) {
+                    byte[] raw = encode(state);
+                    out.writeInt(raw.length);
+                    out.write(raw);
+                }
+            }
+            out.flush();
+            return baos.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot encode bridge branch snapshot", e);
+        }
+    }
+
+    private static List<BridgeLightClientState> decodeStates(byte[] raw)
+            throws BridgeLightClientException {
+        if (raw == null || raw.length == 0 || raw.length > MAX_SNAPSHOT_BYTES) {
+            throw new BridgeLightClientException("invalid bridge branch snapshot");
+        }
+        try {
+            DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw));
+            int version = in.readInt();
+            if (version != SNAPSHOT_FORMAT_VERSION) {
+                throw new IOException("unsupported bridge snapshot version " + version);
+            }
+            int count = in.readInt();
+            if (count <= 0 || count > MAX_SNAPSHOT_STATES) {
+                throw new IOException("invalid bridge snapshot state count " + count);
+            }
+            List<BridgeLightClientState> states = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                int len = in.readInt();
+                if (len <= 0 || len > MAX_STATE_BYTES || len > in.available()) {
+                    throw new IOException("invalid bridge snapshot state length " + len);
+                }
+                byte[] stateBytes = new byte[len];
+                in.readFully(stateBytes);
+                states.add(decode(stateBytes));
+            }
+            if (in.available() != 0) {
+                throw new IOException("trailing bytes in bridge branch snapshot");
+            }
+            return states;
+        } catch (Exception e) {
+            if (e instanceof BridgeLightClientException) {
+                throw (BridgeLightClientException) e;
+            }
+            throw new BridgeLightClientException("malformed bridge branch snapshot", e);
+        }
+    }
+
+    private static void saveSnapshot(boolean anchorKind, String sourceChainId,
+            Sha256Hash branchAnchor, List<BridgeLightClientState> states,
+            BlockStoreInterface store) {
+        try {
+            BlockStoreInterface writable = net.bigtai.server.service.base.ReferenceVerdicts
+                    .writableStore(store);
+            if (writable == null) {
+                writable = store;
+            }
+            byte[] encoded = encodeStates(states);
+            if (encoded.length <= MAX_SNAPSHOT_BYTES) {
+                writable.savePosState(SERVICE,
+                        snapshotKey(anchorKind, sourceChainId, branchAnchor), encoded);
+            }
+        } catch (Exception ignored) {
+            // snapshot is a deterministic cache; lazy recomputation covers it
+        }
+    }
+
+    /** Bootstrap-only branch states for a source chain, or null. */
+    public static List<BridgeLightClientState> bootstrapStates(String sourceChainId,
+            NetworkParameters params) throws BridgeLightClientException {
+        BridgeLightClientState boot = bootstrap(params, sourceChainId);
+        if (boot == null) {
+            return null;
+        }
+        List<BridgeLightClientState> states = new ArrayList<>();
+        states.add(boot);
+        return states;
     }
 
     /**
-     * C5 for L1 mint validation: deterministic light-client states as of a
-     * branch anchor, replayed from the bridge proofs carried by confirmed
-     * issuance transactions on that branch. Never reads local current rows.
+     * The reward checkpoint preceding a confirming beacon. Used by confirmation
+     * to derive the same branch state that validation used.
      */
-    public static List<BridgeLightClientState> branchIssuanceStates(String sourceChainId,
-            Sha256Hash branchAnchor, NetworkParameters params, BlockStoreInterface store)
-            throws Exception {
-        if (sourceChainId == null || params == null || store == null) {
-            throw new BridgeLightClientException("missing branch issuance-state context");
+    public static Sha256Hash previousRewardBeacon(Sha256Hash beaconHash,
+            BlockStoreInterface store) throws Exception {
+        if (beaconHash == null || store == null) {
+            return null;
         }
-        BridgeLightClientState boot = bootstrap(params, sourceChainId);
-        if (boot == null) {
-            throw new BridgeLightClientException(
-                    "no bridge bootstrap state for " + sourceChainId);
-        }
-        if (branchAnchor == null) {
-            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
-                    "bridge branch anchor is unavailable for " + sourceChainId);
-        }
-        java.util.Set<Sha256Hash> confirmed = net.bigtai.server.service.base.SettlementReferences
-                .confirmedBlocksOnAncestry(branchAnchor, store, Integer.MAX_VALUE);
-        List<Sha256Hash> hashes = new ArrayList<>(confirmed);
-        hashes.sort(java.util.Comparator.comparing(Sha256Hash::toString));
-        List<AnchorUpdate> updates = new ArrayList<>();
-        for (Sha256Hash hash : hashes) {
-            net.bigtai.core.Block block = store.get(hash);
-            if (block == null) {
-                throw new net.bigtai.exception.VerificationException.MissingDependencyException(
-                        "bridge branch block unavailable " + hash);
+        Block beacon = store.get(beaconHash);
+        if (beacon != null) {
+            if (beacon.getBlockType() == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                return null;
             }
-            if (block.getTransactions() == null) {
+            if (beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()) {
+                try {
+                    net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(beacon.getTransactions().get(0).getData());
+                    if (ri != null) {
+                        return ri.getPrevRewardHash();
+                    }
+                } catch (Exception ignoredReward) {
+                    // fall through to the durable row
+                }
+            }
+        }
+        try {
+            return store.getRewardPrevBlockHash(beaconHash);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * C4/H4: persists the branch snapshots for one confirmed beacon from its
+     * reward parent's snapshot plus the beacon's own newly confirmed blocks.
+     * Invoked on every beacon confirmation/unconfirmation by the core hook.
+     */
+    public static void snapshotBeacon(Block beacon, boolean confirmed,
+            BlockStoreInterface store) throws Exception {
+        if (store == null || beacon == null
+                || beacon.getBlockType() != net.bigtai.core.BlockType.BLOCKTYPE_BEACON) {
+            return;
+        }
+        NetworkParameters params = null;
+        try {
+            params = store.getParams();
+        } catch (Exception ignored) {
+        }
+        if (params == null || !params.isBridgeLightClientEnabled()) {
+            return;
+        }
+        java.util.Map<String, String> bootstrapSpecs = params.getBridgeBootstrapStates();
+        if (bootstrapSpecs == null || bootstrapSpecs.isEmpty()) {
+            return;
+        }
+        Sha256Hash beaconHash = beacon.getHash();
+        if (!confirmed) {
+            for (String sourceChainId : bootstrapSpecs.keySet()) {
+                try {
+                    BlockStoreInterface writable =
+                            net.bigtai.server.service.base.ReferenceVerdicts.writableStore(store);
+                    if (writable == null) {
+                        writable = store;
+                    }
+                    writable.deletePosState(SERVICE, snapshotKey(true, sourceChainId, beaconHash));
+                    writable.deletePosState(SERVICE, snapshotKey(false, sourceChainId, beaconHash));
+                } catch (Exception ignored) {
+                }
+            }
+            return;
+        }
+        net.bigtai.core.RewardInfo reward;
+        try {
+            reward = new net.bigtai.core.RewardInfo().parseChecked(
+                    beacon.getTransactions().get(0).getData());
+        } catch (Exception e) {
+            return;
+        }
+        if (reward == null) {
+            return;
+        }
+        Sha256Hash prev = reward.getPrevRewardHash();
+        java.util.Set<Sha256Hash> newConfirmed =
+                net.bigtai.server.service.base.SettlementReferences.confirmedBlocksOnAncestry(
+                        beaconHash, store, 1);
+        List<Sha256Hash> newHashes = sortedHashes(newConfirmed);
+        for (String sourceChainId : bootstrapSpecs.keySet()) {
+            BridgeLightClientState boot = bootstrap(params, sourceChainId);
+            if (boot == null) {
                 continue;
             }
-            for (net.bigtai.core.Transaction tx : block.getTransactions()) {
-                if (tx == null || tx.getData() == null) {
+            for (boolean anchorKind : new boolean[] { true, false }) {
+                List<BridgeLightClientState> parentStates = null;
+                if (prev == null || prev.equals(
+                        BridgeLightClientCommitments.genesisCheckpointHash(store, params))) {
+                    parentStates = new ArrayList<>();
+                    parentStates.add(boot);
+                } else {
+                    try {
+                        byte[] cachedParent = store.getPosState(SERVICE,
+                                snapshotKey(anchorKind, sourceChainId, prev));
+                        if (cachedParent != null && cachedParent.length > 0) {
+                            parentStates = decodeStates(cachedParent);
+                        } else {
+                            Block prevBlock = store.get(prev);
+                            if (prevBlock != null && prevBlock.getBlockType()
+                                    == net.bigtai.core.BlockType.BLOCKTYPE_INITIAL) {
+                                parentStates = new ArrayList<>();
+                                parentStates.add(boot);
+                            }
+                        }
+                    } catch (Exception ignoredParent) {
+                    }
+                }
+                if (parentStates == null) {
                     continue;
                 }
-                if (net.bigtai.bridge.L1CrosstangleHandler
-                        .ISSUE_WRAPPED_TOKEN_DATA_CLASS.equals(tx.getDataClassName())) {
-                    try {
-                        @SuppressWarnings("unchecked")
-                        java.util.Map<String, Object> data =
-                                net.bigtai.utils.Json.jsonmapper().readValue(tx.getData(),
-                                        java.util.Map.class);
-                        Object raw = data == null ? null
-                                : data.get(net.bigtai.bridge.L1CrosstangleHandler.BRIDGE_PROOF_KEY);
-                        if (raw == null) {
-                            continue;
-                        }
-                        BridgeProofBundle proof = BridgeProofBundle.parse(
-                                Utils.HEX.decode(raw.toString()));
-                        if (proof != null && sourceChainId.equals(proof.getSourceChainId())) {
-                            updates.add(new AnchorUpdate(proof.getCheckpointEpoch(),
-                                    proof.getCheckpointHash(), proof.getConfirmedRoot(),
-                                    proof.getCertificates()));
-                        }
-                    } catch (Exception ignored) {
-                        // malformed issuance proof is handled by block validation
-                    }
-                } else if (net.bigtai.bridge.L1CrosstangleHandler
-                        .BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())) {
-                    try {
-                        BridgeLightClientUpdate update =
-                                BridgeLightClientUpdate.parse(tx.getData());
-                        if (update != null
-                                && sourceChainId.equals(update.getSourceChainId())) {
-                            updates.add(new AnchorUpdate(update.getCheckpointEpoch(),
-                                    update.getCheckpointHash(), update.getConfirmedRoot(),
-                                    update.getCertificates()));
-                        }
-                    } catch (Exception ignored) {
-                        // malformed light-client update is handled by block validation
-                    }
+                try {
+                    List<AnchorUpdate> updates = updatesFromHashes(anchorKind, sourceChainId,
+                            newHashes, store);
+                    List<BridgeLightClientState> states =
+                            replayFromStates(parentStates, updates, sourceChainId);
+                    saveSnapshot(anchorKind, sourceChainId, beaconHash, states, store);
+                } catch (Exception ignored) {
+                    // a lazy validation will derive and store this snapshot
                 }
             }
         }
-        return replayFinalizedStates(boot, updates, sourceChainId);
     }
 
     /** One candidate state transition proven by a certificate chain. */
@@ -446,6 +761,14 @@ public final class BridgeLightClientStore {
      */
     static List<BridgeLightClientState> replayFinalizedStates(BridgeLightClientState boot,
             List<AnchorUpdate> updates, String sourceChainId) {
+        List<BridgeLightClientState> initial = new ArrayList<>();
+        initial.add(boot);
+        return replayFromStates(initial, updates, sourceChainId);
+    }
+
+    static List<BridgeLightClientState> replayFromStates(
+            List<BridgeLightClientState> initialStates, List<AnchorUpdate> updates,
+            String sourceChainId) {
         List<AnchorUpdate> ordered = new ArrayList<>();
         if (updates != null) {
             for (AnchorUpdate update : updates) {
@@ -460,8 +783,13 @@ public final class BridgeLightClientStore {
                 .thenComparing(u -> u.checkpointHash == null ? "" : u.checkpointHash.toString())
                 .thenComparing(u -> u.confirmedRoot == null ? "" : u.confirmedRoot.toString()));
         List<BridgeLightClientState> states = new ArrayList<>();
-        states.add(boot);
-        BridgeLightClientState latest = boot;
+        if (initialStates != null && !initialStates.isEmpty()) {
+            states.addAll(initialStates);
+        }
+        if (states.isEmpty()) {
+            return states;
+        }
+        BridgeLightClientState latest = states.get(states.size() - 1);
         for (AnchorUpdate update : ordered) {
             BridgeCheckpointCertificate first = update.certificates.get(0);
             if (first == null) {

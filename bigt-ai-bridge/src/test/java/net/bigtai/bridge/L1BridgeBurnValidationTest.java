@@ -121,9 +121,67 @@ class L1BridgeBurnValidationTest {
     }
 
     private SolidityState checkWith(TestBridgeStore fake, Transaction tx) {
+        seedIssuedLockFor(fake, tx);
+        return checkRaw(fake, tx);
+    }
+
+    private SolidityState checkRaw(TestBridgeStore fake, Transaction tx) {
         L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
         return handler.checkFull(SolidityContext.builder()
                 .block(blockFor(tx)).store(fake.proxy()).throwExceptions(true).build());
+    }
+
+    /** H1 fixture: baseline conservation tests seed the matching issued lock. */
+    private void seedIssuedLockFor(TestBridgeStore fake, Transaction tx) {
+        if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())
+                || tx.getData() == null) {
+            return;
+        }
+        try {
+            BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
+            seedIssuedLock(fake, info, info.getAmount(), info.getTokenIdHex());
+        } catch (Exception ignored) {
+            // negative fixtures expect a different rejection reason
+        }
+    }
+
+    private void seedIssuedLock(TestBridgeStore fake, BridgeBurnInfo info, long amount,
+            String tokenIdHex) {
+        if (info == null || !BridgeBurnInfo.isCanonicalVaultRef(info.getVaultRef())
+                || info.getChainId() == null) {
+            return;
+        }
+        try {
+            String[] parts = info.getVaultRef().split(":");
+            String lockKey = L1CrosstangleHandler.issuedLockKey(info.getChainId(),
+                    Sha256Hash.wrap(parts[0]), Long.parseLong(parts[1]));
+            if (lockKey == null) {
+                return;
+            }
+            byte[] blockHash = Sha256Hash.of(("issuer-" + lockKey).getBytes()).getBytes();
+            fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
+                    + L1CrosstangleHandler.ISSUED_LOCK_PREFIX + lockKey,
+                    java.util.Arrays.copyOf(blockHash, blockHash.length));
+            byte[] token = tokenIdHex.toLowerCase(java.util.Locale.ROOT)
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.io.DataOutputStream out = new java.io.DataOutputStream(baos);
+            out.write(blockHash);
+            out.writeLong(amount);
+            out.writeInt(token.length);
+            out.write(token);
+            out.flush();
+            fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
+                    + L1CrosstangleHandler.ISSUED_LOCK_INFO_PREFIX + lockKey,
+                    baos.toByteArray());
+        } catch (Exception ignored) {
+            // negative fixtures expect a different rejection reason
+        }
+    }
+
+    private static String burnMarkerKey(BridgeBurnInfo info) {
+        return L1CrosstangleHandler.BURN_PREFIX + "crosstangle-burn:" + info.getChainId()
+                + ":" + info.getVaultRef().toLowerCase(java.util.Locale.ROOT);
     }
 
     private String address() {
@@ -212,6 +270,74 @@ class L1BridgeBurnValidationTest {
         Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
                 params.getChainId(), false);
         assertTrue(checkWith(fake, tx).isFailState());
+    }
+
+
+    @Test
+    void burnOfUnknownIssuedLockFails() throws Exception {
+        TestBridgeStore fake = new TestBridgeStore();
+        Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
+                params.getChainId(), true);
+        assertTrue(checkRaw(fake, tx).isFailState(),
+                "H1: a burn for a lock that was never issued must be rejected");
+    }
+
+    @Test
+    void burnWithWrongLockedAmountFails() throws Exception {
+        TestBridgeStore fake = new TestBridgeStore();
+        Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
+                params.getChainId(), true);
+        seedIssuedLock(fake, BridgeBurnInfo.fromBytes(tx.getData()), 999, TOKEN_HEX);
+        assertTrue(checkRaw(fake, tx).isFailState(),
+                "H1: a burn amount that differs from the issued lock must be rejected");
+    }
+
+    @Test
+    void burnWithWrongLockedTokenFails() throws Exception {
+        TestBridgeStore fake = new TestBridgeStore();
+        Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
+                params.getChainId(), true);
+        seedIssuedLock(fake, BridgeBurnInfo.fromBytes(tx.getData()), 1000, "bc");
+        assertTrue(checkRaw(fake, tx).isFailState(),
+                "H1: a burn token that differs from the issued lock must be rejected");
+    }
+
+    @Test
+    void repeatedBurnFailsAndMarkerIsUndoneOnReorg() throws Exception {
+        TestBridgeStore fake = new TestBridgeStore();
+        Transaction tx = burnTx(fake, 1000, 0, 1000, VAULT_REF, TOKEN_HEX, address(),
+                params.getChainId(), true);
+        BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
+        seedIssuedLockFor(fake, tx);
+        Block block = blockFor(tx);
+        fake.blocks.put(block.getHash(), block);
+        fake.posState.put(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
+                        + burnMarkerKey(info),
+                Sha256Hash.of("other-burn-block".getBytes()).getBytes());
+        assertTrue(checkRaw(fake, tx).isFailState(),
+                "H1: a lock already burned by another block must not burn twice");
+        fake.posState.remove(L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000"
+                + burnMarkerKey(info));
+
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
+        SolidityContext confirmCtx = SolidityContext.builder().block(block)
+                .blockHash(block.getHash()).chainlength(1).confirmation(true)
+                .store(fake.proxy()).build();
+        handler.confirm(confirmCtx);
+        assertEquals(block.getHash(), Sha256Hash.wrap(fake.posState.get(
+                L1CrosstangleHandler.ISSUED_LOCK_SERVICE + "\u0000" + burnMarkerKey(info))));
+        assertTrue(handler.checkPreConfirm(SolidityContext.builder().block(blockFor(tx))
+                .blockHash(Sha256Hash.of("second-burn-block".getBytes())).chainlength(2)
+                .confirmation(true).store(fake.proxy()).build()) == false,
+                "H1: a second confirmed burn for the same lock must be vetoed");
+
+        SolidityContext reorgCtx = SolidityContext.builder().block(block)
+                .blockHash(block.getHash()).chainlength(1).confirmation(false)
+                .store(fake.proxy()).build();
+        handler.confirm(reorgCtx);
+        assertFalse(fake.posState.containsKey(L1CrosstangleHandler.ISSUED_LOCK_SERVICE
+                + "\u0000" + burnMarkerKey(info)),
+                "H1: unconfirm must clear the burn marker so a reorged burn can be retried");
     }
 
     @Test

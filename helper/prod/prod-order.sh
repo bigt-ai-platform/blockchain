@@ -325,6 +325,10 @@ KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtang
 # An OOM exits fast via -XX:+ExitOnOutOfMemoryError (no more half-dead JVMs)
 # and Docker restarts the container.
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
+# Fresh-chain duty migration (see prod.sh L0_DUTY_MIGRATE_ARGS): reset sets
+# the floor-0 flags for the first start of every fresh ORDER seed; unset on a
+# running chain.
+ORDER_DUTY_MIGRATE_ARGS="${ORDER_DUTY_MIGRATE_ARGS:-}"
 # Per-host heap cap (host=size CSV), same mechanism as SOCIAL_XMX_MAP: the HK
 # Lighthouse node has 3.7 GiB total and co-hosts SOCIAL, PostgreSQL and MinIO.
 ORDER_XMX_MAP="${ORDER_XMX_MAP:-hk1004.bigt.ai=1200m}"
@@ -1253,7 +1257,7 @@ start_one() { # $1=host-index
         "${carry_mount}" \
         "${skip_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -Dbigtangle.fee.default=${ORDER_FEE_DEFAULT} -jar /app/app.jar" \
+        "${JAVA_OPTS} ${ORDER_DUTY_MIGRATE_ARGS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -Dbigtangle.fee.default=${ORDER_FEE_DEFAULT} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${requester}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${dbn}" \
@@ -2355,6 +2359,9 @@ cmd_reset() {
     # A reset is the explicit fresh-chain bootstrap: finality and votes do not
     # exist yet, and validators are staked afterwards. A carry-over changes the
     # genesis on purpose, so the normal no-genesis-change guard is lifted.
+    if [ -z "${ORDER_DUTY_MIGRATE_ARGS:-}" ]; then
+        ORDER_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+    fi
     if [ "$carryover" = true ]; then
         ORDER_CARRYOVER_ENABLED=true
         ALLOW_GENESIS_CHANGE=true ALLOW_FRESH_CHAIN=true cmd_up

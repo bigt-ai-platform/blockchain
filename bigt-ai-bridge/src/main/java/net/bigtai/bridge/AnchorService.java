@@ -551,6 +551,25 @@ public class AnchorService {
         if (anchor.getCheckpointEpoch() <= 0) {
             throw new BlockInvalidException("Anchor is missing a bridge checkpoint epoch");
         }
+        // C3 (latest review): l1Height is the anchor conflict key, so it must
+        // be a pure function of the proven checkpoint epoch. Otherwise a
+        // fee-free anchor can claim a future height and veto the real anchor.
+        long slots = networkParameters == null ? 0L : networkParameters.getSlotsPerEpoch();
+        if (slots <= 0) {
+            throw new BlockInvalidException("Anchor cannot bind height without slotsPerEpoch");
+        }
+        long expectedHeight;
+        try {
+            expectedHeight = Math.multiplyExact(anchor.getCheckpointEpoch(), slots);
+        } catch (ArithmeticException overflow) {
+            throw new BlockInvalidException("Anchor checkpoint height overflows", overflow);
+        }
+        if (anchor.getL1Height() != expectedHeight) {
+            throw new BlockInvalidException(
+                    "Anchor height " + anchor.getL1Height() + " does not match checkpoint epoch "
+                            + anchor.getCheckpointEpoch() + " * " + slots + " = "
+                            + expectedHeight);
+        }
         try {
             if (branchStates != null) {
                 if (anchor.getCertificates() == null || anchor.getCertificates().isEmpty()) {
@@ -936,20 +955,32 @@ public class AnchorService {
         if (l0Urls == null || l0Urls.isEmpty() || sourceChainId == null) {
             return null;
         }
-        for (String base : l0Urls) {
-            try {
-                Map<String, Object> request = new HashMap<>();
-                request.put("sourceChainId", sourceChainId);
-                // getBridgeState answers with the dataHex binary envelope; the
-                // shared client decodes it back to the raw state bytes.
-                byte[] raw = BridgeHttp.postBinary(java.util.List.of(base),
-                        ReqCmd.getBridgeState.name(), request);
-                return net.bigtai.bridge.lightclient.BridgeLightClientStore.decode(raw);
-            } catch (Exception e) {
-                logger.debug("L0 bridge state fetch failed from {}: {}", base, e.getMessage());
-            }
+        Map<String, Object> request = new HashMap<>();
+        request.put("sourceChainId", sourceChainId);
+        net.bigtai.bridge.lightclient.BridgeLightClientState[] holder =
+                new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
+        try {
+            // getBridgeState answers with the dataHex binary envelope; the
+            // shared client decodes each endpoint reply and fails over unless
+            // the state decodes and names the requested source chain.
+            BridgeHttp.postBinary(l0Urls, ReqCmd.getBridgeState.name(), request, raw -> {
+                try {
+                    net.bigtai.bridge.lightclient.BridgeLightClientState state =
+                            net.bigtai.bridge.lightclient.BridgeLightClientStore.decode(raw);
+                    if (state == null || !sourceChainId.equals(state.getChainId())) {
+                        return false;
+                    }
+                    holder[0] = state;
+                    return true;
+                } catch (Exception invalid) {
+                    return false;
+                }
+            });
+            return holder[0];
+        } catch (Exception e) {
+            logger.debug("L0 bridge state fetch failed from {}: {}", l0Urls, e.getMessage());
+            return null;
         }
-        return null;
     }
 
     /**

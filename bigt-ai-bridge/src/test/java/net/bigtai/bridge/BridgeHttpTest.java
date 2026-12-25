@@ -2,6 +2,7 @@ package net.bigtai.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -105,6 +106,21 @@ class BridgeHttpTest {
             byte[] out = BridgeHttp.postBinary(List.of(empty.base(), good.base()), "getBridgeUpdate",
                     Map.of());
             assertArrayEquals(new byte[] { (byte) 0xca, (byte) 0xfe }, out);
+        }
+    }
+
+    @Test
+    void failsOverWhenFirstEndpointReturnsUsableButUnverifiedBytes() throws Exception {
+        byte[] rejected = new byte[] { 0x01 };
+        byte[] accepted = new byte[] { 0x02, 0x03 };
+        try (OneShotServer bad = new OneShotServer("{\"dataHex\":\"01\"}");
+                OneShotServer good = new OneShotServer("{\"dataHex\":\"0203\"}")) {
+            byte[] out = BridgeHttp.postBinary(List.of(bad.base(), good.base()),
+                    "getBridgeProof", Map.of(), reply -> java.util.Arrays.equals(reply, accepted));
+            assertArrayEquals(accepted, out);
+            assertTrue(bad.requests.get() >= 1, "first endpoint was tried");
+            assertTrue(good.requests.get() >= 1, "a decodable but invalid reply must fail over");
+            assertFalse(java.util.Arrays.equals(rejected, out));
         }
     }
 

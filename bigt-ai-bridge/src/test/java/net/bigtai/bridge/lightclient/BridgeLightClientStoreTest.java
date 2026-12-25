@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -420,4 +421,34 @@ public class BridgeLightClientStoreTest {
         assertEquals(List.of(0L, 2L, 3L, 4L),
                 states.stream().map(BridgeLightClientState::getEpoch).toList());
     }
+    @Test
+    public void branchStateSnapshotAvoidsWalkingOrReadingBranchBlock() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("snap-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("snap-cp1".getBytes());
+        Sha256Hash root1 = Sha256Hash.of("snap-r1".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState state1 = new BridgeLightClientState("L0", 1, cp1, root1, set);
+        Sha256Hash branchAnchor = Sha256Hash.of("snapshot-beacon".getBytes());
+        List<BridgeLightClientState> expected = List.of(boot, state1);
+        Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
+                boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, "L0", branchAnchor, expected, store);
+
+        // The fake store has no block at branchAnchor: returning the states
+        // proves H4 uses the per-beacon snapshot instead of walking ancestry.
+        List<BridgeLightClientState> states = BridgeLightClientStore.branchStates(
+                "L0", branchAnchor, params, store);
+        assertEquals(expected, states);
+    }
+
 }

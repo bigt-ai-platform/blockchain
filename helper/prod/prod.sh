@@ -255,6 +255,11 @@ NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 GENESIS_CSV="${GENESIS_CSV:-}"
 L0_GENESIS_REMOTE="${L0_GENESIS_REMOTE:-/data/l0-genesis.csv}"
 L0_JAVA_OPTS="${L0_JAVA_OPTS:--Xmx3g --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Xlog:gc:stdout:time,uptime,level,tags}"
+# Fresh-chain duty migration: `reset` starts every node with the explicit
+# floor-0 migration flags once (a genesis seed cannot sign its first vote
+# without them and the chain never finalizes). Leave unset on an established
+# chain; remove it once each seed holds its first guard row.
+L0_DUTY_MIGRATE_ARGS="${L0_DUTY_MIGRATE_ARGS:-}"
 # Public/validator-run block defaults are conservative (250 tx / 2 MiB). A
 # larger mesh can override per rollout to trade block size for throughput.
 L0_BATCH_TX_PER_BLOCK="${L0_BATCH_TX_PER_BLOCK:-250}"
@@ -1021,7 +1026,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${L0_IMAGE}:${IMAGE_TAG}" \
-        "${L0_JAVA_OPTS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false -Dbatch.txPerBlock=${L0_BATCH_TX_PER_BLOCK} -Dbatch.maxBlockBytes=${L0_BATCH_MAX_BLOCK_BYTES} -Dbatch.minTx=${L0_BATCH_MIN_TX} ${genesis_arg} -jar /app/app.jar" \
+        "${L0_JAVA_OPTS} ${L0_DUTY_MIGRATE_ARGS} -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false -Dbatch.txPerBlock=${L0_BATCH_TX_PER_BLOCK} -Dbatch.maxBlockBytes=${L0_BATCH_MAX_BLOCK_BYTES} -Dbatch.minTx=${L0_BATCH_MIN_TX} ${genesis_arg} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=0.0.0.0" \
         "--server.net=${SERVER_NET}" "--server.chain=${SERVER_CHAIN}" \
         "--store.domain=${STORE_DOMAIN}" \
@@ -1411,6 +1416,9 @@ cmd_reset() {
             || die "Kafka purge failed — refusing reset"
     fi
     log "databases reset and L0 topics purged; redeploying ${L0_IMAGE}:${IMAGE_TAG}"
+    if [ -z "${L0_DUTY_MIGRATE_ARGS:-}" ]; then
+        L0_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+    fi
     cmd_up
 }
 

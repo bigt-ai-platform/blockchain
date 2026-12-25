@@ -118,6 +118,37 @@ class AnchorServiceBranchStateTest {
         assertTrue(failure.getMessage() != null);
     }
 
+    @Test
+    void anchorHeightMustEqualProvenCheckpointEpochTimesSlots() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("height-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("height-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("height-cp2".getBytes());
+        Sha256Hash root1 = MerkleProof.computeRoot(List.of(cp1));
+        Sha256Hash root2 = MerkleProof.computeRoot(List.of(cp2));
+        params.setBridgeBootstrapStates(Map.of("ordermatch",
+                "0:" + cp0 + ":" + Utils.HEX.encode(set.toByteArray())));
+        LayerAnchor anchor = anchor(params, validator, set, cp0, cp1, cp2, root1, root2);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        AnchorService service = service(params);
+        service.validateNewAnchor(anchor, genesis.getHash(),
+                branchStore(params, genesis, new HashMap<>(), false));
+
+        long wrongHeight = anchor.getL1Height() + 1;
+        anchor.setL1Height(wrongHeight);
+        anchor.setEventId("ordermatch:" + wrongHeight);
+        BlockInvalidException failure = assertThrows(BlockInvalidException.class,
+                () -> service.validateNewAnchor(anchor, genesis.getHash(),
+                        branchStore(params, genesis, new HashMap<>(), false)),
+                "C3: l1Height must be checkpointEpoch * slotsPerEpoch, not an arbitrary conflict key");
+        assertTrue(String.valueOf(failure.getMessage()).contains("does not match checkpoint epoch"),
+                "the rejection must be the height binding rule: " + failure.getMessage());
+    }
+
     private static LayerAnchor anchor(TestParams params, PQKey validator,
             ValidatorSetSnapshot set, Sha256Hash cp0, Sha256Hash cp1, Sha256Hash cp2,
             Sha256Hash root1, Sha256Hash root2) throws Exception {

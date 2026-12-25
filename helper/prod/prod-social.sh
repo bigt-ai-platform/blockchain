@@ -209,6 +209,8 @@ SOCIAL_CONSUMERIDSUFFIX="${SOCIAL_CONSUMERIDSUFFIX:-}"
 KAFKA_BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafkaeu1.bigtangle.org:9092,kafkaeu2.bigtangle.org:9092,kafkahk1.bigtangle.org:9092}"
 RUN_KAFKA="${RUN_KAFKA:-true}"
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
+# Fresh-chain duty migration flags; reset sets floor 0 for the first start.
+SOCIAL_DUTY_MIGRATE_ARGS="${SOCIAL_DUTY_MIGRATE_ARGS:-}"
 # Fee policy: SOCIAL is a fee-free chain. Coin.FEE_DEFAULT is a JVM system
 # property read at class init, so it can only be changed by a restart, and
 # EVERY validator must boot with the same value: a node still at 1000 rejects
@@ -964,7 +966,7 @@ start_one() { # $1=host-index
         "${keystore_mount}" \
         "${keypass_mount}" \
         "--entrypoint java ${SOCIAL_IMAGE}:${IMAGE_TAG}" \
-        "${JAVA_OPTS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.fee.default=${FEE_DEFAULT_SAT} -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
+        "${JAVA_OPTS} ${SOCIAL_DUTY_MIGRATE_ARGS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.fee.default=${FEE_DEFAULT_SAT} -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -jar /app/app.jar" \
         "--server.port=${SOCIAL_PORT}" "--server.address=${SOCIAL_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${req}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
@@ -1204,6 +1206,9 @@ cmd_reset() {
     done
     purge_kafka
     log "databases reset; redeploying ${SOCIAL_IMAGE}:${IMAGE_TAG}"
+    if [ -z "${SOCIAL_DUTY_MIGRATE_ARGS:-}" ]; then
+        SOCIAL_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+    fi
     cmd_up
 }
 

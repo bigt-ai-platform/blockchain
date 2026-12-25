@@ -22,6 +22,13 @@ public class BridgeBurnInfo {
 
     public static final String DATA_CLASS = "BridgeBurnInfo";
 
+    static {
+        // Register the server-core fee seam as soon as the bridge payload class
+        // is loaded (covers direct handler/unit use as well as Spring startup).
+        net.bigtai.server.service.BridgeBurnFeePolicyRegistry.register(
+                new net.bigtai.bridge.BridgeBurnFeePolicyImpl());
+    }
+
     private static final java.util.regex.Pattern CANONICAL_HASH =
             java.util.regex.Pattern.compile("[0-9a-f]{64}");
     /**

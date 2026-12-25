@@ -489,6 +489,10 @@ public class BlockSaveService {
 			// A BIG-denominated contract event deposits its declared offer as
 			// contract collateral; only the remainder is fee revenue.
 			surplus = surplus.subtract(declaredBigOffer(tx, store, surplus));
+			// C2 (latest review): burned wrapped BIG is not fee revenue.
+			surplus = surplus.subtract(
+					net.bigtai.server.service.BridgeBurnFeePolicyRegistry
+							.burnedBigAmount(tx, networkParameters));
 			if (surplus.compareTo(java.math.BigInteger.ZERO) > 0) {
 				feeSurplus = feeSurplus.add(surplus);
 			}
@@ -676,13 +680,13 @@ public class BlockSaveService {
 				return;
 			}
 			Block block = cacheBlockPrototypeService.getBlockPrototype(store);
-			// CROSSTANGLE (cross-chain message / anchor) transactions are batched
-			// SEPARATELY with the block type preserved: folding them into the
-			// TRANSFER prototype would silently drop the type, so
-			// notifyCrosstangle / the L0AnchorHandler never run and the anchor is
-			// never recorded on L0. The fail-closed validation in
-			// addNonChain/saveBatchBlock then applies to this path too.
-			Block crosstangle = null;
+			// CROSSTANGLE (cross-chain message / anchor) transactions keep the
+			// block type preserved AND are one message per block (C1/H2): a lock,
+			// mint, burn, release or anchor must never be merged with another
+			// transaction. Folding them into TRANSFER would silently drop the
+			// type; merging two messages would collide lock identities and make
+			// the block unprovable.
+			List<Block> crosstangleBlocks = new ArrayList<>();
 			List<PendingAction> actionBlocks = new ArrayList<>();
 			// VAL-1 (review of d843bc856): merged blocks must not repeat a
 			// transaction or spend one outpoint twice, or verifyTransactions now
@@ -702,11 +706,10 @@ public class BlockSaveService {
 					if (net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE == putBlock.getBlockType()
 							|| "LayerAnchor".equals(transaction.getDataClassName())
 							|| "BridgeBurnInfo".equals(transaction.getDataClassName())) {
-						if (crosstangle == null) {
-							crosstangle = cacheBlockPrototypeService.getBlockPrototype(store);
-							crosstangle.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE);
-						}
+						Block crosstangle = cacheBlockPrototypeService.getBlockPrototype(store);
+						crosstangle.setBlockType(net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE);
 						crosstangle.addTransaction(transaction);
+						crosstangleBlocks.add(crosstangle);
 					} else if (requiresPersistedSingleton(putBlock.getBlockType())) {
 						// Persisted rows carry the original action type. Never fold
 						// them into the TRANSFER prototype: the receive-side shape
@@ -722,7 +725,7 @@ public class BlockSaveService {
 					}
 				}
 			}
-			if (crosstangle != null && !crosstangle.getTransactions().isEmpty()) {
+			for (Block crosstangle : crosstangleBlocks) {
 				try {
 					saveBatchBlock(crosstangle, store);
 					markStatus(crosstangle, net.bigtai.server.data.TransactionStatus.IN_BLOCK, store);

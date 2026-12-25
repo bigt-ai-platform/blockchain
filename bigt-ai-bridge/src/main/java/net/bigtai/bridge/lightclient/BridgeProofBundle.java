@@ -117,8 +117,17 @@ public final class BridgeProofBundle {
     public VerifiedLock verifyBlock(NetworkParameters params) {
         try {
             Block block = params.getDefaultSerializer().makeBlock(blockBytes);
-            if (block == null || block.getTransactions() == null
-                    || transactionIndex >= block.getTransactions().size()) {
+            if (block == null || block.getBlockType() != net.bigtai.core.BlockType.BLOCKTYPE_CROSSTANGLE
+                    || block.getTransactions() == null || block.getTransactions().size() != 1
+                    || transactionIndex != 0) {
+                // C1/H2: a lock proof must certify the sole message of a
+                // CROSSTANGLE block. A lock hidden in a TRANSFER block is not a
+                // vault deposit recorded by L0 consensus.
+                return null;
+            }
+            Transaction sole = block.getTransactions().get(0);
+            if (sole == null || sole.bitcoinSerialize().length
+                    > BridgeProofService.MAX_SOURCE_MESSAGE_BYTES) {
                 return null;
             }
             Sha256Hash computedRoot = block.computedMerkleRoot();

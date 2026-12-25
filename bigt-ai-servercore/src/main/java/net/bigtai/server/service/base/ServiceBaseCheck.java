@@ -801,7 +801,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (isCoinBase) {
 					// coinbaseValue = valueOut;
 				} else if (!mintTx) {
-					if (checkTxInputOutput(valueIn, valueOut, block)) {
+					if (checkTxInputOutput(tx, valueIn, valueOut, block)) {
 						checkFee = true;
 					}
 				}
@@ -911,8 +911,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return true;
 	}
 
-	private boolean checkTxInputOutput(Map<String, Coin> valueInput, Map<String, Coin> valueOut, Block block) {
+	private boolean checkTxInputOutput(Transaction tx, Map<String, Coin> valueInput,
+			Map<String, Coin> valueOut, Block block) {
 		boolean checkFee = false;
+		// C2: a bridge burn of native BIG destroys collateral, so the fee must
+		// be paid ON TOP OF the burned amount (a separate BIG fee).
+		java.math.BigInteger burnedBig = net.bigtai.server.service.BridgeBurnFeePolicyRegistry
+				.burnedBigAmount(tx, networkParameters);
+		java.math.BigInteger requiredFee = java.math.BigInteger
+				.valueOf(networkParameters.getDefaultFee()).add(burnedBig);
 
 		for (Map.Entry<String, Coin> entry : valueOut.entrySet()) {
 			if (!valueInput.containsKey(entry.getKey())) {
@@ -920,8 +927,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			} else {
 				// add check fee
 				if (entry.getValue().isBIG() && !checkFee) {
-					if (valueInput.get(entry.getKey()).compareTo(entry.getValue().add(
-							new Coin(networkParameters.getDefaultFee(), NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
+					java.math.BigInteger required = entry.getValue().getValue().add(requiredFee);
+					if (valueInput.get(entry.getKey()).getValue().compareTo(required) >= 0) {
 						checkFee = true;
 					}
 				}
@@ -935,8 +942,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (!checkFee) {
 			if (valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING) == null) {
 				if (valueInput.get(NetworkParameters.BIGT_AI_TOKENID_STRING) != null && valueInput
-						.get(NetworkParameters.BIGT_AI_TOKENID_STRING).compareTo(
-								new Coin(networkParameters.getDefaultFee(), NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
+						.get(NetworkParameters.BIGT_AI_TOKENID_STRING).getValue()
+						.compareTo(requiredFee) >= 0) {
 					checkFee = true;
 				}
 			}
