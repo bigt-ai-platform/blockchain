@@ -30,6 +30,10 @@ public final class TestBridgeStore {
     public final Map<String, byte[]> posState = new HashMap<>();
     public final List<VaultRecord> vaults = new ArrayList<>();
     public final Map<Sha256Hash, AnchorRecord> anchors = new LinkedHashMap<>();
+    public final Map<Sha256Hash, net.bigtai.core.BlockEvaluation> evaluations = new HashMap<>();
+    public final Map<Sha256Hash, net.bigtai.server.data.TransactionStatusRecord> txStatuses =
+            new HashMap<>();
+    public final Map<Long, TXReward> rewards = new HashMap<>();
     public TXReward maxReward;
     public NetworkParameters params;
 
@@ -165,7 +169,11 @@ public final class TestBridgeStore {
                         case "getParams":
                             return params;
                         case "getRewardConfirmedAtHeight":
-                            return null;
+                            return rewards.get(args[0]);
+                        case "getBlockEvaluationsByhashs":
+                            return evaluations.get(args[0]);
+                        case "getTransactionStatus":
+                            return txStatuses.get(args[0]);
                         case "getRewardChainLength":
                             return 1L;
                         case "close":

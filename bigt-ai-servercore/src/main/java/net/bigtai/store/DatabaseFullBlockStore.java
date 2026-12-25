@@ -4354,8 +4354,9 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		applyWeightOnlyLeakDeltas(list, currentEpoch, anchorHash, positionBound, contextStore);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
-		list.sort(java.util.Comparator.comparing(r -> net.bigtai.core.Utils.HEX.encode(r.getPubkey())));
-		return list;
+		// F2: ONE shared active-validator cap, applied after lifecycle filtering.
+		// Returned in public-key order, the canonical election order.
+		return net.bigtai.core.StakeWeights.capActiveValidators(list);
 	}
 
 	/**
@@ -5004,7 +5005,8 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
  		} catch (SQLException e) {
  			throw new BlockStoreException(e);
  		}
- 		return list;
+		// F2: same deterministic active-validator cap as the ancestry read.
+		return net.bigtai.core.StakeWeights.capActiveValidators(list);
  	}
 
 	@Override

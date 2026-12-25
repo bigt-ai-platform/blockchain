@@ -14,6 +14,7 @@ import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockMerkleProof;
 import net.bigtai.core.BridgeCheckpointDigest;
+import net.bigtai.core.BridgeValidatorSetCommitment;
 import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
@@ -58,6 +59,15 @@ public final class BridgeProofService {
      * could never be proven and would strand its vault.
      */
     public static final int MAX_SOURCE_MESSAGE_BYTES = 104 * 1024;
+
+    /**
+     * F5b: documented maximum validator set a light-client chain supports.
+     * At 64 equal-weight validators a rotating certificate (the full next set
+     * plus the minimal 43 ML-DSA-87 signatures) is about 366 KiB, inside
+     * {@link #MAX_CERTIFICATE_CHAIN_BYTES}. Larger sets fail with a clear
+     * error instead of silently producing an over-budget certificate.
+     */
+    public static final int MAX_SUPPORTED_VALIDATORS = BridgeValidatorSetCommitment.MAX_VALIDATORS;
 
     public static final String CERTIFICATE_SERVICE = "bridge_certificate";
     private static final String CERTIFICATE_PREFIX = "link_";
@@ -185,6 +195,25 @@ public final class BridgeProofService {
         return out;
     }
 
+    private static List<AttestationData> parseAllAttestations(Map<String, byte[]> persisted) {
+        List<AttestationData> out = new ArrayList<>();
+        if (persisted == null) {
+            return out;
+        }
+        for (Map.Entry<String, byte[]> entry : persisted.entrySet()) {
+            try {
+                AttestationData att = Json.jsonmapper().readValue(entry.getValue(),
+                        AttestationData.class);
+                if (att != null && att.getValidatorPubkey() != null) {
+                    out.add(att);
+                }
+            } catch (Exception bad) {
+                // ignore malformed row
+            }
+        }
+        return out;
+    }
+
     private static String certificateKey(String chainId, long sourceEpoch,
             Sha256Hash sourceCheckpoint, long targetEpoch, Sha256Hash targetCheckpoint) {
         return CERTIFICATE_PREFIX + chainId + ":" + sourceEpoch + ":"
@@ -269,6 +298,8 @@ public final class BridgeProofService {
         }
         ValidatorSetSnapshot previousSet = validatorSetAtCheckpoint(store, params,
                 sourceEpoch, sourceCheckpoint);
+        requireSupportedValidatorSet(previousSet, "source epoch " + sourceEpoch);
+        requireSupportedValidatorSet(nextSet, "target epoch " + targetEpoch);
         Sha256Hash digest = BridgeCheckpointDigest.signingDigest(sourceChainId,
                 sourceEpoch, sourceCheckpoint, targetEpoch, targetCheckpoint,
                 fields.getValidatorSetHash(), fields.getConfirmedBlocksRoot());
@@ -277,9 +308,8 @@ public final class BridgeProofService {
         for (int i = 0; i < ordered.size(); i++) {
             indexByKey.put(ordered.get(i).getPubkeyHex(), i);
         }
-        List<BridgeCheckpointCertificate.Signature> signatures = new ArrayList<>();
+        List<BridgeCheckpointCertificate.Signature> candidates = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        BigInteger signed = BigInteger.ZERO;
         for (AttestationData att : parseAttestations(persistedAttestations(store))) {
             if (att.getSourceEpoch() != sourceEpoch
                     || !sourceCheckpoint.equals(att.getSourceCheckpoint())
@@ -290,7 +320,7 @@ public final class BridgeProofService {
             byte[] pubkey = att.getValidatorPubkey();
             String pubHex = Utils.HEX.encode(pubkey);
             Integer index = indexByKey.get(pubHex);
-            if (index == null || !seen.add(pubHex)) {
+            if (index == null || seen.contains(pubHex)) {
                 continue;
             }
             byte[] sig = att.getBridgeCheckpointSignature();
@@ -304,26 +334,74 @@ public final class BridgeProofService {
             } catch (Exception invalid) {
                 continue;
             }
+            // H1 (2026-12-25 review): only a VERIFIED row claims this
+            // validator, so an earlier missing/invalid row can never hide a
+            // valid one from a later slot.
+            seen.add(pubHex);
             ValidatorSetSnapshot.Validator validator = ordered.get(index);
-            signed = signed.add(validator.getWeight());
             // C3: index-only entry (no repeated 2592-byte pubkey).
-            signatures.add(new BridgeCheckpointCertificate.Signature(index, sig));
-            if (signatures.size() >= BridgeCheckpointCertificate.MAX_SIGNATURES) {
+            candidates.add(new BridgeCheckpointCertificate.Signature(index, sig));
+        }
+        // F5a: include only the highest-weight signers needed for a strict
+        // supermajority, deterministically (weight descending, index ascending).
+        // Every candidate's signature has already been verified and deduplicated.
+        List<BridgeCheckpointCertificate.Signature> ranked = new ArrayList<>(candidates);
+        ranked.sort((left, right) -> {
+            int cmp = ordered.get(right.getValidatorIndex()).getWeight()
+                    .compareTo(ordered.get(left.getValidatorIndex()).getWeight());
+            return cmp != 0 ? cmp
+                    : Integer.compare(left.getValidatorIndex(), right.getValidatorIndex());
+        });
+        List<BridgeCheckpointCertificate.Signature> signatures = new ArrayList<>();
+        BigInteger signed = BigInteger.ZERO;
+        for (BridgeCheckpointCertificate.Signature candidate : ranked) {
+            signatures.add(candidate);
+            signed = signed.add(ordered.get(candidate.getValidatorIndex()).getWeight());
+            if (previousSet.hasSupermajority(signed)) {
                 break;
             }
         }
         if (signatures.isEmpty() || !previousSet.hasSupermajority(signed)) {
             return null;
         }
+        if (signatures.size() > BridgeCheckpointCertificate.MAX_SIGNATURES) {
+            throw new BridgeLightClientException(
+                    "bridge checkpoint link requires " + signatures.size()
+                            + " signatures, exceeding the certificate maximum "
+                            + BridgeCheckpointCertificate.MAX_SIGNATURES);
+        }
         // C3: omit the next validator snapshot when it did not rotate.
         ValidatorSetSnapshot carry = nextSet.equals(previousSet) ? null : nextSet;
         BridgeCheckpointCertificate cert = new BridgeCheckpointCertificate(sourceChainId,
                 sourceEpoch, sourceCheckpoint, targetEpoch, targetCheckpoint,
                 fields.getValidatorSetHash(), fields.getConfirmedBlocksRoot(), carry, signatures);
+        int encodedSize = cert.toByteArray().length;
+        if (encodedSize > MAX_CERTIFICATE_CHAIN_BYTES) {
+            throw new BridgeLightClientException(
+                    "bridge checkpoint certificate is " + encodedSize
+                            + " bytes, exceeding the chain budget "
+                            + MAX_CERTIFICATE_CHAIN_BYTES
+                            + " (validator set size " + ordered.size() + ")");
+        }
         if (cache) {
             saveCertificate(sourceChainId, cert, store);
         }
         return cert;
+    }
+
+    private static void requireSupportedValidatorSet(ValidatorSetSnapshot set, String where)
+            throws BridgeLightClientException {
+        if (set == null || set.getValidators() == null) {
+            throw new BridgeLightClientException("missing validator set at " + where);
+        }
+        int size = set.getValidators().size();
+        if (size > MAX_SUPPORTED_VALIDATORS) {
+            throw new BridgeLightClientException(
+                    "validator set at " + where + " has " + size
+                            + " validators, exceeding the supported light-client maximum of "
+                            + MAX_SUPPORTED_VALIDATORS
+                            + " (certificates cannot fit the proof budget)");
+        }
     }
 
     /** Backward-compatible single-epoch builder: builds the link (epoch-1) -> epoch. */
@@ -805,6 +883,293 @@ public final class BridgeProofService {
                     .warn("Bridge link certificate capture failed: {}", e.getMessage());
         }
         return saved;
+    }
+
+    /**
+     * F3a: called before persisted attestations are pruned. Captures every
+     * supermajority link certificate first and returns the minimum slot of any
+     * link that could not be captured but still has a certifiable bridge
+     * sidecar supermajority, so the caller retains those votes and logs an
+     * alert instead of losing the link permanently.
+     *
+     * <p>H1 (2026-12-25 review): votes without a valid bridge sidecar still
+     * count for consensus finality, but a link that lacks a bridge sidecar
+     * supermajority can never become a light-client certificate. Its votes
+     * used to be retained forever whenever the voting quorum existed. Such a
+     * link is now alerted and its votes are allowed to prune.</p>
+     */
+    public static long captureLinkCertificatesBeforePrune(String sourceChainId,
+            NetworkParameters params, BlockStoreInterface store, long currentSlot,
+            long defaultPruneBeforeSlot) {
+        if (sourceChainId == null || params == null || store == null
+                || !params.isBridgeLightClientEnabled()) {
+            return Long.MAX_VALUE;
+        }
+        long retainFrom = Long.MAX_VALUE;
+        try {
+            Map<String, BridgeCheckpointCertificate> existing =
+                    savedCertificates(sourceChainId, store);
+            Map<String, List<AttestationData>> groups = new LinkedHashMap<>();
+            for (AttestationData att : parseAllAttestations(persistedAttestations(store))) {
+                if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
+                        || att.getTargetEpoch() <= att.getSourceEpoch()
+                        || att.getTargetCheckpoint() == null) {
+                    continue;
+                }
+                String key = att.getSourceEpoch() + ":" + att.getSourceCheckpoint() + "->"
+                        + att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
+                groups.computeIfAbsent(key, k -> new ArrayList<>()).add(att);
+            }
+            for (Map.Entry<String, List<AttestationData>> group : groups.entrySet()) {
+                List<AttestationData> votes = group.getValue();
+                if (votes.isEmpty()) {
+                    continue;
+                }
+                if (existing.containsKey(group.getKey())) {
+                    continue;
+                }
+                AttestationData first = votes.get(0);
+                BridgeCheckpointCertificate cert = null;
+                String failure = null;
+                try {
+                    cert = buildLinkCertificate(sourceChainId, first.getSourceEpoch(),
+                            first.getSourceCheckpoint(), first.getTargetEpoch(),
+                            first.getTargetCheckpoint(), params, store, true);
+                } catch (Exception e) {
+                    failure = e.getMessage();
+                }
+                if (cert != null) {
+                    continue;
+                }
+                boolean quorum;
+                try {
+                    quorum = groupHasSupermajority(first.getSourceEpoch(),
+                            first.getSourceCheckpoint(), votes, params, store);
+                } catch (Exception unavailableSet) {
+                    // Cannot prove the link is not a supermajority: retain.
+                    quorum = true;
+                }
+                if (!quorum) {
+                    continue;
+                }
+                BridgeQuorum bridgeQuorum = bridgeSidecarQuorum(sourceChainId,
+                        first.getSourceEpoch(), first.getSourceCheckpoint(),
+                        first.getTargetEpoch(), first.getTargetCheckpoint(),
+                        votes, params, store);
+                if (bridgeQuorum == BridgeQuorum.NO || bridgeQuorum == BridgeQuorum.PERMANENT) {
+                    org.slf4j.LoggerFactory.getLogger(BridgeProofService.class).warn(
+                            "ALERT: bridge link {} has a voting supermajority but no valid "
+                                    + "capturable bridge checkpoint sidecar supermajority{}; "
+                                    + "not retaining its votes past the prune floor (current "
+                                    + "slot {}, default prune floor {})",
+                            group.getKey(),
+                            failure == null ? "" : " (" + failure + ")",
+                            currentSlot, defaultPruneBeforeSlot);
+                    continue;
+                }
+                long minSlot = Long.MAX_VALUE;
+                for (AttestationData vote : votes) {
+                    if (vote.getSlot() >= 0 && vote.getSlot() < minSlot) {
+                        minSlot = vote.getSlot();
+                    }
+                }
+                if (minSlot != Long.MAX_VALUE) {
+                    org.slf4j.LoggerFactory.getLogger(BridgeProofService.class).warn(
+                            "ALERT: bridge link {} has a supermajority but no captured "
+                                    + "certificate{}; retaining its votes from slot {} "
+                                    + "(current slot {}, default prune floor {})",
+                            group.getKey(),
+                            failure == null ? "" : " (" + failure + ")",
+                            minSlot, currentSlot, defaultPruneBeforeSlot);
+                    retainFrom = Math.min(retainFrom, minSlot);
+                }
+            }
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BridgeProofService.class).warn(
+                    "ALERT: capturing bridge link certificates before prune failed; "
+                            + "retaining this pass's attestations: {}", e.getMessage());
+            return 0L;
+        }
+        return retainFrom;
+    }
+
+    private enum BridgeQuorum { YES, NO, UNKNOWN, PERMANENT }
+
+    /**
+     * Whether {@code votes} contain a strict supermajority of VALID bridge
+     * checkpoint sidecar signatures over the link digest. {@link
+     * BridgeQuorum#UNKNOWN} means the target boundary data needed to verify
+     * the sidecars is not readable on this node; callers keep the conservative
+     * retention behaviour in that case.
+     */
+    private static BridgeQuorum bridgeSidecarQuorum(String sourceChainId, long sourceEpoch,
+            Sha256Hash sourceCheckpoint, long targetEpoch, Sha256Hash targetCheckpoint,
+            List<AttestationData> votes, NetworkParameters params, BlockStoreInterface store) {
+        long slots = params.getSlotsPerEpoch();
+        // H1 (2026-12-25 review): a checkpoint with a different canonical
+        // reward at its height is provably non-canonical (for example orphaned
+        // by a reorg). That is permanent: retaining its votes forever would
+        // pin the global prune floor and block pruning every later vote.
+        long targetHeight = BridgeLightClientCommitments.checkpointChainlength(targetEpoch, slots);
+        if (targetHeight <= 0) {
+            return BridgeQuorum.PERMANENT;
+        }
+        try {
+            TXReward canonical = store.getRewardConfirmedAtHeight(targetHeight);
+            if (canonical != null && canonical.getBlockHash() != null
+                    && !targetCheckpoint.equals(canonical.getBlockHash())) {
+                return BridgeQuorum.PERMANENT;
+            }
+            if (sourceEpoch > 0) {
+                long sourceHeight = BridgeLightClientCommitments
+                        .checkpointChainlength(sourceEpoch, slots);
+                if (sourceHeight > 0) {
+                    TXReward sourceCanonical =
+                            store.getRewardConfirmedAtHeight(sourceHeight);
+                    if (sourceCanonical != null && sourceCanonical.getBlockHash() != null
+                            && !sourceCheckpoint.equals(sourceCanonical.getBlockHash())) {
+                        return BridgeQuorum.PERMANENT;
+                    }
+                }
+            }
+        } catch (Exception unavailableTarget) {
+            return BridgeQuorum.UNKNOWN;
+        }
+        BridgeLightClientCommitments.CheckpointFields fields;
+        try {
+            fields = BridgeLightClientCommitments.fieldsForBoundary(store, params, targetEpoch,
+                    targetCheckpoint);
+        } catch (Exception unavailable) {
+            return BridgeQuorum.UNKNOWN;
+        }
+        if (fields == null) {
+            return classifyMissingBoundary(store, params, targetEpoch, targetCheckpoint,
+                    slots, targetHeight);
+        }
+        try {
+            if (fields.getActiveValidators() == null || fields.getActiveValidators().isEmpty()) {
+                return BridgeQuorum.UNKNOWN;
+            }
+            if (fields.getActiveValidators().size() > MAX_SUPPORTED_VALIDATORS) {
+                return BridgeQuorum.PERMANENT;
+            }
+            ValidatorSetSnapshot previousSet = validatorSetAtCheckpoint(store, params,
+                    sourceEpoch, sourceCheckpoint);
+            if (previousSet == null) {
+                return BridgeQuorum.UNKNOWN;
+            }
+            if (previousSet.getValidators() == null
+                    || previousSet.getValidators().size() > MAX_SUPPORTED_VALIDATORS) {
+                return BridgeQuorum.PERMANENT;
+            }
+            Sha256Hash digest = BridgeCheckpointDigest.signingDigest(sourceChainId,
+                    sourceEpoch, sourceCheckpoint, targetEpoch, targetCheckpoint,
+                    fields.getValidatorSetHash(), fields.getConfirmedBlocksRoot());
+            Set<String> seen = new HashSet<>();
+            BigInteger signed = BigInteger.ZERO;
+            for (AttestationData vote : votes) {
+                if (vote == null || vote.getValidatorPubkey() == null) {
+                    continue;
+                }
+                String pubHex = Utils.HEX.encode(vote.getValidatorPubkey());
+                if (seen.contains(pubHex)) {
+                    continue;
+                }
+                ValidatorSetSnapshot.Validator validator =
+                        previousSet.find(vote.getValidatorPubkey());
+                if (validator == null) {
+                    continue;
+                }
+                byte[] sig = vote.getBridgeCheckpointSignature();
+                if (sig == null || sig.length == 0) {
+                    continue;
+                }
+                try {
+                    if (!PQScriptUtils.verifyPQ(vote.getValidatorPubkey(), sig, digest)) {
+                        continue;
+                    }
+                } catch (Exception invalidSignature) {
+                    continue;
+                }
+                // H1: only a verified signature claims this validator.
+                seen.add(pubHex);
+                signed = signed.add(validator.getWeight());
+            }
+            return previousSet.hasSupermajority(signed) ? BridgeQuorum.YES : BridgeQuorum.NO;
+        } catch (Exception unavailableSet) {
+            return BridgeQuorum.UNKNOWN;
+        }
+    }
+
+    /**
+     * Distinguishes a temporarily unreadable checkpoint boundary from a
+     * target accompanied by a persisted, provably non-canonical header or
+     * validator commitment. Unsupported validator-set sizes are permanent
+     * too: no certificate can ever fit the proof budget.
+     */
+    private static BridgeQuorum classifyMissingBoundary(BlockStoreInterface store,
+            NetworkParameters params, long targetEpoch, Sha256Hash targetCheckpoint,
+            long slots, long targetHeight) {
+        try {
+            Block boundary = store.get(targetCheckpoint);
+            if (boundary == null) {
+                return BridgeQuorum.UNKNOWN;
+            }
+            if (boundary.getTransactions() == null || boundary.getTransactions().isEmpty()) {
+                return BridgeQuorum.PERMANENT;
+            }
+            RewardInfo rewardInfo;
+            try {
+                rewardInfo = new RewardInfo().parseChecked(
+                        boundary.getTransactions().get(0).getData());
+            } catch (Exception malformed) {
+                return BridgeQuorum.PERMANENT;
+            }
+            if (rewardInfo == null || rewardInfo.getChainlength() != targetHeight) {
+                return BridgeQuorum.PERMANENT;
+            }
+            Sha256Hash prevReward = rewardInfo.getPrevRewardHash();
+            List<StakeRecord> active = BridgeLightClientCommitments
+                    .activeValidatorsForBoundary(store, targetEpoch, prevReward, targetHeight);
+            if (active == null || active.isEmpty()) {
+                // Stake rows might simply not be loaded yet: temporary gap.
+                return BridgeQuorum.UNKNOWN;
+            }
+            if (active.size() > MAX_SUPPORTED_VALIDATORS) {
+                return BridgeQuorum.PERMANENT;
+            }
+            Sha256Hash setHash = BridgeValidatorSetCommitment.hashStakeRecords(active);
+            if (rewardInfo.getValidatorSetHash() != null
+                    && !rewardInfo.getValidatorSetHash().equals(setHash)) {
+                return BridgeQuorum.PERMANENT;
+            }
+            return BridgeQuorum.UNKNOWN;
+        } catch (Exception unreadable) {
+            return BridgeQuorum.UNKNOWN;
+        }
+    }
+
+    private static boolean groupHasSupermajority(long sourceEpoch, Sha256Hash sourceCheckpoint,
+            List<AttestationData> votes, NetworkParameters params, BlockStoreInterface store)
+            throws Exception {
+        ValidatorSetSnapshot previousSet = validatorSetAtCheckpoint(store, params,
+                sourceEpoch, sourceCheckpoint);
+        Set<String> seen = new HashSet<>();
+        BigInteger signed = BigInteger.ZERO;
+        for (AttestationData vote : votes) {
+            if (vote == null || vote.getValidatorPubkey() == null) {
+                continue;
+            }
+            String pubHex = Utils.HEX.encode(vote.getValidatorPubkey());
+            if (!seen.add(pubHex)) {
+                continue;
+            }
+            ValidatorSetSnapshot.Validator validator = previousSet.find(vote.getValidatorPubkey());
+            if (validator != null) {
+                signed = signed.add(validator.getWeight());
+            }
+        }
+        return previousSet.hasSupermajority(signed);
     }
 
     /**

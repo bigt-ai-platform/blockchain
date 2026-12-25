@@ -187,7 +187,23 @@ Key requirements:
 - [ ] `prod-order.sh big-report` shows the live total and every address at or
       above the snapshot.
 - [ ] Run the bridge drill (lock, mint, burn, anchor, release) before opening
-      the bridge: see `plan/verification/2026-12-24-bridge-review/README.md`.
+      the bridge: see `plan/verification/2026-12-25-bridge-review/README.md`.
+      Every node must run the identical image; the fresh genesis fixes one
+      distinct vault script per chain (duplicate/malformed scripts fail
+      startup), rejects vault spends outside a valid `VaultReleaseInfo`, and
+      counts only votes with a valid bridge sidecar on light-client chains.
+      The same fresh image also enforces the sixth-pass rules from block 0:
+      the recent-start window is relative to the branch's latest light-client
+      state, standalone updates use the confirmation verifier, the active
+      validator set is capped at 64 with a deterministic queue, unreadable
+      sidecar data defers, and vault release submissions are serialized per
+      vault.
+      For C4 custody, each L0 operator gets one vault private key
+      (`BRIDGE_VAULT_OPERATOR_PRIKEYS`, per-host CSV) and the L0 operator API
+      bases in `BRIDGE_VAULT_OPERATOR_URLS`; a node holding the full threshold
+      key list refuses startup (never set `bridge.allowColocatedVaultKeys=true`
+      in production). Run the README's preflight and negative checks before
+      opening traffic.
 - [ ] Investigate any per-address drift before announcing the chain back.
 
 

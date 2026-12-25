@@ -27,6 +27,7 @@ import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.MemoInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutput;
@@ -74,6 +75,14 @@ public class BridgeService {
 
     private static final Logger logger = LoggerFactory.getLogger(BridgeService.class);
 
+    /**
+     * F6: per-vault release locks. The pending-marker check and the marker
+     * write must be atomic per vault so repeated/concurrent release
+     * submissions create at most one live release block.
+     */
+    private final java.util.concurrent.ConcurrentHashMap<String, Object> vaultReleaseLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     @Autowired
     private BridgeConfiguration bridgeConfiguration;
 
@@ -113,6 +122,10 @@ public class BridgeService {
     private volatile String lastUpdateBaseHash = "";
     private volatile long lastUpdateAttemptMs;
 
+    /** C4: verified partial signatures collected for deterministic releases. */
+    private final VaultReleaseSignatureStore vaultReleaseSignatureStore =
+            new VaultReleaseSignatureStore();
+
     /**
      * Startup guard: a single-key vault is the weakest custody (one key held in
      * this node's config controls all locked collateral). Warn loudly, or refuse
@@ -130,6 +143,7 @@ public class BridgeService {
         }
         validateIssuanceMatchesChain();
         if (isMultisigVault()) {
+            validateColocatedVaultKeys();
             return;
         }
         String msg = "bridge.active=true with a SINGLE-KEY vault (bridge.vaultPubKeyHex only): "
@@ -142,6 +156,39 @@ public class BridgeService {
         // healthy and the bridge still works. M-of-N custody is the hardening
         // step; keep the alert at WARN so infra error-level checks do not page.
         logger.warn(msg);
+    }
+
+    /**
+     * C4 (2026-12-25 review): production M-of-N custody must not keep M vault
+     * keys on one bridge host. Count the private keys configured on this node
+     * that actually match the active redeem script; refuse startup when that
+     * count reaches the threshold unless the explicit dev/test opt-out is set.
+     */
+    private void validateColocatedVaultKeys() {
+        if (bridgeConfiguration == null || !bridgeConfiguration.isActive()
+                || bridgeConfiguration.isAllowColocatedVaultKeys()) {
+            return;
+        }
+        int required = bridgeConfiguration.getVaultM();
+        if (required <= 0) {
+            return;
+        }
+        List<PQKey> localKeys;
+        try {
+            localKeys = localVaultSignerKeys();
+        } catch (Exception invalid) {
+            throw new IllegalStateException(
+                    "invalid vault private key configuration; refusing to start", invalid);
+        }
+        if (localKeys.size() >= required) {
+            throw new IllegalStateException(
+                    "this node holds " + localKeys.size() + " of " + required
+                            + " required vault keys matching the active redeem script; a single "
+                            + "host must not be able to release alone. Split the vault keys across "
+                            + "independent operators (one key each) and configure "
+                            + "bridge.vaultOperatorUrls; set bridge.allowColocatedVaultKeys=true "
+                            + "only for a single-node dev/test drill");
+        }
     }
 
     /**
@@ -294,6 +341,36 @@ public class BridgeService {
         if (genesisVaults == null || genesisVaults.isEmpty()) {
             return; // chain does not commit a vault (bridge off)
         }
+        // H3: the genesis map is a per-chain vault registry. A duplicate script
+        // would make a vault output ambiguous (which chain's chainId does a
+        // release belong to?), and a malformed script could never pay a valid
+        // vault output. Reject both at startup instead of discovering it when
+        // the first peg-in or release arrives.
+        java.util.Map<String, String> scriptOwner = new java.util.HashMap<>();
+        for (java.util.Map.Entry<String, String> e : genesisVaults.entrySet()) {
+            String chainId = e.getKey();
+            String script = e.getValue() == null ? null : e.getValue().trim();
+            if (chainId == null || chainId.isEmpty() || script == null || script.isEmpty()) {
+                throw new IllegalStateException(
+                        "genesis-fixed bridge vault map contains an empty chain id or script: "
+                                + genesisVaults + "; refusing to start");
+            }
+            String normalized = script.toLowerCase(java.util.Locale.ROOT);
+            try {
+                new Script(Utils.HEX.decode(normalized));
+            } catch (Exception invalid) {
+                throw new IllegalStateException(
+                        "genesis-fixed bridge vault script for " + chainId
+                                + " is not a valid script; refusing to start", invalid);
+            }
+            String previousOwner = scriptOwner.putIfAbsent(normalized, chainId);
+            if (previousOwner != null) {
+                throw new IllegalStateException(
+                        "genesis-fixed bridge vault script is shared by chains " + previousOwner
+                                + " and " + chainId
+                                + "; each chain needs a distinct vault script, refusing to start");
+            }
+        }
         String single = bridgeConfiguration.getVaultPubKeyHex();
         boolean configured = (single != null && !single.isEmpty()) || isMultisigVault();
         if (!configured) {
@@ -368,6 +445,60 @@ public class BridgeService {
         return ScriptBuilder.createOutputScript(vaultAddress());
     }
 
+    /** The node-configured vault script, or null when this node holds no vault configuration. */
+    private Script localVaultScriptOrNull() {
+        if (bridgeConfiguration == null) {
+            return null;
+        }
+        boolean single = bridgeConfiguration.getVaultPubKeyHex() != null
+                && !bridgeConfiguration.getVaultPubKeyHex().isEmpty();
+        if (!single && !isMultisigVault()) {
+            return null;
+        }
+        return vaultScript();
+    }
+
+    /**
+     * H3: the genesis-fixed vault script for a destination chain. L0 records
+     * locks for every bridge chain, not only the chain this node happens to
+     * hold a key for, so the script must be resolved from the genesis map by
+     * the transaction's declared chainId. An empty genesis map keeps the legacy
+     * single-vault behaviour (tests / pre-map fixtures) and falls back to the
+     * node-local vault script. Returns null when the map exists but has no
+     * vault for that chain: such a lock/release must be rejected.
+     */
+    public Script vaultScriptForChain(String chainId) {
+        java.util.Map<String, String> genesisVaults = networkParameters == null ? null
+                : networkParameters.getBridgeVaultScripts();
+        if (genesisVaults == null || genesisVaults.isEmpty()) {
+            return vaultScript();
+        }
+        String scriptHex = chainId == null ? null : genesisVaults.get(chainId);
+        if (scriptHex == null || scriptHex.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return new Script(Utils.HEX.decode(scriptHex.trim()));
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    /** The address corresponding to a vault script (P2SH or P2PKH). */
+    private Address vaultAddressForScript(Script script) {
+        if (script == null) {
+            return null;
+        }
+        if (script.isPayToScriptHash()) {
+            return Address.fromP2SHScript(networkParameters, script);
+        }
+        byte[] pubKeyHash = script.getPubKeyHash();
+        if (pubKeyHash != null) {
+            return Address.fromHash160(networkParameters, pubKeyHash);
+        }
+        return null;
+    }
+
     /**
      * C-4: one signing-capacity predicate shared by the peg-out builder and the
      * retry scheduler. A single-key vault needs {@code vaultPriKeyHex}; an
@@ -385,25 +516,7 @@ public class BridgeService {
                 if (required <= 0) {
                     return false;
                 }
-                java.util.Set<String> authorized = new HashSet<>();
-                for (PQKey pub : redeemPubKeysSorted()) {
-                    authorized.add(Utils.HEX.encode(pub.getPublicKeyBytes()).toLowerCase(Locale.ROOT));
-                }
-                java.util.Set<String> matched = new HashSet<>();
-                List<String> keys = bridgeConfiguration.getVaultPriKeyHexList();
-                if (keys != null) {
-                    for (String hex : keys) {
-                        if (hex == null || hex.isEmpty()) {
-                            continue;
-                        }
-                        PQKey key = PQKey.fromPrivateKeyHex(hex);
-                        String pubHex = Utils.HEX.encode(key.getPublicKeyBytes()).toLowerCase(Locale.ROOT);
-                        if (authorized.contains(pubHex)) {
-                            matched.add(pubHex);
-                        }
-                    }
-                }
-                return matched.size() >= required;
+                return localVaultSignerKeys().size() >= required;
             }
             String single = bridgeConfiguration.getVaultPriKeyHex();
             if (single == null || single.isEmpty()) {
@@ -415,6 +528,67 @@ public class BridgeService {
             logger.warn("Invalid vault signing configuration: {}", e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * C4: whether this node should attempt to advance a confirmed burn. A node
+     * holding the full local threshold signs locally; an independent operator
+     * holding one key signs a partial; a coordinator holding only the public
+     * vault configuration can collect partials from configured operator URLs.
+     */
+    public boolean canAttemptVaultRelease() {
+        if (canSignVaultRelease()) {
+            return true;
+        }
+        if (!isActive()) {
+            return false;
+        }
+        if (!isMultisigVault()) {
+            return false;
+        }
+        try {
+            if (!localVaultSignerKeys().isEmpty()) {
+                return true;
+            }
+        } catch (Exception invalid) {
+            return false;
+        }
+        if (bridgeConfiguration.getVaultOperatorUrls() != null
+                && !bridgeConfiguration.getVaultOperatorUrls().isEmpty()) {
+            return true;
+        }
+        return vaultReleaseSignatureStore.size() > 0;
+    }
+
+    /**
+     * The private keys configured on this node whose public keys are in the
+     * active sorted redeem script, in redeem-script order (deterministic).
+     */
+    private List<PQKey> localVaultSignerKeys() {
+        List<PQKey> matched = new ArrayList<>();
+        if (bridgeConfiguration == null || !isMultisigVault()) {
+            return matched;
+        }
+        Map<String, PQKey> signerByPub = new HashMap<>();
+        List<String> keys = bridgeConfiguration.getVaultPriKeyHexList();
+        if (keys != null) {
+            for (String hex : keys) {
+                if (hex == null || hex.isEmpty()) {
+                    continue;
+                }
+                PQKey key = PQKey.fromPrivateKeyHex(hex);
+                signerByPub.put(Utils.HEX.encode(key.getPublicKeyBytes())
+                        .toLowerCase(Locale.ROOT), key);
+            }
+        }
+        for (PQKey pub : redeemPubKeysSorted()) {
+            PQKey signer = signerByPub.get(Utils.HEX.encode(pub.getPublicKeyBytes())
+                    .toLowerCase(Locale.ROOT));
+            if (signer != null) {
+                matched.add(signer);
+            }
+        }
+        return matched;
     }
 
     /**
@@ -486,6 +660,357 @@ public class BridgeService {
         }
         pubkeys.sort(PQKey.PUBKEY_COMPARATOR);
         return pubkeys;
+    }
+
+    /** Everything derived deterministically from chain facts for one release. */
+    private record ReleaseContext(VaultRecord vault, Sha256Hash pegInBlockHash,
+            Sha256Hash vaultTxHash, Script vaultScript, Script redeemScript,
+            Address recipient, VaultReleaseInfo releaseInfo, Transaction unsignedTx,
+            VaultReleaseRequest request, List<PQKey> redeemPubKeys, int threshold) {
+    }
+
+    /**
+     * C4 slice 1: deterministic release fields and request digest, validated
+     * against the anchor burn, the locked vault and the genesis vault script.
+     */
+    private ReleaseContext resolveReleaseContext(AnchorRecord anchor,
+            LayerAnchor.AnchorBurn burn, BlockStoreInterface store,
+            boolean requireUnspentOutput) throws Exception {
+        if (anchor == null || burn == null) {
+            throw new VaultReleaseException("missing anchor or burn");
+        }
+        if (anchorConfiguration != null
+                && anchorConfiguration.isChainDisabled(anchor.getChainId())) {
+            throw new VaultReleaseException(
+                    "chain " + anchor.getChainId() + " is disabled on L0");
+        }
+        if (!anchor.isConfirmed()) {
+            throw new VaultReleaseException(
+                    "anchor is not confirmed for chain " + anchor.getChainId());
+        }
+        if (bridgeConfiguration.isRequireFinality() && !isAnchorFinalized(anchor, store)) {
+            throw new VaultReleaseException(
+                    "anchor is confirmed but not finalized for chain " + anchor.getChainId());
+        }
+        if (anchor.getBurnJson() == null || anchor.getBurnJson().isEmpty()) {
+            throw new VaultReleaseException("anchor has no embedded burn");
+        }
+        LayerAnchor.AnchorBurn matchingBurn = findMatchingBurn(anchor, burn.getVaultRef(),
+                burn.getRecipient(), burn.getAmount(), burn.getTokenIdHex());
+        if (matchingBurn == null) {
+            throw new VaultReleaseException("burn is not embedded in the anchor");
+        }
+        VaultRecord vault = findVault(anchor.getChainId(), burn.getVaultRef(), store);
+        if (vault == null) {
+            vault = backfillVaultFromPegInBlock(anchor.getChainId(), burn.getVaultRef(), store);
+        }
+        if (vault == null) {
+            throw new VaultReleaseException("no L0 VaultRecord for " + burn.getVaultRef());
+        }
+        if (vault.isSpent()) {
+            vaultReleaseSignatureStore.clearForVault(anchor.getChainId(), burn.getVaultRef());
+            throw new VaultReleaseException("vault already released");
+        }
+        if (burn.getAmount() != vault.getAmount()) {
+            throw new VaultReleaseException("burn amount " + burn.getAmount()
+                    + " does not match vault amount " + vault.getAmount());
+        }
+        if (!java.util.Objects.equals(burn.getTokenIdHex(), vault.getTokenIdHex())) {
+            throw new VaultReleaseException("burn token does not match vault token");
+        }
+        BigInteger stillLocked = sumUnspentVaultValue(anchor.getChainId(),
+                burn.getTokenIdHex(), store);
+        if (BigInteger.valueOf(burn.getAmount()).compareTo(stillLocked) > 0) {
+            throw new VaultReleaseException("release amount exceeds still-locked value");
+        }
+        Sha256Hash pegInBlockHash = vault.getPegInBlockHash() != null
+                ? vault.getPegInBlockHash() : vault.getUtxoBlockHash();
+        if (pegInBlockHash == null) {
+            throw new VaultReleaseException("vault has no peg-in block hash");
+        }
+        String canonicalVaultRef = VaultReleaseInfo.canonicalVaultRef(pegInBlockHash, 0L);
+        Block pegInBlock = store.get(pegInBlockHash);
+        Sha256Hash vaultTxHash = null;
+        if (pegInBlock != null && pegInBlock.getTransactions() != null
+                && !pegInBlock.getTransactions().isEmpty()) {
+            vaultTxHash = pegInBlock.getTransactions().get(0).getHash();
+        }
+        if (vaultTxHash == null) {
+            if (requireUnspentOutput) {
+                throw new VaultReleaseException(
+                        "peg-in block has no vault transaction for " + pegInBlockHash);
+            }
+            vaultTxHash = Sha256Hash.ZERO_HASH;
+        }
+        Script chainVaultScript = vaultScriptForChain(anchor.getChainId());
+        if (chainVaultScript == null) {
+            throw new VaultReleaseException("chain " + anchor.getChainId()
+                    + " has no genesis-fixed vault script");
+        }
+        Script localVault = localVaultScriptOrNull();
+        if (localVault == null
+                || !java.util.Arrays.equals(localVault.getProgram(),
+                        chainVaultScript.getProgram())) {
+            throw new VaultReleaseException("configured vault script does not match chain "
+                    + anchor.getChainId());
+        }
+        Address recipient = Address.fromBase58(networkParameters, burn.getRecipient());
+        Coin amount = Coin.valueOf(burn.getAmount(), Utils.HEX.decode(burn.getTokenIdHex()));
+        String anchorHash = anchor.getBlockHash() == null ? null : anchor.getBlockHash().toString();
+        if (anchorHash == null) {
+            throw new VaultReleaseException("anchor block hash is missing");
+        }
+        VaultReleaseInfo releaseInfo = new VaultReleaseInfo(anchor.getChainId(), anchorHash,
+                canonicalVaultRef, burn.getRecipient(), burn.getAmount(), burn.getTokenIdHex());
+        Script redeemScript = isMultisigVault() ? vaultRedeemScript() : null;
+        List<PQKey> redeemPubkeys = isMultisigVault() ? redeemPubKeysSorted() : List.of();
+        int threshold = isMultisigVault() ? bridgeConfiguration.getVaultM() : 1;
+        if (isMultisigVault() && (threshold <= 0 || redeemPubkeys.size() < threshold)) {
+            throw new VaultReleaseException("invalid M-of-N vault threshold configuration");
+        }
+        Transaction unsignedTx = VaultReleaseTransactionBuilder.build(networkParameters,
+                chainVaultScript, pegInBlockHash, vaultTxHash, burn.getAmount(),
+                burn.getTokenIdHex(), recipient, releaseInfo);
+        String digestHex = VaultReleaseTransactionBuilder.releaseDigestHex(
+                unsignedTx, chainVaultScript, redeemScript);
+        if (requireUnspentOutput) {
+            UTXO vaultOutput;
+            try {
+                vaultOutput = store.getTransactionOutput(pegInBlockHash, vaultTxHash, 0L);
+            } catch (Exception readFailure) {
+                throw new VaultReleaseException("cannot read the named vault output",
+                        readFailure);
+            }
+            if (vaultOutput == null) {
+                throw new VaultReleaseException("named vault output is unavailable");
+            }
+            if (vaultOutput.isSpent()) {
+                vaultReleaseSignatureStore.clearForVault(anchor.getChainId(), burn.getVaultRef());
+                throw new VaultReleaseException("named vault output is already spent");
+            }
+            if (vaultOutput.getScript() != null && !java.util.Arrays.equals(
+                    vaultOutput.getScript().getProgram(), chainVaultScript.getProgram())) {
+                throw new VaultReleaseException(
+                        "named vault output does not pay the chain vault script");
+            }
+        }
+        VaultReleaseRequest request = new VaultReleaseRequest(releaseInfo, digestHex);
+        return new ReleaseContext(vault, pegInBlockHash, vaultTxHash, chainVaultScript,
+                redeemScript, recipient, releaseInfo, unsignedTx, request, redeemPubkeys,
+                threshold);
+    }
+
+    private LayerAnchor.AnchorBurn findMatchingBurn(AnchorRecord anchor, String vaultRef,
+            String recipient, long amount, String tokenIdHex) throws Exception {
+        List<LayerAnchor.AnchorBurn> burns = AnchorBurnList.parse(anchor.getBurnJson());
+        for (LayerAnchor.AnchorBurn burn : burns) {
+            if (burn != null
+                    && java.util.Objects.equals(burn.getVaultRef(), vaultRef)
+                    && java.util.Objects.equals(burn.getRecipient(), recipient)
+                    && burn.getAmount() == amount
+                    && java.util.Objects.equals(burn.getTokenIdHex(), tokenIdHex)) {
+                return burn;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * C4 coordinator API: build the deterministic release request for a
+     * confirmed, finalized anchor burn. The vault output must still be unspent
+     * and pay this chain's genesis vault script.
+     */
+    public VaultReleaseRequest buildVaultReleaseRequest(AnchorRecord anchor,
+            LayerAnchor.AnchorBurn burn, BlockStoreInterface store) throws Exception {
+        return resolveReleaseContext(anchor, burn, store, true).request();
+    }
+
+    /**
+     * C4 slice 2: validate an operator request against current chain state and
+     * reconstruct its exact deterministic transaction/digest. This is the gate
+     * both before signing and before accepting a partial signature.
+     */
+    private ReleaseContext validateVaultReleaseRequest(VaultReleaseRequest request,
+            BlockStoreInterface store) throws Exception {
+        if (request == null || !request.structurallyValid()) {
+            throw new VaultReleaseException("malformed vault release request");
+        }
+        AnchorRecord anchor;
+        try {
+            anchor = store.getAnchorByBlockHash(
+                    Sha256Hash.wrap(request.getAnchorBlockHash().toLowerCase(Locale.ROOT)));
+        } catch (Exception readFailure) {
+            throw new VaultReleaseException("cannot read release anchor", readFailure);
+        }
+        if (anchor == null) {
+            throw new VaultReleaseException("release anchor block is unknown");
+        }
+        if (!request.getChainId().equals(anchor.getChainId())) {
+            throw new VaultReleaseException("request chain does not match anchor chain");
+        }
+        LayerAnchor.AnchorBurn burn = findMatchingBurn(anchor, request.getVaultRef(),
+                request.getRecipient(), request.getAmount(), request.getTokenIdHex());
+        if (burn == null) {
+            throw new VaultReleaseException("request burn is not embedded in the anchor");
+        }
+        ReleaseContext ctx = resolveReleaseContext(anchor, burn, store, true);
+        if (!ctx.request.getTxDigest().equalsIgnoreCase(request.getTxDigest())) {
+            throw new VaultReleaseException(
+                    "request txDigest does not match the deterministic release transaction");
+        }
+        return ctx;
+    }
+
+    /** C4 operator endpoint: validate a request and return this node's one partial signature. */
+    public VaultReleasePartialSignature signVaultReleaseRequest(VaultReleaseRequest request,
+            BlockStoreInterface store) throws Exception {
+        ReleaseContext ctx = validateVaultReleaseRequest(request, store);
+        if (!isMultisigVault()) {
+            throw new VaultReleaseException(
+                    "single-key vault does not use operator partial signatures");
+        }
+        return signLocalPartial(ctx);
+    }
+
+    private VaultReleasePartialSignature signLocalPartial(ReleaseContext ctx) throws Exception {
+        List<PQKey> localKeys = localVaultSignerKeys();
+        if (localKeys.isEmpty()) {
+            throw new VaultReleaseException("this node holds no operator vault key");
+        }
+        // One operator configures one key; sign once so one node cannot add
+        // multiple operator identities with a single request.
+        PQKey signer = localKeys.get(0);
+        Sha256Hash digest = VaultReleaseTransactionBuilder.releaseSighash(
+                ctx.unsignedTx, ctx.vaultScript, ctx.redeemScript);
+        byte[] signature = signer.sign(digest).serialize();
+        return new VaultReleasePartialSignature(
+                Utils.HEX.encode(signer.getPublicKeyBytes()), Utils.HEX.encode(signature));
+    }
+
+    /** C4 partial-signature acceptance: validate the request, verify and retain one partial. */
+    public int acceptVaultReleasePartial(VaultReleaseRequest request,
+            VaultReleasePartialSignature partial, BlockStoreInterface store) throws Exception {
+        ReleaseContext ctx = validateVaultReleaseRequest(request, store);
+        if (!isMultisigVault()) {
+            throw new VaultReleaseException("single-key vault does not use partial signatures");
+        }
+        return vaultReleaseSignatureStore.add(request, partial, ctx.redeemPubKeys);
+    }
+
+    /** C4 combiner: assemble the deterministic release transaction from partials. */
+    public Transaction combineVaultRelease(VaultReleaseRequest request,
+            List<VaultReleasePartialSignature> partials, BlockStoreInterface store)
+            throws Exception {
+        ReleaseContext ctx = validateVaultReleaseRequest(request, store);
+        if (!isMultisigVault()) {
+            throw new VaultReleaseException("single-key vault does not use partial signatures");
+        }
+        return VaultReleaseCombiner.combine(request, ctx.unsignedTx, ctx.vaultScript,
+                ctx.redeemScript, ctx.threshold, ctx.redeemPubKeys, partials);
+    }
+
+    /**
+     * C4 coordinator endpoint: retain one partial and, once the threshold is
+     * met, submit the combined release block. Returns the release block hash
+     * or null while more signatures are needed.
+     */
+    public Sha256Hash submitVaultReleasePartial(VaultReleaseRequest request,
+            VaultReleasePartialSignature partial, BlockStoreInterface store) throws Exception {
+        ReleaseContext ctx = validateVaultReleaseRequest(request, store);
+        if (!isMultisigVault()) {
+            throw new VaultReleaseException("single-key vault does not use partial signatures");
+        }
+        int count = vaultReleaseSignatureStore.add(request, partial, ctx.redeemPubKeys);
+        if (count < ctx.threshold) {
+            return null;
+        }
+        String pendingKey = pendingReleaseKey(ctx.vault());
+        synchronized (releaseLock(pendingKey)) {
+            // F6: a repeated partial submission after the threshold is already
+            // met must reuse the live pending release instead of building and
+            // overwriting it with another fee-free block.
+            Sha256Hash handled = handlePendingRelease(ctx.vault(), request.getVaultRef(),
+                    pendingKey, store);
+            if (handled != null) {
+                return handled;
+            }
+            Transaction signed = VaultReleaseCombiner.combine(request, ctx.unsignedTx,
+                    ctx.vaultScript, ctx.redeemScript, ctx.threshold, ctx.redeemPubKeys,
+                    vaultReleaseSignatureStore.signaturesFor(request));
+            return submitVaultReleaseBlock(ctx, signed, store);
+        }
+    }
+
+    /** F6: one lock object per vault pending-release key. */
+    private Object releaseLock(String pendingKey) {
+        return vaultReleaseLocks.computeIfAbsent(pendingKey, k -> new Object());
+    }
+
+    /**
+     * Collects this node's partial (if any) and configured operator responses,
+     * then combines once the threshold is met. Returns null while waiting.
+     */
+    private Transaction tryCombineVaultRelease(ReleaseContext ctx, BlockStoreInterface store)
+            throws Exception {
+        if (!isMultisigVault()) {
+            return null;
+        }
+        if (!localVaultSignerKeys().isEmpty()) {
+            try {
+                VaultReleasePartialSignature local = signLocalPartial(ctx);
+                vaultReleaseSignatureStore.add(ctx.request, local, ctx.redeemPubKeys);
+            } catch (Exception localFailure) {
+                logger.warn("Local vault partial signing failed for {}: {}",
+                        ctx.request.getVaultRef(), localFailure.getMessage());
+            }
+        }
+        List<String> operatorUrls = bridgeConfiguration.getVaultOperatorUrls();
+        if (operatorUrls != null) {
+            for (String base : operatorUrls) {
+                String normalized = base == null ? null
+                        : base.trim().replaceAll("/+$", "");
+                if (normalized == null || normalized.isEmpty()) {
+                    continue;
+                }
+                try {
+                    String body = Json.jsonmapper().writeValueAsString(ctx.request);
+                    byte[] raw = OkHttp3Util.postString(
+                            normalized + "/" + ReqCmd.signVaultReleaseRequest.name(), body);
+                    VaultReleasePartialSignature partial =
+                            VaultReleasePartialSignature.fromBytes(raw);
+                    if (partial != null) {
+                        vaultReleaseSignatureStore.add(ctx.request, partial, ctx.redeemPubKeys);
+                    }
+                } catch (Exception remoteFailure) {
+                    logger.debug("Vault operator {} did not return a partial for {}: {}",
+                            normalized, ctx.request.getVaultRef(), remoteFailure.getMessage());
+                }
+            }
+        }
+        if (vaultReleaseSignatureStore.count(ctx.request) < ctx.threshold) {
+            return null;
+        }
+        return VaultReleaseCombiner.combine(ctx.request, ctx.unsignedTx, ctx.vaultScript,
+                ctx.redeemScript, ctx.threshold, ctx.redeemPubKeys,
+                vaultReleaseSignatureStore.signaturesFor(ctx.request));
+    }
+
+    private Sha256Hash submitVaultReleaseBlock(ReleaseContext ctx, Transaction signedTx,
+            BlockStoreInterface store) throws Exception {
+        Block releaseBlock = cacheBlockPrototypeService.getBlockPrototype(store);
+        releaseBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        releaseBlock.addTransaction(signedTx);
+        releaseBlock.invalidateTransactionHashes();
+        String pendingKey = pendingReleaseKey(ctx.vault());
+        store.savePosState(PENDING_RELEASE_SERVICE, pendingKey,
+                releaseBlock.getHash().toString().getBytes(StandardCharsets.UTF_8));
+        try {
+            blockSaveService.saveBlockPermissive(releaseBlock, store);
+        } catch (Exception e) {
+            store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+            throw e;
+        }
+        return releaseBlock.getHash();
     }
 
     /**
@@ -572,14 +1097,6 @@ public class BridgeService {
         // cannot lock a UTXO it does not own.
         in.getScriptSig().correctlySpends(tx, 0, utxo.getScript(), Script.ALL_VERIFY_FLAGS);
 
-        // The output must pay the vault script (P2SH M-of-N or legacy P2PKH).
-        // Comparing script programs directly avoids address-version ambiguity
-        // between P2PKH and P2SH vault addresses.
-        if (!java.util.Arrays.equals(tx.getOutput(0).getScriptPubKey().getProgram(),
-                vaultScript().getProgram())) {
-            throw new IllegalArgumentException("peg-in output must pay the vault address");
-        }
-
         // 1:1 lock: the vault output must be worth EXACTLY the input it spends
         // (same amount AND same token). L0 consensus already enforces per-token
         // conservation, but recording the vault on the output rather than the
@@ -610,6 +1127,19 @@ public class BridgeService {
         if (l1ChainId == null || l1ChainId.isEmpty()) {
             throw new IllegalArgumentException(
                     "peg-in transaction must declare the L1 destination chain id (PegInInfo data)");
+        }
+        // H3: resolve THIS destination chain's genesis vault script. L0 stores
+        // vaults for every chain in the genesis map, even when this node holds
+        // a key for only one of them.
+        Script expectedVault = vaultScriptForChain(l1ChainId);
+        if (expectedVault == null) {
+            throw new IllegalArgumentException(
+                    "peg-in names chain " + l1ChainId + " with no genesis-fixed bridge vault");
+        }
+        if (!java.util.Arrays.equals(tx.getOutput(0).getScriptPubKey().getProgram(),
+                expectedVault.getProgram())) {
+            throw new IllegalArgumentException(
+                    "peg-in output must pay the vault address for chain " + l1ChainId);
         }
         return new PegInLock(l1ChainId, utxo.getBlockHash(), utxo.getIndex(),
                 tx.getOutput(0).getValue().getValue().longValue(),
@@ -830,6 +1360,16 @@ public class BridgeService {
         // lookup here uses the anchor's L1 chain id, not the node's own.
         VaultRecord vault = findVault(anchor.getChainId(), burn.getVaultRef(), store);
         if (vault == null) {
+            // H3 idempotent backfill: a node that recorded locks only for its own
+            // configured vault (before per-chain resolution) may be missing the
+            // row for a confirmed peg-in that pays another chain's genesis
+            // vault. Reconstruct it from the confirmed peg-in block named in
+            // the burn's canonical vaultRef; validatePegIn re-checks the lock
+            // against the declared chain's vault script, so a forged anchor
+            // cannot fabricate a vault.
+            vault = backfillVaultFromPegInBlock(anchor.getChainId(), burn.getVaultRef(), store);
+        }
+        if (vault == null) {
             // A later anchor may repeat a burn that is already settled: the
             // vault record is kept, marked spent, so say that instead of
             // claiming the token was never issued (the 2026-12-24 drill saw
@@ -846,44 +1386,27 @@ public class BridgeService {
             return;
         }
         if (vault.isSpent()) {
+            vaultReleaseSignatureStore.clearForVault(anchor.getChainId(), burn.getVaultRef());
             logger.warn("Peg-out vault {} already released", burn.getVaultRef());
             return;
         }
         String pendingKey = pendingReleaseKey(vault);
-        byte[] pendingRaw = store.getPosState(PENDING_RELEASE_SERVICE, pendingKey);
-        if (pendingRaw != null && pendingRaw.length > 0) {
-            String pendingHashHex = new String(pendingRaw, java.nio.charset.StandardCharsets.UTF_8).trim();
-            Sha256Hash pendingHash = null;
-            try {
-                pendingHash = Sha256Hash.wrap(pendingHashHex);
-            } catch (RuntimeException malformed) {
-                // Corrupt marker: clear it and rebuild below.
+        synchronized (releaseLock(pendingKey)) {
+            if (handlePendingRelease(vault, burn.getVaultRef(), pendingKey, store) != null) {
+                return;
             }
-            if (pendingHash != null) {
-                Block pendingBlock = store.get(pendingHash);
-                if (pendingBlock != null) {
-                    if (store.isBlockConfirmed(pendingHash)) {
-                        // Confirmation should already have applied this; heal
-                        // a partially applied confirm without releasing twice.
-                        store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
-                                vault.getUtxoIndex());
-                        store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
-                        logger.info("Peg-out vault {} pending release {} was already confirmed; marked spent",
-                                burn.getVaultRef(), pendingHash);
-                        return;
-                    }
-                    // Resubmit the SAME pending release instead of building a
-                    // competing block that would conflict with it.
-                    blockSaveService.broadcastBlock(pendingBlock);
-                    logger.info("Peg-out vault {} release block {} still pending; resubmitted",
-                            burn.getVaultRef(), pendingHash);
-                    return;
-                }
-            }
-            // The recorded release block is gone (mandatory save rolled back or
-            // pruned). Drop the stale marker so a fresh release can be built.
-            store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+            releaseVaultBurnLocked(anchor, burn, vault, store);
         }
+    }
+
+    /**
+     * F6: the release decision and pending-marker write run under the vault's
+     * per-vault lock. The caller already verified there is no live pending
+     * release; submitVaultReleaseBlock writes the marker before returning while
+     * the lock is still held.
+     */
+    private void releaseVaultBurnLocked(AnchorRecord anchor, LayerAnchor.AnchorBurn burn,
+            VaultRecord vault, BlockStoreInterface store) throws Exception {
         // R5: peg-out is ALL-OR-NOTHING per vault. A partial burn is rejected:
         // returning the remainder as a change output would strand it (the vault
         // record is marked spent, so the change UTXO would have no unspent
@@ -915,82 +1438,178 @@ public class BridgeService {
             return;
         }
 
-        Address recipient = Address.fromBase58(networkParameters, burn.getRecipient());
-        Coin amount = Coin.valueOf(burn.getAmount(), Utils.HEX.decode(burn.getTokenIdHex()));
-
-        // The release spends the ACTUAL vault OUTPUT created by the peg-in block
-        // (pegInBlockHash, pegInTxHash, index 0) — not the original consumed
-        // source outpoint, which is already spent and would be consensus-invalid.
-        Sha256Hash pegInBlockHash = vault.getPegInBlockHash() != null
-                ? vault.getPegInBlockHash() : vault.getUtxoBlockHash();
-        String canonicalVaultRef = VaultReleaseInfo.canonicalVaultRef(pegInBlockHash, 0L);
-        Sha256Hash vaultTxHash = Sha256Hash.ZERO_HASH;
+        ReleaseContext ctx;
         try {
-            Block pegInBlock = store.get(pegInBlockHash);
-            if (pegInBlock != null && !pegInBlock.getTransactions().isEmpty()) {
-                vaultTxHash = pegInBlock.getTransactions().get(0).getHash();
-            }
-        } catch (Exception e) {
-            logger.debug("Could not resolve vault peg-in tx hash, using zero: {}", e.getMessage());
-        }
-        UTXO vaultUtxo = new UTXO();
-        vaultUtxo.setBlockHash(pegInBlockHash);
-        vaultUtxo.setHash(vaultTxHash);
-        vaultUtxo.setIndex(0); // the peg-in tx's single vault output
-        vaultUtxo.setValue(Coin.valueOf(vault.getAmount(), Utils.HEX.decode(burn.getTokenIdHex())));
-        vaultUtxo.setTokenid(burn.getTokenIdHex());
-        vaultUtxo.setAddress(vaultAddress().toBase58());
-        vaultUtxo.setScript(vaultScript());
-        vaultUtxo.setConfirmed(true);
-        vaultUtxo.setSpent(false);
-
-        Block releaseBlock = cacheBlockPrototypeService.getBlockPrototype(store);
-        releaseBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
-
-        Transaction tx = new Transaction(networkParameters);
-        tx.addInput(pegInBlockHash, new FreeStandingTransactionOutput(networkParameters, vaultUtxo));
-        tx.addOutput(amount, recipient);
-        // 2026-12-23 bridge redesign: tie this vault spend to the confirmed
-        // anchor burn at L0 consensus, not only to node-local processPegOut.
-        VaultReleaseInfo releaseInfo = new VaultReleaseInfo(
-                anchor.getChainId(),
-                anchor.getBlockHash() != null ? anchor.getBlockHash().toString() : null,
-                canonicalVaultRef, burn.getRecipient(), burn.getAmount(), burn.getTokenIdHex());
-        tx.setDataClassName(VaultReleaseInfo.DATA_CLASS);
-        tx.setData(releaseInfo.toBytes());
-
-        // The release input must prove ownership of the vault script: a legacy
-        // P2PKH release is signed by the single vault private key; an M-of-N
-        // release carries `vaultM` ordered signatures plus the redeem script
-        // (P2SH). CROSSTANGLE blocks are consensus-validated (scriptSig
-        // ownership proof) before they are saved, so a release that does not
-        // satisfy the vault script is rejected by L0.
-        if (!signVaultRelease(tx)) {
-            logger.warn("Peg-out: vault release not signed (vault {}), skipping", burn.getVaultRef());
+            // Legacy local release keeps the historical permissive output
+            // check (existing test fixtures omit the peg-in transaction);
+            // coordinated C4 releases re-validate the unspent output before
+            // any operator signs or any block is built.
+            ctx = resolveReleaseContext(anchor, burn, store, false);
+        } catch (VaultReleaseException invalid) {
+            logger.warn("Peg-out burn {} on chain {} skipped: {}",
+                    burn.getVaultRef(), anchor.getChainId(), invalid.getMessage());
             return;
         }
-        releaseBlock.addTransaction(tx);
-        releaseBlock.invalidateTransactionHashes();
-        // Record the pending release BEFORE persisting the block; if the save
-        // fails the marker is cleared/rolled back, and if it succeeds the
-        // vault remains unspent until this release block is confirmed.
-        store.savePosState(PENDING_RELEASE_SERVICE, pendingKey,
-                releaseBlock.getHash().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        try {
-            blockSaveService.saveBlockPermissive(releaseBlock, store);
-        } catch (Exception e) {
-            store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
-            throw e;
+        Transaction signedTx;
+        if (canSignVaultRelease()) {
+            // Dev/legacy path: this node holds the full local threshold and
+            // signs all required signatures itself. Production C4 refuses
+            // this configuration at startup (validateColocatedVaultKeys).
+            if (!signVaultRelease(ctx.unsignedTx())) {
+                logger.warn("Peg-out: vault release not signed (vault {}), skipping",
+                        burn.getVaultRef());
+                return;
+            }
+            signedTx = ctx.unsignedTx();
+        } else if (isMultisigVault()) {
+            // C4: independent operators provide partial signatures. The
+            // request is strictly re-validated (confirmed finalized anchor,
+            // matching burn, unspent vault output) before collection.
+            ReleaseContext strict;
+            try {
+                strict = validateVaultReleaseRequest(ctx.request(), store);
+            } catch (Exception invalid) {
+                logger.info("Peg-out vault {} cannot request operator signatures: {}",
+                        burn.getVaultRef(), invalid.getMessage());
+                return;
+            }
+            try {
+                signedTx = tryCombineVaultRelease(strict, store);
+            } catch (Exception combineFailure) {
+                logger.warn("Peg-out vault {} signature combination failed: {}",
+                        burn.getVaultRef(), combineFailure.getMessage());
+                return;
+            }
+            if (signedTx == null) {
+                logger.info("Peg-out vault {} waiting for {}/{} operator signatures; skipping",
+                        burn.getVaultRef(),
+                        vaultReleaseSignatureStore.count(ctx.request()),
+                        strict.threshold());
+                return;
+            }
+        } else {
+            logger.warn("Peg-out: vault release not signed (vault {}), skipping",
+                    burn.getVaultRef());
+            return;
         }
-
+        Sha256Hash releaseHash = submitVaultReleaseBlock(ctx, signedTx, store);
         logger.info("Peg-out: scheduled {} to {} for vault {} in release block {} (burn from anchor {}:{})",
-                amount.toString(), burn.getRecipient(), burn.getVaultRef(), releaseBlock.getHash(),
+                ctx.releaseInfo().getAmount(), burn.getRecipient(), burn.getVaultRef(), releaseHash,
                 anchor.getChainId(), anchor.getL1Height());
+    }
+
+    /**
+     * F6: inspect the vault's pending release marker while holding the vault
+     * release lock. Returns the live (or just-confirmed) release block hash when
+     * this call handled the release (rebroadcast or settled), or null after
+     * clearing a corrupt/stale/obsolete marker so the caller may build a new
+     * release. Shared by processPegOutBurn and submitVaultReleasePartial so
+     * both submission paths obey the same rule.
+     */
+    private Sha256Hash handlePendingRelease(VaultRecord vault, String vaultRef,
+            String pendingKey, BlockStoreInterface store) throws Exception {
+        byte[] pendingRaw = store.getPosState(PENDING_RELEASE_SERVICE, pendingKey);
+        if (pendingRaw == null || pendingRaw.length == 0) {
+            return null;
+        }
+        String pendingHashHex = new String(pendingRaw, java.nio.charset.StandardCharsets.UTF_8).trim();
+        Sha256Hash pendingHash = null;
+        try {
+            pendingHash = Sha256Hash.wrap(pendingHashHex);
+        } catch (RuntimeException malformed) {
+            // Corrupt marker: clear it and rebuild below.
+        }
+        if (pendingHash != null) {
+            Block pendingBlock = store.get(pendingHash);
+            if (pendingBlock != null) {
+                if (store.isBlockConfirmed(pendingHash)) {
+                    // Confirmation should already have applied this; heal
+                    // a partially applied confirm without releasing twice.
+                    store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
+                            vault.getUtxoIndex());
+                    store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+                    vaultReleaseSignatureStore.clearForVault(vault.getChainId(), vaultRef);
+                    logger.info("Peg-out vault {} pending release {} was already confirmed; marked spent",
+                            vaultRef, pendingHash);
+                    return pendingHash;
+                }
+                // F6: a pending block stored locally can still be permanently
+                // unusable — its height may have fallen below the reward
+                // reference cutoff (no future beacon may reference it), or it
+                // may have been terminally rejected. Rebroadcasting it forever
+                // stranded the vault. Rebuild a fresh release instead; both
+                // blocks spend the same vault outpoint, so at most one can
+                // confirm.
+                String obsolete = pendingReleaseObsoleteReason(pendingBlock, pendingHash, store);
+                if (obsolete != null) {
+                    logger.warn("Peg-out vault {} pending release {} is {}; rebuilding a fresh release",
+                            vaultRef, pendingHash, obsolete);
+                } else {
+                    // Resubmit the SAME pending release instead of building a
+                    // competing block that would conflict with it.
+                    blockSaveService.broadcastBlock(pendingBlock);
+                    logger.info("Peg-out vault {} release block {} still pending; resubmitted",
+                            vaultRef, pendingHash);
+                    return pendingHash;
+                }
+            }
+        }
+        // The recorded release block is gone (mandatory save rolled back or
+        // pruned). Drop the stale marker so a fresh release can be built.
+        store.deletePosState(PENDING_RELEASE_SERVICE, pendingKey);
+        return null;
     }
 
     /** Stable pending-release key for one vault row (chain, output block, index). */
     private static String pendingReleaseKey(VaultRecord vault) {
         return vault.getChainId() + "|" + vault.getUtxoBlockHash() + "|" + vault.getUtxoIndex();
+    }
+
+    /**
+     * Returns why a pending release block can never confirm, or null when it
+     * is still resubmittable. Checks, in order: a negative block-evaluation
+     * solid (conflict), a DROPPED release transaction, and a block height below
+     * the current reward reference cutoff. Read failures leave the block
+     * resubmittable (the old safe behaviour) rather than discarding it.
+     */
+    private String pendingReleaseObsoleteReason(Block pendingBlock, Sha256Hash pendingHash,
+            BlockStoreInterface store) {
+        try {
+            net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(pendingHash);
+            if (eval != null && eval.getSolid() < 0) {
+                return "terminally rejected (solid < 0)";
+            }
+            if (pendingBlock.getTransactions() != null) {
+                for (Transaction tx : pendingBlock.getTransactions()) {
+                    if (tx == null || tx.isCoinBase()) {
+                        continue;
+                    }
+                    net.bigtai.server.data.TransactionStatusRecord status =
+                            store.getTransactionStatus(tx.getHash());
+                    if (status != null && status.getStatus()
+                            == net.bigtai.server.data.TransactionStatus.DROPPED) {
+                        return "terminally rejected (transaction DROPPED)";
+                    }
+                }
+            }
+            long height = eval != null ? eval.getHeight() : pendingBlock.getHeight();
+            if (height < 0) {
+                return null;
+            }
+            TXReward tip = store.getMaxConfirmedReward();
+            if (tip == null || tip.getBlockHash() == null) {
+                return null;
+            }
+            long cutoff = net.bigtai.server.service.RewardCutoff.height(tip.getBlockHash(),
+                    store, networkParameters);
+            if (cutoff >= 0 && height < cutoff) {
+                return "past the reference cutoff (height " + height + " < " + cutoff + ")";
+            }
+        } catch (Exception e) {
+            logger.debug("Cannot determine whether pending release {} is obsolete: {}",
+                    pendingHash, e.getMessage());
+        }
+        return null;
     }
 
     /**
@@ -1072,6 +1691,78 @@ public class BridgeService {
     }
 
     /**
+     * H3: idempotently reconstruct a missing VaultRecord from the confirmed
+     * CROSSTANGLE peg-in block named by the burn's canonical vaultRef. Before
+     * per-chain vault resolution, a node could skip a lock that paid another
+     * chain's genesis vault script; this recovers those rows without trusting
+     * the anchor: {@link #validatePegIn} re-validates the ownership proof, the
+     * declared destination chain and that chain's genesis vault payment.
+     */
+    VaultRecord backfillVaultFromPegInBlock(String chainId, String vaultRef,
+            BlockStoreInterface store) throws Exception {
+        if (chainId == null || vaultRef == null || store == null) {
+            return null;
+        }
+        String[] parts = vaultRef.split(":");
+        if (parts.length != 2) {
+            return null;
+        }
+        long index;
+        try {
+            index = Long.parseLong(parts[1]);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+        if (index != 0L) {
+            return null;
+        }
+        Sha256Hash pegInBlockHash;
+        try {
+            pegInBlockHash = Sha256Hash.wrap(parts[0]);
+        } catch (RuntimeException invalid) {
+            return null;
+        }
+        Block pegInBlock = store.get(pegInBlockHash);
+        if (pegInBlock == null || pegInBlock.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                || pegInBlock.getTransactions() == null
+                || pegInBlock.getTransactions().isEmpty()) {
+            return null;
+        }
+        try {
+            if (!store.isBlockConfirmed(pegInBlockHash)) {
+                return null;
+            }
+        } catch (Exception unreadable) {
+            return null;
+        }
+        VaultRecord existing = findVaultRecordByRef(store, chainId, vaultRef);
+        if (existing != null) {
+            return existing;
+        }
+        for (Transaction tx : pegInBlock.getTransactions()) {
+            if (tx == null) {
+                continue;
+            }
+            try {
+                PegInLock lock = validatePegIn(tx, store);
+                if (!chainId.equals(lock.chainId())) {
+                    continue;
+                }
+                VaultRecord recovered = new VaultRecord(chainId, lock.sourceBlockHash(),
+                        lock.sourceIndex(), pegInBlockHash, lock.amount(), lock.tokenIdHex(),
+                        lock.beneficiaryAddress(), false);
+                store.saveVaultUTXO(recovered);
+                logger.info("Backfilled missing vault record for chain {} from confirmed peg-in block {}",
+                        chainId, pegInBlockHash);
+                return recovered;
+            } catch (Exception notThisPegIn) {
+                // try the next transaction / leave absent if none is a valid peg-in
+            }
+        }
+        return null;
+    }
+
+    /**
      * H-2: remove vault rows written by a CROSSTANGLE block that L0 has now
      * unconfirmed (reorged out). Idempotent; a no-op when the block created no
      * vault rows. Called from the unconfirm path of the L0 CROSSTANGLE handler.
@@ -1100,6 +1791,18 @@ public class BridgeService {
                     continue;
                 }
                 VaultRecord vault = findVaultRecordByRef(store, info.getChainId(), info.getVaultRef());
+                if (vault == null) {
+                    // H3: a release can reference a lock this node skipped before
+                    // per-chain vault resolution; reconstruct it idempotently
+                    // from the confirmed peg-in block before marking it spent.
+                    try {
+                        vault = backfillVaultFromPegInBlock(info.getChainId(),
+                                info.getVaultRef(), store);
+                    } catch (Exception backfillFailed) {
+                        logger.debug("Vault backfill for release {} failed: {}",
+                                info.getVaultRef(), backfillFailed.getMessage());
+                    }
+                }
                 if (vault != null) {
                     if (vault.isSpent()) {
                         store.setVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
@@ -1147,6 +1850,8 @@ public class BridgeService {
                         store.markVaultUTXOSpent(vault.getChainId(), vault.getUtxoBlockHash(),
                                 vault.getUtxoIndex());
                     }
+                    vaultReleaseSignatureStore.clearForVault(vault.getChainId(),
+                            info.getVaultRef());
                     clearPendingRelease(store, vault);
                 }
                 continue;
@@ -1463,7 +2168,12 @@ public class BridgeService {
      * second lock.
      */
     private Coin vaultPaymentValue(Transaction lockTx, long index) {
-        byte[] vaultProgram = vaultScript().getProgram();
+        Script ownVault = networkParameters == null ? null
+                : vaultScriptForChain(networkParameters.getChainId());
+        if (ownVault == null) {
+            ownVault = vaultScript();
+        }
+        byte[] vaultProgram = ownVault.getProgram();
         java.util.List<TransactionOutput> outputs = lockTx.getOutputs();
         if (index < 0 || index >= outputs.size()) {
             return null;
@@ -1675,6 +2385,19 @@ public class BridgeService {
                                                     update.getConfirmedRoot(),
                                                     update.getSourceChainId());
                             if (target.getEpoch() <= current.getEpoch()) {
+                                return false;
+                            }
+                            long lag = Math.max(update.getCheckpointEpoch(),
+                                    current.getEpoch()) - current.getEpoch();
+                            if (lag > net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                    .maxStartLagEpochs(networkParameters)) {
+                                // F1: a proof starting from a trusted checkpoint
+                                // older than the withdrawal window can no longer
+                                // validate on the receiving chain. Do not build
+                                // an update block every node will reject.
+                                logger.info("L1 light-client update deferred: trusted checkpoint "
+                                        + "epoch {} is {} epochs behind target; a fresh bootstrap "
+                                        + "is required", current.getEpoch(), lag);
                                 return false;
                             }
                             verifiedUpdate[0] = update;

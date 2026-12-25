@@ -20,8 +20,9 @@ import net.bigtai.store.BlockStoreInterface;
  * anchor confirms on L0, and a transient failure there is swallowed. This task
  * periodically re-attempts every confirmed anchor with an embedded burn;
  * {@link BridgeService#processPegOut} is idempotent (already-spent vaults are
- * skipped), so a retry can never double-release. Runs only on the node that
- * holds the vault private key (the L0 peg-out operator).
+ * skipped), so a retry can never double-release. Runs on L0 nodes that hold a
+ * vault key (one operator key or the legacy full local threshold) or that are
+ * configured to collect C4 operator partial signatures.
  */
 @Component
 @EnableAsync
@@ -50,11 +51,10 @@ public class PegOutRetryService {
                 || !serverConfiguration.checkService()) {
             return;
         }
-        // Only a node that can actually satisfy the vault script (single-key or
-        // M-of-N quorum) may attempt a release. The predicate is shared with
-        // BridgeService.signVaultRelease so multi-sig mode is never disabled by
-        // an empty legacy vaultPriKeyHex.
-        if (!bridgeService.canSignVaultRelease()) {
+        // A single-key/full-threshold node signs locally; a C4 operator node
+        // holds one key; a coordinator may hold only the public vault config
+        // and collect partials from configured operator endpoints.
+        if (!bridgeService.canAttemptVaultRelease()) {
             return;
         }
         BlockStoreInterface store = null;

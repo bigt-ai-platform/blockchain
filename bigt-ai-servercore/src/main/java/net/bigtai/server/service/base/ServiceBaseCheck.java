@@ -22,6 +22,8 @@ import jakarta.annotation.Nullable;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.service.base.handler.TokenCreationPolicy;
 import net.bigtai.server.service.base.handler.TokenCreationPolicyRegistry;
+import net.bigtai.server.service.base.handler.VaultSpendPolicy;
+import net.bigtai.server.service.base.handler.VaultSpendPolicyRegistry;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -528,6 +530,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				}
 			}
 			block.verifyTransactions();
+			// C2: a genesis bridge vault output may only be spent by the
+			// authorized protocol path, even on the batch producer shortcut.
+			enforceVaultSpendPolicy(block, block.getTransactions(), null, store);
 			return SolidityState.getSuccessState();
 		}
 
@@ -680,6 +685,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.getFailState();
 			}
 		}
+		// C2: reject a genesis-vault spend outside the module's authorized
+		// protocol shape in EVERY block type. The module hook is a pure
+		// function of the block, transaction, input and spent output.
+		enforceVaultSpendPolicy(block, transactions, utxoCache, store);
 
 		// Transaction validation
 		try {
@@ -853,6 +862,61 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return deferredRefundState;
 		}
 		return SolidityState.getSuccessState();
+	}
+
+	/**
+	 * C2: consults the chain-agnostic {@link VaultSpendPolicy} hooks for every
+	 * non-coinbase input. A policy that recognizes the spent output must allow
+	 * the spend; otherwise the block is deterministically invalid. When no
+	 * module registers a vault policy this is a no-op.
+	 */
+	void enforceVaultSpendPolicy(Block block, List<Transaction> transactions,
+			Map<String, UTXO> utxoCache, BlockStoreInterface store) throws BlockStoreException {
+		List<VaultSpendPolicy> policies = VaultSpendPolicyRegistry.policies();
+		if (policies == null || policies.isEmpty() || block == null || transactions == null) {
+			return;
+		}
+		for (Transaction tx : transactions) {
+			if (tx == null || tx.isCoinBase() || tx.getInputs() == null) {
+				continue;
+			}
+			for (TransactionInput in : tx.getInputs()) {
+				if (in == null || in.getOutpoint() == null) {
+					continue;
+				}
+				TransactionOutPoint outpoint = in.getOutpoint();
+				UTXO prev = null;
+				if (utxoCache != null) {
+					prev = utxoCache.get(outpoint.getBlockHash() + ":" + outpoint.getTxHash()
+							+ ":" + outpoint.getIndex());
+				}
+				if (prev == null && store != null) {
+					prev = store.getTransactionOutput(outpoint.getBlockHash(),
+							outpoint.getTxHash(), outpoint.getIndex());
+				}
+				if (prev == null) {
+					continue;
+				}
+				boolean recognized = false;
+				boolean allowed = false;
+				for (VaultSpendPolicy policy : policies) {
+					if (policy == null || !policy.isVaultOutput(prev, networkParameters)) {
+						continue;
+					}
+					recognized = true;
+					if (policy.allowsVaultSpend(block, tx, in, prev, networkParameters)) {
+						allowed = true;
+						break;
+					}
+				}
+				if (recognized && !allowed) {
+					throw new InvalidTransactionException(
+							"genesis bridge vault output may only be spent by an authorized "
+									+ "VaultReleaseInfo CROSSTANGLE transaction: "
+									+ outpoint.toString());
+				}
+			}
+		}
 	}
 
 	private Boolean checkBurnedFromAddress(final Transaction tx, Long chain) {

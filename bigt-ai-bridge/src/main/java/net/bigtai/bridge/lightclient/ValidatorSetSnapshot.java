@@ -27,7 +27,8 @@ import net.bigtai.core.StakeRecord;
  */
 public final class ValidatorSetSnapshot {
 
-    public static final int MAX_VALIDATORS = 4096;
+    /** H2: same consensus maximum as {@link BridgeValidatorSetCommitment#MAX_VALIDATORS}. */
+    public static final int MAX_VALIDATORS = BridgeValidatorSetCommitment.MAX_VALIDATORS;
     private static final byte[] DOMAIN =
             "bigtai/validator-set/v1".getBytes(StandardCharsets.US_ASCII);
 

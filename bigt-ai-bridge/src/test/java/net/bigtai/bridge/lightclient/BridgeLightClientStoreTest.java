@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
@@ -14,12 +15,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.bridge.LayerAnchor;
 import net.bigtai.bridge.TestBridgeStore;
 import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
@@ -28,9 +32,21 @@ import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.BridgeLightClientCommitments;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 
 public class BridgeLightClientStoreTest {
+
+    @AfterEach
+    void clearSnapshotCacheAfterTest() throws Exception {
+        clearSnapshotCache();
+    }
+
+    private static void clearSnapshotCache() throws Exception {
+        Field cache = BridgeLightClientStore.class.getDeclaredField("SNAPSHOT_CACHE");
+        cache.setAccessible(true);
+        ((Map<?, ?>) cache.get(null)).clear();
+    }
 
     private static ValidatorSetSnapshot.Validator entry(PQKey key, long weight) {
         return new ValidatorSetSnapshot.Validator(key.getPubKey(), BigInteger.valueOf(weight));
@@ -312,6 +328,9 @@ public class BridgeLightClientStoreTest {
         Sha256Hash root5 = Sha256Hash.of("skip-r5".getBytes());
         Sha256Hash root6 = Sha256Hash.of("skip-r6".getBytes());
         TestParams params = new TestParams();
+        // 16-slot epochs keep the one-withdrawal-delay window (512 epochs)
+        // wider than the 305-epoch skipped link below.
+        params.setSlotsPerEpoch(16);
         params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
                 + Utils.HEX.encode(set.toByteArray())));
         Map<String, byte[]> pos = new HashMap<>();
@@ -394,6 +413,46 @@ public class BridgeLightClientStoreTest {
     }
 
     @Test
+    public void replayFinalizedStatesUsesChainSlotsForRecentStartWindow() {
+        PQKey a = PQKey.createNew();
+        PQKey b = PQKey.createNew();
+        PQKey c = PQKey.createNew();
+        List<PQKey> signers = List.of(a, b, c);
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                entry(a, 10), entry(b, 10), entry(c, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("window-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("window-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("window-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("window-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("window-cp4".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("window-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("window-r2".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("window-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("window-r4".getBytes());
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        List<BridgeLightClientStore.AnchorUpdate> updates = List.of(
+                new BridgeLightClientStore.AnchorUpdate(3, cp3, r3, List.of(
+                        cert("L0", 0, cp0, 1, cp1, r1, set, signers),
+                        cert("L0", 1, cp1, 2, cp2, r2, set, signers),
+                        cert("L0", 2, cp2, 3, cp3, r3, set, signers),
+                        cert("L0", 3, cp3, 4, cp4, r4, set, signers))));
+        // 8192 slots per epoch means a 1-epoch recent-start window, so the
+        // proof starting at epoch 0 and targeting epoch 3 must be rejected
+        // instead of using the 32-slot default window.
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(8192);
+        List<BridgeLightClientState> rejected = BridgeLightClientStore.replayFinalizedStates(
+                boot, updates, "L0", params);
+        assertEquals(List.of(0L),
+                rejected.stream().map(BridgeLightClientState::getEpoch).toList());
+        List<BridgeLightClientState> accepted = BridgeLightClientStore.replayFinalizedStates(
+                boot, updates, "L0");
+        assertEquals(List.of(0L, 4L),
+                accepted.stream().map(BridgeLightClientState::getEpoch).toList());
+    }
+
+    @Test
     public void threeConsecutiveMintProofsReplayRegardlessOfProofOrder() throws Exception {
         PQKey a = PQKey.createNew();
         PQKey b = PQKey.createNew();
@@ -458,6 +517,100 @@ public class BridgeLightClientStoreTest {
         List<BridgeLightClientState> states = BridgeLightClientStore.branchStates(
                 "L0", branchAnchor, params, store);
         assertEquals(expected, states);
+    }
+
+
+    private static LayerAnchor anchorUpdate(String chainId, long epoch, Sha256Hash head,
+            Sha256Hash root, List<BridgeCheckpointCertificate> certs) throws Exception {
+        LayerAnchor anchor = new LayerAnchor(chainId, chainId + ":" + (epoch * 32), head,
+                epoch * 32, root, null, MerkleProof.buildProofFor(List.of(head), head), null);
+        anchor.setCheckpointEpoch(epoch);
+        anchor.setCertificates(certs);
+        return anchor;
+    }
+
+    private static Block crosstangleAnchorBlock(TestParams params, LayerAnchor anchor)
+            throws Exception {
+        Block block = Block.setBlock7(params,
+                Sha256Hash.of(("anchor-parent-" + anchor.getCheckpointEpoch()).getBytes()),
+                Sha256Hash.of(("anchor-branch-" + anchor.getCheckpointEpoch()).getBytes()),
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction tx = new Transaction(params);
+        tx.setDataClassName("LayerAnchor");
+        tx.setData(anchor.toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    private static void seedReferenceSummary(TestBridgeStore fake, Sha256Hash beacon,
+            Sha256Hash accepted) {
+        fake.posState.put("refout\u0000sum|" + Utils.HEX.encode(beacon.getBytes()),
+                ReferenceVerdicts.frameSummary("B|1\nA|" + accepted + "\n"));
+    }
+
+    @Test
+    public void fullBranchReplayMatchesIncrementalSnapshotReplay() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        TestParams params = new TestParams();
+        Sha256Hash cp0 = Sha256Hash.of("parity-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("parity-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("parity-cp2".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("parity-cp3".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("parity-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("parity-r2".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("parity-r3".getBytes());
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0",
+                "0:" + cp0 + ":" + Utils.HEX.encode(set.toByteArray())));
+        List<PQKey> signers = List.of(a);
+        BridgeCheckpointCertificate c01 = cert("L0", 0, cp0, 1, cp1, r1, set, signers);
+        BridgeCheckpointCertificate c12 = cert("L0", 1, cp1, 2, cp2, r2, set, signers);
+        BridgeCheckpointCertificate c23 = cert("L0", 2, cp2, 3, cp3, r3, set, signers);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block anchor1 = crosstangleAnchorBlock(params,
+                anchorUpdate("L0", 1, cp1, r1, List.of(c01, c12)));
+        Block anchor2 = crosstangleAnchorBlock(params,
+                anchorUpdate("L0", 2, cp2, r2, List.of(c23)));
+        Block beacon1 = rewardBeacon(params, genesis.getHash(), 1,
+                List.of(anchor1.getHash()));
+        Block beacon2 = rewardBeacon(params, beacon1.getHash(), 2,
+                List.of(anchor2.getHash()));
+
+        TestBridgeStore full = new TestBridgeStore();
+        full.params = params;
+        TestBridgeStore incremental = new TestBridgeStore();
+        incremental.params = params;
+        for (TestBridgeStore fake : List.of(full, incremental)) {
+            fake.blocks.put(genesis.getHash(), genesis);
+            fake.blocks.put(anchor1.getHash(), anchor1);
+            fake.blocks.put(anchor2.getHash(), anchor2);
+            fake.blocks.put(beacon1.getHash(), beacon1);
+            fake.blocks.put(beacon2.getHash(), beacon2);
+            seedReferenceSummary(fake, beacon1.getHash(), anchor1.getHash());
+            seedReferenceSummary(fake, beacon2.getHash(), anchor2.getHash());
+        }
+
+        // No per-beacon snapshot exists: branchStates must replay the whole
+        // ancestry beacon by beacon.
+        clearSnapshotCache();
+        List<BridgeLightClientState> fullStates = BridgeLightClientStore.branchStates(
+                "L0", beacon2.getHash(), params, full.proxy());
+
+        // Build beacon1's snapshot, then read beacon2 through the incremental
+        // parent-snapshot path.
+        clearSnapshotCache();
+        BridgeLightClientStore.branchStates("L0", beacon1.getHash(), params,
+                incremental.proxy());
+        clearSnapshotCache();
+        List<BridgeLightClientState> incrementalStates = BridgeLightClientStore.branchStates(
+                "L0", beacon2.getHash(), params, incremental.proxy());
+
+        assertEquals(3L, fullStates.get(fullStates.size() - 1).getEpoch(),
+                "both anchors must be applied in reward-chain order");
+        assertEquals(fullStates, incrementalStates,
+                "F1: full-history replay and incremental snapshot replay must agree");
     }
 
     private static Block rewardBeacon(TestParams params, Sha256Hash prevReward,
@@ -572,6 +725,160 @@ public class BridgeLightClientStoreTest {
                 "L0", anchor, params, store);
         assertTrue(stored.size() <= 65537);
         assertEquals(65536L, stored.get(stored.size() - 1).getEpoch());
+    }
+
+    @Test
+    public void historicalStartOutsideTheWithdrawalWindowIsRejected() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("window-cp0".getBytes());
+        Sha256Hash cp300 = Sha256Hash.of("window-cp300".getBytes());
+        Sha256Hash cp301 = Sha256Hash.of("window-cp301".getBytes());
+        Sha256Hash root300 = Sha256Hash.of("window-root300".getBytes());
+        Sha256Hash root301 = Sha256Hash.of("window-root301".getBytes());
+        TestParams params = new TestParams();
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeCheckpointCertificate jump = cert("L0", 0, cp0, 300, cp300, root300,
+                set, List.of(a));
+        BridgeCheckpointCertificate finality = cert("L0", 300, cp300, 301, cp301, root301,
+                set, List.of(a));
+        BridgeLightClientException rejected = assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedFromStates("L0", List.of(boot),
+                        List.of(jump, finality), 300, cp300, root300, params));
+        assertTrue(rejected.getMessage().contains("recent-start window"),
+                "a checkpoint older than the validator withdrawal delay cannot start a proof: "
+                        + rejected.getMessage());
+    }
+
+    @Test
+    public void certificateChainConflictingWithABranchCheckpointIsRejected() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("conflict-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("conflict-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("conflict-cp2".getBytes());
+        Sha256Hash cp1Alt = Sha256Hash.of("conflict-cp1-alt".getBytes());
+        Sha256Hash cp2Alt = Sha256Hash.of("conflict-cp2-alt".getBytes());
+        Sha256Hash root1 = Sha256Hash.of("conflict-root1".getBytes());
+        Sha256Hash root2 = Sha256Hash.of("conflict-root2".getBytes());
+        Sha256Hash root1Alt = Sha256Hash.of("conflict-root1-alt".getBytes());
+        Sha256Hash root2Alt = Sha256Hash.of("conflict-root2-alt".getBytes());
+        TestParams params = new TestParams();
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState state1 = new BridgeLightClientState("L0", 1, cp1, root1, set);
+        BridgeLightClientState state2 = new BridgeLightClientState("L0", 2, cp2, root2, set);
+        BridgeCheckpointCertificate c01 = cert("L0", 0, cp0, 1, cp1Alt, root1Alt,
+                set, List.of(a));
+        BridgeCheckpointCertificate c12 = cert("L0", 1, cp1Alt, 2, cp2Alt, root2Alt,
+                set, List.of(a));
+        BridgeLightClientException rejected = assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                        List.of(boot, state1, state2), List.of(c01, c12), 1, cp1Alt,
+                        root1Alt, params));
+        assertTrue(rejected.getMessage().contains("conflicts with the branch checkpoint"),
+                "a proof cannot overwrite a proven branch checkpoint: "
+                        + rejected.getMessage());
+    }
+
+    @Test
+    public void oldProofIsRejectedWhenTheBranchHasAdvancedFarBeyondIt() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("old-cp0".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("old-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("old-cp4".getBytes());
+        Sha256Hash cp5000 = Sha256Hash.of("old-cp5000".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("old-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("old-r4".getBytes());
+        TestParams params = new TestParams();
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState far = new BridgeLightClientState("L0", 5000, cp5000,
+                Sha256Hash.of("old-r5000".getBytes()), set);
+        BridgeCheckpointCertificate c03 = cert("L0", 0, cp0, 3, cp3, r3, set, List.of(a));
+        BridgeCheckpointCertificate c34 = cert("L0", 3, cp3, 4, cp4, r4, set, List.of(a));
+        BridgeLightClientException rejected = assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                        List.of(boot, far), List.of(c03, c34), 3, cp3, r3, params),
+                "F1: a 0 -> 3 -> 4 proof must be rejected when the branch is at epoch 5000");
+        assertTrue(rejected.getMessage().contains("branch latest epoch 5000"),
+                "the rejection must name the branch latest state: " + rejected.getMessage());
+
+        // F1 vault-release rule: the same already-confirmed anchor is still
+        // valid without re-applying the recent-start window.
+        BridgeLightClientState confirmed = BridgeLightClientStore.verifyConfirmedFromStates(
+                "L0", List.of(boot, far), List.of(c03, c34), 3, cp3, r3, params);
+        assertEquals(4L, confirmed.getEpoch());
+    }
+
+    @Test
+    public void inFlightProofStartingInsideWindowStillPassesAfterBranchAdvances() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        TestParams params = new TestParams();
+        Sha256Hash cp0 = Sha256Hash.of("inflight-cp0".getBytes());
+        Sha256Hash cp100 = Sha256Hash.of("inflight-cp100".getBytes());
+        Sha256Hash cp120 = Sha256Hash.of("inflight-cp120".getBytes());
+        Sha256Hash cp121 = Sha256Hash.of("inflight-cp121".getBytes());
+        Sha256Hash cp300 = Sha256Hash.of("inflight-cp300".getBytes());
+        Sha256Hash cp340 = Sha256Hash.of("inflight-cp340".getBytes());
+        Sha256Hash cp357 = Sha256Hash.of("inflight-cp357".getBytes());
+        Sha256Hash r100 = Sha256Hash.of("inflight-r100".getBytes());
+        Sha256Hash r120 = Sha256Hash.of("inflight-r120".getBytes());
+        Sha256Hash r121 = Sha256Hash.of("inflight-r121".getBytes());
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState start = new BridgeLightClientState("L0", 100, cp100, r100, set);
+        BridgeLightClientState at300 = new BridgeLightClientState("L0", 300, cp300,
+                Sha256Hash.of("inflight-r300".getBytes()), set);
+        BridgeLightClientState at340 = new BridgeLightClientState("L0", 340, cp340,
+                Sha256Hash.of("inflight-r340".getBytes()), set);
+        BridgeLightClientState at357 = new BridgeLightClientState("L0", 357, cp357,
+                Sha256Hash.of("inflight-r357".getBytes()), set);
+        List<BridgeCheckpointCertificate> certs = List.of(
+                cert("L0", 100, cp100, 120, cp120, r120, set, List.of(a)),
+                cert("L0", 120, cp120, 121, cp121, r121, set, List.of(a)));
+
+        assertEquals(121L, BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                List.of(boot, start, at300), certs, 120, cp120, r120, params).getEpoch());
+        assertEquals(121L, BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                List.of(boot, start, at340), certs, 120, cp120, r120, params).getEpoch(),
+                "the start at epoch 100 is still 240 epochs behind the branch (window 256)");
+        assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                        List.of(boot, start, at357), certs, 120, cp120, r120, params),
+                "once the branch advances past the window the in-flight proof is rejected");
+    }
+
+    @Test
+    public void localProofFetchRejectsAnOldCertificateChain() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash cp0 = Sha256Hash.of("fetch-cp0".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("fetch-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("fetch-cp4".getBytes());
+        Sha256Hash cp5000 = Sha256Hash.of("fetch-cp5000".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("fetch-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("fetch-r4".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + cp0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientStore.apply("L0", new BridgeLightClientState("L0", 5000,
+                cp5000, Sha256Hash.of("fetch-r5000".getBytes()), set),
+                Sha256Hash.of("fetch-anchor".getBytes()), store);
+        List<BridgeCheckpointCertificate> certs = List.of(
+                cert("L0", 0, cp0, 3, cp3, r3, set, List.of(a)),
+                cert("L0", 3, cp3, 4, cp4, r4, set, List.of(a)));
+        BridgeLightClientException rejected = assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedChain("L0", certs, 3, cp3, r3,
+                        params, store),
+                "F1: the local proof-fetch path must enforce the recent-start window too");
+        assertTrue(rejected.getMessage().contains("recent-start window"),
+                rejected.getMessage());
     }
 
 }

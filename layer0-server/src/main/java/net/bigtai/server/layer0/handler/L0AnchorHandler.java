@@ -728,7 +728,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
 					throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
 							"Cannot read branch light-client state for " + anchor.getChainId());
 				}
-				target = verifyAnchorFromBranchStates(anchor, states);
+				target = verifyAnchorFromBranchStates(anchor, states, params);
 			} else {
 				target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
 						anchor.getChainId(), anchor.getCertificates(),
@@ -753,29 +753,13 @@ public class L0AnchorHandler implements BlockTypeHandler {
 
 	private net.bigtai.bridge.lightclient.BridgeLightClientState verifyAnchorFromBranchStates(
 			LayerAnchor anchor,
-			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states)
+			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states,
+			NetworkParameters params)
 			throws Exception {
-		if (anchor.getCertificates() == null || anchor.getCertificates().isEmpty()) {
-			throw new BlockInvalidException("Anchor is missing bridge certificates");
-		}
-		net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
-				anchor.getCertificates().get(0);
-		net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
-		for (int i = states.size() - 1; i >= 0; i--) {
-			net.bigtai.bridge.lightclient.BridgeLightClientState candidate = states.get(i);
-			if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
-					&& candidate.getCheckpointHash().equals(first.getPreviousCheckpointHash())) {
-				start = candidate;
-				break;
-			}
-		}
-		if (start == null) {
-			throw new BlockInvalidException(
-					"Anchor certificate chain does not extend any branch checkpoint");
-		}
-		return net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
-				start, anchor.getCertificates(), anchor.getCheckpointEpoch(),
-				anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(), anchor.getChainId());
+		return net.bigtai.bridge.lightclient.BridgeLightClientStore
+				.verifyFinalizedFromStates(anchor.getChainId(), states,
+						anchor.getCertificates(), anchor.getCheckpointEpoch(),
+						anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(), params);
 	}
 
 	private void rollbackLightClientState(Block block, BlockStoreInterface store)

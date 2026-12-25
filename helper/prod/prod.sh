@@ -104,8 +104,12 @@
 #   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
 #     floor passed to every node; empty disables the check),
 #   BRIDGE_VAULT_PUBKEYS (optional CSV of M-of-N vault pubkeys; enables the
-#     bridge; BRIDGE_VAULT_M defaults to 2), BRIDGE_VAULT_PRIKEYS (optional CSV
-#     of vault signing keys; enables peg-out signing). The legacy
+#     bridge; BRIDGE_VAULT_M defaults to 2), BRIDGE_VAULT_OPERATOR_PRIKEYS
+#     (optional CSV parallel to L0_HOSTS with ONE vault signing key per node;
+#     preferred for C4 custody), BRIDGE_VAULT_OPERATOR_URLS (optional CSV of L0
+#     API bases used to collect C4 operator partial signatures), and legacy
+#     BRIDGE_VAULT_PRIKEYS (all signing keys on one node: dev/legacy only; the
+#     C4 startup guard refuses >= M matching keys in production). The legacy
 #     BRIDGE_VAULT_PUBKEY / BRIDGE_VAULT_PRIKEY single-key form is still
 #     accepted for old/test chains,
 #   BRIDGE_BOOTSTRAP_STATES (light-client mode; on L0 one entry per source L1
@@ -231,6 +235,8 @@ BRIDGE_VAULT_PRIKEY="${BRIDGE_VAULT_PRIKEY:-}"
 BRIDGE_VAULT_PUBKEYS="${BRIDGE_VAULT_PUBKEYS:-}"
 BRIDGE_VAULT_PRIKEYS="${BRIDGE_VAULT_PRIKEYS:-}"
 BRIDGE_VAULT_M="${BRIDGE_VAULT_M:-}"
+BRIDGE_VAULT_OPERATOR_PRIKEYS="${BRIDGE_VAULT_OPERATOR_PRIKEYS:-}"
+BRIDGE_VAULT_OPERATOR_URLS="${BRIDGE_VAULT_OPERATOR_URLS:-}"
 # ── embedded payment notifier ────────────────────────────────────────────
 # Runs inside the L0 server (no separate notifier process). It reads this
 # node's chain DB and serves /notify/* on the API port. Every node must use
@@ -331,6 +337,14 @@ PKEYS=()
 if [ -n "${POS_VALIDATOR_KEYS:-}" ]; then
     IFS=',' read -ra PKEYS <<< "$POS_VALIDATOR_KEYS"
     [ "${#PKEYS[@]}" -eq "${#HOSTS[@]}" ] || die "POS_VALIDATOR_KEYS (${#PKEYS[@]}) must match L0_HOSTS (${#HOSTS[@]})"
+fi
+# Optional per-host C4 operator vault keys (CSV, same order as L0_HOSTS):
+# each node holds one operator key; never export the full threshold list to a
+# production node (BridgeService.validateColocatedVaultKeys refuses startup).
+VAULT_OPERATOR_PRIKEYS=()
+if [ -n "$BRIDGE_VAULT_OPERATOR_PRIKEYS" ]; then
+    IFS=',' read -ra VAULT_OPERATOR_PRIKEYS <<< "$BRIDGE_VAULT_OPERATOR_PRIKEYS"
+    [ "${#VAULT_OPERATOR_PRIKEYS[@]}" -eq "${#HOSTS[@]}" ] || die "BRIDGE_VAULT_OPERATOR_PRIKEYS (${#VAULT_OPERATOR_PRIKEYS[@]}) must match L0_HOSTS (${#HOSTS[@]})"
 fi
 # Optional per-host validator keystore files + password files (CSV, same
 # order as L0_HOSTS; pass.md §5). Singular POS_VALIDATOR_KEYFILE /
@@ -890,6 +904,9 @@ start_one() { # $1=host-index
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" vault_pri="${BRIDGE_VAULT_PRIKEY:-}"
     local vault_pubs="${BRIDGE_VAULT_PUBKEYS:-}" vault_pris="${BRIDGE_VAULT_PRIKEYS:-}"
     local vault_m="${BRIDGE_VAULT_M:-}"
+    if [ "${#VAULT_OPERATOR_PRIKEYS[@]}" -gt 0 ]; then
+        vault_pris="${VAULT_OPERATOR_PRIKEYS[$idx]}"
+    fi
     if [ -z "$vault_pubs" ]; then
         vault_pubs="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
         [ -n "$vault_pubs" ] && log "${host} (${adv}): inherited bridge vault pubkey list from live container"
@@ -933,6 +950,9 @@ start_one() { # $1=host-index
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}'"
         if [ -n "$vault_pris" ]; then
             bridge_env="${bridge_env} -e BRIDGE_VAULTPRIKEYHEXLIST='${vault_pris}'"
+        fi
+        if [ -n "$BRIDGE_VAULT_OPERATOR_URLS" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_VAULTOPERATORURLS='${BRIDGE_VAULT_OPERATOR_URLS}'"
         fi
         log "${host} (${adv}): bridge enabled (M-of-N vault M=${vault_m})"
     elif [ -n "$vault_pub" ]; then

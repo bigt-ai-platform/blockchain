@@ -21,7 +21,8 @@ import net.bigtai.core.BridgeCheckpointDigest;
  */
 public final class BridgeCheckpointCertificate {
 
-    public static final int MAX_SIGNATURES = 4096;
+    /** H2: a certificate can carry at most one valid signature per supported validator. */
+    public static final int MAX_SIGNATURES = net.bigtai.core.BridgeValidatorSetCommitment.MAX_VALIDATORS;
     public static final int MAX_SIGNATURE_BYTES = 32 * 1024;
     private static final byte[] DOMAIN =
             "bigtai/bridge-checkpoint/v1".getBytes(StandardCharsets.US_ASCII);

@@ -26,6 +26,7 @@ import net.bigtai.core.AttestationData;
 import net.bigtai.core.BeaconCommitment;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.Coin;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
@@ -39,6 +40,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.layer1.params.OrderMatchL1Params;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.core.BlockWrap;
+import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.PosTransitionService;
 import net.bigtai.server.service.SlotService;
@@ -168,16 +170,22 @@ class OrderGenesisBootstrapDbTest {
         Block b1 = beacon(first, 1 * spe, 1 * spe, List.of(), List.of());
         Block b2 = beacon(b1, 2 * spe, 2 * spe, List.of(), List.of());
         Block b3 = beacon(b2, 3 * spe, 3 * spe, List.of(), List.of());
-        List<AttestationData> votes = List.of(
-                vote(1, b1.getHash(), genesis.getHash()),
-                vote(2, b2.getHash(), b1.getHash()),
-                vote(3, b3.getHash(), b2.getHash()));
-        Block carrier = beacon(b3, 4 * spe, 4 * spe, List.of(), votes);
         for (OrderPostgreSQLFullBlockStore store : List.of(storeA, storeB)) {
-            for (Block b : List.of(b1, b2, b3, carrier)) {
+            for (Block b : List.of(b1, b2, b3)) {
                 store.put(b);
                 materializeSummary(b, store);
             }
+        }
+        // ORDER is a bridge light-client chain, so each vote must carry a valid
+        // bridge checkpoint sidecar for its target boundary to count.
+        List<AttestationData> votes = List.of(
+                sidecarVote(1, b1, genesis.getHash(), storeA),
+                sidecarVote(2, b2, b1.getHash(), storeA),
+                sidecarVote(3, b3, b2.getHash(), storeA));
+        Block carrier = beacon(b3, 4 * spe, 4 * spe, List.of(), votes);
+        for (OrderPostgreSQLFullBlockStore store : List.of(storeA, storeB)) {
+            store.put(carrier);
+            materializeSummary(carrier, store);
         }
         long finalizedA = CasperService.finalizedEpochOnAncestry(carrier, storeA, spe, 3, 4);
         long finalizedB = CasperService.finalizedEpochOnAncestry(carrier, storeB, spe, 3, 4);
@@ -291,6 +299,7 @@ class OrderGenesisBootstrapDbTest {
         ri.setChainlength(chainlength);
         ri.setPrevRewardHash(parent.getHash());
         ri.setBlocks(new HashSet<>(refs));
+        ri.setValidatorSetHash(Sha256Hash.of("order-bootstrap-validator-set".getBytes()));
         Transaction rtx = new Transaction(params);
         rtx.setData(ri.toByteArray());
         b.addTransaction(rtx);
@@ -353,6 +362,24 @@ class OrderGenesisBootstrapDbTest {
         a.setTargetCheckpoint(target);
         a.setValidatorPubkey(seedKey.getPubKey());
         net.bigtai.server.service.CasperService.useAttestationPolicy(params);
+        a.setSignature(seedKey.sign(a.signingHash(params)).serialize());
+        return a;
+    }
+
+    private AttestationData sidecarVote(long epoch, Block target, Sha256Hash source,
+            OrderPostgreSQLFullBlockStore store) throws Exception {
+        AttestationData a = vote(epoch, target.getHash(), source);
+        RewardInfo ri = new RewardInfo().parseChecked(
+                target.getTransactions().get(0).getData());
+        long boundary = BridgeLightClientCommitments.checkpointChainlength(epoch, spe);
+        Sha256Hash root = BridgeLightClientCommitments.confirmedRootForBoundary(
+                store, target.getHash(), boundary);
+        assertNotNull(root, "fixture precondition: target boundary root is derivable");
+        Sha256Hash digest = BridgeCheckpointDigest.signingDigest(params.getChainId(),
+                epoch - 1, source, epoch, target.getHash(), ri.getValidatorSetHash(), root);
+        a.setBridgeCheckpointSignature(seedKey.sign(digest).serialize());
+        // The sidecar is inside the attestation message hash, so the vote
+        // signature must be produced after the sidecar is attached.
         a.setSignature(seedKey.sign(a.signingHash(params)).serialize());
         return a;
     }

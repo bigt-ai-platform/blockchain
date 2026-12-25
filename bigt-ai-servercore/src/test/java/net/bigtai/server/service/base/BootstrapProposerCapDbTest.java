@@ -40,9 +40,12 @@ import net.bigtai.store.GenesisValidatorSeeds;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
 /**
- * F-1 (2026-12-23 review): bootstrap proposer verification must not truncate
- * the eligible validator set at 1024 and reject an honestly elected proposer
- * whose key sorts after the cap.
+ * F-1 (2026-12-23 review), updated by F2 (2026-12-25 review): the eligible
+ * validator set is now capped at {@link net.bigtai.core.StakeWeights#MAX_ACTIVE_VALIDATORS}
+ * (64) in the shared derivation. Bootstrap proposer verification must use that
+ * exact capped set, not a different smaller truncation: the proposer elected at
+ * the last sorted index of the capped set must authenticate even when many
+ * more deposits exist on chain.
  */
 public class BootstrapProposerCapDbTest {
 
@@ -116,7 +119,8 @@ public class BootstrapProposerCapDbTest {
             store.saveStakeDeposit(deposit);
         }
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(0L, genesis.getHash());
-        assertEquals(VALIDATORS, active.size(), "precondition: the active set is larger than the cap");
+        assertEquals(net.bigtai.core.StakeWeights.MAX_ACTIVE_VALIDATORS, active.size(),
+                "F2: the shared derivation caps the active set at 64 despite 1025 deposits");
         StakeRecord last = active.get(active.size() - 1);
         PQKey signer = keys.stream()
                 .filter(k -> Utils.HEX.encode(k.getPubKey()).equals(Utils.HEX.encode(last.getPubkey())))

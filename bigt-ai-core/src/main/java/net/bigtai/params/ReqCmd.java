@@ -11,6 +11,8 @@ public enum ReqCmd {
 	processPegIn, processPegOut, getBridgeInfo, getBridgeState, getBridgeProof,
 	getBridgeUpdate,
 	getBridgeBootstrapState,
+	// C4 decentralized vault custody: operator partial-signature protocol
+	signVaultReleaseRequest, submitVaultReleasePartial,
 
 	getTip, getTips, adjustHeight, findRetryBlocks,
 	// Chain

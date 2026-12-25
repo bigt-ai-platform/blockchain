@@ -48,6 +48,11 @@ public class Layer0HandlerConfiguration {
 
 	@PostConstruct
 	public void registerHandlers() {
+		// C2: reject genesis-vault spends outside a valid VaultReleaseInfo
+		// CROSSTANGLE in every block type through the chain-agnostic servercore
+		// hook.
+		net.bigtai.server.service.base.handler.VaultSpendPolicyRegistry.register(
+				new net.bigtai.bridge.BridgeVaultSpendPolicy());
 		register(BlockType.BLOCKTYPE_TOKEN_CREATION,
 				TokenCreationHandler::new);
 		register(BlockType.BLOCKTYPE_BEACON, RewardHandler::new);

@@ -497,31 +497,11 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             ApplyCandidate candidate,
             java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states)
             throws Exception {
-        if (states == null || states.isEmpty()) {
-            throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
-                    "Cannot read branch light-client state for " + candidate.sourceChainId);
-        }
-        if (candidate.certificates == null || candidate.certificates.isEmpty()) {
-            throw new BlockInvalidException("Bridge proof has no finality link");
-        }
-        net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
-                candidate.certificates.get(0);
-        net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
-        for (int i = states.size() - 1; i >= 0; i--) {
-            net.bigtai.bridge.lightclient.BridgeLightClientState state = states.get(i);
-            if (first != null && state.getEpoch() == first.getPreviousEpoch()
-                    && state.getCheckpointHash().equals(first.getPreviousCheckpointHash())) {
-                start = state;
-                break;
-            }
-        }
-        if (start == null) {
-            throw new BlockInvalidException(
-                    "Bridge proof does not extend any branch checkpoint");
-        }
-        return net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
-                start, candidate.certificates, candidate.checkpointEpoch,
-                candidate.checkpointHash, candidate.confirmedRoot, candidate.sourceChainId);
+        // C1: confirmation uses the exact shared verifier validation used.
+        return net.bigtai.bridge.lightclient.BridgeLightClientStore
+                .verifyFinalizedFromStates(candidate.sourceChainId, states,
+                        candidate.certificates, candidate.checkpointEpoch,
+                        candidate.checkpointHash, candidate.confirmedRoot, networkParameters);
     }
 
     private static final class ApplyCandidate {
@@ -970,6 +950,12 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "no active validator set for checkpoint epoch " + epoch);
         }
+        if (active.size() > net.bigtai.bridge.lightclient.ValidatorSetSnapshot.MAX_VALIDATORS) {
+            throw new BlockInvalidException(
+                    "chain has " + active.size() + " active validators at checkpoint epoch "
+                            + epoch + ", exceeding the shared bridge light-client maximum of "
+                            + net.bigtai.bridge.lightclient.ValidatorSetSnapshot.MAX_VALIDATORS);
+        }
         net.bigtai.bridge.lightclient.ValidatorSetSnapshot snapshot =
                 net.bigtai.bridge.lightclient.ValidatorSetSnapshot.fromStakeRecords(active);
         if (epoch > 0) {
@@ -1225,39 +1211,19 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             // C1: the lock's checkpoint E must be FINAL, not merely justified:
             // the chain must carry a supermajority link out of E.
             if (branchStates != null) {
-                if (proof.getCertificates() == null || proof.getCertificates().isEmpty()) {
-                    throw new BlockInvalidException(
-                            "L1 CROSSTANGLE bridgeProof has no finality link");
-                }
-                net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
-                        proof.getCertificates().get(0);
-                net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
-                for (int i = branchStates.size() - 1; i >= 0; i--) {
-                    net.bigtai.bridge.lightclient.BridgeLightClientState candidate =
-                            branchStates.get(i);
-                    if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
-                            && candidate.getCheckpointHash()
-                                    .equals(first.getPreviousCheckpointHash())) {
-                        start = candidate;
-                        break;
-                    }
-                }
-                if (start == null) {
-                    throw new BlockInvalidException(
-                            "L1 CROSSTANGLE bridgeProof does not extend any branch checkpoint");
-                }
-                net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
-                        start, proof.getCertificates(), proof.getCheckpointEpoch(),
-                        proof.getCheckpointHash(), proof.getConfirmedRoot(),
-                        proof.getSourceChainId());
+                // C1: the ONE shared verifier (recent-start window + conflict
+                // rejection), not a per-call historical start lookup.
+                net.bigtai.bridge.lightclient.BridgeLightClientStore
+                        .verifyFinalizedFromStates(proof.getSourceChainId(), branchStates,
+                                proof.getCertificates(), proof.getCheckpointEpoch(),
+                                proof.getCheckpointHash(), proof.getConfirmedRoot(),
+                                networkParameters);
             } else {
                 net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
                         proof.getSourceChainId(), proof.getCertificates(),
                         proof.getCheckpointEpoch(), proof.getCheckpointHash(),
                         proof.getConfirmedRoot(), networkParameters, store);
             }
-        } catch (BlockInvalidException e) {
-            throw e;
         } catch (Exception e) {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE bridgeProof certificate chain is invalid: " + e.getMessage(), e);
@@ -1386,27 +1352,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         try {
             net.bigtai.bridge.lightclient.BridgeLightClientState target;
             if (branchStates != null) {
-                net.bigtai.bridge.lightclient.BridgeCheckpointCertificate first =
-                        update.getCertificates().get(0);
-                net.bigtai.bridge.lightclient.BridgeLightClientState start = null;
-                for (int i = branchStates.size() - 1; i >= 0; i--) {
-                    net.bigtai.bridge.lightclient.BridgeLightClientState candidate =
-                            branchStates.get(i);
-                    if (first != null && candidate.getEpoch() == first.getPreviousEpoch()
-                            && candidate.getCheckpointHash()
-                                    .equals(first.getPreviousCheckpointHash())) {
-                        start = candidate;
-                        break;
-                    }
-                }
-                if (start == null) {
-                    throw new BlockInvalidException(
-                            "L1 CROSSTANGLE bridge update does not extend any branch checkpoint");
-                }
-                target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedFrom(
-                        start, update.getCertificates(), update.getCheckpointEpoch(),
-                        update.getCheckpointHash(), update.getConfirmedRoot(),
-                        update.getSourceChainId());
+                // F3: validation must use the exact shared verifier confirmation
+                // uses (recent-start window + branch conflict rejection). Calling
+                // verifyFinalizedFrom here accepted an update that confirmation
+                // then rejected, blocking its beacon.
+                target = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                        .verifyFinalizedFromStates(update.getSourceChainId(), branchStates,
+                                update.getCertificates(), update.getCheckpointEpoch(),
+                                update.getCheckpointHash(), update.getConfirmedRoot(),
+                                networkParameters);
                 net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
                         branchStates.get(branchStates.size() - 1);
                 if (target.getEpoch() <= branchLatest.getEpoch()) {

@@ -36,11 +36,37 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class BridgeLightClientCommitments {
 
-    private static final Map<BlockStoreInterface, ConcurrentHashMap<Sha256Hash, Sha256Hash>> ROOT_CACHE =
-            Collections.synchronizedMap(new WeakHashMap<>());
-    private static final int MAX_CACHE_ENTRIES = 256;
+    /**
+     * F4: bounded root cache keyed by chain id and boundary block hash, so a
+     * new store instance (or a reorg to a different boundary) misses instead
+     * of returning a store-identity-scoped cached root.
+     */
+    private static final Map<String, Sha256Hash> ROOT_CACHE =
+            Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<String, Sha256Hash>(128, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(
+                                Map.Entry<String, Sha256Hash> eldest) {
+                            return size() > MAX_CACHE_ENTRIES;
+                        }
+                    });
+    private static final int MAX_CACHE_ENTRIES = 512;
     private static final String CONFIRM_SERVICE = "bridge_confirm";
     private static final String CONFIRM_PREFIX = "c|";
+    /**
+     * C3 (2026-12-25 review): version the cumulative key. A row written by the
+     * previous implementation could be a PARTIAL snapshot (the delta walk
+     * stopped at a missing row and still saved), and such a row must never be
+     * trusted again. Rows under the old prefix are ignored (and cleared on
+     * rollback).
+     */
+    private static final String CUMULATIVE_PREFIX = "cs2|";
+    private static final String LEGACY_CUMULATIVE_PREFIX = "cs|";
+    /**
+     * F4: a cumulative confirmed-reference snapshot every this many beacon
+     * chainlengths bounds the delta-chain walk to a fixed number of rows.
+     */
+    private static final int CUMULATIVE_SNAPSHOT_INTERVAL = 256;
     private static final Sha256Hash NO_PARENT = Sha256Hash.ZERO_HASH;
 
     private BridgeLightClientCommitments() {
@@ -95,7 +121,13 @@ public final class BridgeLightClientCommitments {
         if (active.isEmpty()) {
             return null;
         }
-        return BridgeValidatorSetCommitment.hashStakeRecords(active);
+        try {
+            return BridgeValidatorSetCommitment.hashStakeRecords(active);
+        } catch (IllegalArgumentException tooMany) {
+            // H2: an over-limit validator set has no valid bridge commitment;
+            // the caller treats the missing commitment deterministically.
+            return null;
+        }
     }
 
     /** True when this reward chainlength is an epoch boundary with a bridge checkpoint. */
@@ -159,7 +191,12 @@ public final class BridgeLightClientCommitments {
         if (active.isEmpty()) {
             return null;
         }
-        Sha256Hash setHash = BridgeValidatorSetCommitment.hashStakeRecords(active);
+        Sha256Hash setHash;
+        try {
+            setHash = BridgeValidatorSetCommitment.hashStakeRecords(active);
+        } catch (IllegalArgumentException tooMany) {
+            return null;
+        }
         if (rewardInfo.getValidatorSetHash() != null
                 && !rewardInfo.getValidatorSetHash().equals(setHash)) {
             return null;
@@ -211,6 +248,7 @@ public final class BridgeLightClientCommitments {
         }
         try {
             Sha256Hash parent = null;
+            long chainlength = -1L;
             if (beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()
                     && beacon.getTransactions().get(0) != null
                     && beacon.getTransactions().get(0).getData() != null) {
@@ -218,6 +256,7 @@ public final class BridgeLightClientCommitments {
                     RewardInfo ri = new RewardInfo().parseChecked(
                             beacon.getTransactions().get(0).getData());
                     parent = ri == null ? null : ri.getPrevRewardHash();
+                    chainlength = ri == null ? -1L : ri.getChainlength();
                 } catch (Exception ignored) {
                     parent = null;
                 }
@@ -255,6 +294,10 @@ public final class BridgeLightClientCommitments {
             store.savePosState(CONFIRM_SERVICE,
                     CONFIRM_PREFIX + Utils.HEX.encode(beacon.getHash().getBytes()),
                     baos.toByteArray());
+            if (chainlength > 0
+                    && chainlength % CUMULATIVE_SNAPSHOT_INTERVAL == 0) {
+                saveCumulativeSnapshot(store, beacon.getHash());
+            }
         } catch (UnsupportedOperationException ignored) {
             // minimal fixture store: body fallback remains
         } catch (Exception e) {
@@ -272,6 +315,10 @@ public final class BridgeLightClientCommitments {
         try {
             store.deletePosState(CONFIRM_SERVICE,
                     CONFIRM_PREFIX + Utils.HEX.encode(beacon.getBytes()));
+            store.deletePosState(CONFIRM_SERVICE,
+                    CUMULATIVE_PREFIX + Utils.HEX.encode(beacon.getBytes()));
+            store.deletePosState(CONFIRM_SERVICE,
+                    LEGACY_CUMULATIVE_PREFIX + Utils.HEX.encode(beacon.getBytes()));
         } catch (UnsupportedOperationException ignored) {
             // minimal fixture store
         } catch (Exception e) {
@@ -282,6 +329,116 @@ public final class BridgeLightClientCommitments {
     }
 
     private record ConfirmDelta(Sha256Hash parent, List<Sha256Hash> references) {
+    }
+
+    /**
+     * Cumulative confirmed references through {@code beacon} (excluding beacon
+     * hashes), or {@code null} when the delta chain is incomplete and the full
+     * reward-ancestry walk is unavailable. Callers must never persist a
+     * partial result: an incomplete cumulative row would silently change every
+     * later confirmed-block root.
+     */
+    private static TreeSet<Sha256Hash> cumulativeReferencesThrough(BlockStoreInterface store,
+            Sha256Hash beacon) {
+        TreeSet<Sha256Hash> sorted = new TreeSet<>();
+        Sha256Hash cursor = beacon;
+        java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
+        while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)) {
+            if (!visited.add(cursor)) {
+                return null; // cycle: incomplete/corrupt delta chain
+            }
+            List<Sha256Hash> snapshot = readCumulativeSnapshot(store, cursor);
+            if (snapshot != null) {
+                sorted.addAll(snapshot);
+                return sorted;
+            }
+            ConfirmDelta delta = readConfirmDelta(store, cursor);
+            if (delta == null) {
+                // Missing delta (for example a beacon confirmed before this
+                // row existed, or a reorg/prune). Fall back to the full
+                // deterministic reward-ancestry walk; if that is unavailable
+                // report incomplete instead of saving what we have.
+                try {
+                    java.util.Set<Sha256Hash> full =
+                            net.bigtai.server.service.base.SettlementReferences
+                                    .confirmedBlocksOnAncestry(cursor, store, Integer.MAX_VALUE);
+                    if (full == null) {
+                        return null;
+                    }
+                    for (Sha256Hash hash : full) {
+                        if (hash != null) {
+                            sorted.add(hash);
+                        }
+                    }
+                    return sorted;
+                } catch (Exception unavailable) {
+                    return null;
+                }
+            }
+            sorted.addAll(delta.references());
+            cursor = delta.parent();
+        }
+        return sorted;
+    }
+
+    private static void saveCumulativeSnapshot(BlockStoreInterface store, Sha256Hash beacon) {
+        try {
+            TreeSet<Sha256Hash> sorted = cumulativeReferencesThrough(store, beacon);
+            if (sorted == null) {
+                org.slf4j.LoggerFactory.getLogger(BridgeLightClientCommitments.class)
+                        .debug("cumulative confirmed-reference snapshot not saved for {}: "
+                                + "delta ancestry is incomplete", beacon);
+                return;
+            }
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.io.DataOutputStream out = new java.io.DataOutputStream(baos);
+            out.writeInt(1);
+            out.writeInt(sorted.size());
+            for (Sha256Hash hash : sorted) {
+                out.write(hash.getBytes());
+            }
+            out.flush();
+            store.savePosState(CONFIRM_SERVICE,
+                    CUMULATIVE_PREFIX + Utils.HEX.encode(beacon.getBytes()),
+                    baos.toByteArray());
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BridgeLightClientCommitments.class)
+                    .debug("cumulative confirmed-reference snapshot not saved for {}: {}",
+                            beacon, e.getMessage());
+        }
+    }
+
+    private static List<Sha256Hash> readCumulativeSnapshot(BlockStoreInterface store,
+            Sha256Hash beacon) {
+        if (store == null || beacon == null) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState(CONFIRM_SERVICE,
+                    CUMULATIVE_PREFIX + Utils.HEX.encode(beacon.getBytes()));
+            if (raw == null || raw.length < 8) {
+                return null;
+            }
+            java.io.DataInputStream in =
+                    new java.io.DataInputStream(new java.io.ByteArrayInputStream(raw));
+            if (in.readInt() != 1) {
+                return null;
+            }
+            int count = in.readInt();
+            if (count < 0 || count > 5_000_000
+                    || (long) count * Sha256Hash.LENGTH > in.available()) {
+                return null;
+            }
+            List<Sha256Hash> out = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                byte[] hash = new byte[Sha256Hash.LENGTH];
+                in.readFully(hash);
+                out.add(Sha256Hash.wrap(hash));
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static ConfirmDelta readConfirmDelta(BlockStoreInterface store, Sha256Hash beacon) {
@@ -345,6 +502,15 @@ public final class BridgeLightClientCommitments {
             java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
             while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor)
                     && visited.add(cursor)) {
+                List<Sha256Hash> snapshot = readCumulativeSnapshot(store, cursor);
+                if (snapshot != null) {
+                    for (Sha256Hash h : snapshot) {
+                        if (h != null) {
+                            sorted.add(h);
+                        }
+                    }
+                    break;
+                }
                 ConfirmDelta delta = readConfirmDelta(store, cursor);
                 if (delta == null) {
                     // Legacy beacon without a recorded delta: fall back to the
@@ -378,9 +544,8 @@ public final class BridgeLightClientCommitments {
         if (store == null || boundaryHash == null || chainlength <= 0) {
             return null;
         }
-        ConcurrentHashMap<Sha256Hash, Sha256Hash> cache =
-                ROOT_CACHE.computeIfAbsent(store, k -> new ConcurrentHashMap<>());
-        Sha256Hash cached = cache.get(boundaryHash);
+        String cacheKey = rootCacheKey(store, boundaryHash);
+        Sha256Hash cached = ROOT_CACHE.get(cacheKey);
         if (cached != null) {
             return cached;
         }
@@ -389,10 +554,20 @@ public final class BridgeLightClientCommitments {
             return null;
         }
         Sha256Hash root = MerkleProof.computeRoot(hashes);
-        if (cache.size() >= MAX_CACHE_ENTRIES) {
-            cache.clear();
-        }
-        cache.put(boundaryHash, root);
+        ROOT_CACHE.put(cacheKey, root);
         return root;
+    }
+
+    private static String rootCacheKey(BlockStoreInterface store, Sha256Hash boundaryHash) {
+        String chainId = "";
+        try {
+            NetworkParameters params = store.getParams();
+            if (params != null && params.getChainId() != null) {
+                chainId = params.getChainId();
+            }
+        } catch (Exception ignored) {
+            // fixture store without params: hash still identifies the block
+        }
+        return chainId + "|" + boundaryHash;
     }
 }

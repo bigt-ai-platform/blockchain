@@ -34,6 +34,7 @@ final class BranchTestStore implements InvocationHandler {
     final Map<String, StakeRecord> deposits = new LinkedHashMap<>();
     final Map<String, StakeBond> bonds = new LinkedHashMap<>();
     final Map<Sha256Hash, Long> rewardChainlength = new HashMap<>();
+    final Map<Sha256Hash, Sha256Hash> rewardPrevBlockHash = new HashMap<>();
     final Set<Sha256Hash> rewardConfirmed = new LinkedHashSet<>();
     final Map<Long, Sha256Hash> rewardConfirmedAtHeight = new HashMap<>();
     TXReward maxConfirmedReward;
@@ -49,6 +50,17 @@ final class BranchTestStore implements InvocationHandler {
 
     void putBlock(Block block, long chainlength, boolean confirmed) {
         blocks.put(block.getHash(), block);
+        try {
+            if (block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
+                        .parseChecked(block.getTransactions().get(0).getData());
+                if (ri != null && ri.getPrevRewardHash() != null) {
+                    rewardPrevBlockHash.put(block.getHash(), ri.getPrevRewardHash());
+                }
+            }
+        } catch (Exception ignored) {
+            // non-beacon fixture block
+        }
         evaluations.put(block.getHash(), BlockEvaluation.build(block.getHash(), block.getHeight(),
                 chainlength, 0L, 0L, 2L, confirmed));
         rewardChainlength.put(block.getHash(), chainlength);
@@ -303,6 +315,10 @@ final class BranchTestStore implements InvocationHandler {
             case "getMaxConfirmedReward":
                 return maxConfirmedReward;
             case "getRewardPrevBlockHash": {
+                Sha256Hash durable = rewardPrevBlockHash.get((Sha256Hash) args[0]);
+                if (durable != null) {
+                    return durable;
+                }
                 Block b = blocks.get((Sha256Hash) args[0]);
                 if (b == null || b.getTransactions() == null || b.getTransactions().isEmpty()) {
                     return null;

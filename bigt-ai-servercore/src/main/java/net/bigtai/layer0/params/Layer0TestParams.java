@@ -51,11 +51,13 @@ public class Layer0TestParams extends TestParams {
         // The harness pegs in to the L1 chains by their destination chain id;
         // consensus fee-exempts a peg-in only when the declared chain has a
         // genesis-fixed vault script, so publish the harness vault for them.
+        // H3: each chain needs its OWN vault script (duplicates fail startup);
+        // the harness vault key remains the ordermatch vault the drill uses.
         String vaultScript = harnessVaultScript();
         setBridgeVaultScripts(Map.of(
-                chainId, vaultScript,
+                chainId, distinctVaultScript("L0"),
                 "ordermatch", vaultScript,
-                "SOCIAL", vaultScript));
+                "SOCIAL", distinctVaultScript("SOCIAL")));
     }
 
     /** P2PKH output script of the harness vault key, hex. */
@@ -65,6 +67,13 @@ public class Layer0TestParams extends TestParams {
         Address vault = Address.fromHash160(new TestParams(),
                 Utils.sha256hash160(vaultKey.getPubKey()));
         return Utils.HEX.encode(ScriptBuilder.createOutputScript(vault).getProgram());
+    }
+
+    /** Distinct genesis vault script for the non-harness test chains. */
+    private static String distinctVaultScript(String chainTag) {
+        byte[] hash = Utils.sha256hash160((TEST_VAULT_SEED_DEFAULT + ":" + chainTag)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return "76a914" + Utils.HEX.encode(hash) + "88ac";
     }
 
     /**

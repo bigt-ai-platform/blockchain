@@ -320,6 +320,50 @@ public class DispatcherController extends BaseDispatcherController {
 			}
 			return true;
 		}
+		case signVaultReleaseRequest: {
+			if (bridgeService == null) {
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(503), watch, reqCmdName);
+				return true;
+			}
+			try {
+				net.bigtai.bridge.VaultReleaseRequest request =
+						net.bigtai.bridge.VaultReleaseRequest.fromBytes(bodyByte);
+				net.bigtai.bridge.VaultReleasePartialSignature partial =
+						bridgeService.signVaultReleaseRequest(request, store);
+				httpServletResponse.setCharacterEncoding("UTF-8");
+				httpServletResponse.getOutputStream().write(partial.toBytes());
+			} catch (Exception e) {
+				logger.warn("signVaultReleaseRequest rejected: {}", e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
+			}
+			return true;
+		}
+		case submitVaultReleasePartial: {
+			if (bridgeService == null) {
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(503), watch, reqCmdName);
+				return true;
+			}
+			try {
+				net.bigtai.bridge.VaultReleasePartialSubmission submission =
+						net.bigtai.bridge.VaultReleasePartialSubmission.fromBytes(bodyByte);
+				Sha256Hash releaseHash = bridgeService.submitVaultReleasePartial(
+						submission.getRequest(), submission.getPartial(), store);
+				Map<String, Object> result = new HashMap<>();
+				result.put("submitted", Boolean.TRUE);
+				result.put("releaseBlockHash", releaseHash == null ? null : releaseHash.toString());
+				httpServletResponse.setCharacterEncoding("UTF-8");
+				httpServletResponse.getOutputStream().write(
+						Json.jsonmapper().writeValueAsBytes(result));
+			} catch (Exception e) {
+				logger.warn("submitVaultReleasePartial rejected: {}", e.getMessage());
+				this.outPrintJSONString(httpServletResponse,
+						net.bigtai.response.ErrorResponse.create(400), watch, reqCmdName);
+			}
+			return true;
+		}
 		case getOutputsHistory: {
 			outputHistory(bodyByte, httpServletResponse, watch, store);
 			return true;

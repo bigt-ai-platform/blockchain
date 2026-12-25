@@ -59,6 +59,20 @@ public final class BridgeCheckpointVerifier {
         }
         ValidatorSetSnapshot trustedSet = trusted.getValidatorSet();
         ValidatorSetSnapshot nextSet = certificate.getNextValidatorSet();
+        // H2: enforce the shared validator maximum at activation, not only in
+        // the certificate builder. A verifier that accepts a larger trusted or
+        // next set would activate a checkpoint whose later links cannot fit
+        // the consensus proof budget.
+        if (trustedSet == null || trustedSet.getValidators() == null
+                || trustedSet.getValidators().isEmpty()) {
+            throw new BridgeLightClientException("trusted validator set is missing");
+        }
+        if (trustedSet.getValidators().size() > ValidatorSetSnapshot.MAX_VALIDATORS) {
+            throw new BridgeLightClientException(
+                    "trusted validator set has " + trustedSet.getValidators().size()
+                            + " validators, exceeding the shared maximum of "
+                            + ValidatorSetSnapshot.MAX_VALIDATORS);
+        }
         if (nextSet == null) {
             // C3: an omitted snapshot means the validator set did not rotate.
             if (!trustedSet.getHash().equals(certificate.getNextValidatorSetHash())) {
@@ -69,6 +83,12 @@ public final class BridgeCheckpointVerifier {
         } else if (!nextSet.getHash().equals(certificate.getNextValidatorSetHash())) {
             throw new BridgeLightClientException(
                     "certificate next validator set does not match its committed hash");
+        }
+        if (nextSet.getValidators() == null || nextSet.getValidators().isEmpty()
+                || nextSet.getValidators().size() > ValidatorSetSnapshot.MAX_VALIDATORS) {
+            throw new BridgeLightClientException(
+                    "certificate next validator set exceeds the shared maximum of "
+                            + ValidatorSetSnapshot.MAX_VALIDATORS);
         }
 
         Set<String> counted = new HashSet<>();

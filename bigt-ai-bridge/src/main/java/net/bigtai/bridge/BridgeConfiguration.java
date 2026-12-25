@@ -18,6 +18,10 @@ public class BridgeConfiguration {
                 new BridgeBurnFeePolicyImpl());
         net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry.register(
                 new BridgeBeaconSnapshotRecorder());
+        net.bigtai.server.service.base.handler.BridgeVoteRetentionHookRegistry.register(
+                new BridgeVoteRetentionRecorder());
+        net.bigtai.server.service.base.handler.VaultSpendPolicyRegistry.register(
+                new BridgeVaultSpendPolicy());
     }
 
     private boolean active = false;
@@ -50,6 +54,24 @@ public class BridgeConfiguration {
     private int vaultM = 1;
     /** The M private keys used to sign a vault release (one per held signer key). */
     private List<String> vaultPriKeyHexList = new ArrayList<>();
+
+    /**
+     * C4 (2026-12-25 review): L0 operator API base URLs used to request partial
+     * vault-release signatures from independent operators. Each operator runs
+     * with one vault key and serves {@code signVaultReleaseRequest}; any node
+     * may collect signatures from the list and submit the combined release.
+     * Empty = no remote collection (legacy local signing only).
+     */
+    private List<String> vaultOperatorUrls = new ArrayList<>();
+
+    /**
+     * C4 development/test opt-out: by default an active M-of-N vault refuses to
+     * start when this node holds {@code >= vaultM} matching vault private keys
+     * (a single host could release alone). Single-node drills/tests may set
+     * {@code bridge.allowColocatedVaultKeys=true}; production scripts must not
+     * set it. Default false.
+     */
+    private boolean allowColocatedVaultKeys = false;
 
     /**
      * Optional file listing L0 lock outpoints ({@code <blockhash>:<index>}, one
@@ -147,6 +169,16 @@ public class BridgeConfiguration {
     public List<String> getVaultPriKeyHexList() { return vaultPriKeyHexList; }
     public void setVaultPriKeyHexList(List<String> vaultPriKeyHexList) {
         this.vaultPriKeyHexList = vaultPriKeyHexList != null ? vaultPriKeyHexList : new ArrayList<>();
+    }
+
+    public List<String> getVaultOperatorUrls() { return vaultOperatorUrls; }
+    public void setVaultOperatorUrls(List<String> vaultOperatorUrls) {
+        this.vaultOperatorUrls = vaultOperatorUrls != null ? vaultOperatorUrls : new ArrayList<>();
+    }
+
+    public boolean isAllowColocatedVaultKeys() { return allowColocatedVaultKeys; }
+    public void setAllowColocatedVaultKeys(boolean allowColocatedVaultKeys) {
+        this.allowColocatedVaultKeys = allowColocatedVaultKeys;
     }
 
     public String getPegInSkipOutpointsFile() { return pegInSkipOutpointsFile; }

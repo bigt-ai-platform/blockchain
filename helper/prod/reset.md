@@ -154,8 +154,27 @@ Order of work after the cut: cut L0, read L0's spec, cut ORDER with
 restart every L0 node with `BRIDGE_BOOTSTRAP_STATES=ordermatch=0:<ORDER hash>:<ORDER set>`.
 Verify `getBridgeState` on both chains, then run the bridge drill (local
 harness: `RemoteBridgeDrillIT`, see
-`plan/verification/2026-12-24-bridge-review/README.md`) before opening the
-bridge to users.
+`plan/verification/2026-12-25-bridge-review/README.md`) before opening the
+bridge to users. The fresh genesis enforces the Phase 2 rules from block 0:
+every node must run the identical image, the genesis vault script map must
+hold one distinct script per chain (duplicates/malformed scripts fail
+startup), plain vault spends are rejected, and light-client votes require a
+bridge sidecar. Use the checklist in that README for the preflight and
+negative checks. For C4 vault custody, give each L0 operator node the public
+vault configuration plus ONE vault private key
+(`BRIDGE_VAULT_OPERATOR_PRIKEYS` is a per-host CSV parallel to `L0_HOSTS`),
+and pass `BRIDGE_VAULT_OPERATOR_URLS` with the L0 operator API bases. A
+production node holding `>= vaultM` matching keys now refuses to start; do not
+set `bridge.allowColocatedVaultKeys=true` in production.
+
+The sixth-pass (2026-12-25) rules are also genesis-fixed and require the same
+image on every node: the bridge recent-start window is measured from the
+branch's latest light-client state (not the proof's own target), standalone
+light-client updates are validated by the same verifier confirmation uses,
+the shared active-validator set is capped at 64 with a deterministic activation
+queue, unreadable bridge sidecar data defers instead of being skipped, and
+vault release submissions are serialized per vault. F5 (bridge sidecar
+slashing) is design-only and not part of this cut.
 
 **3. Duty-migration properties are mandatory on a fresh cut.** A genesis
 validator seed has `activatedEpoch=0 <= chainEpoch`, so `ValidatorDutyService`
@@ -166,9 +185,11 @@ produces blocks but never justifies or finalizes an epoch
 Every node of the fresh chain must start with
 `-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0`
 (L0: `L0_JAVA_OPTS`, ORDER: `JAVA_OPTS`, SOCIAL: the same variable its script
-forwards). The local harness already passes both (`helper/fulltest/remote.sh`).
-The properties are not defaults in `prod*.sh`; without them the cut looks
-healthy and never finalizes.
+forwards). `prod.sh`/`prod-order.sh`/`prod-social.sh reset` inject the matching
+`*_DUTY_MIGRATE_ARGS` automatically and the local harness already passes both
+(`helper/fulltest/remote.sh`). A manual first start must set them explicitly;
+without them the cut looks healthy and never finalizes. Remove the properties
+once each seed has logged its first migration WARN and holds a duty guard row.
 
 ---
 

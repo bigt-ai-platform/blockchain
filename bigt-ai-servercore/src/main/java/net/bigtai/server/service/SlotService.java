@@ -2115,8 +2115,19 @@ public class SlotService {
      * everything older (lexicographic order == slot order, one statement).
      */
     private void pruneAttestationKeys(BlockStoreInterface store) throws Exception {
+        long currentSlot = getCurrentSlot();
+        long lookbackSlots = attestationLookbackSlots();
+        long floor = pruneFloor(currentSlot, lookbackSlots);
+        // F3a: let the bridge capture supermajority link certificates before
+        // deleting the votes they are built from, and retain votes for links
+        // whose capture failed.
+        long retainFrom = net.bigtai.server.service.base.handler
+                .BridgeVoteRetentionHookRegistry.retainFromSlot(store, currentSlot, floor);
+        if (retainFrom != Long.MAX_VALUE && retainFrom < floor) {
+            floor = Math.max(0L, retainFrom);
+        }
         store.deletePosStateByServiceKeyRange("attestation", "att_",
-                attestationPruneBeforeKey(getCurrentSlot(), attestationLookbackSlots()));
+                "att_" + String.format("%020d", floor) + "_");
     }
 
     /** Slots the chain-read attestation lookback ({@code ATTESTATION_LOOKBACK_EPOCHS}) spans. */

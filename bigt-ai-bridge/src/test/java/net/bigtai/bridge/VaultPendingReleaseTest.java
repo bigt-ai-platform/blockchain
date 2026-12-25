@@ -19,6 +19,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
@@ -234,6 +235,96 @@ class VaultPendingReleaseTest {
             f.bridge.restoreVaultsForBlock(release, f.store);
         }
         assertTrue(f.fake.vaults.stream().allMatch(VaultRecord::isSpent));
+    }
+
+    private static Block rewardChainBlock(NetworkParameters params, Sha256Hash prevReward,
+            long chainlength, String tag) {
+        Block block = Block.setBlock7(params,
+                Sha256Hash.of((tag + "-prev").getBytes()),
+                Sha256Hash.of((tag + "-branch").getBytes()),
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        net.bigtai.core.Transaction reward = new net.bigtai.core.Transaction(params);
+        reward.setDataClassName("RewardInfo");
+        reward.setData(new net.bigtai.core.RewardInfo(prevReward,
+                new java.util.HashSet<>(), chainlength).toByteArray());
+        block.addTransaction(reward);
+        block.invalidateTransactionHashes();
+        return block;
+    }
+
+    /**
+     * Installs a 40-beacon reward chain ending at {@code tip} whose reference
+     * cutoff is the tail block's height (100).
+     */
+    private static Sha256Hash installRewardChain(Fixture f, NetworkParameters p,
+            Sha256Hash previousTip) {
+        Block tail = rewardChainBlock(p, Sha256Hash.ZERO_HASH, 0L, "cutoff-tail");
+        tail.setHeight(100L);
+        f.fake.blocks.put(tail.getHash(), tail);
+        Sha256Hash prev = tail.getHash();
+        Block tipBlock = tail;
+        for (int i = 1; i <= 40; i++) {
+            tipBlock = rewardChainBlock(p, prev, i, "cutoff-" + i);
+            f.fake.blocks.put(tipBlock.getHash(), tipBlock);
+            prev = tipBlock.getHash();
+        }
+        f.fake.maxReward = new TXReward(tipBlock.getHash(), true, false, previousTip,
+                Sha256Hash.ZERO_HASH, 40L);
+        return tipBlock.getHash();
+    }
+
+    @Test
+    void pendingReleasePastTheReferenceCutoffIsRebuilt() throws Exception {
+        Fixture f = fixture(PQKey.fromMLDSA(seed(7)));
+        VaultRecord vault = makeVault(f, "expired", 40_000L);
+        AnchorRecord anchor = anchorWith(vault);
+        f.bridge.processPegOut(anchor, f.store);
+        assertEquals(1, f.saver.saved.size());
+        Block firstRelease = f.saver.saved.get(0);
+        // The first release block has height 10, below the cutoff (100).
+        f.fake.evaluations.put(firstRelease.getHash(),
+                net.bigtai.core.BlockEvaluation.build(firstRelease.getHash(), 10L, 0L,
+                        0L, 0L, 2L, false));
+        installRewardChain(f, params, Sha256Hash.of("prev-tip".getBytes()));
+
+        f.bridge.processPegOut(anchor, f.store);
+        assertEquals(2, f.saver.saved.size(),
+                "an expired pending release must be rebuilt, not rebroadcast forever");
+        assertEquals(0, f.saver.broadcasts, "the expired block must not be resubmitted");
+        Block secondRelease = f.saver.saved.get(1);
+        assertFalse(firstRelease.getHash().equals(secondRelease.getHash()));
+        assertEquals(firstRelease.getTransactions().get(0).getInputs().get(0).getOutpoint(),
+                secondRelease.getTransactions().get(0).getInputs().get(0).getOutpoint(),
+                "both release versions must spend the same vault output so only one can confirm");
+        assertEquals(secondRelease.getHash().toString(),
+                new String(f.store.getPosState(BridgeService.PENDING_RELEASE_SERVICE,
+                        pendingKey(vault)), StandardCharsets.UTF_8),
+                "the pending marker must name the rebuilt release");
+
+        // Confirm the rebuilt release: the vault is spent once, no further block.
+        f.fake.confirmedBlocks.add(secondRelease.getHash());
+        f.bridge.restoreVaultsForBlock(secondRelease, f.store);
+        assertTrue(f.fake.vaults.get(0).isSpent());
+        f.bridge.processPegOut(anchor, f.store);
+        assertEquals(2, f.saver.saved.size(), "a spent vault must not release again");
+    }
+
+    @Test
+    void terminallyRejectedPendingReleaseIsRebuilt() throws Exception {
+        Fixture f = fixture(PQKey.fromMLDSA(seed(7)));
+        VaultRecord vault = makeVault(f, "rejected", 50_000L);
+        AnchorRecord anchor = anchorWith(vault);
+        f.bridge.processPegOut(anchor, f.store);
+        Block firstRelease = f.saver.saved.get(0);
+        f.fake.evaluations.put(firstRelease.getHash(),
+                net.bigtai.core.BlockEvaluation.build(firstRelease.getHash(), 1L, 0L,
+                        0L, 0L, -1L, false));
+
+        f.bridge.processPegOut(anchor, f.store);
+        assertEquals(2, f.saver.saved.size(),
+                "a terminally rejected (solid < 0) pending release must be rebuilt");
+        assertEquals(0, f.saver.broadcasts);
+        assertFalse(firstRelease.getHash().equals(f.saver.saved.get(1).getHash()));
     }
 
     private static void set(Object target, String name, Object value) throws Exception {

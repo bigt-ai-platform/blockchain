@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
@@ -45,6 +47,13 @@ import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
 class L1CrosstangleLightClientProofTest {
+
+    @AfterEach
+    void clearSnapshotCache() throws Exception {
+        Field cache = BridgeLightClientStore.class.getDeclaredField("SNAPSHOT_CACHE");
+        cache.setAccessible(true);
+        ((Map<?, ?>) cache.get(null)).clear();
+    }
 
     private static BlockStoreInterface posStore(Map<String, byte[]> pos,
             Map<Sha256Hash, Block> blocks) {
@@ -320,6 +329,156 @@ class L1CrosstangleLightClientProofTest {
                 .store(store).branchAnchor(genesis.getHash())
                 .throwExceptions(true).build()).isFailState(),
                 "a light-client update whose target does not match its proof must be rejected");
+    }
+
+    @Test
+    void oldProofIsRejectedForMintAndUpdateAtBranchEpoch5000() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set0 = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("old-mint-cp0".getBytes());
+        params.setBridgeBootstrapStates(Map.of("L0",
+                "0:" + cp0 + ":" + Utils.HEX.encode(set0.toByteArray())));
+
+        PQKey holder = PQKey.createNew();
+        Address beneficiary = Address.fromHash160(params, holder.getPubKeyHash());
+        Address vault = Address.fromHash160(params, PQKey.createNew().getPubKeyHash());
+        Script vaultScript = ScriptBuilder.createOutputScript(vault);
+        params.setBridgeVaultScripts(Map.of(params.getChainId(),
+                Utils.HEX.encode(vaultScript.getProgram())));
+        long amount = 4321L;
+        Transaction lock = new Transaction(params);
+        lock.addInput(TransactionInput.fromScriptBytes(params, lock, new byte[0]));
+        lock.addOutput(Coin.valueOf(amount, NetworkParameters.BIGT_AI_TOKENID), vault);
+        lock.setDataClassName("PegInInfo");
+        lock.setData(Json.jsonmapper().writeValueAsBytes(Map.of("chainId", params.getChainId())));
+        lock.setToAddressInSubtangle(beneficiary.getHash160());
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block lockBlock = Block.createBlock(params, genesis, genesis);
+        lockBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        lockBlock.addTransaction(lock);
+        Sha256Hash lockBlockHash = lockBlock.getHash();
+        Sha256Hash root = MerkleProof.computeRoot(List.of(lockBlockHash));
+        MerkleProof blockProof = MerkleProof.buildProofFor(List.of(lockBlockHash), lockBlockHash);
+        BlockMerkleProof txProof = BlockMerkleProof.build(List.of(lock.getWitnessHash()), 0);
+        Sha256Hash cp4 = Sha256Hash.of("old-mint-cp4".getBytes());
+        Sha256Hash root4 = MerkleProof.computeRoot(List.of(cp4));
+        BridgeCheckpointCertificate c03 = cert("L0", 0, cp0, 3, lockBlockHash, root,
+                set0, validator);
+        BridgeCheckpointCertificate c34 = cert("L0", 3, lockBlockHash, 4, cp4, root4,
+                set0, validator);
+        BridgeProofBundle bundle = new BridgeProofBundle("L0", 3, lockBlockHash, root,
+                List.of(c03, c34), lockBlock.bitcoinSerialize(), 0, txProof, blockProof);
+
+        Map<String, byte[]> pos = new HashMap<>();
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        BlockStoreInterface store = posStore(pos, blocks);
+        BridgeLightClientState boot = new BridgeLightClientState("L0", 0, cp0,
+                Sha256Hash.ZERO_HASH, set0);
+        BridgeLightClientState far = new BridgeLightClientState("L0", 5000,
+                Sha256Hash.of("old-mint-cp5000".getBytes()),
+                Sha256Hash.of("old-mint-r5000".getBytes()), set0);
+        seedIssuanceSnapshot("L0", genesis.getHash(), List.of(boot, far), store);
+
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(), params);
+        Block mintBlock = Block.createBlock(params, genesis, genesis);
+        mintBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        mintBlock.addTransaction(issuance(params, beneficiary, amount, lockBlockHash,
+                Utils.HEX.encode(bundle.toByteArray())));
+        assertTrue(handler.checkFull(SolidityContext.builder().block(mintBlock).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "F1: a 0 -> 3 -> 4 proof must not mint when the branch is at epoch 5000");
+
+        BridgeLightClientUpdate update = new BridgeLightClientUpdate("L0", 3, lockBlockHash,
+                root, List.of(c03, c34));
+        assertTrue(handler.checkFull(SolidityContext.builder()
+                .block(updateBlock(params, genesis, update)).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "F1: a 0 -> 3 -> 4 proof must not advance a branch at epoch 5000");
+    }
+
+    @Test
+    void updateValidationEnforcesTheConfirmationWindowAndConflictRules() throws Exception {
+        // F3a: out-of-window start. With 8192-slot epochs the window is one
+        // epoch; the update advances (4 > branch latest 2) but starts at 0.
+        TestParams windowed = new TestParams();
+        windowed.setBridgeLightClientEnabled(true);
+        windowed.setSlotsPerEpoch(8192);
+        PQKey wValidator = PQKey.createNew();
+        ValidatorSetSnapshot wSet = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(wValidator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash wcp0 = Sha256Hash.of("f3-win-cp0".getBytes());
+        Sha256Hash wcp1 = Sha256Hash.of("f3-win-cp1".getBytes());
+        Sha256Hash wcp2 = Sha256Hash.of("f3-win-cp2".getBytes());
+        Sha256Hash wcp3 = Sha256Hash.of("f3-win-cp3".getBytes());
+        Sha256Hash wcp4 = Sha256Hash.of("f3-win-cp4".getBytes());
+        Sha256Hash wr1 = Sha256Hash.of("f3-win-r1".getBytes());
+        Sha256Hash wr2 = Sha256Hash.of("f3-win-r2".getBytes());
+        Sha256Hash wr3 = Sha256Hash.of("f3-win-r3".getBytes());
+        Sha256Hash wr4 = Sha256Hash.of("f3-win-r4".getBytes());
+        windowed.setBridgeBootstrapStates(Map.of("L0",
+                "0:" + wcp0 + ":" + Utils.HEX.encode(wSet.toByteArray())));
+        Block genesis = UtilGeneseBlock.createGenesis(windowed);
+        Map<String, byte[]> pos = new HashMap<>();
+        Map<Sha256Hash, Block> blocks = new HashMap<>();
+        blocks.put(genesis.getHash(), genesis);
+        BlockStoreInterface store = posStore(pos, blocks);
+        seedIssuanceSnapshot("L0", genesis.getHash(), List.of(
+                new BridgeLightClientState("L0", 0, wcp0, Sha256Hash.ZERO_HASH, wSet),
+                new BridgeLightClientState("L0", 2, wcp2, wr2, wSet)), store);
+        BridgeLightClientUpdate outOfWindow = new BridgeLightClientUpdate("L0", 3, wcp3, wr3,
+                List.of(cert("L0", 0, wcp0, 1, wcp1, wr1, wSet, wValidator),
+                        cert("L0", 1, wcp1, 3, wcp3, wr3, wSet, wValidator),
+                        cert("L0", 3, wcp3, 4, wcp4, wr4, wSet, wValidator)));
+        L1CrosstangleHandler windowedHandler =
+                new L1CrosstangleHandler(new BridgeConfiguration(), windowed);
+        assertTrue(windowedHandler.checkFull(SolidityContext.builder()
+                .block(updateBlock(windowed, genesis, outOfWindow)).store(store)
+                .branchAnchor(genesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "F3: validation must reject an update with an out-of-window start");
+
+        // F3b: a checkpoint that conflicts with a proven branch checkpoint.
+        TestParams conflict = new TestParams();
+        conflict.setBridgeLightClientEnabled(true);
+        PQKey cValidator = PQKey.createNew();
+        ValidatorSetSnapshot cSet = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(cValidator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("f3-conf-cp0".getBytes());
+        Sha256Hash cp1 = Sha256Hash.of("f3-conf-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("f3-conf-cp2".getBytes());
+        Sha256Hash cp1Alt = Sha256Hash.of("f3-conf-cp1-alt".getBytes());
+        Sha256Hash cp3 = Sha256Hash.of("f3-conf-cp3".getBytes());
+        Sha256Hash cp4 = Sha256Hash.of("f3-conf-cp4".getBytes());
+        Sha256Hash r1 = Sha256Hash.of("f3-conf-r1".getBytes());
+        Sha256Hash r2 = Sha256Hash.of("f3-conf-r2".getBytes());
+        Sha256Hash r1Alt = Sha256Hash.of("f3-conf-r1-alt".getBytes());
+        Sha256Hash r3 = Sha256Hash.of("f3-conf-r3".getBytes());
+        Sha256Hash r4 = Sha256Hash.of("f3-conf-r4".getBytes());
+        conflict.setBridgeBootstrapStates(Map.of("L0",
+                "0:" + cp0 + ":" + Utils.HEX.encode(cSet.toByteArray())));
+        Block cGenesis = UtilGeneseBlock.createGenesis(conflict);
+        Map<String, byte[]> cPos = new HashMap<>();
+        Map<Sha256Hash, Block> cBlocks = new HashMap<>();
+        cBlocks.put(cGenesis.getHash(), cGenesis);
+        BlockStoreInterface cStore = posStore(cPos, cBlocks);
+        seedIssuanceSnapshot("L0", cGenesis.getHash(), List.of(
+                new BridgeLightClientState("L0", 0, cp0, Sha256Hash.ZERO_HASH, cSet),
+                new BridgeLightClientState("L0", 1, cp1, r1, cSet),
+                new BridgeLightClientState("L0", 2, cp2, r2, cSet)), cStore);
+        BridgeLightClientUpdate conflicting = new BridgeLightClientUpdate("L0", 3, cp3, r3,
+                List.of(cert("L0", 0, cp0, 1, cp1Alt, r1Alt, cSet, cValidator),
+                        cert("L0", 1, cp1Alt, 3, cp3, r3, cSet, cValidator),
+                        cert("L0", 3, cp3, 4, cp4, r4, cSet, cValidator)));
+        L1CrosstangleHandler conflictHandler =
+                new L1CrosstangleHandler(new BridgeConfiguration(), conflict);
+        assertTrue(conflictHandler.checkFull(SolidityContext.builder()
+                .block(updateBlock(conflict, cGenesis, conflicting)).store(cStore)
+                .branchAnchor(cGenesis.getHash()).throwExceptions(true).build()).isFailState(),
+                "F3: validation must reject an update that conflicts with a proven branch checkpoint");
     }
 
     private static BridgeCheckpointCertificate cert(String chainId, long prevEpoch,

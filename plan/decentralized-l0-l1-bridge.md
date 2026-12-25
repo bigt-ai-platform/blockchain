@@ -211,3 +211,189 @@ source chain's `getBridgeBootstrapState` endpoint (or derived by
 variable when set. Until deployment supplies it, bridge validation fails
 closed. Old chains with `bridgeLightClientEnabled=false` keep the legacy path;
 production parameters enable light client from a fresh genesis.
+
+### Review fixes (2026-12-25, fourth pass)
+
+Phase 1 fixes that leave consensus acceptance rules unchanged are implemented:
+
+- **F6 expired/rejected releases:** `BridgeService` rebuilds a pending release
+  when its stored block is below the reward reference cutoff
+  (`RewardCutoff`), dropped, or no longer solid, instead of rebroadcasting a
+  block that can never be referenced. Both candidate releases spend the same
+  vault outpoint, so only one can confirm, including after a reorg. Tests:
+  `VaultPendingReleaseTest`.
+- **F7 burn exclusion:** `AnchorService` excludes a local-anchor burn only when
+  the local anchor row is confirmed, and excludes an L0-confirmed burn claim
+  only when its anchor record verifies a finalized L0 inclusion proof. A false
+  "confirmed" claim or failed L0 post cannot drop a burn from later anchors.
+  Tests: `BurnAnchorInclusionTest`, `C4EmptyAnchorBurnRetentionTest`.
+- **F4 bounded snapshot/root cost:** branch snapshots link to the last
+  state-changing beacon with periodic full snapshots and a bounded LRU cache
+  keyed by chain and beacon hash; confirmed-reference roots use periodic
+  cumulative snapshots plus a bounded cache keyed by chain and boundary hash.
+  Reconstructed states and roots are exact. Tests:
+  `BridgeSnapshotScaleTest`, `BridgeConfirmedRootScaleTest`.
+- **F3a capture before prune:** `SlotService` calls the
+  `BridgeVoteRetentionHook` before pruning persisted attestations;
+  `BridgeProofService.captureLinkCertificatesBeforePrune` captures every
+  supermajority link certificate first and retains the votes for any
+  uncaptured link (with an `ALERT` log) until capture resumes. Tests:
+  `BridgeCertificateBudgetAndRetentionTest`.
+- **F5a minimal quorum and certificate budget:** the builder verifies candidate
+  sidecars, sorts deterministically by weight then index, and includes only
+  the minimum signers needed for a strict supermajority. At the documented
+  64-validator builder maximum a rotating certificate fits the 380 KiB chain
+  budget; larger sets fail with a clear error. Tests:
+  `BridgeCertificateBudgetAndRetentionTest`.
+
+**Phase 2 remains pending explicit operator approval** because these rules
+change consensus acceptance and require a fresh genesis with the same image on
+every node: F1 (recent-start window/conflict rejection and one shared verifier
+for mints, updates, anchors and confirmation), F2 (reject vault-script spends
+outside a valid `VaultReleaseInfo` CROSSTANGLE), F3b (require a valid bridge
+sidecar signature on votes that count toward finality on light-client chains),
+and F5b (enforce a supported validator maximum or split certificates at the
+verifier/consensus layer).
+
+### Remaining limits
+
+- **Vault keys can withhold releases.** The genesis-fixed vault script can
+  refuse to sign a valid release, so the bridge cannot guarantee liveness for
+  peg-outs. The keys cannot bypass a burn proof once F2 is enabled.
+- **A light client idle beyond the validator withdrawal delay needs a fresh
+  trusted checkpoint.** Once the trusted checkpoint is older than the
+  withdrawal delay, a proof can no longer safely start from it; the operator
+  must supply a new bootstrap/checkpoint instead of an unbounded chain walk.
+
+### Review fixes (2026-12-25, fifth pass — partial, pending decisions)
+
+Two findings were fixed inside the uncommitted fourth-pass feature set. They
+change no consensus acceptance rule and no state a running chain already has:
+
+- **C3 partial cumulative snapshot:** `BridgeLightClientCommitments` versions
+  the cumulative confirmed-reference key (`cs2|`; a legacy `cs|` row is
+  ignored and cleared on rollback), falls back to the full deterministic
+  reward-ancestry walk on a missing per-beacon delta, and **never** persists a
+  partial snapshot. When the full-walk fallback is unavailable, root
+  derivation defers instead of guessing. Tests:
+  `BridgeCumulativeSnapshotIntegrityTest`.
+- **H1 retention bound:** `captureLinkCertificatesBeforePrune` now verifies
+  bridge sidecar signatures before retaining votes for an uncaptured link. A
+  link with a voting supermajority but no certifiable bridge sidecar
+  supermajority is alerted and allowed to prune; a link whose target boundary
+  is not readable keeps the conservative retention. Test:
+  `BridgeCertificateBudgetAndRetentionTest#votesWithoutBridgeSidecarSupermajorityAreNotRetainedForever`.
+
+**Decisions 1 and 2 were approved and implemented (2026-12-25):**
+
+- **Decision 1 (Phase 1 L0 storage): H3** — `BridgeService` resolves the
+  genesis vault script per destination chain id (`vaultScriptForChain`) for
+  `validatePegIn`, `processPegOutBurn`, `restoreVaultsForBlock` and
+  `vaultPaymentValue`. Duplicate or invalid genesis vault scripts fail startup.
+  `backfillVaultFromPegInBlock` idempotently reconstructs a missing vault row
+  from the confirmed peg-in block named by a burn. Tests:
+  `BridgePerChainVaultTest`.
+- **Decision 2 (Phase 2 consensus rules + fresh genesis):** **C1** one shared
+  `BridgeLightClientStore.verifyFinalizedFromStates` verifier for mint, update,
+  anchor, confirmation and branch replay, with a recent-start window of one
+  validator withdrawal delay behind the target and branch-checkpoint conflict
+  rejection; **C2** chain-agnostic `VaultSpendPolicy` servercore hook
+  (`BridgeVaultSpendPolicy`) rejects vault spends outside a valid
+  `VaultReleaseInfo` CROSSTANGLE in every block type; **H1 votes**
+  `CasperService.bridgeSidecarVerdict` accepts and counts only a vote with a
+  valid bridge sidecar on light-client chains (missing/unreadable sidecar votes
+  are rejected at intake); **H2** one shared
+  consensus limit (`BridgeValidatorSetCommitment.MAX_VALIDATORS = 64`) for
+  commitments, snapshots, certificates, builder and activation. Regression
+  tests: `BridgeLightClientStoreTest`, `BridgeVaultSpendPolicyTest`,
+  `VaultSpendPolicyEnforcementTest`, `CasperBridgeSidecarFinalityTest`,
+  `BridgeValidatorLimitTest`.
+
+**Phase 3 C4 implemented (2026-12-25, approved):** the decentralized
+vault-custody design in `plan/bridge-vault-custody-design-2026-12-25.md` is
+implemented: deterministic release builder, `VaultReleaseRequest` /
+`VaultReleasePartialSignature` wire protocol and L0 operator endpoints,
+per-request partial-signature store and ordered P2SH combiner, coordinator
+collection from `bridge.vaultOperatorUrls`, and a production startup guard
+against a node holding `>= vaultM` matching private keys
+(`bridge.allowColocatedVaultKeys=true` is dev/test only). Tests:
+`VaultReleaseCustodyTest`. Production `prod.sh` supports per-host
+`BRIDGE_VAULT_OPERATOR_PRIKEYS` and `BRIDGE_VAULT_OPERATOR_URLS`. The M
+operators can still withhold a release (documented liveness limit); no L0
+consensus rule changed.
+
+### Review fixes (2026-12-25, sixth pass)
+
+Critical/high findings F1-F4, F6 implemented on the working tree (F5 is design
+only pending review). All consensus rules here are from genesis; every L0 and
+L1 node must run the same image.
+
+- **F1 old-proof replay (critical):** the recent-start window is now measured
+  from `max(target epoch, branch latest epoch)` instead of the proof's own
+  target, so a validly signed `0 -> 3 -> 4` chain is rejected once the branch is
+  far ahead. The same rule is enforced by the local proof-fetch path
+  (`verifyFinalizedChain`, used by `verifyL0AnchorRecord` and
+  `fetchVerifiedL0Proof`). Re-validating an already-confirmed anchor for a
+  delayed vault release uses `verifyConfirmedFromStates`, which keeps conflict
+  rejection and finality linkage but skips the window so the release cannot be
+  stranded. Full-history branch replay now walks reward beacons one at a time
+  in ancestry order, matching the incremental snapshot path exactly; a parity
+  test builds both paths on the same branch and asserts identical states.
+  Tests: `BridgeLightClientStoreTest`, `AnchorServiceBranchStateTest`,
+  `L1CrosstangleLightClientProofTest`.
+- **F3 update validation/confirmation divergence (high):**
+  `validateLightClientUpdate` now uses the shared `verifyFinalizedFromStates`
+  verifier (window + conflict rejection) while keeping the must-advance check,
+  so an update accepted by `checkFull` cannot be rejected at confirmation.
+  Test: `L1CrosstangleLightClientProofTest#updateValidationEnforcesTheConfirmationWindowAndConflictRules`.
+- **F2 65th validator halt (critical):** the shared active-stake derivation caps
+  the eligible set at `BridgeValidatorSetCommitment.MAX_VALIDATORS` (64) via
+  `StakeWeights.capActiveValidators`. Both the confirmed-tip and ancestry reads
+  use the same cap and deterministic queue (activation epoch, then public key);
+  an exit or slash activates the next queued validator and a reorg restores the
+  same set. Proposer election, finality weights, rewards, slashing correlation
+  and bridge boundary commitments all read this same set. Tests:
+  `ActiveValidatorCapTest`, `ActiveValidatorCapDbTest`.
+- **F4 sidecar read divergence (high):** unreadable target commitments or a
+  failed sidecar read now raise `TransientCheckException` at vote intake and
+  counting instead of silently excluding the vote; only a provably invalid
+  sidecar is skipped. Test: `CasperBridgeSidecarFinalityTest`; the ORDER
+  bootstrap fixture now attaches valid sidecars and re-signs after attaching
+  them (`OrderGenesisBootstrapDbTest`).
+- **F6 release-block spam (medium):** the pending-release check is extracted to
+  `BridgeService.handlePendingRelease` and used by both `processPegOutBurn` and
+  `submitVaultReleasePartial`, under a per-vault release lock that spans the
+  check and pending-marker write. Repeated or concurrent submissions rebroadcast
+  the one live release block; an obsolete release is still rebuilt. Test:
+  `VaultReleaseCustodyTest#repeatedPartialSubmissionsAfterThresholdCreateOneLiveReleaseBlock`.
+- **F5 bridge sidecar slashing (high, design):**
+  `plan/bridge-sidecar-slashing-design-2026-12-25.md` specifies evidence for two
+  conflicting bridge digests by one key or one digest contradicting a finalized
+  checkpoint, plus the honest re-signing guard. Implementation follows review
+  and a fresh-genesis cut.
+
+### Follow-up fixes (2026-12-25, seventh pass)
+
+- **F4 ordering and pruned canonical target:** `CasperService.foldVotes` now
+  performs the canonical source/target boundary checks before the bridge sidecar
+  gate, so an invented or losing-fork target vote is skipped without deferring
+  the fold. For a canonical target whose block body was pruned,
+  `bridgeSidecarVerdict` reconstructs the validator-set hash from the durable
+  reward row and ancestry stake set; only genuinely unreadable durable data
+  remains `UNAVAILABLE` and defers. Tests: `CasperBridgeSidecarFoldTest`
+  (invented target, unknown fork target, pruned canonical target, deferral then
+  convergence with an archive peer).
+- **F2 zero-weight cap:** `StakeWeights.capActiveValidators` filters
+  zero-effective-balance records before sorting and capping, so no zero-weight
+  record holds one of the 64 active places or shrinks the bridge commitment.
+  Tests: `ActiveValidatorCapTest#zeroWeightValidatorsDoNotHoldPlacesInTheCap`,
+  and DB acceptance `ActiveValidatorCapFinalityDbTest` (65 deposits still
+  commit a 64-validator boundary and advance finality).
+- **F6 concurrent evidence:** `VaultReleaseCustodyTest#oneHundredConcurrentPartialSubmissionsCreateOneLiveReleaseBlock`
+  runs 100 parallel submissions on 16 workers and asserts one persisted release
+  block and 99 rebroadcasts.
+- Mutation checks for the F4 ordering, F2 zero-weight filter and F6 per-vault
+  lock all fail their regression tests when reverted; see
+  `plan/verification/2026-12-25-bridge-review/README.md`.
+- F5 slashing remains design-only pending operator review; no production
+  deployment or multi-node drill was run.

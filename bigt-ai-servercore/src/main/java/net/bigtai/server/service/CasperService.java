@@ -1473,58 +1473,167 @@ public class CasperService {
         }
     }
 
+    private enum SidecarVerdict { VALID, INVALID, UNAVAILABLE }
+
     /**
-     * H1: verifies the bridge checkpoint sidecar signature over the real
-     * source-to-target digest when the target boundary commitments are
-     * readable. Missing target chain data is a node-local read gap (the vote
-     * still counts for consensus and the certificate builder verifies the
-     * sidecar again); a readable target with a bad signature is deterministic.
+     * H1: classify the bridge checkpoint sidecar signature over the real
+     * source-to-target digest. VALID is the only state a vote may use to count
+     * toward finality on a light-client chain; UNAVAILABLE is node-local missing
+     * chain data (the vote may be stored but does not count until the target
+     * commitments are readable); INVALID is deterministic.
      */
-    private boolean verifyBridgeCheckpointSidecar(AttestationData att, BlockStoreInterface store) {
+    private static SidecarVerdict bridgeSidecarVerdict(AttestationData att,
+            BlockStoreInterface store, NetworkParameters params) {
+        if (att == null) {
+            return SidecarVerdict.INVALID;
+        }
+        boolean required = params != null && params.isBridgeLightClientEnabled();
         byte[] sidecar = att.getBridgeCheckpointSignature();
         if (sidecar == null || sidecar.length == 0) {
-            return true;
+            return required ? SidecarVerdict.INVALID : SidecarVerdict.VALID;
         }
-        if (store == null || networkParameters == null || att.getValidatorPubkey() == null
+        if (store == null || params == null || att.getValidatorPubkey() == null
                 || att.getSourceCheckpoint() == null || att.getTargetCheckpoint() == null
                 || att.getTargetEpoch() <= att.getSourceEpoch()) {
-            return false;
+            return SidecarVerdict.INVALID;
         }
         try {
             long boundaryChainlength = BridgeLightClientCommitments.checkpointChainlength(
-                    att.getTargetEpoch(), networkParameters.getSlotsPerEpoch());
+                    att.getTargetEpoch(), params.getSlotsPerEpoch());
             if (boundaryChainlength <= 0) {
-                return false;
+                return SidecarVerdict.INVALID;
             }
             Block target = store.get(att.getTargetCheckpoint());
-            if (target == null || target.getTransactions() == null
-                    || target.getTransactions().isEmpty()) {
-                return true;
-            }
-            net.bigtai.core.RewardInfo ri = new net.bigtai.core.RewardInfo()
-                    .parseChecked(target.getTransactions().get(0).getData());
-            if (ri == null || ri.getChainlength() != boundaryChainlength
-                    || ri.getValidatorSetHash() == null) {
-                return true;
+            Sha256Hash validatorSetHash;
+            if (target != null && target.getTransactions() != null
+                    && !target.getTransactions().isEmpty()) {
+                net.bigtai.core.RewardInfo ri;
+                try {
+                    ri = new net.bigtai.core.RewardInfo()
+                            .parseChecked(target.getTransactions().get(0).getData());
+                } catch (Exception malformedHeader) {
+                    return SidecarVerdict.INVALID;
+                }
+                if (ri == null || ri.getChainlength() != boundaryChainlength
+                        || ri.getValidatorSetHash() == null) {
+                    return SidecarVerdict.INVALID;
+                }
+                validatorSetHash = ri.getValidatorSetHash();
+            } else {
+                // F4 (follow-up): a pruned/missing canonical boundary must not
+                // turn into an indefinite deferral. Reconstruct the target's
+                // validator-set hash from the durable reward row and the
+                // ancestor stake ledger instead of requiring the block body.
+                long storedLength;
+                net.bigtai.core.TXReward confirmedAtHeight;
+                Sha256Hash prevRewardHash;
+                try {
+                    storedLength = store.getRewardChainLength(att.getTargetCheckpoint());
+                    if (storedLength < 0 || storedLength != boundaryChainlength) {
+                        return SidecarVerdict.UNAVAILABLE;
+                    }
+                    confirmedAtHeight = store.getRewardConfirmedAtHeight(boundaryChainlength);
+                    if (confirmedAtHeight == null || confirmedAtHeight.getBlockHash() == null) {
+                        return SidecarVerdict.UNAVAILABLE;
+                    }
+                    if (!confirmedAtHeight.getBlockHash().equals(att.getTargetCheckpoint())) {
+                        return SidecarVerdict.INVALID;
+                    }
+                    prevRewardHash = store.getRewardPrevBlockHash(att.getTargetCheckpoint());
+                    if (prevRewardHash == null) {
+                        return SidecarVerdict.UNAVAILABLE;
+                    }
+                } catch (Exception durableReadFailure) {
+                    log.debug("Durable boundary header read failed for slot {}: {}",
+                            att.getSlot(), durableReadFailure.getMessage());
+                    return SidecarVerdict.UNAVAILABLE;
+                }
+                java.util.List<net.bigtai.core.StakeRecord> active;
+                try {
+                    active = BridgeLightClientCommitments.activeValidatorsForBoundary(
+                            store, att.getTargetEpoch(), prevRewardHash, boundaryChainlength);
+                } catch (Exception stakeReadFailure) {
+                    log.debug("Durable boundary stake read failed for slot {}: {}",
+                            att.getSlot(), stakeReadFailure.getMessage());
+                    return SidecarVerdict.UNAVAILABLE;
+                }
+                if (active == null || active.isEmpty()) {
+                    return SidecarVerdict.UNAVAILABLE;
+                }
+                try {
+                    validatorSetHash = net.bigtai.core.BridgeValidatorSetCommitment
+                            .hashStakeRecords(active);
+                } catch (IllegalArgumentException overLimit) {
+                    return SidecarVerdict.INVALID;
+                }
             }
             Sha256Hash root = BridgeLightClientCommitments.confirmedRootForBoundary(store,
                     att.getTargetCheckpoint(), boundaryChainlength);
             if (root == null) {
-                return true;
+                return SidecarVerdict.UNAVAILABLE;
             }
             Sha256Hash digest = net.bigtai.core.BridgeCheckpointDigest.signingDigest(
-                    networkParameters.getChainId(), att.getSourceEpoch(),
+                    params.getChainId(), att.getSourceEpoch(),
                     att.getSourceCheckpoint(), att.getTargetEpoch(), att.getTargetCheckpoint(),
-                    ri.getValidatorSetHash(), root);
-            return net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
+                    validatorSetHash, root);
+            boolean valid = net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
                     net.bigtai.core.PQKey.fromPublicOnly(att.getValidatorPubkey())
                             .getPublicKeyBytes(),
                     sidecar, digest);
+            return valid ? SidecarVerdict.VALID : SidecarVerdict.INVALID;
         } catch (Exception e) {
             log.debug("Bridge sidecar verification unavailable for slot {}: {}",
                     att.getSlot(), e.getMessage());
+            return SidecarVerdict.UNAVAILABLE;
+        }
+    }
+
+    /**
+     * H1: true when this vote's bridge sidecar is valid enough to COUNT toward
+     * finality. Non-light-client chains keep the legacy behaviour (sidecar not
+     * required). On a light-client chain a missing, malformed or unverifiable
+     * sidecar is excluded, so no vote lacking a certificate-ready sidecar can
+     * justify or finalize a checkpoint.
+     */
+    static boolean bridgeSidecarCountsForFinality(AttestationData att,
+            BlockStoreInterface store) {
+        NetworkParameters params = attestationPolicy;
+        if (params == null || !params.isBridgeLightClientEnabled()) {
             return true;
         }
+        SidecarVerdict verdict = bridgeSidecarVerdict(att, store, params);
+        if (verdict == SidecarVerdict.UNAVAILABLE) {
+            // F4: node-local missing data is not a vote verdict. Silently
+            // excluding the vote made this node compute a smaller finality
+            // denominator than its peers; defer until the commitments are
+            // readable so every node reaches the same finalized epoch.
+            throw new TransientCheckException(
+                    "bridge checkpoint sidecar cannot be verified yet for slot "
+                            + (att != null ? att.getSlot() : -1L));
+        }
+        return verdict == SidecarVerdict.VALID;
+    }
+
+    /**
+     * H1: verifies the bridge checkpoint sidecar before a gossiped vote is
+     * persisted. On a light-client chain only a VALID sidecar is accepted, so a
+     * missing signature or unreadable target commitment cannot become a
+     * finality-counted vote. Non-light-client chains keep the legacy
+     * "sidecar optional, reject only a demonstrably invalid one" behaviour.
+     */
+    private boolean verifyBridgeCheckpointSidecar(AttestationData att, BlockStoreInterface store) {
+        SidecarVerdict verdict = bridgeSidecarVerdict(att, store, networkParameters);
+        boolean required = networkParameters != null
+                && networkParameters.isBridgeLightClientEnabled();
+        if (verdict == SidecarVerdict.UNAVAILABLE && required) {
+            // F4: an unreadable target commitment is a retryable deferral, not
+            // a provably invalid sidecar. Only INVALID is permanently skipped.
+            throw new TransientCheckException(
+                    "bridge checkpoint sidecar cannot be verified yet for slot "
+                            + (att != null ? att.getSlot() : -1L));
+        }
+        return required ? verdict == SidecarVerdict.VALID
+                : verdict != SidecarVerdict.INVALID;
     }
 
     public boolean processVote(AttestationData att, BlockStoreInterface store) throws Exception {
@@ -4806,6 +4915,14 @@ public class CasperService {
             Sha256Hash sourceBoundary = boundaryAtCopyPosition(sourceEpoch, copyAnchor, copyChainlength,
                     branchTip, branchChainlength, slotsPerEpoch, store, boundaries);
             if (sourceBoundary == null || !sourceBoundary.equals(att.getSourceCheckpoint())) {
+                continue;
+            }
+            // H1/F4 (2026-12-25 review): cheap canonical checks run FIRST. A
+            // vote for an invented or losing-fork target is simply skipped;
+            // only a vote whose source/target are this branch's canonical
+            // boundaries may consult the bridge sidecar, so missing target
+            // data can defer only for a genuinely canonical boundary.
+            if (!bridgeSidecarCountsForFinality(att, store)) {
                 continue;
             }
             StakeWeights weights = weightsByEpoch.get(targetEpoch);

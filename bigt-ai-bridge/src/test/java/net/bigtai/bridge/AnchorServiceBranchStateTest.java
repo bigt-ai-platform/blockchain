@@ -1,6 +1,7 @@
 package net.bigtai.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
@@ -35,6 +37,13 @@ import net.bigtai.store.BlockStoreInterface;
  * read is a deferrable store failure, never a permanent Invalid verdict.
  */
 class AnchorServiceBranchStateTest {
+
+    @AfterEach
+    void clearSnapshotCache() throws Exception {
+        Field cache = BridgeLightClientStore.class.getDeclaredField("SNAPSHOT_CACHE");
+        cache.setAccessible(true);
+        ((Map<?, ?>) cache.get(null)).clear();
+    }
 
     private static AnchorService service(TestParams params) throws Exception {
         AnchorService service = new AnchorService();
@@ -169,5 +178,100 @@ class AnchorServiceBranchStateTest {
         anchor.setCheckpointEpoch(1);
         anchor.setCertificates(List.of(c1, c2));
         return anchor;
+    }
+
+    private static void seedAnchorSnapshot(String sourceChainId, Sha256Hash beaconHash,
+            List<BridgeLightClientState> states, BlockStoreInterface store) throws Exception {
+        java.lang.reflect.Method save = BridgeLightClientStore.class.getDeclaredMethod(
+                "saveSnapshot", boolean.class, String.class, Sha256Hash.class, List.class,
+                BlockStoreInterface.class);
+        save.setAccessible(true);
+        save.invoke(null, true, sourceChainId, beaconHash, states, store);
+    }
+
+    private static BlockStoreInterface writablePosStore(Map<String, byte[]> pos) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                AnchorServiceBranchStateTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getPosState".equals(name)) {
+                        return pos.get(args[0] + "\u0000" + args[1]);
+                    }
+                    if ("savePosState".equals(name)) {
+                        byte[] value = (byte[]) args[2];
+                        pos.put(args[0] + "\u0000" + args[1],
+                                value == null ? null : java.util.Arrays.copyOf(value, value.length));
+                        return null;
+                    }
+                    if ("deletePosState".equals(name)) {
+                        pos.remove(args[0] + "\u0000" + args[1]);
+                        return null;
+                    }
+                    if (method.getReturnType() == boolean.class) {
+                        return false;
+                    }
+                    if (method.getReturnType() == long.class) {
+                        return -1L;
+                    }
+                    if (method.getReturnType() == int.class) {
+                        return 0;
+                    }
+                    return null;
+                });
+    }
+
+    @Test
+    void oldAnchorIsRejectedForNewAnchorButAcceptedForVaultRelease() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("f1-anchor-cp0".getBytes());
+        Sha256Hash cp5000 = Sha256Hash.of("f1-anchor-cp5000".getBytes());
+        Sha256Hash cp5001 = Sha256Hash.of("f1-anchor-cp5001".getBytes());
+        Sha256Hash cp5002 = Sha256Hash.of("f1-anchor-cp5002".getBytes());
+        Sha256Hash r5000 = Sha256Hash.of("f1-anchor-r5000".getBytes());
+        Sha256Hash r5001 = MerkleProof.computeRoot(List.of(cp5001));
+        Sha256Hash r5002 = MerkleProof.computeRoot(List.of(cp5002));
+        params.setBridgeBootstrapStates(Map.of("ordermatch",
+                "0:" + cp0 + ":" + Utils.HEX.encode(set.toByteArray())));
+
+        Sha256Hash d1 = BridgeCheckpointDigest.signingDigest("ordermatch", 0, cp0, 5001,
+                cp5001, set.getHash(), r5001);
+        BridgeCheckpointCertificate c1 = new BridgeCheckpointCertificate("ordermatch", 0, cp0,
+                5001, cp5001, set.getHash(), r5001, set,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(d1).serialize())));
+        Sha256Hash d2 = BridgeCheckpointDigest.signingDigest("ordermatch", 5001, cp5001, 5002,
+                cp5002, set.getHash(), r5002);
+        BridgeCheckpointCertificate c2 = new BridgeCheckpointCertificate("ordermatch", 5001,
+                cp5001, 5002, cp5002, set.getHash(), r5002, set,
+                List.of(new BridgeCheckpointCertificate.Signature(validator.getPubKey(),
+                        validator.sign(d2).serialize())));
+        long height = 5001L * params.getSlotsPerEpoch();
+        LayerAnchor anchor = new LayerAnchor("ordermatch", "ordermatch:" + height, cp5001,
+                height, r5001, null, MerkleProof.buildProofFor(List.of(cp5001), cp5001), null);
+        anchor.setCheckpointEpoch(5001);
+        anchor.setCertificates(List.of(c1, c2));
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = branchStore(params, genesis, pos, false);
+        BridgeLightClientState boot = new BridgeLightClientState("ordermatch", 0, cp0,
+                Sha256Hash.ZERO_HASH, set);
+        BridgeLightClientState far = new BridgeLightClientState("ordermatch", 5000, cp5000,
+                r5000, set);
+        seedAnchorSnapshot("ordermatch", genesis.getHash(), List.of(boot, far),
+                writablePosStore(pos));
+
+        AnchorService service = service(params);
+        BlockInvalidException rejected = assertThrows(BlockInvalidException.class,
+                () -> service.validateNewAnchor(anchor, genesis.getHash(), store),
+                "F1: a new anchor must not start outside the recent-start window");
+        assertTrue(String.valueOf(rejected.getMessage()).contains("recent-start window"),
+                rejected.getMessage());
+        assertDoesNotThrow(() -> service.validateAnchor(anchor, genesis.getHash(), store),
+                "F1: an already-confirmed anchor remains valid for a delayed vault release");
     }
 }

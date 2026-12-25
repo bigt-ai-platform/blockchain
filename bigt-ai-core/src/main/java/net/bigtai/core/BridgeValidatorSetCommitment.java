@@ -22,7 +22,15 @@ public final class BridgeValidatorSetCommitment {
 
     public static final byte[] DOMAIN =
             "bigtai/validator-set/v1".getBytes(StandardCharsets.US_ASCII);
-    public static final int MAX_VALIDATORS = 4096;
+    /**
+     * H2 (2026-12-25 review): ONE shared consensus maximum for every validator
+     * set that can be committed, snapshotted or certified. A rotating bridge
+     * certificate for 64 validators already fits the 380 KiB proof budget;
+     * accepting a larger set anywhere would create a checkpoint whose link
+     * certificates can never be built. This is a consensus rule, not a builder
+     * heuristic.
+     */
+    public static final int MAX_VALIDATORS = 64;
 
     public static final class Entry {
         private final byte[] pubkey;
