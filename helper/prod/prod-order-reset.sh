@@ -55,11 +55,10 @@
 #   - `reset` requires --yes; snapshot + signer/domain/fee preflight run BEFORE
 #     the destructive `prod-order.sh reset`.
 #   - This script always carries the old BIG ledger over in genesis
-#     (ORDER_RESET_CARRYOVER=1). With ORDER_RESET_WITH_L0=true L0 is re-cut and
-#     the matching vault collateral is gone, so the carried BIG would be
-#     unredeemable; that combination is refused unless
-#     ORDER_L0_COLLATERAL_PRESERVED=true confirms the L0 vault/lock records
-#     really were preserved.
+#     (ORDER_RESET_CARRYOVER=1). A coordinated L0 re-cut (ORDER_RESET_WITH_L0=true)
+#     removes the matching vault collateral, so the carried BIG would be
+#     unredeemable; this script refuses that combination unconditionally. Use
+#     prod-order.sh reset with ORDER_RESET_KEEP_BIG=0 for a coordinated cut.
 #   - Snapshot directories are retained on any failure; `carryover` is
 #     idempotent and can be re-run after staking.
 set -euo pipefail
@@ -116,7 +115,6 @@ ORDER_RESET_TOOL_CACHE="${ORDER_RESET_TOOL_CACHE:-/tmp/bigt-ai-order-reset-tool}
 ALLOW_TOKEN_SNAPSHOT_DIVERGENCE="${ALLOW_TOKEN_SNAPSHOT_DIVERGENCE:-false}"
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
 ORDER_RESET_WITH_L0="${ORDER_RESET_WITH_L0:-false}"
-ORDER_L0_COLLATERAL_PRESERVED="${ORDER_L0_COLLATERAL_PRESERVED:-false}"
 
 IFS=',' read -ra HOSTS <<< "$ORDER_HOSTS"
 IFS=',' read -ra ADVS <<< "$ORDER_ADVERTISED"
@@ -693,11 +691,9 @@ cmd_reset() {
     log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
     # This script enforces ORDER_RESET_CARRYOVER=1 below. A coordinated L0
     # re-cut destroys the old L0 vault collateral, so the carried BIG could
-    # never be burned for release. Refuse before snapshot/preflight touches
-    # anything unless the operator confirms the collateral was preserved.
-    if [ "${ORDER_L0_COLLATERAL_PRESERVED:-false}" != "true" ]; then
-        die "reset refused: this script always carries over the old BIG ledger (ORDER_RESET_CARRYOVER=1), but ORDER_RESET_WITH_L0=true re-cuts L0 and removes the matching vault locks, so the carried BIG would be unredeemable. Use prod-order.sh reset with ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut, or set ORDER_L0_COLLATERAL_PRESERVED=true only if the L0 vault and lock records are genuinely preserved."
-    fi
+    # never be burned for release. There is no sound override; refuse before
+    # snapshot/preflight touches anything.
+    die "reset refused: this script always carries over the old BIG ledger (ORDER_RESET_CARRYOVER=1), but ORDER_RESET_WITH_L0=true re-cuts L0 and removes the matching vault locks, so the carried BIG would be unredeemable. Use prod-order.sh reset with ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut."
     if [ "$DRY_RUN" = true ]; then
         # Still take a fresh snapshot + preflight so the dry run proves the
         # carryover is viable without touching the chain.
@@ -714,7 +710,7 @@ cmd_reset() {
 
     log "reset: invoking ${PROD_DIR}/prod-order.sh reset --yes (BIG genesis carryover enforced)"
     ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 ORDER_RESET_WITH_L0="$ORDER_RESET_WITH_L0" \
-        ORDER_L0_COLLATERAL_PRESERVED="$ORDER_L0_COLLATERAL_PRESERVED" \
+        ORDER_RESET_TOKENS_CARRIED=true \
         "${PROD_DIR}/prod-order.sh" reset --yes
 
     fetch_new_genesis

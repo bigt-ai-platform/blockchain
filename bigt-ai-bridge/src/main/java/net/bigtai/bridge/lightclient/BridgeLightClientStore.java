@@ -629,7 +629,10 @@ public final class BridgeLightClientStore {
         }
         BridgeLightClientState boot = bootstrap(params, sourceChainId);
         if (boot == null) {
-            throw new BridgeLightClientException(
+            // A missing bootstrap is unreadable configuration/state on this node,
+            // not a verdict on the block: callers must defer (startup refuses
+            // this configuration via assertStoredBootstrapMatches).
+            throw new net.bigtai.exception.VerificationException.MissingDependencyException(
                     "no bridge bootstrap state for " + sourceChainId);
         }
         if (branchAnchor == null) {
@@ -1394,7 +1397,24 @@ public final class BridgeLightClientStore {
             return;
         }
         java.util.Map<String, String> specs = params.getBridgeBootstrapStates();
-        if (specs == null || specs.isEmpty()) {
+        if (specs == null) {
+            specs = java.util.Collections.emptyMap();
+        }
+        // A stored bootstrap marker, current state, history row, journal or
+        // branch snapshot proves this store was built for that source chain.
+        // Dropping its configured bootstrap on a restart would make every proof
+        // and anchor for that chain unreadable, so refuse even when the config
+        // is empty or only lists some source chains.
+        for (String storedChainId : storedSourceChainIds(store)) {
+            if (!specs.containsKey(storedChainId)) {
+                throw new BlockStoreException("bridge bootstrap preflight FAILED for "
+                        + storedChainId + ": stored light-client state has no configured"
+                        + " bootstrap. Add " + storedChainId
+                        + "=0:<genesisHash>:<validatorSetHex> to BRIDGE_BOOTSTRAP_STATES"
+                        + " (identical on every node), or reset L0 and L1 together.");
+            }
+        }
+        if (specs.isEmpty()) {
             return;
         }
         for (String sourceChainId : new java.util.TreeSet<>(specs.keySet())) {
@@ -1419,6 +1439,45 @@ public final class BridgeLightClientStore {
             }
             rememberBootstrap(sourceChainId, boot, store);
         }
+    }
+
+    /** Source chains with any persisted light-client state or bootstrap marker. */
+    private static java.util.Set<String> storedSourceChainIds(BlockStoreInterface store)
+            throws BlockStoreException {
+        java.util.Set<String> keys = store.getPosStateKeysByServicePrefix(SERVICE, "");
+        java.util.Set<String> chains = new java.util.TreeSet<>();
+        if (keys == null || keys.isEmpty()) {
+            return chains;
+        }
+        for (String key : keys) {
+            String chainId = sourceChainIdFromKey(key);
+            if (chainId != null && !chainId.isEmpty()) {
+                chains.add(chainId);
+            }
+        }
+        return chains;
+    }
+
+    private static String sourceChainIdFromKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        if (key.startsWith("bootstrap:")) {
+            return key.substring("bootstrap:".length());
+        }
+        if (key.startsWith("current:")) {
+            return key.substring("current:".length());
+        }
+        for (String prefix : new String[] {
+                "history:", "branch_a:", "branch_i:", "applied:" }) {
+            if (key.startsWith(prefix)) {
+                int end = key.indexOf(':', prefix.length());
+                if (end > prefix.length()) {
+                    return key.substring(prefix.length(), end);
+                }
+            }
+        }
+        return null;
     }
 
     private static String bootstrapKey(String sourceChainId) {

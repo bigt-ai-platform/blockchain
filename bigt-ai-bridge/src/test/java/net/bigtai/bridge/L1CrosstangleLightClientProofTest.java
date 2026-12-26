@@ -329,6 +329,21 @@ class L1CrosstangleLightClientProofTest {
                 .store(store).branchAnchor(genesis.getHash())
                 .throwExceptions(true).build()).isFailState(),
                 "a light-client update whose target does not match its proof must be rejected");
+
+        // C3: a node that lost its bootstrap configuration must defer a valid
+        // mint, not permanently mark the block invalid.
+        params.setBridgeBootstrapStates(Map.of());
+        Block missingBootstrapBlock = Block.createBlock(params, genesis, genesis);
+        missingBootstrapBlock.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        missingBootstrapBlock.addTransaction(
+                issuance(params, beneficiary, amount, lockBlockHash, proofHex));
+        SolidityState deferred = handler.checkFull(SolidityContext.builder()
+                .block(missingBootstrapBlock).store(store).branchAnchor(genesis.getHash())
+                .throwExceptions(true).build());
+        assertFalse(deferred.isFailState(),
+                "a missing bootstrap must defer a valid mint, not mark it invalid");
+        assertTrue(deferred.notSuccessState(),
+                "a missing bootstrap must not accept the mint either");
     }
 
     @Test

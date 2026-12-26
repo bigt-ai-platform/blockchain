@@ -25,6 +25,10 @@ Per node (`prod.sh` `cmd_reset`):
 
 - refuses to start unless `L0_RESET_WITH_L1=true` confirms the coordinated cut
   (the failure is before any container, database or Kafka topic is touched);
+- refuses a non-empty `BRIDGE_BOOTSTRAP_STATES` before any destructive step:
+  a fresh L0 store must start with no L1 bootstrap specs, then receive the new
+  specs after the L1 chains are re-cut. A stale exported value would otherwise
+  be pinned into the new store and refuse the real post-cut specs;
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
@@ -85,25 +89,38 @@ L0 and every L1 chain are re-cut in one coordinated window. Order matters:
 
 1. Back up every L0/ORDER/SOCIAL database and record the current bootstrap
    specs (`getBridgeBootstrapState` on each chain) before destroying anything.
-   Stop all L0, ORDER and SOCIAL nodes so no stale block or proof is served.
+   Record each L1 chain's old L0 genesis hash for the reset guard
+   (`ORDER_PREVIOUS_L0_GENESIS`, `SOCIAL_PREVIOUS_L0_GENESIS`), then clear the
+   old exported value with `unset BRIDGE_BOOTSTRAP_STATES` (also remove it from
+   any env file you source). Stop all L0, ORDER and SOCIAL nodes so no stale
+   block or proof is served.
 2. Reset L0 (destructive — requires `--yes` and the coordinated
-   acknowledgement): `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`.
-   Wait for `prod.sh status` healthy on **all** L0 nodes with finality
-   advancing, then run the genesis payout ceremony (§6) and stake the fresh L0
-   validators.
-3. Reset each L1 chain in the same window:
+   acknowledgement, and refuses a set `BRIDGE_BOOTSTRAP_STATES`):
+   `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`. L0 starts with no
+   L1 bootstrap specs. Wait for `prod.sh status` healthy on **all** L0 nodes
+   with finality advancing, then run the genesis payout ceremony (§6) and
+   stake the fresh L0 validators.
+3. Reset each L1 chain in the same window. Each script reads the fresh L0
+   bootstrap spec directly from L0, verifies its genesis hash differs from the
+   recorded old one, and passes **exactly** that spec to the fresh L1 nodes:
    - ORDER: `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0
+     ORDER_PREVIOUS_L0_GENESIS=<old L0 hash>
      helper/prod/prod-order.sh reset --yes` (a coordinated reset must not
      carry over or re-mint old BIG; there is no old L0 vault collateral left —
      use `init-setup` against the fresh L0 after staking).
-   - SOCIAL: `SOCIAL_RESET_WITH_L0=true helper/prod/prod-social.sh reset --yes`.
-4. Read the new birth/bootstrap specs with `getBridgeBootstrapState` on each
-   chain and set `BRIDGE_BOOTSTRAP_STATES` identically on **every** node:
-   - L0: `ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>` (and any other L1);
-   - ORDER/SOCIAL: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
-   The coordinated cut starts every store empty, so there is no old bootstrap
-   to preserve. Never change a bootstrap on a running store: startup refuses it
-   with `bridge bootstrap preflight FAILED` (see §3a).
+   - SOCIAL: `SOCIAL_RESET_WITH_L0=true
+     SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>
+     helper/prod/prod-social.sh reset --yes`.
+4. Only after every L1 chain is re-cut, read the new bootstrap specs with
+   `getBridgeBootstrapState` on each chain and add L0's source-chain specs to
+   **every** L0 node:
+   `BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>'`
+   (include every other L1). Start/restart L0 with that value. The fresh ORDER
+   and SOCIAL nodes already received `L0=0:<L0 genesis hash>:<L0 validator set
+   hex>` from their reset; verify it matches `getBridgeBootstrapState` on L0
+   and has the same value on every node. Never change a bootstrap on a running
+   store: startup refuses it with `bridge bootstrap preflight FAILED` (see
+   §3a).
 5. Verify `getBridgeState` on every chain and run the bridge drill
    (`RemoteBridgeDrillIT`) before opening the bridge.
 
@@ -146,13 +163,23 @@ Both chains run the decentralized bridge light client, which is **genesis-fixed*
    not handshake.
 
 Startup bootstrap guard (2026-12-26 review): every node refuses to start when
-the configured bootstrap for a source chain differs from the bootstrap its
-store was built from (`BridgeLightClientStore.assertStoredBootstrapMatches`,
-called by every `BeforeStartup`/`OrderMatchBeforeStartup` after the replay
-preflight). The check reads the persisted bootstrap marker, the stored current
-state, or the base of any full branch snapshot; the error names both the
-configured and stored epoch/checkpoint/validator set and says to reset L0 and
-L1 together. Keeping old and new source-L1 generations side by side for
+- the configured bootstrap for a source chain differs from the bootstrap its
+  store was built from,
+- the store holds light-client state for a source chain that has no configured
+  bootstrap (missing or partly configured `BRIDGE_BOOTSTRAP_STATES`), or
+- a restarted node would drop the bootstrap the live container was using.
+
+`BridgeLightClientStore.assertStoredBootstrapMatches` is called by every
+`BeforeStartup`/`OrderMatchBeforeStartup` after the replay preflight. The
+check reads the persisted bootstrap marker, the stored current state, or any
+stored history/journal/branch-snapshot key; the error names the affected
+source chain and says to add the missing spec or reset L0 and L1 together.
+`prod.sh`, `prod-order.sh` and `prod-social.sh` inherit
+`BRIDGE_BOOTSTRAP_STATES` from the live container (then a peer) when the
+operator does not export it, so a secretless restart keeps the value. Resets
+never inherit the old value: L0 refuses a stale exported value and starts
+empty, while ORDER/SOCIAL fetch the fresh L0 spec and pass exactly that.
+Keeping old and new source-L1 generations side by side for
 historical-anchor replay is **not implemented**; it is an approval-gated L0
 consensus change, and L1-only resets remain refused. A standalone L0 or L1
 reset is refused by the scripts; the coordinated cut sets

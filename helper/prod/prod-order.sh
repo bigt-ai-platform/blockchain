@@ -124,6 +124,16 @@
 #                             /data/ordermatch-bridge-locks.csv)
 #   ORDER_RESET_VERIFY_SEC    how long reset waits for the ledger to reappear
 #                             (default 600)
+#   ORDER_PREVIOUS_L0_GENESIS old L0 genesis hash recorded before a coordinated
+#                             reset; validates the fresh L0 spec when the old
+#                             container is already gone
+#   ORDER_RESET_WITH_L0=true  acknowledge the coordinated L0+ORDER fresh cut
+#                             (requires ORDER_RESET_KEEP_BIG=0; no collateral
+#                             preservation override exists)
+#   ORDER_RESET_TOKENS_CARRIED=true
+#                             set by a caller that also carries every non-BIG
+#                             token value (prod-order-reset.sh after snapshotting
+#                             tokens); otherwise non-BIG vault locks are refused
 #   ORDER_RESET_VERIFY_STRICT  fail the reset if the total/address stays below the
 #                             snapshot (default false: warn and print big-report)
 #   ALLOW_SKIP_BIG_SNAPSHOT   proceed even if the pre-drop ledger cannot be read
@@ -466,12 +476,17 @@ ORDER_BRIDGE_LOCKS_HOST_FILE="${ORDER_BRIDGE_LOCKS_HOST_FILE:-/data/ordermatch-b
 ORDER_CARRYOVER_CONTAINER_FILE="${ORDER_CARRYOVER_CONTAINER_FILE:-/genesis-carryover.csv}"
 ORDER_PEG_IN_SKIP_CONTAINER_FILE="${ORDER_PEG_IN_SKIP_CONTAINER_FILE:-/bridge-peg-in-skip.txt}"
 ORDER_BRIDGE_LOCKS_CONTAINER_FILE="${ORDER_BRIDGE_LOCKS_CONTAINER_FILE:-/genesis-bridge-locks.csv}"
-# C1/C3 guard (2026-12-26 review): coordinated L0+ORDER reset. Re-cutting L0
-# destroys the old vault collateral, so a genesis carry-over (or a bridge
-# re-mint of old locks) would create unredeemable BIG. Set true ONLY when the
-# L0 vault/lock records really are preserved (normally false: use
-# ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut).
-ORDER_L0_COLLATERAL_PRESERVED="${ORDER_L0_COLLATERAL_PRESERVED:-false}"
+# Handshake bootstrap for the light client. Inherited from the live container
+# on a restart when not exported; never treated as a secret.
+BRIDGE_BOOTSTRAP_STATES="${BRIDGE_BOOTSTRAP_STATES:-}"
+# The L0 genesis hash this ORDER mesh was built on, recorded before a
+# coordinated reset. Separate from BRIDGE_BOOTSTRAP_STATES (which carries the
+# NEW spec during the reset); if the old container is already gone this is
+# the only way to prove L0 really moved to a new genesis.
+ORDER_PREVIOUS_L0_GENESIS="${ORDER_PREVIOUS_L0_GENESIS:-}"
+# True only when the caller also carries over every non-BIG token value (the
+# genesis lock list must not mark an uncarried token lock as carried).
+ORDER_RESET_TOKENS_CARRIED="${ORDER_RESET_TOKENS_CARRIED:-false}"
 # Set true by reset while it deploys the fresh chain; start_one also detects it
 # from a live container / the staged host file so later restarts keep the same
 # genesis.
@@ -1192,8 +1207,26 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
-        if [ -n "${BRIDGE_BOOTSTRAP_STATES:-}" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
+        local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
+        if [ -z "$bootstrap_states" ]; then
+            bootstrap_states="$(live_env_value "$host" "$cname" BRIDGE_BOOTSTRAP_STATES)" || true
+            [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
+        fi
+        if [ -z "$bootstrap_states" ]; then
+            local bs_pi bs_ph bs_pc bs_peer
+            for bs_pi in "${!HOSTS[@]}"; do
+                [ "$bs_pi" = "$idx" ] && continue
+                bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${CNAMES[$bs_pi]}"
+                bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
+                if [ -n "$bs_peer" ]; then
+                    bootstrap_states="$bs_peer"
+                    log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$bootstrap_states" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
         fi
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         # chainlength is already in the base args; a second --flag makes
@@ -1926,7 +1959,7 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     BIG_BRIDGE_LOCKS_FILE=""
     BIG_CARRYOVER_ADDRS=0; BIG_SKIP_OUTPOINTS=0; BIG_CARRYOVER_SAFE=true; BIG_CARRYOVER_MAX=0
     local idx="$1" host="${HOSTS[$1]}" rows err total f base carry skip locks skip_rows burn_rows
-    local burn_file blanks
+    local burn_file blanks prev_locks_file locks_raw non_big_carried
     err="$(mktemp)"
     if ! rows="$(big_ledger_sql | query_big_ledger "$idx" 2>"$err")"; then
         if grep -qi 'does not exist' "$err"; then
@@ -1987,30 +2020,111 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     skip="${base}.peg-in-skip.txt"
     locks="${base}.bridge-locks.csv"
     burn_file="$(mktemp)"
+    prev_locks_file="$(mktemp)"
+    locks_raw="$(mktemp)"
     printf '%s\n' "$burn_rows" | sed '/^$/d' \
         | sed 's/^bridgeburn_crosstangle-burn:[^:]*://' | sort -u > "$burn_file"
+    # A second carry-over must not lose locks that the previous genesis lock
+    # list already carried but that have no vault row on this L1 (their value
+    # lives in the carried BIG ledger). Merge the staged previous lock list
+    # with the current vault rows, preserving consumed status and applying any
+    # burn confirmed since.
+    if remote "$host" "test -f '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" >/dev/null 2>&1; then
+        remote "$host" "cat '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" > "$prev_locks_file" 2>/dev/null \
+            || { echo "${host}: cannot read the previous genesis lock list ${ORDER_BRIDGE_LOCKS_HOST_FILE}" >&2; rm -f "$burn_file" "$prev_locks_file" "$locks_raw"; return 1; }
+    fi
     {
         echo "address,pubkey,value"
         printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 != "" && $2 ~ /^[0-9]+$/ { print $1 ",," $2 }'
     } > "$carry"
     {
-        echo "# L0 ${ORDER_CHAIN_ID} vault outpoints already represented in the genesis carry-over"
-        printf '%s\n' "$skip_rows" | sed '/^$/d' | cut -d, -f1
-    } > "$skip"
-    {
         echo "outpoint,amount,token,status"
         printf '%s\n' "$skip_rows" | sed '/^$/d' \
-            | awk -F, -v bf="$burn_file" '
-                BEGIN { while ((getline line < bf) > 0) burned[line] = 1 }
-                { print $0 "," (($1 in burned) ? "consumed" : "carried") }'
+            | awk -F, -v bf="$burn_file" -v pf="$prev_locks_file" '
+                BEGIN {
+                    while ((getline line < bf) > 0) {
+                        gsub(/[[:space:]]/, "", line)
+                        if (line != "") burned[tolower(line)] = 1
+                    }
+                    close(bf)
+                    while ((getline line < pf) > 0) {
+                        sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+                        if (line == "" || line ~ /^#/) continue
+                        if (tolower(line) == "outpoint,amount,token,status") continue
+                        if (split(line, c, ",") != 4) {
+                            print "malformed previous lock row: " line > "/dev/stderr"
+                            bad = 1; continue
+                        }
+                        op = tolower(c[1]); amt = c[2] + 0; tok = tolower(c[3]); st = tolower(c[4])
+                        if (op == "" || amt <= 0 || tok == "" || (st != "carried" && st != "consumed")) {
+                            print "invalid previous lock row: " line > "/dev/stderr"
+                            bad = 1; continue
+                        }
+                        if ((op in seen)) {
+                            print "duplicate previous lock row: " op > "/dev/stderr"
+                            bad = 1; continue
+                        }
+                        seen[op] = 1; prior[op] = 1
+                        amount[op] = c[2]; token[op] = tok; order[++count] = op
+                        if (st == "consumed") status[op] = "consumed"
+                        else status[op] = ((op in burned) ? "consumed" : "carried")
+                    }
+                    close(pf)
+                    if (bad) exit 2
+                }
+                {
+                    line = $0
+                    sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
+                    if (line == "") next
+                    if (split(line, c, ",") != 3) {
+                        print "malformed vault lock row: " line > "/dev/stderr"
+                        bad2 = 1; next
+                    }
+                    op = tolower(c[1]); tok = tolower(c[3])
+                    if (!(op in seen)) {
+                        seen[op] = 1; amount[op] = c[2]; token[op] = tok; order[++count] = op
+                        status[op] = ((op in burned) ? "consumed" : "carried")
+                    } else if (amount[op] + 0 != c[2] + 0 || token[op] != tok) {
+                        print "previous lock row disagrees with vault row for " op > "/dev/stderr"
+                        bad2 = 1
+                    }
+                }
+                END {
+                    if (bad || bad2) exit 2
+                    for (i = 1; i <= count; i++) {
+                        op = order[i]
+                        print op "," amount[op] "," token[op] "," status[op]
+                    }
+                }' > "$locks_raw"
+    }
+    if [ $? -ne 0 ]; then
+        rm -f "$burn_file" "$prev_locks_file" "$locks_raw"
+        echo "${host}: cannot build the genesis bridge lock list" >&2
+        return 1
+    fi
+    {
+        head -n 1 "$locks_raw"
+        tail -n +2 "$locks_raw" | LC_ALL=C sort
     } > "$locks"
-    rm -f "$burn_file"
+    rm -f "$burn_file" "$prev_locks_file" "$locks_raw"
+    # This reset carries only BIG. A non-BIG lock whose value is not carried
+    # would be marked carried with no wrapped token to burn, so refuse unless
+    # the caller (prod-order-reset.sh) also carries every non-BIG token value.
+    non_big_carried="$(awk -F, 'NR > 1 && tolower($3) != "bc" && $4 == "carried" { n++ } END { print n + 0 }' "$locks")"
+    if [ "$non_big_carried" -gt 0 ] && [ "${ORDER_RESET_TOKENS_CARRIED:-false}" != "true" ]; then
+        echo "${host}: ${non_big_carried} non-BIG vault lock(s) are not carried by this BIG-only reset; their wrapped token value would be lost. Carry the non-BIG tokens too (prod-order-reset.sh sets ORDER_RESET_TOKENS_CARRIED=true after snapshotting them), or refuse the reset." >&2
+        return 1
+    fi
+    {
+        echo "# L0 ${ORDER_CHAIN_ID} vault outpoints represented in the genesis carry-over"
+        tail -n +2 "$locks" | cut -d, -f1
+    } > "$skip"
     sha256sum "$carry" | awk '{print $1}' > "${carry}.sha256"
     sha256sum "$skip" | awk '{print $1}' > "${skip}.sha256"
     sha256sum "$locks" | awk '{print $1}' > "${locks}.sha256"
 
     BIG_CARRYOVER_ADDRS="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 != "" && $2 ~ /^[0-9]+$/ { n++ } END { print n+0 }')"
-    BIG_SKIP_OUTPOINTS="$(printf '%s\n' "$skip_rows" | sed '/^$/d' | wc -l | tr -d ' ')"
+    BIG_SKIP_OUTPOINTS="$(sed '/^#/d;/^$/d' "$skip" | wc -l | tr -d ' ')"
     BIG_BRIDGE_LOCKS_COUNT="$BIG_SKIP_OUTPOINTS"
     BIG_CARRYOVER_MAX="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $2 ~ /^[0-9]+$/ && $2+0 > m { m = $2+0 } END { print m+0 }')"
     blanks="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 == "" && $2 ~ /^[0-9]+$/ && $2+0 > 0 { n++ } END { print n+0 }')"
@@ -2035,18 +2149,32 @@ bridge_can_remint() { # $1=node-index
     [ "$active" = "true" ] && [ -n "$pri" ]
 }
 
-# Reads L0's current genesis hash from its bootstrap endpoint. Used by the
-# coordinated-reset guard: ORDER_RESET_WITH_L0=true must not be a pure operator
-# assertion, because resetting ORDER against an un-re-cut L0 re-creates the
-# conflicting-bootstrap / carried-collateral defects.
-l0_live_genesis_hash() {
+# Reads L0's live bootstrap spec (0:<genesisHash>:<validatorSetHex>) from its
+# getBridgeBootstrapState endpoint. Used by the coordinated-reset guard and
+# to pass exactly L0's fresh spec to the re-cut ORDER nodes.
+l0_live_bootstrap_spec() {
     local url="${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}"
     local response spec
     response="$(curl -fsS -m 10 -X POST "${url%/}/getBridgeBootstrapState" \
         -H 'Content-Type: application/json' -d '{}' 2>/dev/null)" || return 1
     spec="$(printf '%s' "$response" | grep -oE '0:[0-9a-fA-F]{64}:[0-9a-fA-F]+' | head -n 1)"
     [ -n "$spec" ] || return 1
-    printf '%s' "${spec#0:}" | cut -d: -f1
+    printf '%s' "$spec"
+}
+
+# Previous L0 genesis hash for a coordinated reset. Never read from
+# BRIDGE_BOOTSTRAP_STATES, which carries the NEW spec during the reset.
+previous_l0_genesis_hash() {
+    local hash="${ORDER_PREVIOUS_L0_GENESIS:-}" old_bootstrap
+    if [ -z "$hash" ]; then
+        old_bootstrap="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_BOOTSTRAP_STATES 2>/dev/null || true)"
+        if [ -n "$old_bootstrap" ]; then
+            hash="$(printf '%s' "$old_bootstrap" | tr ';|' '\n\n' \
+                | sed -n 's/^L0=0:\([0-9a-fA-F]\{64\}\):.*/\1/p' | head -n 1)"
+        fi
+    fi
+    [ -n "$hash" ] || return 1
+    printf '%s' "$hash"
 }
 
 # Wait for the fresh chain's BIG total to reach the snapshot (the bridge mints
@@ -2320,25 +2448,28 @@ cmd_reset() {
     # Coordinated reset: L0 is re-cut, so the old L0 vault collateral and lock
     # records are gone. Carrying the old BIG ledger into the fresh ORDER
     # genesis (or re-minting old locks) would create wrapped BIG without L0
-    # collateral: it could never be burned for release. Refuse unless the
-    # operator explicitly confirms the collateral was preserved outside L0.
-    if [ "$ORDER_RESET_WITH_L0" = "true" ] && [ "$ORDER_RESET_KEEP_BIG" = "1" ] \
-        && [ "${ORDER_L0_COLLATERAL_PRESERVED:-false}" != "true" ]; then
-        die "reset refused: ORDER_RESET_WITH_L0=true re-cuts L0 and destroys the old vault collateral, so preserving old BIG (ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1) would create unredeemable wrapped BIG with no L0 lock to burn against. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup), or set ORDER_L0_COLLATERAL_PRESERVED=true only when the L0 vault and lock records are genuinely preserved."
+    # collateral: it could never be burned for release. There is no sound
+    # override: a coordinated cut must be a fresh chain (ORDER_RESET_KEEP_BIG=0).
+    if [ "$ORDER_RESET_KEEP_BIG" = "1" ]; then
+        die "reset refused: ORDER_RESET_WITH_L0=true re-cuts L0 and destroys the old vault collateral, so preserving old BIG (ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1) would create unredeemable wrapped BIG with no L0 lock to burn against. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup)."
     fi
     # The flag alone is not proof: verify L0's live genesis really differs from
-    # the L0 bootstrap the running ORDER mesh was using.
+    # the L0 genesis the running ORDER mesh was using, then pass exactly the
+    # live L0 spec to the fresh ORDER nodes. The previous hash comes from
+    # ORDER_PREVIOUS_L0_GENESIS or the live container, never from
+    # BRIDGE_BOOTSTRAP_STATES (which may already hold the new spec).
     if [ "$ORDER_RESET_WITH_L0" = "true" ]; then
-        local old_bootstrap current_l0_hash
-        old_bootstrap="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_BOOTSTRAP_STATES 2>/dev/null || true)"
-        [ -n "$old_bootstrap" ] || old_bootstrap="${BRIDGE_BOOTSTRAP_STATES:-}"
-        [ -n "$old_bootstrap" ] \
-            || die "reset refused: no previous L0 bootstrap is available from the live ORDER container or BRIDGE_BOOTSTRAP_STATES, so the re-cut cannot be verified"
-        current_l0_hash="$(l0_live_genesis_hash)" \
+        local old_l0_hash fresh_l0_spec
+        old_l0_hash="$(previous_l0_genesis_hash)" \
+            || die "reset refused: no previous L0 genesis hash is available. Record it from the running ORDER container or set ORDER_PREVIOUS_L0_GENESIS=<old L0 genesis hash> before resetting, so the re-cut can be verified."
+        fresh_l0_spec="$(l0_live_bootstrap_spec)" \
             || die "reset refused: cannot read L0's current bootstrap from ${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}/getBridgeBootstrapState — bring the freshly re-cut L0 up before resetting ORDER"
-        if printf '%s' "$old_bootstrap" | tr ';|' '\n\n' | grep -E '^L0=' | grep -qi "$current_l0_hash"; then
-            die "reset refused: L0 still serves its pre-reset genesis ${current_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset ORDER with ORDER_RESET_WITH_L0=true"
+        if [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f1)" != "0" ] \
+            || [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f2 | tr 'A-F' 'a-f')" = "$(printf '%s' "$old_l0_hash" | tr 'A-F' 'a-f')" ]; then
+            die "reset refused: L0 still serves its pre-reset genesis ${old_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset ORDER with ORDER_RESET_WITH_L0=true"
         fi
+        BRIDGE_BOOTSTRAP_STATES="L0=${fresh_l0_spec}"
+        log "reset: fresh L0 bootstrap for ORDER: L0=${fresh_l0_spec} (replaces previous L0 genesis ${old_l0_hash})"
     fi
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then

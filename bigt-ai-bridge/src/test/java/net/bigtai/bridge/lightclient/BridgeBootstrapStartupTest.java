@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.VerificationException;
 import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -58,6 +59,22 @@ class BridgeBootstrapStartupTest {
                                 String k = key.substring(sep + 1);
                                 if (svc.equals(service) && k.startsWith(prefix)) {
                                     out.put(k, entry.getValue());
+                                }
+                            }
+                            return out;
+                        }
+                        case "getPosStateKeysByServicePrefix": {
+                            String service = (String) args[0];
+                            String prefix = (String) args[1];
+                            java.util.Set<String> out = new java.util.HashSet<>();
+                            for (String key : pos.keySet()) {
+                                int sep = key.indexOf('\u0000');
+                                if (sep <= 0) {
+                                    continue;
+                                }
+                                if (key.substring(0, sep).equals(service)
+                                        && key.substring(sep + 1).startsWith(prefix)) {
+                                    out.add(key.substring(sep + 1));
                                 }
                             }
                             return out;
@@ -187,5 +204,70 @@ class BridgeBootstrapStartupTest {
         assertThrows(BlockStoreException.class,
                 () -> BridgeLightClientStore.assertStoredBootstrapMatches(store,
                         params(newCheckpoint, set)));
+    }
+
+    @Test
+    void missingBootstrapForStoredSnapshotIsRefused() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        String checkpoint = Sha256Hash.of("c3-missing-store".getBytes()).toString();
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        seedFullSnapshot(store, params(checkpoint, set), checkpoint, set);
+
+        TestParams empty = new TestParams();
+        empty.setBridgeLightClientEnabled(true);
+        empty.setBridgeBootstrapStates(Map.of());
+        BlockStoreException error = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, empty),
+                "C3: stored light-client state with no configured bootstrap must stop startup");
+        assertTrue(error.getMessage().contains("bridge bootstrap preflight FAILED"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains("L0"), error.getMessage());
+    }
+
+    @Test
+    void partlyMissingBootstrapForStoredMarkerIsRefused() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        String checkpoint = Sha256Hash.of("c3-partial-store".getBytes()).toString();
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        seedFullSnapshot(store, params(checkpoint, set), checkpoint, set);
+        BridgeLightClientState orderBoot = new BridgeLightClientState("ordermatch", 0,
+                Sha256Hash.wrap(checkpoint), Sha256Hash.ZERO_HASH, set);
+        pos.put(BridgeLightClientStore.SERVICE + "\u0000bootstrap:ordermatch",
+                BridgeLightClientStore.encode(orderBoot));
+
+        BlockStoreException error = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                        params(checkpoint, set)),
+                "C3: a stored source chain dropped from the config must stop startup");
+        assertTrue(error.getMessage().contains("bridge bootstrap preflight FAILED"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains("ordermatch"), error.getMessage());
+    }
+
+    @Test
+    void freshStoreWithoutBootstrapPasses() {
+        TestParams empty = new TestParams();
+        empty.setBridgeLightClientEnabled(true);
+        empty.setBridgeBootstrapStates(Map.of());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store, empty),
+                "a fresh empty store must start without L1 bootstrap specs (coordinated cut)");
+    }
+
+    @Test
+    void missingBootstrapDefersBranchReplayInsteadOfPermanentlyFailing() {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+
+        assertThrows(VerificationException.MissingDependencyException.class,
+                () -> BridgeLightClientStore.branchIssuanceStates("L0",
+                        Sha256Hash.of("c3-anchor".getBytes()), params, store),
+                "a missing bootstrap at validation time must defer, not reject");
     }
 }

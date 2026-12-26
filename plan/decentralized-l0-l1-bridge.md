@@ -574,3 +574,59 @@ L1-only resets remain refused, so the coordinated cut is the supported path.
   bound to the L1 genesis hash with old-generation replay. Until it lands,
   L1-only resets remain refused and every reset is a coordinated L0+L1 fresh
   cut.
+
+### Review fixes (2026-12-26, fourteenth pass: closed findings 1-7)
+
+Baseline: `4d461e04e` (thirteenth-pass C1/C2/C3 implementation). No
+production deployment, fresh-genesis cut or multi-node drill was run from
+agent work.
+
+- **Finding 1 (stale bootstrap pinned by a coordinated reset):** `prod.sh
+  reset` refuses a non-empty `BRIDGE_BOOTSTRAP_STATES` before any destructive
+  step, so a fresh L0 store starts with no L1 specs and the new specs are
+  added only after the L1 cuts. `prod-order.sh reset` and `prod-social.sh
+  reset` fetch the fresh L0 spec from `getBridgeBootstrapState` and pass
+  exactly that to every fresh L1 node (never an old exported value).
+  `reset.md` and `reset-order.md` now state the unset/record/clear sequence.
+- **Finding 2 (ORDER old-genesis check when the container was gone):** the
+  previous L0 hash now comes from `ORDER_PREVIOUS_L0_GENESIS` or the live
+  container, never from `BRIDGE_BOOTSTRAP_STATES` (which carries the new
+  spec). The script compares the live L0 spec's genesis hash against that
+  recorded hash and refuses while L0 still serves the old genesis.
+- **Finding 3 (missing bootstrap bypassed the guard and rejected valid
+  mints):** `assertStoredBootstrapMatches` scans `bridge_light_client`
+  keys for persisted state/markers/logs and refuses startup when a stored
+  source chain has no configured bootstrap (empty or partly configured
+  config). `prod.sh`, `prod-order.sh` and `prod-social.sh` inherit
+  `BRIDGE_BOOTSTRAP_STATES` from the live container (then a peer) on restart.
+  `branchStatesInternal` now throws `MissingDependencyException` when no
+  bootstrap exists, so validation defers instead of returning a permanent
+  fail state. Tests: `BridgeBootstrapStartupTest` (8 tests, including fresh
+  empty store, stored snapshot missing config, dropped source chain and
+  branch-replay deferral) and `L1CrosstangleLightClientProofTest` (valid mint
+  defers after bootstrap loss).
+- **Finding 4 (unsound collateral override and incomplete lock list):**
+  `ORDER_L0_COLLATERAL_PRESERVED` is removed from all scripts and docs; a
+  coordinated reset always requires `ORDER_RESET_KEEP_BIG=0`. The genesis
+  lock list now merges the previous staged lock list (re-applying confirmed
+  burns) with the current `vault` rows, so locks carried by an earlier
+  genesis keep their C1 protection. A non-BIG lock whose value is not carried
+  is refused unless the caller also carries the non-BIG tokens
+  (`ORDER_RESET_TOKENS_CARRIED=true`, set by `prod-order-reset.sh` after its
+  token snapshot).
+- **Finding 5 (SOCIAL reset guard was only an assertion):**
+  `prod-social.sh reset` now fetches L0's live bootstrap spec, compares its
+  genesis hash against `SOCIAL_PREVIOUS_L0_GENESIS` (or the live container),
+  refuses an unchanged L0, and passes the fresh `L0=<spec>` to the nodes.
+- **Finding 6 (verification record contradicted implementation):** corrected
+  in `plan/verification/2026-12-25-bridge-review/README.md`; results and gaps
+  for this pass are recorded there.
+- **Finding 7 (`reset-order.md` mixed procedures):** the coordinated cut and
+  the legacy carry-over/token-recreation procedures are separated; the
+  coordinated sequence no longer references a snapshot it never took, and
+  `big-report` is required only for legacy carry-over.
+- **Open owner actions (unchanged):** Phase 4 (per-generation bootstrap replay
+  bound to L1 genesis) remains approval-gated and is not implemented; L1-only
+  resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with the C2
+  attack is still required before the bridge opens; agent work did not run a
+  deployment.

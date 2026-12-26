@@ -216,6 +216,13 @@ SOCIAL_DUTY_MIGRATE_ARGS="${SOCIAL_DUTY_MIGRATE_ARGS:-}"
 # with this SOCIAL genesis and every node's bootstrap is updated in the same
 # change.
 SOCIAL_RESET_WITH_L0="${SOCIAL_RESET_WITH_L0:-false}"
+# Handshake bootstrap for the light client. Inherited from the live container
+# on a restart when not exported.
+BRIDGE_BOOTSTRAP_STATES="${BRIDGE_BOOTSTRAP_STATES:-}"
+# Old L0 genesis hash for a coordinated SOCIAL reset (never read from the new
+# BRIDGE_BOOTSTRAP_STATES value). If the old container is gone, set this from
+# the recorded pre-reset bootstrap.
+SOCIAL_PREVIOUS_L0_GENESIS="${SOCIAL_PREVIOUS_L0_GENESIS:-}"
 # Fee policy: SOCIAL is a fee-free chain. Coin.FEE_DEFAULT is a JVM system
 # property read at class init, so it can only be changed by a restart, and
 # EVERY validator must boot with the same value: a node still at 1000 rejects
@@ -232,7 +239,9 @@ READINESS_TIMEOUT_MINUTES="${READINESS_TIMEOUT_MINUTES:-3}"
 # node mints L0 vault peg-ins (chainId SOCIAL) to the beneficiary. In
 # light-client mode BRIDGE_BOOTSTRAP_STATES carries the L0 genesis spec
 # ("L0=0:<genesisHash>:<validatorSetHex>") and is forwarded to every SOCIAL
-# container when set.
+# container when set and inherited from the live container on a restart when
+# not exported. A coordinated SOCIAL reset fetches the fresh L0 spec itself;
+# SOCIAL_PREVIOUS_L0_GENESIS records the old L0 genesis hash for the guard.
 # BRIDGE_ISSUANCE_PUBKEY/BRIDGE_ISSUANCE_PRIKEY (dedicated issuance pair, R4)
 # sign that wrapped mint — without them finalized peg-ins are skipped.
 # BRIDGE_TRUSTED_L0_SOURCE=true explicitly trusts BRIDGE_L0_URL as the lock
@@ -893,8 +902,26 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
-        if [ -n "${BRIDGE_BOOTSTRAP_STATES:-}" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
+        local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
+        if [ -z "$bootstrap_states" ]; then
+            bootstrap_states="$(live_env_value "$host" "${CONTAINER}" BRIDGE_BOOTSTRAP_STATES)" || true
+            [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
+        fi
+        if [ -z "$bootstrap_states" ]; then
+            local bs_pi bs_ph bs_pc bs_peer
+            for bs_pi in "${!HOSTS[@]}"; do
+                [ "$bs_pi" = "$idx" ] && continue
+                bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${SCNames[$bs_pi]}"
+                bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
+                if [ -n "$bs_peer" ]; then
+                    bootstrap_states="$bs_peer"
+                    log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$bootstrap_states" ]; then
+            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
         fi
         if [ "$trusted_l0" = "true" ]; then
             bridge_env="${bridge_env} -e BRIDGE_TRUSTEDL0SOURCE=true"
@@ -1105,6 +1132,34 @@ capture_live_genesis_bootstrap() {
     log "WARN reset: no live node advertises an L1 genesis bootstrap — the rebuilt chain will have none (export L1_BOOTSTRAP_PUBKEYS if that is wrong)"
 }
 
+# Reads L0's live bootstrap spec (0:<genesisHash>:<validatorSetHex>) from its
+# getBridgeBootstrapState endpoint. Used by the coordinated-reset guard and
+# to pass exactly L0's fresh spec to the re-cut SOCIAL nodes.
+l0_live_bootstrap_spec() {
+    local url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
+    local response spec
+    response="$(curl -fsS -m 10 -X POST "${url%/}/getBridgeBootstrapState" \
+        -H 'Content-Type: application/json' -d '{}' 2>/dev/null)" || return 1
+    spec="$(printf '%s' "$response" | grep -oE '0:[0-9a-fA-F]{64}:[0-9a-fA-F]+' | head -n 1)"
+    [ -n "$spec" ] || return 1
+    printf '%s' "$spec"
+}
+
+# Previous L0 genesis hash for a coordinated reset. Never read from
+# BRIDGE_BOOTSTRAP_STATES, which carries the NEW spec during the reset.
+previous_l0_genesis_hash() {
+    local hash="${SOCIAL_PREVIOUS_L0_GENESIS:-}" old_bootstrap
+    if [ -z "$hash" ]; then
+        old_bootstrap="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" BRIDGE_BOOTSTRAP_STATES 2>/dev/null || true)"
+        if [ -n "$old_bootstrap" ]; then
+            hash="$(printf '%s' "$old_bootstrap" | tr ';|' '\n\n' \
+                | sed -n 's/^L0=0:\([0-9a-fA-F]\{64\}\):.*/\1/p' | head -n 1)"
+        fi
+    fi
+    [ -n "$hash" ] || return 1
+    printf '%s' "$hash"
+}
+
 # One bind-mount of the live container, re-applied when the operator did not
 # stage a new file (keystore upgrades stay secretless). $1=container-dest
 # $2=host $3=container → "-v src:dst:mode" or empty.
@@ -1204,6 +1259,22 @@ cmd_reset() {
         die "reset refused: the SOCIAL light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and SOCIAL together, update BRIDGE_BOOTSTRAP_STATES on every node, and set SOCIAL_RESET_WITH_L0=true to confirm."
     fi
     log "reset: SOCIAL_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this SOCIAL genesis"
+    # The flag alone is not proof: verify L0's live genesis really differs from
+    # the L0 genesis the running SOCIAL mesh was using, then pass exactly the
+    # live L0 spec to the fresh SOCIAL nodes. The previous hash comes from
+    # SOCIAL_PREVIOUS_L0_GENESIS or the live container, never from
+    # BRIDGE_BOOTSTRAP_STATES (which carries the new spec).
+    local old_l0_hash fresh_l0_spec
+    old_l0_hash="$(previous_l0_genesis_hash)" \
+        || die "reset refused: no previous L0 genesis hash is available. Record it from the running SOCIAL container or set SOCIAL_PREVIOUS_L0_GENESIS=<old L0 genesis hash> before resetting, so the re-cut can be verified."
+    fresh_l0_spec="$(l0_live_bootstrap_spec)" \
+        || die "reset refused: cannot read L0's current bootstrap from ${BRIDGE_L0_URL:-https://eu1.bigtangle.org}/getBridgeBootstrapState — bring the freshly re-cut L0 up before resetting SOCIAL"
+    if [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f1)" != "0" ] \
+        || [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f2 | tr 'A-F' 'a-f')" = "$(printf '%s' "$old_l0_hash" | tr 'A-F' 'a-f')" ]; then
+        die "reset refused: L0 still serves its pre-reset genesis ${old_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset SOCIAL with SOCIAL_RESET_WITH_L0=true"
+    fi
+    BRIDGE_BOOTSTRAP_STATES="L0=${fresh_l0_spec}"
+    log "reset: fresh L0 bootstrap for SOCIAL: L0=${fresh_l0_spec} (replaces previous L0 genesis ${old_l0_hash})"
     if [ -z "${GENESIS_VALIDATORS:-}" ]; then
         GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" GENESIS_VALIDATORS)" || true
         [ -n "${GENESIS_VALIDATORS:-}" ] \

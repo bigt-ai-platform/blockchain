@@ -125,7 +125,9 @@
 #   BRIDGE_BOOTSTRAP_STATES (light-client mode; on L0 one entry per source L1
 #     chain "chainId=0:<genesisHash>:<validatorSetHex>" separated by ';',
 #     sourced from each chain's getBridgeBootstrapState and identical on every
-#     node; forwarded to every L0 container when set),
+#     node; forwarded to every L0 container when set and inherited from the
+#     live container/peer on a restart when not exported; `reset` refuses a
+#     stale exported value and starts empty),
 #   L0_RESET_WITH_L1 (default false; `reset` refuses a standalone L0 re-cut
 #     while the light-client bridge is enabled because every L1 chain stores
 #     L0's bootstrap in its branch snapshots. Reset L0 together with every L1
@@ -192,10 +194,6 @@ L0_IMAGE="${L0_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 # L0_GENESIS_VALIDATORS name is still accepted as an alias.
 GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
 BRIDGE_BOOTSTRAP_STATES="${BRIDGE_BOOTSTRAP_STATES:-}"
-bootstrap_env=""
-if [ -n "${BRIDGE_BOOTSTRAP_STATES}" ]; then
-    bootstrap_env="-e BRIDGE_BOOTSTRAP_STATES='${BRIDGE_BOOTSTRAP_STATES}'"
-fi
 CONTAINER="${CONTAINER:-l0-server}"
 L0_CONTAINERS="${L0_CONTAINERS:-l0-server,l0-server,l0-server-1,l0-server-1,l0-server-2}"
 # Per-host kafka consumer group suffix (optional CSV parallel to L0_HOSTS).
@@ -982,6 +980,32 @@ start_one() { # $1=host-index
         fi
     fi
     local bridge_env=""
+    # Bootstrap specs are handshake facts, not secrets, but dropping them on a
+    # restart makes the node unable to validate that source chain (or lets the
+    # startup guard refuse it). Explicit env wins; otherwise reuse this
+    # container's live value, then a peer's live value.
+    local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
+    if [ -z "$bootstrap_states" ]; then
+        bootstrap_states="$(live_env_value "$host" "$cname" BRIDGE_BOOTSTRAP_STATES)" || true
+        [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
+    fi
+    if [ -z "$bootstrap_states" ]; then
+        local bs_pi bs_ph bs_pc bs_peer
+        for bs_pi in "${!HOSTS[@]}"; do
+            [ "$bs_pi" = "$idx" ] && continue
+            bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${CNAMES[$bs_pi]}"
+            bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
+            if [ -n "$bs_peer" ]; then
+                bootstrap_states="$bs_peer"
+                log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
+                break
+            fi
+        done
+    fi
+    local bootstrap_env=""
+    if [ -n "$bootstrap_states" ]; then
+        bootstrap_env="-e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
+    fi
     if [ -n "$vault_pubs" ]; then
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}'"
         if [ -n "$vault_pris" ]; then
@@ -1470,6 +1494,15 @@ cmd_reset() {
         die "reset refused: the L0 light-client bridge is enabled from genesis. An L0-only reset strands the bootstrap state stored by every L1 chain (ORDER and SOCIAL) and forks freshly synced nodes. Reset L0 and all L1 chains together, update BRIDGE_BOOTSTRAP_STATES on every node, and set L0_RESET_WITH_L1=true to confirm the coordinated cut."
     fi
     log "reset: L0_RESET_WITH_L1=true acknowledged — ORDER and SOCIAL must be re-cut together with this L0 genesis"
+    # A reset starts from an empty store. A stale L0 source-chain bootstrap
+    # (for example an exported value from the old chain) would be pinned as the
+    # new store's bootstrap and then refuse the real post-cut specs. Clear it
+    # (refuse until the operator unsets it) before any destructive step; add
+    # the fresh L1 specs after the L1 chains are re-cut.
+    if [ -n "${BRIDGE_BOOTSTRAP_STATES:-}" ]; then
+        die "reset refused: BRIDGE_BOOTSTRAP_STATES is still set (${BRIDGE_BOOTSTRAP_STATES}). Unset it before the coordinated L0 reset; fresh L1 bootstrap specs must be added only after every L1 chain is re-cut."
+    fi
+    log "reset: L0 starts with no L1 bootstrap specs; add the fresh specs after the L1 cuts"
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops every L0 database and purges the L0 Kafka topics (new genesis) — pass --yes to confirm non-interactively"
