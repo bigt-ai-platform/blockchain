@@ -1452,6 +1452,26 @@ reset_db() { # $1=host-index — drop the node's SOCIAL database
         || die "${host}: cannot drop database ${db}"
 }
 
+# Reset preflight (2026-12-26 review): every host's postgres must be running
+# and accept psql as DB_USERNAME BEFORE cmd_down/drop. A stopped, renamed or
+# unreachable postgres on a later host used to abort only after every node was
+# removed and the earlier hosts' databases were already dropped.
+reset_pg_preflight() {
+    local i host pgc db
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        db="${SDBNS[$i]}"
+        pgc="$(pg_container_of "$i")"
+        [ -n "$pgc" ] \
+            || die "${host}: no running postgres container found — refusing reset before dropping ${db}"
+        remote "$host" "docker ps --format '{{.Names}}' | grep -qx '${pgc}'" \
+            || die "${host}: postgres container ${pgc} is not running — refusing reset before dropping ${db}"
+        remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tAc 'SELECT 1'" 2>/dev/null \
+            | grep -qx '1' \
+            || die "${host}: cannot run psql as ${DB_USERNAME} in postgres ${pgc} — refusing reset before dropping ${db}"
+    done
+}
+
 SOCIAL_KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS:-SOCIAL}"
 
 kafka_purge_preflight() {
@@ -1548,6 +1568,7 @@ cmd_reset() {
     upgrade_order_preflight
     notify_preflight
     kafka_purge_preflight
+    reset_pg_preflight
     capture_live_genesis_bootstrap
     # Pull the pinned image on every host before anything is destroyed: a
     # failed pull must not leave the databases dropped with no image to boot.

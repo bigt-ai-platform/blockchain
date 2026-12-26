@@ -1751,6 +1751,26 @@ kafka_purge_preflight() {
     return 0
 }
 
+# Reset preflight (2026-12-26 review): every host's postgres must be running
+# and accept psql as DB_USERNAME BEFORE cmd_down/drop. A stopped, renamed or
+# unreachable postgres on a later host used to abort only after every node was
+# removed and the earlier hosts' databases were already dropped.
+reset_pg_preflight() {
+    local i host pgc dbn
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        dbn="${DBNS[$i]}"
+        pgc="$(pg_container_of "$i")"
+        [ -n "$pgc" ] \
+            || die "${host}: no running postgres container found — refusing reset before dropping ${dbn}"
+        remote "$host" "docker ps --format '{{.Names}}' | grep -qx '${pgc}'" \
+            || die "${host}: postgres container ${pgc} is not running — refusing reset before dropping ${dbn}"
+        remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tAc 'SELECT 1'" 2>/dev/null \
+            | grep -qx '1' \
+            || die "${host}: cannot run psql as ${DB_USERNAME} in postgres ${pgc} — refusing reset before dropping ${dbn}"
+    done
+}
+
 # ── reset: fresh L0 genesis (D6, 2026-12-02) ────────────────────────────
 # One-way: drops every node's L0 database, purges the L0 Kafka topics (which
 # also resets consumer offsets), refuses a stale staged genesis CSV, and
@@ -1863,6 +1883,7 @@ cmd_reset() {
     pull_all
     L0_IMAGE_PULLED=true
     kafka_purge_preflight
+    reset_pg_preflight
     cmd_down
     # Stage the new genesis CSV only after the containers are stopped: the
     # running nodes bind-mount it and re-read it at runtime, so writing it

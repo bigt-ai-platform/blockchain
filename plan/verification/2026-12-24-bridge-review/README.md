@@ -144,9 +144,11 @@ one epoch every 7-10 minutes (the epoch-boundary reorg makes the validator
 abstain on a link it already signed), so lock -> mint took 26 minutes and the
 anchor waited for L1 finality to pass the L0 light-client state. The drill
 timeouts (`bridge.drill.mintTimeoutSec`, `burnTimeoutSec`,
-`releaseTimeoutSec`) are sized for that, and an L1 batch is only folded into a
-CROSSTANGLE block when the L1 light client advances, so a burn waits for the
-next L0 finality epoch.
+`releaseTimeoutSec`) are sized for that. An L1 burn is batched and confirmed
+from L1's own chain state (the batching path and `L1CrosstangleHandler` never
+consult L0, and L1 votes' bridge sidecars are derived from L1's own
+boundaries), so the C2 step can pause L0 while the burn confirms and
+finalizes.
 
 ### Verification run (third pass)
 

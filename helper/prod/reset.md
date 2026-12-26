@@ -42,6 +42,10 @@ Per node (`prod.sh` `cmd_reset`):
   `NOTIFY_REQUIRE_SIGNATURE`), the Kafka purge helper (or the explicit
   `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` opt-out) and the local
   `GENESIS_CSV` path and `GENESIS_EXPECTED_SHA256` before `cmd_down`;
+- verifies on every host that its postgres container is running and accepts
+  `psql` as `DB_USERNAME` before `cmd_down`, so a stopped, renamed or
+  unreachable server on a later host never aborts after the nodes are removed
+  or earlier databases are dropped (all three reset scripts do this);
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The

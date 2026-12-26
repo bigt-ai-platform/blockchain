@@ -117,8 +117,11 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     private static final int RELEASE_TIMEOUT_SEC = Math.max(120,
             Integer.getInteger("bridge.drill.releaseTimeoutSec", 1800));
     /**
-     * An L1 batch is only folded into a CROSSTANGLE block when the L1 light
-     * client of L0 advances, so a burn waits for the next L0 finality epoch.
+     * An L1 burn is batched and confirmed from L1's own chain state (the
+     * batching path and {@code L1CrosstangleHandler} never consult L0, and L1
+     * votes' bridge sidecars are derived from L1's own boundaries). The C2
+     * step can therefore pause L0 while the burn confirms and finalizes; this
+     * timeout only covers L1 finality.
      */
     private static final int BURN_TIMEOUT_SEC = Math.max(120,
             Integer.getInteger("bridge.drill.burnTimeoutSec", 1800));

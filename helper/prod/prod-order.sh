@@ -662,7 +662,9 @@ pg_container_of() { # $1=host-index → running postgres container name (empty i
         if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
             printf '%s' "$want"
         else
-            log "${host}: pinned postgres ${want} not running"
+            # stderr: callers capture pg_container_of's stdout as the container
+            # name, so a log line there was mistaken for a non-empty name.
+            log "${host}: pinned postgres ${want} not running" >&2
         fi
         return 0
     fi
@@ -1795,6 +1797,26 @@ reset_db() { # $1=host-index — drop the node's ordermatch database
         || die "${host}: cannot drop database ${dbn}"
 }
 
+# Reset preflight (2026-12-26 review): every host's postgres must be running
+# and accept psql as DB_USERNAME BEFORE cmd_down/drop. A stopped, renamed or
+# unreachable postgres on a later host used to abort only after every node was
+# removed and the earlier hosts' databases were already dropped.
+reset_pg_preflight() {
+    local i host pgc dbn
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        dbn="${DBNS[$i]}"
+        pgc="$(pg_container_of "$i")"
+        [ -n "$pgc" ] \
+            || die "${host}: no running postgres container found — refusing reset before dropping ${dbn}"
+        remote "$host" "docker ps --format '{{.Names}}' | grep -qx '${pgc}'" \
+            || die "${host}: postgres container ${pgc} is not running — refusing reset before dropping ${dbn}"
+        remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d postgres -tAc 'SELECT 1'" 2>/dev/null \
+            | grep -qx '1' \
+            || die "${host}: cannot run psql as ${DB_USERNAME} in postgres ${pgc} — refusing reset before dropping ${dbn}"
+    done
+}
+
 # Resync ONE node (targeted recovery for a single forked/wedged node whose peers
 # are healthy). Removes only that node's container and DROPS only that node's
 # database, then restarts it so initsync/SyncBlockService rebuilds the canonical
@@ -2658,6 +2680,7 @@ cmd_reset() {
     check_quorum_layout
     ORDER_QUORUM_CHECKED=true
     kafka_purge_preflight
+    reset_pg_preflight
     # Stop every node first so no connection holds the databases open.
     cmd_down
     # Remove any stale carry-over/skip/lock-list files: a coordinated fresh cut

@@ -792,3 +792,50 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   approval-gated; L1-only resets remain refused pending an owner decision.
 - **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
   still must be run before opening the bridge.
+
+## Twentieth pass (2026-12-26): latest review findings 1-3 addressed
+
+Baseline: `68b8217e9` plus the twentieth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (medium)** all three resets checked PostgreSQL only after the old chain was stopped | `prod.sh`, `prod-order.sh` and `prod-social.sh` now define `reset_pg_preflight`: on every host it resolves the postgres container, verifies the container is running, and verifies `docker exec <pgc> psql -U <DB_USERNAME> -d postgres -tAc 'SELECT 1'` returns `1`, all before `cmd_down`. A stopped, renamed or unreachable postgres on a later host now refuses the reset before any node is stopped or any database is dropped. `prod-order.sh pg_container_of` sends its pinned-postgres "not running" log line to stderr so command substitution cannot mistake it for a container name. `reset.md` and `reset-order.md` document the preflight. Fixtures: L0/ORDER/SOCIAL `container_down` and `psql_rejected` on the second host assert no `down`, `stage` or `drop`; `t_order_pg_container_log_stderr` asserts an empty stdout and the message on stderr. |
+| **2 (low)** drill contradicted its own documentation about pausing L0 | Confirmed by code reading: `BlockBatchService` and `BlockSaveService.batchBlocks`/`batchBlocksFromMempool` never consult L0 or the bridge light-client state; `L1CrosstangleHandler.validateBurnAgainstIssuedLock` reads only the L1 branch store; `ValidatorDutyService.signBridgeCheckpoint` derives L1 vote sidecars from L1's own boundary, not L0. An L1 burn therefore batches and confirms from L1's own chain state while L0 is paused. Corrected the stale statement in `RemoteBridgeDrillIT` (`BURN_TIMEOUT_SEC` comment) and `plan/verification/2026-12-24-bridge-review/README.md`; this remains code-reading evidence, not a deployed pause run. |
+| **3 (release gate)** bridge goal still not proven or fully approved | No code change was possible for the open owner/operator items. See "Approval record and remaining gaps" below. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **67 passed, 0 failed** (7 new
+  fixtures: L0/ORDER/SOCIAL second-host postgres down and psql rejected, plus
+  ORDER's stderr log fixture).
+- Mutation check in a scratch copy: removing the three `reset_pg_preflight`
+  calls and restoring the ORDER stdout log made all 7 new fixtures fail while
+  the other 60 passed; restoring the fixes made all 67 pass.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh` and
+  `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -q -DskipTests package` -> exit 0.
+- Targeted L1 bridge tests -> exit 0:
+  `L1BridgeBurnValidationTest` 18 tests, `BlockSaveServiceBatchShapeTest`
+  9 tests, 0 failures.
+- **Not run (environment gap):** PostgreSQL is unavailable (`psql`/
+  `pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not run.
+  Docker is unavailable (`/var/run/docker.sock` absent), so the opt-in
+  `RemoteBridgeDrillIT` was not run against a deployed stack.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.

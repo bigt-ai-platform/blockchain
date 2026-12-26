@@ -134,6 +134,10 @@ starts at 0 BIG and is funded from the fresh L0.
 
 ## Coordinated-cut checklist
 
+- [ ] Confirm every host's postgres container is running and accepts `psql`
+      as `DB_USERNAME` before starting: all three reset scripts preflight this
+      on every host before `cmd_down`, and refuse without stopping containers
+      or dropping any database.
 - [ ] Record the old L0 genesis hash (`ORDER_PREVIOUS_L0_GENESIS`) and
       `unset BRIDGE_BOOTSTRAP_STATES`. Leave the live L0, ORDER and SOCIAL
       containers running so each reset script can capture the full per-node

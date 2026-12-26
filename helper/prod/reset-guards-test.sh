@@ -727,6 +727,7 @@ t_social_pull_before_down() {
         capture_live_node_config() { :; }
         node_has_validator_key() { return 0; }
         capture_live_genesis_bootstrap() { :; }
+        reset_pg_preflight() { :; }
         pull_all() { echo pull >> "$wd/trace"; }
         cmd_down() { echo down >> "$wd/trace"; }
         reset_db() { echo db >> "$wd/trace"; }
@@ -768,6 +769,7 @@ t_prod_reset_preflights_before_down() {
         BRIDGE_VAULT_M=2
         unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
         capture_live_node_config() { :; }
+        reset_pg_preflight() { :; }
         check_quorum_layout() { echo quorum >> "$wd/trace"; }
         validate_genesis_local() { echo genesis >> "$wd/trace"; }
         stage_genesis_agreement() { echo stage >> "$wd/trace"; }
@@ -859,6 +861,7 @@ t_prod_reset_preflights_before_down() {
         BRIDGE_VAULT_M=2
         unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
         capture_live_node_config() { :; }
+        reset_pg_preflight() { :; }
         validate_genesis_local() { echo genesis >> "$wd/trace"; }
         check_quorum_layout() { echo quorum >> "$wd/trace"; }
         pull_all() { echo pull >> "$wd/trace"; }
@@ -1062,6 +1065,7 @@ t_prod_kafka_preflight_before_down() {
             esac
             KAFKA_PURGE_SCRIPT="$wd/no-such-kafka.sh"
             capture_live_node_config() { :; }
+            reset_pg_preflight() { :; }
             validate_genesis_local() { echo genesis >> "$wd/trace"; }
             check_quorum_layout() { echo quorum >> "$wd/trace"; }
             stage_genesis_agreement() { echo stage >> "$wd/trace"; }
@@ -1126,6 +1130,7 @@ t_order_reset_preflights_before_down() {
         init_setup_preflight() { :; }
         init_setup_require_bootstrap() { :; }
         capture_live_node_config() { :; }
+        reset_pg_preflight() { :; }
         pull_image() { echo pull >> "$wd/trace"; }
         node_has_validator_key() { return 0; }
         check_quorum_layout() { echo quorum >> "$wd/trace"; }
@@ -1184,6 +1189,7 @@ t_order_reset_preflights_before_down() {
             init_setup_preflight() { :; }
             init_setup_require_bootstrap() { :; }
             capture_live_node_config() { :; }
+            reset_pg_preflight() { :; }
             pull_image() { echo pull >> "$wd/trace"; }
             node_has_validator_key() { return 0; }
             check_quorum_layout() { echo quorum >> "$wd/trace"; }
@@ -1396,6 +1402,7 @@ t_social_kafka_preflight_before_down() {
             previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
             l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
             capture_live_node_config() { :; }
+            reset_pg_preflight() { :; }
             node_has_validator_key() { return 0; }
             capture_live_genesis_bootstrap() { :; }
             pull_all() { echo pull >> "$wd/trace"; }
@@ -1583,6 +1590,7 @@ t_reset_extra_preflights() {
                         previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
                         l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
                         capture_live_node_config() { :; }
+                        reset_pg_preflight() { :; }
                         node_has_validator_key() { return 0; }
                         capture_live_genesis_bootstrap() { :; }
                         pull_all() { echo pull >> "$wd/trace"; }
@@ -1622,6 +1630,272 @@ t_reset_extra_preflights() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: PostgreSQL preflight on every host before cmd_down -----
+t_prod_pg_preflight_before_down() {
+    local wd out rc trace scenario pattern
+    wd="$(mktemp -d)"
+    for scenario in container_down psql_rejected; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT \
+                BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE \
+                UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE \
+                NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES RUN_KAFKA KAFKA_PURGE_SCRIPT \
+                ALLOW_KAFKA_PURGE_SKIP
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            HOSTS=(h1 h2)
+            ADVS=(a1 a2)
+            CNAMES=(c1 c2)
+            DBNS=(db1 db2)
+            APORTS=(8080 8080)
+            PGCS=(pg1 pg2)
+            L0_RESET_WITH_L1=true
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            GENESIS_CSV="$wd/genesis.csv"
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            capture_live_node_config() { :; }
+            validate_genesis_local() { echo genesis >> "$wd/trace"; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() {
+                local host="$1"; shift
+                case "$*" in
+                    *"docker ps"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = container_down ]; then
+                            return 1
+                        fi
+                        return 0 ;;
+                    *"psql"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = psql_rejected ]; then
+                            return 1
+                        fi
+                        echo 1
+                        return 0 ;;
+                esac
+                echo drop >> "$wd/trace"
+                return 0
+            }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        case "$scenario" in
+            container_down) pattern='postgres container pg2 is not running' ;;
+            psql_rejected) pattern='cannot run psql as root in postgres pg2' ;;
+        esac
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "$pattern" \
+            && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+            pass "L0 reset refuses $scenario on a later host before cmd_down"
+        else
+            fail "L0 reset refuses $scenario on a later host before cmd_down" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+t_order_pg_preflight_before_down() {
+    local wd out rc trace scenario pattern
+    wd="$(mktemp -d)"
+    for scenario in container_down psql_rejected; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            unset BRIDGE_BOOTSTRAP_STATES BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY \
+                BRIDGE_TRUSTED_L0_SOURCE DB_PASSWORD UPGRADE_ORDER NOTIFY_ENABLED \
+                NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES \
+                RUN_KAFKA KAFKA_PURGE_SCRIPT ALLOW_KAFKA_PURGE_SKIP
+            load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+            source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            HOSTS=(h1 h2)
+            ADVS=(a1 a2)
+            CNAMES=(c1 c2)
+            DBNS=(db1 db2)
+            PGCS=(pg1 pg2)
+            ORDER_RESET_WITH_L0=true
+            ORDER_RESET_KEEP_BIG=0
+            ORDER_INIT_PEGIN=0
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+            l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+            require_apikey_gate() { :; }
+            snapshot_big() { return 0; }
+            capture_live_genesis_bootstrap() { :; }
+            init_setup_preflight() { :; }
+            init_setup_require_bootstrap() { :; }
+            capture_live_node_config() { :; }
+            pull_image() { echo pull >> "$wd/trace"; }
+            node_has_validator_key() { return 0; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            reset_db() { echo drop >> "$wd/trace"; }
+            purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() {
+                local host="$1"; shift
+                case "$*" in
+                    *"rm -f"*)
+                        echo stage >> "$wd/trace"
+                        return 0 ;;
+                    *"docker ps"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = container_down ]; then
+                            return 1
+                        fi
+                        return 0 ;;
+                    *"psql"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = psql_rejected ]; then
+                            return 1
+                        fi
+                        echo 1
+                        return 0 ;;
+                esac
+                return 0
+            }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        case "$scenario" in
+            container_down) pattern='no running postgres container found' ;;
+            psql_rejected) pattern='cannot run psql as root in postgres pg2' ;;
+        esac
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "$pattern" \
+            && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+            pass "ORDER reset refuses $scenario on a later host before cmd_down"
+        else
+            fail "ORDER reset refuses $scenario on a later host before cmd_down" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+t_order_pg_container_log_stderr() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        HOSTS=(h1 h2)
+        PGCS=(pg1 pg2)
+        remote() { return 1; }
+        pg_container_of 1 > "$wd/stdout" 2> "$wd/stderr"
+        printf 'stdout=%s\nstderr=%s\n' "$(cat "$wd/stdout")" "$(cat "$wd/stderr")"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -qx 'stdout=' \
+        && printf '%s\n' "$out" | grep -q 'pinned postgres pg2 not running'; then
+        pass "ORDER pg_container_of logs a pinned-postgres failure to stderr"
+    else
+        fail "ORDER pg_container_of logs a pinned-postgres failure to stderr" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+t_social_pg_preflight_before_down() {
+    local wd out rc trace scenario pattern
+    wd="$(mktemp -d)"
+    for scenario in container_down psql_rejected; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            unset BRIDGE_BOOTSTRAP_STATES BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY \
+                BRIDGE_TRUSTED_L0_SOURCE DB_PASSWORD UPGRADE_ORDER NOTIFY_ENABLED \
+                NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES \
+                RUN_KAFKA KAFKA_PURGE_SCRIPT ALLOW_KAFKA_PURGE_SKIP
+            load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+            source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            HOSTS=(h1 h2)
+            ADVS=(a1 a2)
+            SCNames=(c1 c2)
+            SDBNS=(db1 db2)
+            SPORTS=(8080 8080)
+            PGCS=(pg1 pg2)
+            SOCIAL_RESET_WITH_L0=true
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            SERVER_APIKEY=api
+            DB_PASSWORD=explicit-secret
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+            l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+            capture_live_node_config() { :; }
+            node_has_validator_key() { return 0; }
+            capture_live_genesis_bootstrap() { :; }
+            kafka_purge_preflight() { :; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            reset_db() { echo drop >> "$wd/trace"; }
+            purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() {
+                local host="$1"; shift
+                case "$*" in
+                    *"docker ps -a"*)
+                        return 0 ;;
+                    *"docker start"*)
+                        return 1 ;;
+                    *"docker ps"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = container_down ]; then
+                            return 1
+                        fi
+                        return 0 ;;
+                    *"psql"*)
+                        if [ "$host" = h2 ] && [ "$scenario" = psql_rejected ]; then
+                            return 1
+                        fi
+                        echo 1
+                        return 0 ;;
+                    *"docker run"*)
+                        return 1 ;;
+                esac
+                echo stage >> "$wd/trace"
+                return 0
+            }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        case "$scenario" in
+            container_down) pattern='no running postgres container found' ;;
+            psql_rejected) pattern='cannot run psql as root in postgres pg2' ;;
+        esac
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "$pattern" \
+            && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+            pass "SOCIAL reset refuses $scenario on a later host before cmd_down"
+        else
+            fail "SOCIAL reset refuses $scenario on a later host before cmd_down" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
 t_keep_big_zero
 t_carryover_guard
 t_legacy_retired
@@ -1651,6 +1925,10 @@ t_genesis5_requires_explicit_image_tag
 t_social_kafka_preflight_before_down
 t_order_keystore_preflight_before_down
 t_reset_extra_preflights
+t_prod_pg_preflight_before_down
+t_order_pg_preflight_before_down
+t_order_pg_container_log_stderr
+t_social_pg_preflight_before_down
 
 echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
 exit "$FAIL"
