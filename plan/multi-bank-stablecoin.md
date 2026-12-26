@@ -1,0 +1,768 @@
+# Multi-Bank and Multi-Company Fiat-Backed Stablecoins
+
+Status: **Draft design only. No code, deployment or consensus change in this
+document.** Implementation requires bank partner agreements, licensing review,
+and explicit operator approval for any consensus additions and fresh-genesis
+rollout.
+
+Related plans:
+
+- [`plan/hkd.md`](hkd.md): Track B native HKD issuance, reserve attestation and
+  asset API.
+- [`plan/stablecoin-policy.md`](stablecoin-policy.md): transfer allowlist,
+  denylist, pause, freeze and policy block design.
+- [`plan/bank-deposit.md`](bank-deposit.md): tokenized bank deposits, a
+  separate product from stablecoins.
+- [`AGENTS.md`](../AGENTS.md): L0/L1 separation and no-production-change rules.
+
+## 1. Goal
+
+Let several independent banks, licensed financial institutions and approved
+companies issue their own fiat-backed stablecoin on `L1-order`, with:
+
+1. One on-chain token per issuer, currency and product, using the issuer's own
+   M-of-N keys and the issuer's own transfer policy. Issuer A cannot pause,
+   freeze, mint or burn issuer B's token.
+2. A 1:1 reserve relationship: every issued stablecoin unit is backed by one
+   unit of the same fiat currency held in a segregated external bank account
+   controlled by the issuer or its trustee bank.
+3. A direct fiat path: a customer stablecoin account is linked to an external
+   bank account or virtual bank account reference, so a fiat deposit can mint
+   the stablecoin and a stablecoin redemption can pay fiat directly to that
+   account.
+4. A single asset API and wallet UX that resolves the correct issuer, token,
+   currency, reserve account and bank adapter without trusting ticker symbols
+   or client-supplied decimals.
+5. Complete auditability from bank statement or payment rail event to on-chain
+   mint/burn, and vice versa, without publishing customer PII on chain.
+
+Non-goals for v1:
+
+- Letting a bank or company create a stablecoin without legal onboarding,
+  issuer approval and a verified reserve account.
+- Fractional reserves, rehypothecation, lending against reserves, or a
+  multi-currency reserve pool that hides insolvency.
+- Automatic FX conversion between two issuers' stablecoins. Two stablecoins
+  are different liabilities of different issuers, even when both claim the
+  same currency.
+- Trustless verification of a bank balance. A chain cannot read a bank core
+  system. The design uses signed bank or auditor attestations, explicit trust
+  in the chosen attestor set, and reconciliation, not an on-chain oracle that
+  pretends fiat is trustless.
+- Routing native `L1-order` stablecoins through the existing L0 BIG vault or
+  cross-chain bridge. That bridge is for BIG on L0 and L1, not issuer tokens.
+
+## 2. Current facts that shape the design
+
+The repository already has useful building blocks and some gaps:
+
+- Production L0 rejects token creation. Token creation and stablecoin policy
+  live on `L1-order` (plus test-only L0 fixtures). L0 remains the BIG,
+  settlement, anchor and finality chain.
+- `L1-order` allows `BLOCKTYPE_TOKEN_CREATION` and
+  `BLOCKTYPE_STABLECOIN_POLICY`. Token reissuance is already an issuer M-of-N
+  operation through the previous token index, `multisignaddress` and
+  `signnumber`.
+- `StablecoinPolicy` is keyed by `tokenid`. A policy carries pause, mode
+  (allowlist or denylist), hashed address list, authority signatures and a
+  version. Policy enforcement is scoped to that one token.
+- `StablecoinTransferHandler`, order-open/cancel checks and the L0/L1 token
+  capability gate already prevent using a stablecoin where policy cannot be
+  enforced. The L0 bridge is not a stablecoin bridge.
+- A typed `StablecoinProfile` parser/validator, an issuer registry, a
+  first-class redeem/burn block and reserve attestation anchoring are **not yet
+  production-complete**. `plan/hkd.md` describes them for one issuer; this plan
+  generalizes them to many issuers and adds bank account mapping and fiat
+  rails.
+- Token creation checks currently enforce chain capability for
+  `asset.class=stablecoin`, but do not prove that an issuer is a licensed bank
+  or an approved company, and do not enforce a unique legal issuer identity.
+  Multi-bank support must fix that at the registry and, where consensus needs
+  it, at the chain policy boundary.
+
+## 3. Actors and legal boundaries
+
+| Actor | Responsibility |
+|---|---|
+| Issuer bank or company | Legal issuer of the stablecoin liability, KYC/AML on its customers, reserve account ownership, HSM-held mint/redeem keys, issuer policy authority |
+| Reserve bank or trustee | Holds customer or reserve fiat in a segregated account, sends statements or API balance confirmations, executes payouts |
+| Platform operator | Runs `L1-order` infrastructure, asset API, bank adapters, reconciliation and wallets. Does not claim to be the issuer unless separately licensed |
+| Customer | Verified wallet or account holder; owns a chain address or a custodial sub-account; links a bank account for deposits and redemptions |
+| Attestor or auditor | Independent signer of reserve attestations when the issuer bank's own signature is not considered sufficient |
+| Validators | Order and finalize L1 transactions. They cannot mint, freeze or seize issuer assets outside the registered policy rules |
+| Regulator or auditor | Receives exports and, where required, legal freeze or disclosure requests through the issuer, not through a hidden platform admin key |
+
+Before implementation, each issuer needs:
+
+- A licence or permitted activity analysis for issuing a fiat-referenced
+  stablecoin in each target jurisdiction. In Hong Kong this includes the
+  Stablecoins Ordinance regime. Do not describe a company token as a
+  licensed stablecoin without that analysis.
+- A segregated reserve account agreement and a written 1:1 redemption right.
+- A signed issuer platform agreement covering mint/redeem authority, data
+  protection, audit, incident response, key custody and termination.
+- KYB on the issuer legal entity, UBO checks, sanctions screening and
+  technical key registration.
+
+## 4. What "1:1 mapped to an external bank" means
+
+Use three distinct mappings. Do not collapse them into one account number on
+chain.
+
+### 4.1 Reserve mapping: supply to segregated fiat
+
+For each `(issuerId, currency, productId)`:
+
+```text
+reserve_balance_minor_units >= circulating_supply_minor_units
+circulating_supply = total_minted - total_burned
+```
+
+- The reserve is held at the issuer's designated reserve bank or trustee in
+  one or more segregated accounts, in the same currency and minor units.
+- A stablecoin token must never change its issuer, currency, decimals or
+  reserve account identity through reissuance.
+- A mint is allowed only after the bank confirms the matching fiat deposit,
+  or within a signed reserve capacity that is still unutilized. A bank
+  confirmation is matched by bank reference and idempotency key before mint.
+- A redemption is paid only after the burn is final on `L1-order`. The payout
+  amount is the burned amount, at par, unless the issuer's disclosed terms
+  explicitly define a fee.
+- Reserve statements are reconciled daily or at a cadence agreed with the
+  issuer and auditor. A mismatch freezes new minting and opens an incident;
+  it does not silently reduce customer balances.
+
+### 4.2 Customer mapping: stablecoin account to external bank account
+
+A customer stablecoin account is a platform account record with either:
+
+- a self-custody chain address, plus an off-chain bank beneficiary mapping, or
+- a custodial sub-ledger account, plus an off-chain bank beneficiary mapping
+  or a bank-provided virtual account.
+
+The mapping record is off-chain and encrypted. On chain, only an opaque
+commitment may appear, for example:
+
+```text
+bank_account_ref_hash = SHA-256(issuer_id || currency || bank_adapter_id ||
+                                bank_reference_token || customer_mapping_id)
+```
+
+Never store raw IBANs, account numbers, names, addresses, phone numbers or KYC
+documents on chain, in block metadata, logs or webhooks. The bank adapter
+vault stores the real bank details and returns a reference token to the asset
+API. The customer can have several mapped accounts but one active default per
+currency and issuer. Unlink requires a new signed consent record and blocked
+pending payouts.
+
+For direct fiat deposits, a bank partner may provide a unique virtual IBAN or
+virtual account per customer stablecoin account. The bank's deposit webhook
+then identifies the customer account from that reference, which avoids manual
+reference matching and gives a literal 1:1 account mapping. If the bank does
+not provide virtual accounts, the asset API uses bank reference matching plus
+issuer reconciliation instead.
+
+### 4.3 Internal ledger mapping
+
+The asset API keeps a double-entry sub-ledger:
+
+```text
+entry(mint):   debit bank_reserve_account(issuer, currency), credit
+               stablecoin_liability(issuer, currency, customer)
+entry(redeem): debit stablecoin_liability(issuer, currency, customer),
+               credit bank_payout_pending(issuer, currency, customer)
+entry(payout): debit bank_payout_pending, credit bank_reserve_account
+```
+
+The chain is the authoritative settlement record for on-chain tokens; the
+sub-ledger is the authoritative customer service record for custodial
+accounts. A reconciliation job proves they agree. An issuer or platform
+cannot use one side to hide a supply or reserve mismatch on the other.
+
+## 5. Target architecture
+
+```text
+ Customer wallet / bank app
+          │
+          ▼
+   Stablecoin asset API
+   ├─ issuer registry and asset registry
+   ├─ customer account and bank-account mapping (encrypted)
+   ├─ mint / redeem orchestrator
+   ├─ fiat deposit and payout orchestrator
+   ├─ reserve attestation service
+   └─ reconciliation and audit export
+          │                         │
+          ▼                         ▼
+   Bank adapter (per bank)     L1-order chain gateway
+   - virtual accounts          - TOKEN_CREATION / reissue mint
+   - statements and balances   - transfer and policy transactions
+   - payout and webhooks       - STABLECOIN_REDEEM burn (when approved)
+   - idempotency keys          - reserve attestation anchor (when approved)
+          │                         │
+          ▼                         ▼
+ External bank / payment rail   notify-worker FINALIZED webhooks
+```
+
+### 5.1 Responsibility split
+
+- `L1-order`: issuer token issuance, reissuance mint, stablecoin transfers,
+  issuer transfer policy and redeem burn. It never holds fiat and never stores
+  customer bank details.
+- `asset API`: issuer KYB state, asset registry, customer accounts, encrypted
+  bank mappings, fiat orchestration, idempotency, reconciliation and operator
+  controls.
+- Bank adapter: one implementation per bank and rail. It isolates bank API
+  dialects, credentials, webhook formats and payout retries.
+- Reserve attestor: pulls bank or trustee statements, verifies account
+  ownership, signs the reserve statement and publishes the attestation
+  reference.
+- Wallet: displays only assets verified by the registry, shows issuer legal
+  name and currency, and never treats a ticker as proof of issuer identity.
+
+### 5.2 Why not a single global stablecoin policy
+
+A single policy or admin key for all banks would let one bank or a compromised
+platform operator pause or freeze another bank's liabilities. It would also
+break the legal requirement that each issuer controls its own token. Keep
+policy authority per token, derived from that token's issuer multisig and
+separate issuer policy roles, and make the issuer registry authoritative for
+legal identity.
+
+## 6. Multi-issuer identity and on-chain profile
+
+### 6.1 Issuer identity
+
+The issuer registry has at least:
+
+```text
+issuer_id              stable UUID, never reused
+legal_name             bank or company legal entity
+legal_name_hash        on-chain commitment, not the full legal document
+jurisdiction           legal jurisdiction
+licence_ref_hash       hash of licence or permission document
+status                 pending | active | suspended | wind_down
+token_ids[]            one per currency/product
+reserve_accounts[]     bank adapter and reserve account references
+mint_keys[]            HSM-backed issuer M-of-N keys
+policy_keys[]          separate policy authority keys if required
+attestation_keys[]     bank or auditor attestation signer set and threshold
+capabilities[]         mint | redeem | freeze | pause | fiat_deposit |
+                       fiat_payout | virtual_accounts
+```
+
+Two issuers must not claim the same legal identity. A symbol such as `USD` or
+`HKD` is not unique and must never be used for lookup. Wallets resolve an
+asset by `assetId`, then `issuerId`, `tokenId`, currency and chain.
+
+For a pilot, the registry can be an off-chain signed manifest. For production,
+add a governance-approved on-chain issuer allowlist or registry commitment so
+consensus can reject a token that claims `asset.class=stablecoin` without an
+active issuer. The on-chain form can be an extension of the existing policy
+block or a new block type appended to `BlockType`. It is a consensus change and
+needs activation and fresh-genesis approval.
+
+### 6.2 `StablecoinProfile` metadata
+
+Do not add fields to the `Token` wire format. Add a typed parser and validator
+in `bigt-ai-core`, for example `net.bigtai.core.StablecoinProfile`, backed by
+`TokenKeyValues`. A profile is immutable for the first issuance of a token.
+Later reissuance may update only fields explicitly listed as mutable, such as
+the latest attestation reference. It must reject any change to class, issuer,
+currency, decimals or token identity.
+
+Minimum keys:
+
+```text
+asset.class                     stablecoin
+asset.schema                    1
+asset.issuerId                  registry issuer id
+asset.issuerNameHash            hash of legal entity name document
+asset.currency                  ISO 4217 code, for example HKD or USD
+asset.decimals                  2 for HKD cents, must match issuance
+asset.jurisdiction              issuer jurisdiction
+asset.productId                 issuer product or programme id
+asset.bankAdapterId             registry bank adapter id
+asset.reserveAccountRefHash     hash of the reserve account reference
+asset.redemptionMode            bank-payout
+asset.termsHash                 hash of terms and redemption policy
+asset.policyHash                hash of the current issuer policy document
+asset.reserveAttestation        latest attestation id or hash
+asset.issuerRegistryVersion     registry manifest version
+```
+
+Rules:
+
+- `asset.class=stablecoin` is valid only on a chain that allows the policy
+  block. `L1-order` is the first venue. Keep the existing
+  `stablecoinCreationAllowed` gate and add a stablecoin
+  `TokenCreationPolicy` implementation so malformed profiles are rejected
+  during token creation.
+- `asset.currency` must be a three-letter ISO code on the issuer registry
+  allowlist. No empty or free-form currency claims.
+- `asset.decimals` must match the token amount scale and cannot change on
+  reissue.
+- The initial issuance must reference an active issuer registry entry and a
+  verified reserve account. Testnet may use a test registry but must use
+  non-production labels.
+- A token that claims `asset.class=stablecoin` without a valid profile is
+  rejected on `L1-order`. A token without the profile is not a stablecoin and
+  cannot use stablecoin policy or redemption features.
+
+## 7. Mint, transfer, redeem and reserve attestation
+
+### 7.1 Mint
+
+Reuse the existing token reissuance mints on `L1-order`:
+
+1. Customer or bank transfers fiat to the mapped reserve or virtual account.
+2. Bank adapter confirms the credit with an immutable bank reference and
+   idempotency key.
+3. Asset API verifies the issuer, reserve capacity and recipient. For a
+   custodial account, it records the customer sub-ledger credit. For
+   self-custody, it obtains the customer address or builds an unsigned
+   transaction.
+4. Issuer HSM signs the reissuance block with its M-of-N mint keys. The block
+   references the bank confirmation hash in `TokenKeyValues` or an approved
+   attestation memo.
+5. Wait for `L1-order` finality. `notify-worker` emits a FINALIZED event.
+6. Reconciliation joins bank reference, mint tx, recipient and supply delta.
+
+A bank confirmation must never be reused for a second mint. Store
+`(issuer_id, bank_reference, idempotency_key)` as unique. A bank webhook
+duplicate returns the original mint status. A mint without bank confirmation
+is allowed only within an explicit signed reserve capacity, and that capacity
+is reduced atomically in the issuance ledger.
+
+### 7.2 Transfer
+
+Use existing `L1-order` native transfers and `StablecoinPolicy`:
+
+- Every token has its own allowlist or denylist, pause flag and policy version.
+- The issuer of token A cannot block token B. A multi-token transaction fails
+  as a whole if one stablecoin leg violates its own issuer policy.
+- Order book, order cancel and any other value path must use the same
+  `StablecoinPolicySupport` check. Do not add a second bypass path for fiat
+  accounts.
+- Mempool admission is an early filter. Confirmation-time policy at the
+  confirming height is authoritative.
+
+For direct fiat usability, the bank or company can also offer a custodial
+account mode where the asset API moves internal sub-ledger balances instantly
+and settles net movements on chain. That mode is an API ledger obligation of
+the operator or issuer. It must be explicitly named as custodial, fully
+backed, and reconciled to the same reserve. Do not describe an internal ledger
+transfer as a self-custody chain transaction.
+
+### 7.3 Redeem and direct fiat payout
+
+Recommended production design is a first-class burn block on `L1-order`,
+appended to the end of `BlockType` and activation-gated:
+
+```text
+BLOCKTYPE_STABLECOIN_REDEEM
+```
+
+Rules:
+
+- Inputs are stablecoin UTXOs of one token, signed by the holder or an
+  explicitly authorized custodian. No stablecoin output is allowed; only a
+  `bc` fee or change output may remain.
+- The burned amount is `sum(inputs) - sum(outputs)` for that token. Every
+  other token and `bc` conserves value as usual.
+- The block carries an opaque redemption reference and bank account mapping
+  reference hash. It carries no bank account number or PII.
+- The burn is final before a fiat payout is sent. The asset API maps a
+  FINALIZED burn tx to one payout intent with a unique idempotency key.
+- A payout retry after a bank timeout reuses the same payout key and checks
+  the bank status first. A burn cannot be paid twice.
+- If a payout fails permanently, the issuer may credit a replacement address
+  or mint back only under a documented dispute process. Do not let a failed
+  bank API call silently destroy the customer's claim.
+- For the first pilot, if the consensus burn block cannot ship, an
+  issuer-controlled redemption address can be used as a temporary fallback.
+  Supply must then be computed as issued minus redemption-address balance and
+  flagged as pilot-only. The production target remains the explicit burn block.
+
+Direct fiat payout to a third party other than the linked account requires
+separate payment instructions, KYC/AML review and limits. The default mapping
+is customer-owned account redemption. Third-party payment is a separate
+capability and should not be silently enabled by the same endpoint.
+
+### 7.4 Reserve attestations
+
+Add a typed signed attestation, either as `USERDATA` on `L1-order` once
+enabled or as a new activation-gated block type. At minimum:
+
+```text
+StablecoinReserveAttestation {
+  issuerId
+  tokenId
+  currency
+  decimals
+  periodStart
+  periodEnd
+  reserveBalanceMinorUnits
+  circulatingSupplyMinorUnits
+  reserveAccountRefHash
+  statementHash
+  attestorKeys[]
+  threshold
+  signatures[]
+}
+```
+
+Rules:
+
+- The attestor key set and threshold are fixed in the issuer registry or
+  profile, not chosen by the attestation payload.
+- The attestation covers the exact period and issuer. A stale attestation
+  cannot authorize a new mint after `validUntil` or expiry.
+- Mint validation uses an on-chain or consensus-visible attestation only if
+  that rule is approved. In the v1 pilot, the asset API and issuer service
+  enforce the reserve cap off-chain and record the attestation reference in
+  the mint memo. Be explicit that this is an operational trust model, not a
+  trustless consensus guarantee.
+- A reserve shortfall, missing attestation, failed bank confirmation, or
+  issuer suspension freezes new mint capability. Existing holder transfers
+  continue unless the issuer policy or legal order requires otherwise.
+  Redemption remains available unless a legal freeze applies.
+
+## 8. Bank adapter contract
+
+Implement one adapter per external bank or payment rail, behind a stable
+interface:
+
+```text
+BankAdapter {
+  createVirtualAccount(issuerId, customerMappingId, currency)
+  getAccountBalance(reserveAccountRef)
+  getStatement(reserveAccountRef, period)
+  verifyDeposit(bankReference)
+  createPayout(beneficiaryToken, amount, currency, idempotencyKey)
+  getPayout(idempotencyKey)
+  handleWebhook(headers, body)
+  reconcile(period)
+}
+```
+
+Operational requirements:
+
+- Store bank credentials in a secrets vault or HSM, never in chain config,
+  source code or logs.
+- Verify webhook HMAC or mTLS plus timestamp and replay window. Deduplicate
+  every webhook by provider event id.
+- Use explicit currency minor units. Never use floating point for money.
+- Treat bank references as immutable. A correction is a new adjustment
+  event, not an edit of the original deposit.
+- Pull periodic statements in addition to webhooks. Webhooks are hints;
+  statements are reconciliation evidence.
+- Support a sandbox and a bank-certified test suite before a real customer.
+- Expose bank outage, payout pending and statement delay states in the asset
+  API. Do not mint on a failed or ambiguous confirmation.
+
+## 9. Asset API surface and data model
+
+Extend the generic asset API from `plan/hkd.md`; do not create one API per
+bank.
+
+### 9.1 Endpoints
+
+```text
+# Issuer and registry
+POST /v1/issuers                          issuer KYB application
+GET  /v1/issuers/{issuerId}
+POST /v1/issuers/{issuerId}/keys         register or rotate HSM public keys
+POST /v1/issuers/{issuerId}/reserve-accounts
+GET  /v1/issuers/{issuerId}/attestations
+POST /v1/issuers/{issuerId}/attestations  signed bank or auditor attestation
+
+# Assets
+GET  /v1/assets?issuer=                   registry-verified assets only
+GET  /v1/assets/{assetId}
+GET  /v1/assets/{assetId}/supply
+
+# Customer accounts and bank mapping
+GET  /v1/assets/{assetId}/accounts/{accountId}
+GET  /v1/assets/{assetId}/accounts/{accountId}/history
+POST /v1/assets/{assetId}/accounts/{accountId}/bank-links
+GET  /v1/assets/{assetId}/accounts/{accountId}/bank-links
+DELETE /v1/assets/{assetId}/accounts/{accountId}/bank-links/{linkId}
+
+# Issuer-only operations
+POST /v1/issuance/assets/{assetId}/mint
+POST /v1/issuance/assets/{assetId}/redeem
+POST /v1/issuance/assets/{assetId}/policy
+POST /v1/issuance/assets/{assetId}/pause
+
+# Fiat rails
+POST /v1/assets/{assetId}/fiat/deposit-instructions
+POST /v1/assets/{assetId}/fiat/payouts
+GET  /v1/assets/{assetId}/fiat/payouts/{payoutId}
+POST /v1/assets/{assetId}/fiat/webhooks/{bankAdapterId}
+```
+
+All mutation endpoints accept an idempotency key. Issuer endpoints require
+issuer mTLS or issuer-scoped auth and a signed request. The consumer endpoints
+never expose raw bank details in responses. The internal admin console uses a
+separate scope and audit log.
+
+### 9.2 Off-chain schema
+
+At minimum:
+
+```text
+stablecoin_issuer
+  issuer_id PK, legal_name, legal_name_hash, jurisdiction, licence_ref_hash,
+  status, created_at, updated_at
+
+stablecoin_asset
+  asset_id PK, issuer_id FK, token_id UNIQUE, chain_id, currency, decimals,
+  product_id, bank_adapter_id, reserve_account_ref_hash, status,
+  profile_hash, created_at, updated_at
+
+bank_account_mapping
+  mapping_id PK, issuer_id, customer_id, currency, bank_adapter_id,
+  bank_reference_token, bank_reference_hash, status, consent_ref,
+  created_at, updated_at
+
+reserve_account
+  reserve_account_id PK, issuer_id, bank_adapter_id, currency,
+  external_reference_token, status, verified_at
+
+reserve_attestation
+  attestation_id PK, issuer_id, token_id, period_start, period_end,
+  reserve_balance_minor, circulating_supply_minor, statement_hash,
+  signatures, status, created_at
+
+mint_order
+  mint_order_id PK, issuer_id, token_id, bank_reference, idempotency_key,
+  amount_minor, recipient, chain_tx_hash, status, created_at, finalized_at
+
+redemption_order
+  redemption_order_id PK, issuer_id, token_id, burn_tx_hash,
+  idempotency_key, amount_minor, bank_mapping_id, payout_id, status,
+  created_at, finalized_at
+
+fiat_payout
+  payout_id PK, redemption_order_id, bank_adapter_id, idempotency_key,
+  amount_minor, currency, bank_reference_token, external_payout_id, status,
+  failure_reason, created_at, updated_at
+```
+
+Store bank reference tokens and encrypted payloads in the adapter vault.
+Database uniqueness constraints enforce one mint per bank reference and one
+payout per burn. Audit tables are append-only.
+
+## 10. Main flows
+
+### 10.1 Issuer onboarding and token creation
+
+1. Issuer submits legal entity, licence, UBO, KYB, reserve bank and currency.
+2. Platform compliance approves the issuer and records registry status.
+3. Issuer generates HSM-backed mint keys and policy keys; registers public keys.
+4. Bank adapter verifies or opens the segregated reserve account and registers
+   the account reference hash.
+5. Issuer creates the token on `L1-order` with `TokenType.currency`, issuer
+   token id and `StablecoinProfile` metadata, then publishes the first
+   `StablecoinPolicy` version.
+6. Wallet and asset API resolve the new asset by registry id, issuer and
+   token id. A symbol alone is never accepted.
+
+### 10.2 Fiat deposit and mint
+
+1. Customer links or is issued a bank account mapping in the chosen currency.
+2. Customer sends fiat to the issuer reserve account or virtual account.
+3. Bank adapter receives a webhook or statement credit, verifies reference and
+   deduplicates.
+4. Asset API creates a mint order and checks issuer status, reserve capacity,
+   policy eligibility and recipient.
+5. Issuer HSM signs the reissuance block. Chain gateway submits and waits for
+   FINALIZED.
+6. Asset API completes the customer sub-ledger or token delivery and emits a
+   FINALIZED notification. Reconciliation proves bank credit and mint match.
+
+### 10.3 Customer transfer
+
+- For self-custody: customer signs an `L1-order` transfer. The issuer's policy
+  checks both input owners and output recipients at confirmation.
+- For custodial mode: asset API moves sub-ledger balances atomically and
+  accrues a net settlement instruction to the issuer reserve. The operator is
+  explicitly the custodian for that balance and must reconcile to reserve.
+
+### 10.4 Redemption and direct fiat payout
+
+1. Customer requests redemption to a linked external bank account.
+2. Asset API validates mapping, KYC state, issuer status and policy.
+3. Customer signs a burn transaction, or the custodian burns from the
+   custodial treasury after debiting the customer sub-ledger.
+4. Chain gateway waits for FINALIZED burn and records `burn_tx_hash`.
+5. Asset API creates one payout with an idempotency key derived from the burn
+   tx. Bank adapter sends fiat to the mapped external account or virtual
+   account beneficiary.
+6. Bank webhook and statement reconcile the payout. A retry checks existing
+   payout status before resending.
+7. Customer sees the burn and bank payout reference in one history view.
+
+### 10.5 Reserve reconciliation
+
+1. Attestor fetches bank statement or balance for every reserve account.
+2. Reconciler sums on-chain circulating supply per issuer, token and currency.
+3. It compares reserve balance, outstanding mint orders, burn pending payouts
+   and customer sub-ledger liabilities.
+4. A difference above tolerance freezes new mint, raises an incident and keeps
+   redemption processing unless a legal restriction applies.
+5. Daily or weekly signed attestation is published to the asset API and, when
+   approved, anchored on `L1-order` through the attestation mechanism.
+
+## 11. Chain changes by phase
+
+No change is made to L0. L0 keeps rejecting token creation and stablecoin
+issuance and does not gain a stablecoin vault.
+
+### Phase A: no new block type
+
+- `bigt-ai-core`: add typed `StablecoinProfile` and validation helpers; do not
+  change `Token` wire format.
+- `bigt-ai-servercore`: add `StablecoinTokenPolicy` for
+  `TokenCreationPolicyRegistry`; verify profile, immutable fields on reissue,
+  issuer registry commitment and decimals. Extend tests for two issuers and
+  cross-issuer isolation.
+- `l1-order-server`: keep `TOKEN_CREATION` and `STABLECOIN_POLICY`; no new
+  block type; verify existing policy authority is per token.
+- Off-chain asset API and bank adapter are separate services; no chain
+  deployment is needed for a sandbox pilot.
+
+### Phase B: redemption and reserve attestation on L1-order, after approval
+
+- Append `BLOCKTYPE_STABLECOIN_REDEEM` and, if chosen,
+  `BLOCKTYPE_STABLECOIN_ATTESTATION` at the end of `BlockType`.
+- Add handlers and consensus validation at confirmation height, conflict keys
+  for burn outpoints and attestation version, and store tables.
+- Allow the new block types only on `L1-order` via its parameter allow-set.
+- Add an activation chainlength and a fresh-genesis or coordinated validator
+  upgrade process. Old nodes must not receive an unknown block type name.
+- Add L0 negative tests proving production L0 still rejects token creation,
+  redeem and attestation blocks.
+
+Exact file list after approval:
+
+| Area | Files |
+|---|---|
+| Core profile | `bigt-ai-core/.../core/StablecoinProfile.java` |
+| Core attestation | `bigt-ai-core/.../core/StablecoinReserveAttestation.java` |
+| Block types | `bigt-ai-core/.../core/BlockType.java` append only |
+| Token policy | `bigt-ai-servercore/.../server/stablecoin/StablecoinTokenPolicy.java` |
+| Transfer policy | `StablecoinPolicySupport.java`, `StablecoinPolicyHandler.java`, `StablecoinTransferHandler.java` |
+| Redeem | new `StablecoinRedeemHandler.java` and registration on `L1-order` |
+| Store | store interface, schema and confirmation handlers in servercore |
+| Chain allow-set | `l1-order-server/.../OrderMatchL1Params.java` |
+| Audit events | `notify-worker` FINALIZED events and reconciliation exports |
+| Off-chain | `../wallet/services/asset-api` and a new bank adapter service |
+
+## 12. Phased delivery plan
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| 0. Legal and bank partner design | Select jurisdictions, licence model, issuer agreements, reserve structure, KYC/AML, data protection, 1:1 redemption terms, attestation trust model | Signed sandbox bank partner, approved issuer/legal model, written reserve and payout procedure |
+| 1. Multi-issuer profile and registry | Typed `StablecoinProfile`, issuer registry, immutable profile on reissue, two-issuer unit tests, fake bank adapter contract | Two test issuers create two distinct tokens on `L1-order` testnet; cross-issuer policy isolation tests pass; fake tokens rejected by registry |
+| 2. Bank adapter and account mapping | Asset API issuer/asset/account/bank-link endpoints, encrypted bank mapping, virtual account support, deposit webhook and statement pull, idempotency tables | Sandbox fiat deposit produces exactly one mint order; duplicate webhook is idempotent; PII never appears on chain or logs |
+| 3. Mint and payout orchestration | HSM issuer signing, finality wait, mint ledger, redemption payout, failure retry and reconciliation worker | Deposit, mint, transfer, burn, payout, statement reconciliation all pass against bank sandbox; no double mint or double payout |
+| 4. Reserve attestation and production consensus | Signed attestation verification, mint cap enforcement, on-chain anchor if approved, redeem activation/fresh-genesis approval | Independent audit and operator approval; attestation mismatch freezes mint; L0 negative tests pass |
+| 5. Pilot and multi-issuer onboarding | One bank and one company, two currencies or products, limits, monitoring, key rotation, incident drill | Successful pilot with full audit export; onboarding checklist for second and third issuer; rollback plan approved |
+| 6. Hardening and optional extensions | HSM key rotation, phishing and fake-asset UX, regulator export, optional cross-issuer FX or bridge design | Security review, penetration test and operational runbooks approved |
+
+## 13. Acceptance and test plan
+
+Unit and property tests:
+
+- Profile serialization and validation; unknown schema rejected; immutable
+  issuer/currency/class/decimals on reissue.
+- Two issuers with different keys, tokens and currencies cannot read, pause,
+  freeze, mint or burn each other's token.
+- Issuer authority threshold, duplicate signatures, wrong signer and key
+  rotation.
+- Policy version continuity, effective height, pause, allowlist and denylist
+  on input and output sides, order book and cross-token transaction behavior.
+- Redeem conservation: token burn amount, `bc` fee conservation, no stablecoin
+  output, replay and double-spend rejection.
+- Reserve invariant: mint cap, stale attestation, reserve shortfall, duplicate
+  bank reference, duplicate webhook and idempotency key replay.
+- Bank mapping: encryption at rest, authorization, unlink behavior, failed
+  payout retry, wrong currency and closed account.
+- Reorg: burn below finality cannot trigger payout; a reorged mint cannot be
+  counted in supply; policy unconfirm restores previous policy.
+- L0 negative: production L0 rejects `TOKEN_CREATION`, stablecoin policy,
+  redeem and attestation blocks and has no stablecoin vault path.
+
+Integration and acceptance tests:
+
+1. Bank A and company B each create a token with separate reserve accounts and
+   policies. Customer deposits fiat into A's virtual account and receives A's
+   token. Customer B receives B's token from a separate deposit.
+2. A's issuer freezes an address under A policy. B's token transfers continue.
+   A cannot freeze B's token.
+3. Customer transfers token to another wallet. Confirmation checks both sides.
+4. Customer redeems to a linked external bank account. The burn is FINALIZED
+   before payout. A duplicate payout request does not pay twice.
+5. Bank statement reconciliation matches deposits, mint supply, burns and
+   payouts per issuer and currency.
+6. Operator suspends issuer A for a missing attestation. Mint stops, existing
+   transfers and redemptions remain available per policy and legal rules.
+7. L0 continues to run its existing deployment and rejects issuer token paths.
+
+## 14. Decisions required before implementation
+
+1. **Issuer permission model:** off-chain registry only for the pilot, or an
+   on-chain issuer allowlist that consensus enforces from a fresh genesis?
+2. **Custody model:** self-custody UTXO users, custodial asset API accounts,
+   or both? For a direct fiat consumer product, custodial accounts plus bank
+   virtual accounts are simpler; self-custody is a separate capability.
+3. **Account mapping:** does the bank partner provide unique virtual accounts
+   per customer or only a reserve account plus reference matching?
+4. **Currencies and rails:** which currencies, banks and rails are in the
+   first pilot? Do not promise multi-currency until per-currency reserves and
+   reconciliation exist.
+5. **Reserve attestation:** bank-signed statements, independent auditor
+   signatures, or both? What cadence and expiry?
+6. **Redemption:** ship consensus `BLOCKTYPE_STABLECOIN_REDEEM` before external
+   customers, or use the redemption-address pilot fallback with explicit risk
+   acceptance?
+7. **Fees and FX:** zero-fee par redemption in v1? Cross-issuer FX is out of
+   scope unless a separate regulated product is designed.
+8. **Legal freeze and seizure:** if required by an issuer's jurisdiction, add
+   the policy freeze and legal-order process; do not add a hidden platform
+   seizure key.
+
+## 15. Risks and controls
+
+| Risk | Control |
+|---|---|
+| Issuer mints without fiat or over reserve | Bank confirmation before mint, unique bank reference, reserve cap, attestation expiry, reconciliation and automatic mint freeze |
+| Customer loses access to fiat after burn | Payout intent created before or atomically with burn request, burn finality gate, idempotent retry, issuer dispute runbook |
+| Raw bank details leak | Tokenized bank references, encrypted vault, hash-only chain commitments, log redaction, retention policy |
+| Fake issuer or fake token | Registry-verified issuer identity, exact `assetId`/`tokenId` resolution, no ticker trust, on-chain allowlist when approved |
+| Cross-issuer policy abuse | Per-token authority derived from issuer keys, separate registry entries, policy isolation tests |
+| Platform or bank key compromise | HSM, M-of-N, separate mint and policy roles, rotation, rate limits, emergency pause only by that issuer |
+| Bank webhook replay or duplicate | Event id deduplication, mTLS or HMAC, timestamp window, unique bank reference and idempotency keys |
+| Reserve currency mismatch | Exact currency and minor-unit comparison; reject cross-currency netting; issuer-level segregation |
+| Not enough liquidity at bank for payouts | Maintain payout reserve above circulating supply; monitor bank account balance and payout pipeline; issuer liquidity agreement |
+| Regulatory change | Issuer registry status, jurisdiction and capability gates; legal review before each new issuer or product |
+
+## 16. Recommendation
+
+Start with a **closed pilot on `L1-order`**:
+
+- one licensed bank issuer and one approved company issuer, each with its own
+  token, HSM M-of-N keys and policy authority;
+- one fiat currency per issuer first, with a segregated reserve account and
+  bank-sandbox virtual accounts;
+- profile/registry validation and the bank adapter first, no new consensus
+  block type yet;
+- reserve attestations off-chain and reconciliation enforced by the asset API
+  for the pilot;
+- add the explicit redeem burn block and reserve attestation block only after
+  legal approval, operator consensus approval and a fresh-genesis plan.
+
+That ordering proves the multi-bank account mapping and direct fiat flow with
+real bank APIs before changing consensus, while keeping L0 untouched.
