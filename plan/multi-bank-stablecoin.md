@@ -1684,6 +1684,35 @@ issuer choice while still showing issuer risk, and the clearing layer must be
 funded and operational. If that is not built, the multi-bank model is weaker
 than one USDC-like issuer.
 
+### 17.4 USDT and USDC as the one-issuer special case
+
+Yes. USDT and USDC are the `N = 1` special case of this model: one issuer, one
+token, one reserve, one policy and one brand. Several banks are the `N > 1`
+general case.
+
+At `N = 1`:
+
+- There is one fungible unit, so there is no token fragmentation and no
+  cross-issuer clearing problem.
+- The issuer is still centralized and can freeze, refuse or fail. The
+  multi-issuer federation has no role when only one bank is allowed to issue.
+- A single bank does not need the registry, per-issuer isolation or clearing
+  layer. It can use a USDC-like token or, more simply, its normal bank/e-money
+  account and SEPA rails.
+- Direct virtual account mapping and dual transfer can still be useful
+  features, but they are product features, not decentralization.
+
+If only one bank can create a token, treat it as a single-issuer stablecoin
+programme. Do not sell it as a multi-bank network. A single-issuer pilot can
+still be the first phase if the registry and token profile are designed so a
+second issuer can be added later without changing the first token. Add the
+second issuer only when the clearing layer and governance are ready.
+
+For USDT and USDC, the difference from a one-bank version of this plan is not
+the token model. It is scale, reserve composition, legal structure, compliance
+history and network effects. A single bank's token does not become decentralized
+because it uses a chain. It only becomes a regulated bank-issued token.
+
 ## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
