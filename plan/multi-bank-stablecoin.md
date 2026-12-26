@@ -1544,6 +1544,58 @@ liquidity or many per-bank tokens with a clearing layer. The current plan
 favors many tokens for issuer isolation, but that is weaker for merchant and
 wallet adoption.
 
+### 17.1 Is this the best model for one bank to collect and control payments?
+
+Usually no. If one bank collects customer money and controls both the payment
+and payout, the existing banking rail is simpler and stronger than a new
+on-chain token:
+
+- A normal bank account or e-money wallet already has an IBAN or payment
+  address, SEPA and RTGS connectivity, KYC/AML controls, statements, dispute
+  handling, deposit protection or safeguarding rules and regulator oversight.
+- A token adds a new consensus dependency, wallet and key custody, reserve
+  attestation, smart-contract or redeem-block work, bank adapter development,
+  reconciliation, incident response and a new legal classification discussion.
+  Those costs are justified only when the token enables something the bank
+  account does not, such as multi-institution settlement, self-custody,
+  transferability across merchants or programmable escrow.
+- A single bank that controls mint, reserve, payout, policy, attestor and
+  wallet is just a centralized ledger with extra steps. It does not gain
+  decentralization, and it may add operational and regulatory risk.
+
+There is also a conflict of interest in the phrase "the bank regulates itself."
+A bank can set its own operational controls, but it cannot exempt itself from
+banking, e-money, stablecoin, AML or consumer protection law. The reserve bank,
+issuer, attestor, auditor and payment operator should not all be the same
+unchecked legal entity.
+
+For a single bank, prefer this order:
+
+1. **Bank account or e-money account plus SEPA/RTGS.** Best for collecting
+   customer prepayments and paying merchants or external bank accounts. No token
+   is needed. The customer account is the regulated balance.
+2. **Tokenized deposit under the bank's existing deposit rules.** Use only if
+   the bank needs programmability or 24/7 internal settlement. Reserve and
+   accounting must follow deposit, capital, liquidity and resolution rules; do
+   not call it a stablecoin if it is a bank deposit.
+3. **Bank-issued e-money token or stablecoin under a specific licence.** Reserve
+   must sit in a bankruptcy-remote segregated trust or central bank account,
+   with independent attestation and clear redemption rights. The issuer cannot
+   spend the reserve as working capital. This is justified mainly for a product
+   with external transferability or a multi-merchant network.
+4. **Federated multi-bank token.** Use only when several banks or companies must
+   share a network and no single bank should control the others. Even then, a
+   neutral clearing and governance layer is needed; letting one bank control
+   the whole network recreates the original centralization problem.
+
+For the prepayment use case, a bank can simply hold customer funds in a
+safeguarding or escrow account, let the customer pay the company through its
+normal account, and pay out to external bank accounts through SEPA/RTGS. A
+stablecoin is justified only if the customer needs a transferable on-chain
+balance or the programme needs multiple issuers, self-custody or programmable
+settlement. The decision should start from the legal product and customer
+rights, not from the token.
+
 ## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
