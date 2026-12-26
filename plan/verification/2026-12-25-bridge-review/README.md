@@ -963,3 +963,67 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   open.
 - **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
   bridge enabled until the Phase 4 decision and approvals are recorded.
+
+## Twenty-third pass (2026-12-26): verification rerun and release gate
+
+Baseline: `9befbe398` with a clean working tree. No production deployment,
+fresh-genesis cut or multi-node drill was run. No Java or shell source change
+was required: the latest review found no code defect in the C1/C2/C3 paths,
+and this pass reproduced the script fixtures, mutation check and full
+PostgreSQL build.
+
+### Verification (this pass)
+
+- `bash helper/prod/reset-guards-test.sh` -> **82 passed, 0 failed**.
+- Mutation check in a scratch copy (replacing `prod-kafka.sh` `cmd_check` with
+  a broker-only probe and no metadata-quorum/controller-majority check):
+  **78 passed, 4 failed**. The four failures are the
+  `t_prod_kafka_check_quorum_majority` refusal cases (`status_fails`,
+  `no_leader`, `leader_not_voter`, `one_voter`). The baseline scratch copy
+  passed 82/82; the repository was not modified. This reproduces the
+  twenty-second-pass mutation claim.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  `prod-order-reset.sh`, `kafka/prod-kafka.sh`, `validators/genesis5.sh` and
+  `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.9
+  (`DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 34:03 min, **2894 tests, 0 failures,
+  0 errors, 27 skipped**:
+  - bigt-ai-core: 555 (8 skipped)
+  - bigt-ai-servercore: 1370 (1354 surefire + 16 failsafe)
+  - bigt-ai-bridge: 267
+  - layer0-server: 356 (258 surefire + 98 failsafe, 11 skipped)
+  - l1-order-server: 246 (243 surefire + 3 IT, 8 skipped)
+  - l1-payment-server: 4
+  - l1-social-server: 62
+  - bigt-ai-evm: 27
+  - l1-contract-server: 7
+- Report-count audit (resolves the review's 262 vs 258 question):
+  `layer0-server/target/surefire-reports` has 42 XML files and 262 tests only
+  because one stale 4-test report from 2026-12-25
+  (`TEST-net.bigtai.server.test.AttestationStallReproIT.xml`, produced by an
+  explicit `-Dtest=AttestationStallReproIT` surefire run) remains in `target`.
+  The current run has 41 fresh surefire reports and 258 tests, and the same
+  IT's current report is in `failsafe-reports` (4 tests). `bigt-ai-servercore`
+  totals 1354 surefire + 16 failsafe = 1370 tests. `target` is git-ignored and
+  the working tree is clean.
+- **Not run (operator/environment):** Docker is unavailable
+  (`/var/run/docker.sock` absent) and no deployed L0/L1 stack is reachable, so
+  `RemoteBridgeDrillIT` with `-Dbridge.drill=true` and the C2 attack was not
+  run. Acceptance criterion 10 remains open.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained. An
+  item-specific owner approval line is still required.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained. An
+  item-specific owner approval line is still required because it changes
+  consensus rules.
+- **Phase 4 (per-L1-generation bootstrap replay):** unimplemented and
+  approval-gated. L1-only resets remain refused.
+- **Deployed-stack bridge drill:** required before opening the bridge.
+- No production deployment, fresh-genesis cut or deployed-stack drill was
+  performed.
