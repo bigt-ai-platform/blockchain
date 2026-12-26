@@ -35,8 +35,9 @@ parameter disputes or consensus bugs.
 
 This revision makes v1 deliberately small:
 
-- One billable-weight formula with three inputs: canonical bytes, persistent
-  data bytes and signature operations.
+- One billable-weight formula with four inputs: canonical bytes, persistent
+  data bytes, signature operations and extra output processing beyond the
+  first output.
 - Two user-facing numbers: a base fee (`baseFee`, proposed 0.5 BIG) and a
   fee rate per 1000 weight (`feeRatePerKb`). All other weights are fixed
   constants of the fee policy version.
@@ -44,9 +45,9 @@ This revision makes v1 deliberately small:
   returned as normal BIG change.
 - No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
   and no fee-asset change in v1.
-- Every non-exempt payment pays the base fee plus its weight fee. Large data and
-  heavy signature use pay proportionally more; nothing is absorbed into the
-  base.
+- Every non-exempt payment pays the base fee plus its weight fee. Large data,
+  many-signature transactions and transactions with multiple payment outputs
+  pay proportionally more; nothing is absorbed into the base.
 - Fees go to the shared validator reward pool, not to a hidden operator.
 - The wallet computes the fee automatically. Users see one network fee and
   one total; they do not choose weight terms, sigops or storage parameters.
@@ -137,9 +138,11 @@ canonical transaction and chain state. Do not use wall-clock timing, node load
 or database latency in consensus.
 
 ```text
+extraOutputs = max(0, outputCount - 1)
 weight(tx) = canonicalTxBytes
            + persistentPayloadBytes
            + 64 * sigOps
+           + 64 * extraOutputs
 ```
 
 Definitions:
@@ -155,6 +158,13 @@ Definitions:
   protocol constant in v1, not a per-node setting. PQ signatures are large and
   expensive, and this makes many-signature transactions pay more even when
   their script bytes are small.
+- **64 * extraOutputs** is a fixed per-output processing allowance beyond the
+  first output. The 0.5 BIG base covers the first output; every additional
+  output, including change, a token recipient or an escrow output, adds 64
+  weight. Count every serialized output rather than classifying recipients
+  versus change, because classification can be gamed and every output still
+  writes state. The canonical bytes already price the serialized output size;
+  this term prices the extra validation and state-write work.
 
 There is no execution-unit term in v1. `executionUnits = 0` for every
 transaction because these chains do not use EVM and no deterministic native
@@ -164,9 +174,10 @@ block limits. If a future chain adds a deterministic execution counter, it
 uses a new fee schedule version; it must not be guessed from wall-clock timing.
 
 This is deliberately simpler than the first draft. There are no separate
-`W_IO`, `W_BASE`, `W_HEADER` or per-field parameters. Input/output count is
-covered by canonical bytes, persistent storage gets one clear surcharge, and
-signatures get one fixed constant.
+`W_IO`, `W_BASE`, `W_HEADER` or per-field parameters. Input/output bytes are
+covered by canonical bytes, each additional output gets one fixed processing
+allowance, persistent storage gets one clear surcharge, and signatures get one
+fixed constant.
 
 ### 5.2 Fee formula
 
@@ -285,8 +296,8 @@ User-facing rules:
   `Network fee` amount and one total before signing. The wallet adds BIG change
   and never asks the user to compute weight or sigops.
 - For a small ordinary payment the fee is the 0.5 BIG base plus a small weight
-  fee. Only large, data-heavy or signature-heavy transactions pay much more
-  above the base.
+  fee. A transaction with multiple payment outputs pays a further fixed
+  per-output weight for every additional output.
 - Overpayment is returned as BIG change. There is no forced tip in v1.
 - A token-only customer needs a small BIG fee input or a fee sponsor. The
   wallet or issuer must make this explicit and funded; do not silently fail a
@@ -314,8 +325,10 @@ such as `L1-SOCIAL` pays 0.
 Under the proposed v1 rule, a normal payment has no persistent payload bytes:
 
 ```text
-example: 500 canonical bytes, 1 input signature (1 sigop)
-weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop = 564
+example: 500 canonical bytes, 1 output, 1 input signature (1 sigop)
+extraOutputs = max(0, 1 - 1) = 0
+weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop + 64 * 0
+       = 564
 fee = 500000 + ceil(564 * feeRatePerKb / 1000)
 ```
 
@@ -326,6 +339,13 @@ The base fee is 500,000 units (0.5 BIG). With an illustrative
 `feeRatePerKb` is not chosen yet; it will be calibrated in Phase 0. A payment
 with more inputs, outputs, signature operations or data bytes has a higher
 weight and therefore a higher total fee above the same 0.5 BIG base.
+
+Multiple payments in one transaction are priced explicitly. A transaction with
+10 outputs has `extraOutputs = 9`, adding 576 weight before any byte growth;
+at rate 10,000 that adds 5,760 units (0.00576 BIG) on top of the base and byte
+charge. If the ten outputs also make the transaction larger, canonical bytes
+raise the fee further. The per-output weight is a first fixed allowance; Phase
+0 must measure real state-write and validation cost before activation.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
@@ -513,7 +533,7 @@ Classify transaction data before assigning weight:
 
 | Data class | Storage expectation | Fee treatment |
 |---|---|---|
-| Ordinary transfer | UTXO add and spend; block bytes | bytes, inputs/outputs, signature weight |
+| Ordinary transfer | UTXO add and spend; block bytes | bytes, extra-output processing, signature weight |
 | Token transfer | UTXO token rows; may create policy state elsewhere | same plus token row and policy checks |
 | `USERDATA` / `FILE` | Persistent payload and index rows | high per-byte data and state weight; per-block cap |
 | Token creation | Token metadata and keys | base plus metadata/state weight; still capped |
@@ -583,10 +603,11 @@ FeeSchedule {
 }
 ```
 
-The signature constant `64 * sigOps`, the persistent-byte double count and
-`executionUnits = 0` are fixed constants of the v1 policy version. EVM is not
-part of v1. Changing any constant or adding an execution unit is a new schedule
-version, not a node-local property.
+The signature constant `64 * sigOps`, the extra-output constant
+`64 * extraOutputs`, the persistent-byte double count and `executionUnits = 0`
+are fixed constants of the v1 policy version. EVM is not part of v1. Changing
+any constant or adding an execution unit is a new schedule version, not a
+node-local property.
 
 Implementation direction:
 
@@ -650,9 +671,11 @@ policy tested without changing block acceptance on any running chain.
 
 Consensus and policy tests:
 
-- weight is deterministic from canonical serialization, persistent bytes and
-  sigops;
-- fee is monotonic in canonical bytes, persistent bytes and sigops;
+- weight is deterministic from canonical serialization, persistent bytes,
+  sigops and output count;
+- fee is monotonic in canonical bytes, persistent bytes, sigops and outputs;
+- the first output has no extra-output charge, and each additional output adds
+  64 weight, including change outputs;
 - zero, minimum, maximum, overflow and truncation cases;
 - large `USERDATA`, `FILE`, token metadata, order and contract payloads pay
   materially more than a small transfer;
@@ -723,7 +746,7 @@ Main risks:
   blocks.
 - **Complexity regression:** adding more weight terms or dynamic parameters
   before basic usage is measured makes fees unpredictable and hard to audit.
-  Keep the formula at three inputs and two chain numbers.
+  Keep the formula at four inputs and two chain numbers.
 - **Overpaying and exclusion:** even with a base fee, a high `feeRatePerKb` or
   base could hurt large normal transactions or small payments; calibrate with
   real data and show the fee before signing.
@@ -744,6 +767,7 @@ The simple weight formula covers the main abuse vectors:
 
 - large bytes and persistent payloads pay more and hit per-block caps;
 - many signatures pay more through `64 * sigOps` and sigop caps;
+- multiple payment outputs pay more through `64 * extraOutputs` and byte growth;
 - the mempool can reject and evict low fee-rate spam;
 - protocol exemptions are exact-shaped and capped;
 - fee arithmetic is integer-based, bounded and paid only in BIG.
@@ -818,8 +842,9 @@ it as economically final until Phase 0 data and operator approval exist.
 Adopt a **simple Bitcoin-style weight fee** first:
 
 1. Keep BIG as the fee asset and the existing validator fee-pool distribution.
-2. Use one weight: canonical bytes + persistent bytes + 64 * sigops. There is
-   no execution-unit term in v1; keep EVM block types disabled.
+2. Use one weight: canonical bytes + persistent bytes + 64 * sigops + 64 *
+   extra outputs. There is no execution-unit term in v1; keep EVM block types
+   disabled.
 3. Charge `baseFee + ceil(weight * feeRatePerKb / 1000)`, with `baseFee`
    proposed at 0.5 BIG. Small ordinary payments pay the base plus a small weight
    fee; large data and many-signature transactions pay more above it.
