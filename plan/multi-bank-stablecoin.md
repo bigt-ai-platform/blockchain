@@ -1385,7 +1385,80 @@ fiat finality versus chain reorg, fraud/AML and privacy, and retail custody UX.
 Do not start external customer onboarding until the P0 legal, bank partner,
 reserve trust and failure-compensation decisions are written down and funded.
 
-## 17. Recommendation
+## 17. Comparison with USDT and USDC
+
+USDT (Tether) and USDC (Circle) are the two dominant fiat-backed stablecoins.
+They are the right benchmark for the fiat-backed parts of this plan, not for
+the decentralization question. Both are centralized issuer liabilities, not
+decentralized stablecoins. This plan is a multi-bank EUR token network, so the
+currency and issuer model differ as well.
+
+| Dimension | USDT | USDC | Multi-bank EUR plan |
+|---|---|---|---|
+| Issuer model | One issuer, Tether | One issuer, Circle | Many banks/companies, each a separate issuer |
+| Token identity | One fungible USD token across chains | One fungible USD token across chains | Separate token per issuer and currency; `ATL-EUR` is not `MER-EUR` |
+| Backing | Treasury bills, cash equivalents and other reserve assets | Cash and short-dated US Treasuries in regulated custody | Segregated bank deposits per issuer; can add central bank or T-bill rules |
+| Reserve risk | Issuer, custodian and reserve composition risk; periodic attestations and regulatory scrutiny | Issuer and custodian risk; more frequent public attestations and audited reports; still exposed to bank failures, as in the 2023 SVB depeg | Issuer bank credit risk and possible concentration if several issuers use one bank; direct bank deposits can be riskier than T-bills unless trust-protected |
+| Redemption | Issuer and exchange redemption, business onboarding, minimums and fees | Issuer and exchange redemption, regulated channels, business onboarding | Designed for direct virtual bank account deposit and payout, but bank partner and legal licence are mandatory |
+| Freeze and pause | Issuer can blacklist addresses | Issuer can blacklist addresses | Each issuer can pause or freeze its own token; no global platform key, but each issuer remains centralized |
+| Liquidity and network | Very deep, multi-chain, accepted by exchanges and merchants | Deep, multi-chain, strong regulated and institutional adoption | Starts with fragmented EUR tokens and no network, liquidity or merchant acceptance |
+| DeFi composability | Widely integrated as ERC-20 and on many chains | Widely integrated, standard contracts | Native `L1-order` UTXO token; needs wrapped assets or bridges for EVM DeFi, adding risk |
+| Transparency | Historically criticized for reserve transparency; periodic attestations | More frequent attestations and audited reserve reporting | Per-issuer attestations could be more granular, but many small issuers may be less credible than one large audited issuer |
+| Regulation | Strong regulatory scrutiny and some EU delisting pressure under MiCA | Actively pursues MiCA and payment regulation; still centralized | Each issuer needs its own licence or bank/EMI structure; compliance is per issuer and per jurisdiction |
+| Technical maturity | Years of operation at large scale | Years of operation at large scale | Unbuilt redeem and attestation blocks, unproven bank adapter, new consensus changes and fresh-genesis rollout |
+| Decentralization | Low | Low | Low; federated issuer control, still trusted banks and legal issuers |
+| Direct bank-account mapping | Not per address; fiat on/off-ramp through issuer, bank or exchange | Similar, not per-address virtual account by default | Core feature: dedicated virtual account per address, but operationally heavy and must be supported by each bank |
+
+What this plan can do better than USDT and USDC:
+
+- A regulated EUR bank consortium can give direct named-bank deposit and payout
+  rails instead of relying only on an issuer or exchange. That is valuable for
+  B2B payments and corporate treasury.
+- Multiple issuers reduce single-issuer and single-jurisdiction dependence.
+  One issuer's policy failure does not freeze another issuer's token.
+- Per-issuer reserves and statements can be more transparent to a local
+  regulator or bank partner than one global reserve report.
+- A bank or company can keep its own customer relationship and compliance
+  programme instead of ceding it to one global stablecoin issuer.
+
+What USDT and USDC do better today:
+
+- They are one fungible unit per currency. Merchants, exchanges and wallets
+  need only one integration. The multi-issuer plan needs swaps, clearing or a
+  shared consortium token.
+- They have deep liquidity, market makers, exchange listings, merchant
+  acceptance and multi-chain reach. A new chain token starts with none of that.
+- They have years of operational history, incident response, audits and legal
+  precedent. This plan has no production deployment yet.
+- Their reserve assets are largely short-dated government securities and cash
+  equivalents. A bank deposit reserve is a credit claim on a commercial bank,
+  which can fail, as the 2023 USDC depeg showed when Circle disclosed SVB
+  exposure.
+- Their compliance and regulatory positioning, especially USDC in the EU and
+  US, is more developed than a new multi-issuer registry with unproven issuer
+  oversight.
+
+What USDT and USDC do not solve:
+
+- They are still single-issuer, centralized, freeze-capable, KYC-gated and
+  dependent on banks and reserve custodians. They are not decentralized money.
+- USDT has had repeated criticism over reserve transparency and regulatory
+  enforcement. USDC is more transparent but still has issuer, bank and
+  regulatory risk.
+- Neither gives a customer a dedicated external bank account bound to a
+  self-custody chain address as the default cash-in and cash-out path.
+
+Competitive conclusion: do not try to beat USDT and USDC at being a global
+fungible USD trading token. That is a liquidity and network-effects game they
+already win. The defensible niche is a regulated EUR payment network for banks
+and companies: direct virtual bank accounts, bank-grade redemption, local
+licensing, per-issuer reserve reporting and B2B settlement. For that niche, the
+main design choice is whether to offer a single shared consortium EUR token for
+liquidity or many per-bank tokens with a clearing layer. The current plan
+favors many tokens for issuer isolation, but that is weaker for merchant and
+wallet adoption.
+
+## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
 
