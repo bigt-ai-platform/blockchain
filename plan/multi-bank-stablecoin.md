@@ -1596,6 +1596,48 @@ balance or the programme needs multiple issuers, self-custody or programmable
 settlement. The decision should start from the legal product and customer
 rights, not from the token.
 
+### 17.2 "USDC for every bank as issuer"
+
+That is structurally what the multi-issuer plan describes. Each bank becomes
+the issuer of its own USDC-like token: Bank Atlas issues `ATL-EUR`, Bank
+Borealis issues `BOR-EUR`, MeridianPay issues `MER-EUR` and so on. Each has its
+own reserve, mint keys, policy and legal liability.
+
+It is not the same product as USDC:
+
+- USDC is one issuer, one token, one reserve, one brand and one liquidity pool.
+  Every exchange, wallet and merchant integrates the same unit.
+- "USDC for every bank" is many issuers, many tokens, many reserves and many
+  separate credit claims. A customer holding `ATL-EUR` cannot pay a merchant
+  that accepts only `BOR-EUR` without a swap, clearing or redemption.
+- Each bank's token is still centralized inside that bank. The federation
+  removes a single global issuer, not the central control of each token.
+- A bank-issued token is closer to a tokenized deposit or e-money token than to
+  a single multi-bank currency. The legal treatment depends on whether it is a
+  deposit, e-money or a stablecoin under local law.
+
+If the goal is one seamless token accepted by every bank's customers, there are
+three alternatives:
+
+1. **One shared consortium token.** A jointly owned issuer or clearing house
+   issues one EUR token, with banks as distribution, reserve and redemption
+   participants. This gives USDC-like network effects but requires shared
+   governance and a shared reserve, so it loses per-issuer isolation.
+2. **One global token with banks as redemption agents.** Banks integrate an
+existing token such as a EUR stablecoin, hold customer accounts and act as
+   on/off-ramp agents. This is simpler for users but cedes the customer
+   relationship, brand and economics to the external issuer.
+3. **Many bank tokens plus a clearing layer.** Banks keep their own issuance but
+   connect through a clearing house, swaps, netting or settlement in central
+   bank money. This preserves issuer isolation and local control, but the
+   clearing layer must be built, regulated and funded.
+
+The plan currently chooses many bank issuers. That is good for bank autonomy,
+local compliance and direct virtual accounts. It is weak for user simplicity and
+liquidity. Choose one shared token if network effect matters more than issuer
+isolation; choose per-bank tokens only if a clearing layer is part of the
+product, not an afterthought.
+
 ## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
