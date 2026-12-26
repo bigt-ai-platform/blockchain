@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Stub-harness for the 2026-12-26 bridge reset-guard fixes (no docker/hosts).
-# Covers: F1 live-config capture, F3 KEEP_BIG=0 non-BIG lock fixture, F4 legacy
-# reset retirement. Run from the repo root or any directory.
+# Covers: live-config capture, KEEP_BIG=0 non-BIG lock fixture, legacy reset
+# retirement, L0 start_one keystore/key fallback, reset weak-subjectivity pin
+# refusal, SOCIAL explicit image tag / image-pull-before-down / DB-password
+# capture+refusal / API-key refusal. Run from the repo root or any directory.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROD="$ROOT/helper/prod"
@@ -125,12 +127,16 @@ t_social_capture() {
     wd="$(mktemp -d)"
     (
         set +e
+        unset DB_PASSWORD SERVER_APIKEY BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_PUBKEY \
+            BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE \
+            NOTIFY_ENABLED NOTIFY_HMAC_KEY POS_VALIDATOR_KEY POS_VALIDATOR_KEYS
         load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
         source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
         set +e
         live_env_value() {
             case "$3" in
                 SERVER_APIKEY) printf 'api-secret' ;;
+                DB_PASSWORD) printf 'db-secret' ;;
                 BRIDGE_VAULTPUBKEYHEXLIST) printf 'vpub1,vpub2' ;;
                 BRIDGE_VAULTM) printf '2' ;;
                 BRIDGE_ISSUANCEPUBKEYHEX) printf 'ipub' ;;
@@ -144,13 +150,14 @@ t_social_capture() {
         }
         inherit_mount() { :; }
         capture_live_node_config 0
-        printf 'api=%s\nvpub=%s\nvm=%s\ni_pub=%s\ni_pri=%s\ntrusted=%s\nnotify=%s\nkey=%s\n' \
-            "${SERVER_APIKEY:-}" "${BRIDGE_VAULT_PUBKEYS:-}" "${BRIDGE_VAULT_M:-}" \
+        printf 'api=%s\ndbpw=%s\nvpub=%s\nvm=%s\ni_pub=%s\ni_pri=%s\ntrusted=%s\nnotify=%s\nkey=%s\n' \
+            "${SERVER_APIKEY:-}" "${DB_PASSWORD:-}" "${BRIDGE_VAULT_PUBKEYS:-}" "${BRIDGE_VAULT_M:-}" \
             "${BRIDGE_ISSUANCE_PUBKEY:-}" "${BRIDGE_ISSUANCE_PRIKEY:-}" \
             "${BRIDGE_TRUSTED_L0_SOURCE:-}" "${NOTIFY_ENABLED:-}" "${PKEYS[0]:-}"
     ) > "$wd/out" 2>&1
     out="$(cat "$wd/out")"
     if printf '%s\n' "$out" | grep -qx 'api=api-secret' \
+        && printf '%s\n' "$out" | grep -qx 'dbpw=db-secret' \
         && printf '%s\n' "$out" | grep -qx 'vpub=vpub1,vpub2' \
         && printf '%s\n' "$out" | grep -qx 'vm=2' \
         && printf '%s\n' "$out" | grep -qx 'i_pub=ipub' \
@@ -217,6 +224,8 @@ t_prod_capture() {
     wd="$(mktemp -d)"
     (
         set +e
+        unset POS_WEAKSUBJECTIVITYCHECKPOINT SERVER_APIKEY DB_PASSWORD \
+            BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_PUBKEY POS_VALIDATOR_KEY POS_VALIDATOR_KEYS
         load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
         source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
         set +e
@@ -261,7 +270,7 @@ t_prod_capture() {
         && printf '%s\n' "$out" | grep -qx 'vm=2' \
         && printf '%s\n' "$out" | grep -qx 'vpri=one-node-key' \
         && printf '%s\n' "$out" | grep -qx 'opurls=https://l0-a,https://l0-b' \
-        && printf '%s\n' "$out" | grep -qx 'wsc=4:abc' \
+        && printf '%s\n' "$out" | grep -qx 'wsc=' \
         && printf '%s\n' "$out" | grep -qx 'notify=true' \
         && printf '%s\n' "$out" | grep -qx 'key=val-hex-seed' \
         && printf '%s\n' "$out" | grep -q '^tam=.*BRIDGE_VAULTS_ORDERMATCH_VAULTPUBKEYHEXLIST=vpub-chain' \
@@ -282,6 +291,8 @@ t_social_missing_vault_refused() {
         source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
         set +e
         SOCIAL_RESET_WITH_L0=true
+        IMAGE_TAG=0.6.126
+        SERVER_APIKEY=api
         GENESIS_VALIDATORS="validator:1"
         previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
         l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
@@ -396,7 +407,7 @@ t_prod_missing_vault_refused() {
         GENESIS_VALIDATORS="validator:1"
         SERVER_APIKEY=api
         POS_VALIDATOR_KEY=val
-        unset BRIDGE_BOOTSTRAP_STATES BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_M BRIDGE_VAULT_PUBKEY
+        unset BRIDGE_BOOTSTRAP_STATES BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_M BRIDGE_VAULT_PUBKEY POS_WEAKSUBJECTIVITYCHECKPOINT
         capture_live_node_config() { :; }
         remote() { return 1; }
         cmd_down() { echo down >> "$wd/trace"; }
@@ -453,6 +464,289 @@ t_order_missing_vault_refused() {
     rm -rf "$wd"
 }
 
+# ---- F1 (sixteenth pass): L0 start_one keystore with no hex key -------------
+t_prod_start_one_keystore_no_hex() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset POS_VALIDATOR_KEY POS_VALIDATOR_KEYS POS_VALIDATOR_KEYFILE POS_VALIDATOR_KEY_PASSWORD_FILE
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        PKEYS=()
+        POS_DUTY=true
+        SERVER_APIKEY=api
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_PUBKEY=''
+        POS_WEAKSUBJECTIVITYCHECKPOINT=''
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_image() { :; }
+        ensure_genesis() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"test -s /data/"*"keystore.json"*) return 0 ;;
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+            esac
+            return 0
+        }
+        start_one 0 > "$wd/log" 2>&1
+        echo "rc=$?" > "$wd/rc"
+    )
+    out="$(cat "$wd/rc" 2>/dev/null) $(grep -o "POS_VALIDATORKEYFILE='[^']*'" "$wd/run" 2>/dev/null | head -1)"
+    if [ "$out" = "rc=0 POS_VALIDATORKEYFILE='/validator-keystore.json'" ]; then
+        pass "F1 L0 start_one uses a host keystore without a hex key"
+    else
+        fail "F1 L0 start_one uses a host keystore without a hex key" "$out $(tail -3 "$wd/log" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F2 (sixteenth pass): L0 reset refuses an exported weak-subjectivity pin -
+t_prod_reset_refuses_wsc() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        POS_WEAKSUBJECTIVITYCHECKPOINT=4:abc
+        unset BRIDGE_BOOTSTRAP_STATES
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'POS_WEAKSUBJECTIVITYCHECKPOINT' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F2 L0 reset refuses an exported weak-subjectivity checkpoint"
+    else
+        fail "F2 L0 reset refuses an exported weak-subjectivity checkpoint" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F3 (sixteenth pass): SOCIAL reset requires an explicit IMAGE_TAG ------
+t_social_reset_requires_image_tag() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset IMAGE_TAG
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        SOCIAL_RESET_WITH_L0=true
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'IMAGE_TAG is unset' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F3 SOCIAL reset requires an explicit IMAGE_TAG before any work"
+    else
+        fail "F3 SOCIAL reset requires an explicit IMAGE_TAG before any work" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F4 (sixteenth pass): SOCIAL passes the DB password as env, not CLI ----
+t_social_start_one_db_password_env() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset DB_PASSWORD
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        DB_PASSWORD=db-secret
+        POS_VALIDATOR_KEY=valkey
+        SERVER_APIKEY=api
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_PUBKEY=''
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_db() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+            esac
+            return 0
+        }
+        start_one 0 > "$wd/log" 2>&1
+        echo "rc=$?" > "$wd/rc"
+    )
+    out="$(cat "$wd/rc" 2>/dev/null) $(grep -o "DB_PASSWORD='[^']*'" "$wd/run" 2>/dev/null | head -1) $(grep -c -- '--db.password=' "$wd/run" 2>/dev/null || true)"
+    if [ "$out" = "rc=0 DB_PASSWORD='db-secret' 0" ]; then
+        pass "F4 SOCIAL start_one passes DB_PASSWORD as env, not a CLI argument"
+    else
+        fail "F4 SOCIAL start_one passes DB_PASSWORD as env, not a CLI argument" "$out $(tail -3 "$wd/log" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F4 (sixteenth pass): SOCIAL capture recovers legacy --db.password -----
+t_social_capture_db_password_from_args() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset DB_PASSWORD
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        DB_PASSWORD_EXPLICIT=false
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        remote() {
+            case "$*" in
+                *"Config.Cmd"*) printf '%s\n' '--db.username=root --db.password=arg-secret' ;;
+            esac
+            return 0
+        }
+        capture_live_node_config 0
+        printf 'dbpw=%s\n' "${DB_PASSWORD:-}"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -qx 'dbpw=arg-secret'; then
+        pass "F4 SOCIAL capture recovers DB_PASSWORD from legacy container args"
+    else
+        fail "F4 SOCIAL capture recovers DB_PASSWORD from legacy container args" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F4 (sixteenth pass): SOCIAL reset refuses unreadable live DB password --
+t_social_missing_db_password_refused() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset DB_PASSWORD
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        DB_PASSWORD_EXPLICIT=false
+        IMAGE_TAG=0.6.126
+        SOCIAL_RESET_WITH_L0=true
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        live_env_value() { :; }
+        remote() { return 1; }
+        inherit_mount() { :; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'cannot read the live DB password' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F4 SOCIAL reset refuses an unreadable live DB password before cmd_down"
+    else
+        fail "F4 SOCIAL reset refuses an unreadable live DB password before cmd_down" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F5 (sixteenth pass): SOCIAL reset refuses a missing API key ------------
+t_social_missing_api_key_refused() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset SERVER_APIKEY
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        IMAGE_TAG=0.6.126
+        SOCIAL_RESET_WITH_L0=true
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_NET=Mainnet
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        live_env_value() { :; }
+        capture_live_node_config() { :; }
+        node_has_validator_key() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no API key' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F5 SOCIAL reset refuses a missing API key before cmd_down"
+    else
+        fail "F5 SOCIAL reset refuses a missing API key before cmd_down" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F3 (sixteenth pass): SOCIAL reset pulls the image before cmd_down -----
+t_social_pull_before_down() {
+    local wd out rc trace
+    wd="$(mktemp -d)"
+    (
+        set +e
+        unset IMAGE_TAG
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        IMAGE_TAG=0.6.126
+        SOCIAL_RESET_WITH_L0=true
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        DB_PASSWORD=explicit-secret
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        capture_live_node_config() { :; }
+        node_has_validator_key() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo db >> "$wd/trace"; }
+        purge_kafka() { echo kafka >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "0" ] \
+        && [ "$(printf '%s\n' "$trace" | sed -n '1p')" = "pull" ] \
+        && [ "$(printf '%s\n' "$trace" | sed -n '2p')" = "down" ] \
+        && printf '%s\n' "$trace" | grep -qx 'up'; then
+        pass "F3 SOCIAL reset pulls the pinned image before cmd_down"
+    else
+        fail "F3 SOCIAL reset pulls the pinned image before cmd_down" "out=$out trace=$trace"
+    fi
+    rm -rf "$wd"
+}
+
 t_keep_big_zero
 t_carryover_guard
 t_legacy_retired
@@ -464,6 +758,14 @@ t_prod_missing_vault_refused
 t_order_missing_vault_refused
 t_social_bootstrap_without_vault
 t_order_bootstrap_without_vault
+t_prod_start_one_keystore_no_hex
+t_prod_reset_refuses_wsc
+t_social_reset_requires_image_tag
+t_social_start_one_db_password_env
+t_social_capture_db_password_from_args
+t_social_missing_db_password_refused
+t_social_missing_api_key_refused
+t_social_pull_before_down
 
 echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
 exit "$FAIL"

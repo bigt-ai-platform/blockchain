@@ -31,10 +31,13 @@ Per node (`prod.sh` `cmd_reset`):
   be pinned into the new store and refuse the real post-cut specs;
 - captures and validates every node's live configuration (`SERVER_APIKEY`,
   `DB_PASSWORD`, vault custody keys including per-chain `BRIDGE_VAULTS_*` and
-  per-node operator private keys, validator key/keystore, weak-subjectivity
-  checkpoint, notifier) **before** `cmd_down` removes the containers. It
-  refuses the reset before dropping anything when a Mainnet API key, a
-  `POS_DUTY` validator key or any bridge vault configuration is missing;
+  per-node operator private keys, validator key/keystore, notifier) **before**
+  `cmd_down` removes the containers. It refuses the reset before dropping
+  anything when a Mainnet API key, a `POS_DUTY` validator key or any bridge
+  vault configuration is missing. The old chain's weak-subjectivity checkpoint
+  is never carried into the fresh genesis: an exported
+  `POS_WEAKSUBJECTIVITYCHECKPOINT` is refused (an unknown pin would install an
+  old block as finalized, or block startup at epoch 0);
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
@@ -119,7 +122,13 @@ L0 and every L1 chain are re-cut in one coordinated window. Order matters:
      use `init-setup` against the fresh L0 after staking).
    - SOCIAL: `SOCIAL_RESET_WITH_L0=true
      SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>
-     helper/prod/prod-social.sh reset --yes`.
+     IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes`.
+     `IMAGE_TAG` is required (there is no baked-in default); the script pulls
+     it on every host before `cmd_down`. A non-default DB password is recovered
+     from the live container's `DB_PASSWORD` env or its legacy
+     `--db.password=...` argument and passed to the fresh node as
+     `-e DB_PASSWORD`; if a live container cannot be read and no explicit
+     `DB_PASSWORD` was exported, the reset refuses before `cmd_down`.
 4. Only after every L1 chain is re-cut, read the new bootstrap specs with
    `getBridgeBootstrapState` on each chain and add L0's source-chain specs to
    **every** L0 node:
@@ -142,9 +151,9 @@ vault configuration is a hard refusal in all three scripts.
 
 | Script | Must be available (exported or in the live container) |
 |---|---|
-| `prod.sh reset` | `IMAGE_TAG`, `L0_RESET_WITH_L1=true`, `GENESIS_VALIDATORS`, `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, bridge vault config (`BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, or per-chain `BRIDGE_VAULTS_<CHAIN>_*` including the per-node `..._VAULTPRIKEYHEXLIST`/`OPERATOR_PRIKEYS`), `DB_PASSWORD`, optional weak-subjectivity/notifier settings. `BRIDGE_BOOTSTRAP_STATES` must be **unset**. |
+| `prod.sh reset` | `IMAGE_TAG`, `L0_RESET_WITH_L1=true`, `GENESIS_VALIDATORS`, `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, bridge vault config (`BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, or per-chain `BRIDGE_VAULTS_<CHAIN>_*` including the per-node `..._VAULTPRIKEYHEXLIST`/`OPERATOR_PRIKEYS`), `DB_PASSWORD`, optional notifier settings. `BRIDGE_BOOTSTRAP_STATES` and `POS_WEAKSUBJECTIVITYCHECKPOINT` must be **unset**. |
 | `prod-order.sh reset` | `IMAGE_TAG`, `ORDER_RESET_WITH_L0=true`, `ORDER_RESET_KEEP_BIG=0`, `ORDER_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS` (unless `ALLOW_NO_L1_BOOTSTRAP=true`), `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD`, optional notifier settings. |
-| `prod-social.sh reset` | `SOCIAL_RESET_WITH_L0=true`, `SOCIAL_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS`, `SERVER_APIKEY`, per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD`, optional notifier settings. |
+| `prod-social.sh reset` | `IMAGE_TAG` (required, no default), `SOCIAL_RESET_WITH_L0=true`, `SOCIAL_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS`, `SERVER_APIKEY` (Mainnet; refused before `cmd_down` if missing), per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD` (captured from the live env or legacy `--db.password` argument; refused if unreadable and not exported), optional notifier settings. |
 
 Export `BRIDGE_BOOTSTRAP_STATES` only with the **new** bootstrap specs after
 each chain is re-cut (§3 step 4); never carry the old value through a reset.

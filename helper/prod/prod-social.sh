@@ -23,12 +23,15 @@
 #   prod-social.sh logs [N]  tail container logs (default 50 lines)
 #   prod-social.sh down      stop + remove containers (databases kept)
 #   prod-social.sh reset [--yes]  coordinated fresh L0+SOCIAL genesis
-#                           (requires SOCIAL_RESET_WITH_L0=true): capture and
-#                           validate each live node's full config (API key,
-#                           vault/issuance keys, validator key/keystore,
-#                           notifier) BEFORE cmd_down, refuse a missing bridge
-#                           vault config, DROP each node's SOCIAL database,
-#                           purge the bigtangle-{blocks,transactions,attestations}-SOCIAL
+#                           (requires SOCIAL_RESET_WITH_L0=true and an explicit
+#                           IMAGE_TAG): capture and validate each live node's
+#                           full config (API key, DB password from the live
+#                           env or old --db.password argument, vault/issuance
+#                           keys, validator key/keystore, notifier) BEFORE
+#                           cmd_down, refuse a missing bridge vault config or
+#                           API key, pull the pinned image on every host,
+#                           DROP each node's SOCIAL database, purge the
+#                           bigtangle-{blocks,transactions,attestations}-SOCIAL
 #                           Kafka topics (never dai's social.v1), redeploy;
 #                           stake the validators afterwards
 #                           (genesis5.sh social stake)
@@ -54,7 +57,9 @@
 #     "socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org",
 #     same order as SOCIAL_HOSTS),
 #   SOCIAL_IMAGE (default ghcr.io/bigt-ai-platform/l1-social-server),
-#   IMAGE_TAG (default latest versioned GH tag, e.g. 0.6.81 — never `latest`),
+#   IMAGE_TAG (REQUIRED: pin an explicit immutable version, e.g. 0.6.126 —
+#     never `latest`; a baked-in default would redeploy an old image after a
+#     reset drops the databases),
 #   POS_VALIDATOR_KEYFILES / POS_VALIDATOR_KEY_PASSWORD_FILES (optional CSVs
 #     parallel to SOCIAL_HOSTS with local password-protected keystore +
 #     password files, staged per host — pass.md §5; file mode wins over hex,
@@ -138,10 +143,15 @@ SSH_USER_MAP="${SSH_USER_MAP-hk1001.bigt.ai=ubuntu,hk1004.bigt.ai=ubuntu}"
 SOCIAL_HOSTS="${SOCIAL_HOSTS:-s1001.bigt.ai,s2001.bigt.ai,hk1001.bigt.ai}"
 SOCIAL_ADVERTISED="${SOCIAL_ADVERTISED:-socialeu1.bigtangle.org,socialeu2.bigtangle.org,socialhk1.bigtangle.org}"
 SOCIAL_IMAGE="${SOCIAL_IMAGE:-ghcr.io/bigt-ai-platform/l1-social-server}"
-# Pin the latest versioned GH container tag (2026-10-24: 0.6.87; 0.6.83
-# introduced the CROSSTANGLE mint rule active at DAG height 175000, and older
-# tags would fork off); override to roll forward.
-IMAGE_TAG="${IMAGE_TAG:-0.6.87}"
+# Pin an explicit versioned GH image tag (never `latest`). A baked-in default
+# goes stale and a reset would drop the databases then restart the chain on an
+# old image; `up`/`reset`/`up-one` refuse when IMAGE_TAG is unset. Read-only
+# commands (status/logs/down) do not require it.
+IMAGE_TAG="${IMAGE_TAG:-}"
+require_image_tag() {
+    if [ -n "$IMAGE_TAG" ]; then return 0; fi
+    die "IMAGE_TAG is unset — refusing to deploy an unpinned image. Set IMAGE_TAG=<version> explicitly, e.g. IMAGE_TAG=0.6.126 $0 up"
+}
 CONTAINER="${CONTAINER:-l1-social-server}"
 SOCIAL_PORT="${SOCIAL_PORT:-8091}"
 # Bind loopback only: the public entrypoint is Caddy (TLS). This keeps the
@@ -183,6 +193,10 @@ SOCIAL_DB_NAMES="${SOCIAL_DB_NAMES:-}"
 SOCIAL_GOSSIP_PORTS="${SOCIAL_GOSSIP_PORTS:-}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USERNAME="${DB_USERNAME:-root}"
+# Track whether the operator exported DB_PASSWORD: a reset whose live container
+# cannot be read must refuse to guess the password unless it was supplied.
+DB_PASSWORD_EXPLICIT=false
+if [ -n "${DB_PASSWORD:-}" ]; then DB_PASSWORD_EXPLICIT=true; fi
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 # Per-host postgres pinning. PG_CONTAINERS (CSV parallel to SOCIAL_HOSTS)
 # wins; otherwise PG_CONTAINER_MAP pins by host name (robust to any
@@ -768,6 +782,14 @@ start_one() { # $1=host-index
         server_apikey="$(live_env_value "$host" "${CONTAINER}" SERVER_APIKEY)" || true
         [ -n "$server_apikey" ] && log "${host} (${adv}): inherited SERVER_APIKEY from live container"
     fi
+    local db_pass="${DB_PASSWORD}"
+    if [ "$db_pass" = "test1234" ]; then
+        local live_dbp
+        if live_dbp="$(live_db_password "$host" "${CONTAINER}")" && [ -n "$live_dbp" ]; then
+            db_pass="$live_dbp"
+            log "${host} (${adv}): inherited DB_PASSWORD from live container"
+        fi
+    fi
     local vault_pub="${BRIDGE_VAULT_PUBKEY:-}" issue_pub="${BRIDGE_ISSUANCE_PUBKEY:-}" issue_pri="${BRIDGE_ISSUANCE_PRIKEY:-}"
     local vault_pubs="${BRIDGE_VAULT_PUBKEYS:-}" vault_m="${BRIDGE_VAULT_M:-}"
     local l0url="${BRIDGE_L0_URL:-https://eu1.bigtangle.org}"
@@ -997,6 +1019,7 @@ start_one() { # $1=host-index
         "--init --stop-timeout 30$(kafka_add_hosts "$host")" \
         "-e HEALTHCHECK_PORT=${SOCIAL_PORT}" \
         "-e SERVER_APIKEY='${server_apikey}'" \
+        "-e DB_PASSWORD='${db_pass}'" \
         "-e JAVA_OPTS='${JAVA_OPTS}'" \
         "-e CONSUMERIDSUFFIX='${csfx}'" \
         "${validator_env}" \
@@ -1011,7 +1034,7 @@ start_one() { # $1=host-index
         "--server.port=${SOCIAL_PORT}" "--server.address=${SOCIAL_BIND}" "--server.net=${SERVER_NET}" \
         "--server.requester=${req}" \
         "--db.hostname=localhost --db.port=${DB_PORT} --db.dbName=${DB_NAME}" \
-        "--db.username=${DB_USERNAME} --db.password=${DB_PASSWORD}" \
+        "--db.username=${DB_USERNAME}" \
         "--server.createtable=true" \
         "${kafka_args[@]}" \
         "--gossip.port=${SOCIAL_GOSSIP_PORT}" \
@@ -1051,10 +1074,14 @@ wait_api() { # $1=host $2=adv $3=api-port — up to ~4 min for first boot
 }
 
 cmd_up() {
+    require_image_tag
     if [ "$DB_PASSWORD" = "test1234" ]; then
         log "WARN: default DB_PASSWORD in use — override DB_PASSWORD in prod"
     fi
-    pull_all
+    if [ "${SOCIAL_IMAGE_PULLED:-false}" != "true" ]; then
+        pull_all
+        SOCIAL_IMAGE_PULLED=true
+    fi
     # Rolling restart (proposer last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
     # touched. Any failure aborts with the remaining hosts still on the old
@@ -1120,6 +1147,28 @@ live_env_value() {
     printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
 }
 
+# Read the DB password a live container actually uses. New containers receive
+# DB_PASSWORD as an env var; older containers carried --db.password=<value> in
+# their command arguments. Prints the value (empty when the container used the
+# default) and returns 1 when the container config cannot be read.
+live_db_password() { # $1=host $2=container
+    local host="$1" cname="$2" v args
+    v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    args="$(remote "$host" "docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' $cname 2>/dev/null" 2>/dev/null)" || return 1
+    v="$(printf '%s\n' "$args" | awk '
+        {
+            for (i = 1; i <= NF; i++) {
+                if (index($i, "--db.password=") == 1) {
+                    print substr($i, length("--db.password=") + 1); exit
+                }
+                if ($i == "--db.password" && i < NF) { print $(i + 1); exit }
+            }
+        }')"
+    printf '%s' "$v"
+    return 0
+}
+
 # Preserve an inherited keystore bind mount source as the host-local path
 # start_one knows after the containers are removed.
 stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 = NOT preserved
@@ -1142,17 +1191,32 @@ node_has_validator_key() { # $1=node-index
     remote "${HOSTS[$idx]}" "test -s /data/${SCNames[$idx]}-keystore.json && test -s /data/${SCNames[$idx]}-keystore.pass" >/dev/null 2>&1 && return 0
     return 1
 }
+node_has_apikey() { # $1=node-index
+    [ -n "${SERVER_APIKEY:-}" ] && return 0
+    [ -n "$(live_env_value "${HOSTS[$1]}" "${SCNames[$1]}" SERVER_APIKEY 2>/dev/null || true)" ] && return 0
+    return 1
+}
 
 # Retain everything start_one would otherwise inherit from a LIVE container.
 # reset removes every container first, so anything not captured here is lost:
-# the node would restart with an empty API key, no bridge vault/issuance keys,
-# no notifier, or a different validator identity.
+# the node would restart with an empty API key, a default DB password, no
+# bridge vault/issuance keys, no notifier, or a different validator identity.
 capture_live_node_config() { # $1=node-index
     local idx="$1"
     local host="${HOSTS[$idx]}" cname="${SCNames[$idx]}" v h m
     if [ -z "${SERVER_APIKEY:-}" ]; then
         v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
+    fi
+    if [ "$DB_PASSWORD" = "test1234" ] && [ "${DB_PASSWORD_EXPLICIT:-false}" != "true" ]; then
+        if v="$(live_db_password "$host" "$cname")"; then
+            if [ -n "$v" ]; then
+                DB_PASSWORD="$v"
+                log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"
+            fi
+        else
+            die "reset refused: cannot read the live DB password of ${cname} on ${host} — export DB_PASSWORD before reset (or keep the container running so its environment or command arguments can be read)"
+        fi
     fi
     if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
         v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
@@ -1318,6 +1382,7 @@ cmd_nodes() {
 
 cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     local idx="${1:-}"
+    require_image_tag
     [[ "$idx" =~ ^[0-9]+$ ]] && [ "$idx" -lt "${#HOSTS[@]}" ] \
         || die "up-one requires a node index 0..$(( ${#HOSTS[@]} - 1 ))"
     start_one "$idx"
@@ -1354,6 +1419,7 @@ cmd_reset() {
         die "reset refused: the SOCIAL light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and SOCIAL together, update BRIDGE_BOOTSTRAP_STATES on every node, and set SOCIAL_RESET_WITH_L0=true to confirm."
     fi
     log "reset: SOCIAL_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this SOCIAL genesis"
+    require_image_tag
     # The flag alone is not proof: verify L0's live genesis really differs from
     # the L0 genesis the running SOCIAL mesh was using, then pass exactly the
     # live L0 spec to the fresh SOCIAL nodes. The previous hash comes from
@@ -1395,6 +1461,12 @@ cmd_reset() {
             die "reset refused: ${ADVS[$ci]} has no resolvable validator key (keystore, POS_VALIDATOR_KEYS/KEY or live container) — it would come back as a non-validator. Export the key/keystore, or set ALLOW_NO_VALIDATOR=true if intended."
         fi
     done
+    if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_APIKEY:-false}" != "true" ]; then
+        for ci in "${!HOSTS[@]}"; do
+            node_has_apikey "$ci" \
+                || die "reset refused: ${ADVS[$ci]} has no API key from env or live container (Mainnet requires SERVER_APIKEY; set ALLOW_NO_APIKEY=true to explicitly accept the risk)"
+        done
+    fi
     { [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] || [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; } \
         || die "reset refused: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M or BRIDGE_VAULT_PUBKEY). Export it or keep the live container running so reset can capture it; a fresh SOCIAL chain with the genesis-fixed light-client bridge cannot start without it."
     if [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] || [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
@@ -1406,6 +1478,11 @@ cmd_reset() {
         die "reset refused: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
     fi
     capture_live_genesis_bootstrap
+    # Pull the pinned image on every host before anything is destroyed: a
+    # failed pull must not leave the databases dropped with no image to boot.
+    log "reset: pulling ${SOCIAL_IMAGE}:${IMAGE_TAG} on every host before cmd_down"
+    pull_all
+    SOCIAL_IMAGE_PULLED=true
     cmd_down
     local i
     for i in "${!HOSTS[@]}"; do

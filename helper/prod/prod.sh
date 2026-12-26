@@ -107,7 +107,9 @@
 #     POS_VALIDATOR_KEY_PASSWORD_FILE apply to all nodes; file mode wins over
 #     hex, unset values are reused from the live container on restarts),
 #   POS_WEAKSUBJECTIVITYCHECKPOINT (optional "epoch:hex-blockhash" finalized
-#     floor passed to every node; empty disables the check),
+#     floor passed to every node; empty disables the check. Never carried
+#     across a reset: prod.sh reset refuses an exported value so a fresh
+#     genesis cannot inherit the old chain's pin),
 #   BRIDGE_VAULT_PUBKEYS (optional CSV of M-of-N vault pubkeys; enables the
 #     bridge; BRIDGE_VAULT_M defaults to 2), BRIDGE_VAULT_OPERATOR_PRIKEYS
 #     (optional CSV parallel to L0_HOSTS with ONE vault signing key per node;
@@ -835,7 +837,8 @@ pull_all() {
 
 start_one() { # $1=host-index
     local idx="$1"
-    local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" pgc pk csfx
+    local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" pgc csfx
+    local pk=""
     local cname="${CNAMES[$idx]}" dbp="${DBPS[$idx]}" dbn="${DBNS[$idx]}"
     local gudp="${GUDP[$idx]}" gtcp="${GTCP[$idx]}" ggossip="${GGOSSIP[$idx]}"
     if [ "${#CSUFFIX[@]}" -gt 0 ]; then
@@ -902,7 +905,7 @@ start_one() { # $1=host-index
     # came back a plain fullnode, only 3 of 9 validators signed, and L0 stopped
     # finalizing while its chainlength kept growing. The staged file is the same
     # one an earlier start put there, so using it is a no-op when present.
-    if [ -z "$keyfile" ] && ssh_run "$host" "test -s /data/${cname}-keystore.json && test -s /data/${cname}-keystore.pass" 2>/dev/null; then
+    if [ -z "$keyfile" ] && remote "$host" "test -s /data/${cname}-keystore.json && test -s /data/${cname}-keystore.pass" 2>/dev/null; then
         keystore_mount="-v /data/${cname}-keystore.json:/validator-keystore.json:ro"
         keypass_mount="-v /data/${cname}-keystore.pass:/validator-keystore.pass:ro"
         keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
@@ -1417,7 +1420,9 @@ stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 
 # Retain everything start_one would otherwise inherit from a LIVE container.
 # reset removes every container first, so anything not captured here is lost:
 # the node would restart without its API key, DB password, bridge vault keys,
-# weak-subjectivity checkpoint, notifier or validator identity.
+# notifier or validator identity. The weak-subjectivity checkpoint is
+# deliberately NOT captured: a fresh genesis must never inherit the old
+# chain's finality pin.
 capture_live_node_config() { # $1=node-index
     local idx="$1"
     local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" v h m lines
@@ -1462,7 +1467,7 @@ capture_live_node_config() { # $1=node-index
     fi
     if [ -z "${POS_WEAKSUBJECTIVITYCHECKPOINT:-}" ]; then
         v="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)" || true
-        [ -n "$v" ] && POS_WEAKSUBJECTIVITYCHECKPOINT="$v"
+        [ -n "$v" ] && log "${host} (${ADVS[$idx]}): old weak-subjectivity checkpoint is not carried into the fresh genesis"
     fi
     if [ -z "${NOTIFY_ENABLED:-}" ]; then
         v="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
@@ -1643,6 +1648,13 @@ cmd_reset() {
         die "reset refused: BRIDGE_BOOTSTRAP_STATES is still set (${BRIDGE_BOOTSTRAP_STATES}). Unset it before the coordinated L0 reset; fresh L1 bootstrap specs must be added only after every L1 chain is re-cut."
     fi
     log "reset: L0 starts with no L1 bootstrap specs; add the fresh specs after the L1 cuts"
+    # A weak-subjectivity checkpoint from the old chain pins a block that does
+    # not exist in the fresh genesis. CasperService installs it as justified and
+    # finalized (an epoch-0 pin refuses startup entirely), so never carry it
+    # across a reset and refuse an exported value up front.
+    if [ -n "${POS_WEAKSUBJECTIVITYCHECKPOINT:-}" ]; then
+        die "reset refused: POS_WEAKSUBJECTIVITYCHECKPOINT is set (${POS_WEAKSUBJECTIVITYCHECKPOINT}). A fresh genesis must not inherit the old chain's finality pin. Unset it before reset."
+    fi
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops every L0 database and purges the L0 Kafka topics (new genesis) — pass --yes to confirm non-interactively"

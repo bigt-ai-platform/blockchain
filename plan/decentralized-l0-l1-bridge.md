@@ -640,8 +640,10 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   `prod-order.sh` and `prod-social.sh` now capture and validate the full
   per-node configuration from the live containers before `cmd_down`: API key,
   DB password, bridge vault and per-chain/per-node custody keys, issuance
-  pair, trusted L0 source, weak-subjectivity checkpoint, notifier, validator
-  key and keystores staged to `/data`, plus the L1 genesis bootstrap. All
+  pair, trusted L0 source, notifier, validator key and keystores staged to
+  `/data`, plus the L1 genesis bootstrap. (The weak-subjectivity checkpoint is
+  deliberately not captured; corrected in the sixteenth pass: a fresh genesis
+  never inherits the old chain's finality pin.) All
   three refuse a missing bridge vault configuration before stopping
   containers, dropping databases or purging topics. `BRIDGE_BOOTSTRAP_STATES`
   is forwarded by `start_one` even when no vault is configured (social/order
@@ -674,6 +676,51 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   and C1 genesis approval instead of treating a general instruction as
   item-specific approval.
 - **Finding 7 (open owner actions):** Phase 4 per-generation bootstrap replay
+  remains approval-gated and unimplemented; L1-only resets remain refused.
+  `RemoteBridgeDrillIT` with the C2 attack still must pass on a deployed stack
+  before the bridge opens.
+
+### Review fixes (2026-12-26, sixteenth pass: closed findings 1-5)
+
+Baseline: `3f020116c` plus the sixteenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+- **Finding 1 (L0 reset `start_one` unbound `pk` and undefined `ssh_run`):**
+  `prod.sh start_one` initializes `local pk=""` and probes the host-staged
+  keystore with `remote` (not the undefined `ssh_run`), so a keystore-only L0
+  validator starts instead of aborting after the databases are dropped.
+  Fixture: `t_prod_start_one_keystore_no_hex`.
+- **Finding 2 (old weak-subjectivity pin carried into a fresh L0 genesis):**
+  `prod.sh reset` refuses an exported `POS_WEAKSUBJECTIVITYCHECKPOINT` before
+  any container, database or topic work, and `capture_live_node_config` no
+  longer copies the live container's pin. `reset.md` records the pin as unset
+  for a coordinated reset; the capture fixture expects an empty pin and the
+  reset fixture proves the refusal.
+- **Finding 3 (documented SOCIAL reset deployed the old default image):**
+  `prod-social.sh` now requires an explicit `IMAGE_TAG` for `up`, `up-one` and
+  `reset` (the baked-in `0.6.87` default is gone) and pulls the pinned image on
+  every host before `cmd_down` (a single pull; `cmd_up` reuses it). `reset.md`
+  and `reset-order.md` include `IMAGE_TAG` in the SOCIAL reset commands.
+- **Finding 4 (SOCIAL reset lost a non-default DB password):**
+  `prod-social.sh` passes `DB_PASSWORD` as `-e DB_PASSWORD` (env, never
+  `--db.password` on the command line), and `capture_live_node_config`
+  recovers the password from the live env or a legacy `--db.password=...`
+  argument. If a live container cannot be read and `DB_PASSWORD` was not
+  exported, `reset` refuses before `cmd_down`; `start_one` also inherits a live
+  DB password on a restart. Fixtures cover env, legacy args, refusal and the
+  env forwarding.
+- **Finding 5 (SOCIAL reset accepted a missing API key):** `cmd_reset` checks
+  `SERVER_APIKEY` per node on Mainnet after capture and before `cmd_down`
+  (with the `ALLOW_NO_APIKEY=true` opt-out), matching the L0/ORDER gate.
+  Fixture: `t_social_missing_api_key_refused`.
+- **Verification:** `helper/prod/reset-guards-test.sh` -> 19 passed, 0 failed
+  (eight new fixtures); nine mutation checks reverting each fix make the
+  matching fixture fail; `bash -n`, `helper/check-layer-deps.sh`,
+  `git diff --check` and `mvn -q -DskipTests package` pass. PostgreSQL is not
+  available in this environment, so `mvn -B -Pcontract verify` was not rerun in
+  this pass; the fifteenth-pass PostgreSQL run remains the last full-suite
+  record.
+- **Open owner actions (unchanged):** Phase 4 per-generation bootstrap replay
   remains approval-gated and unimplemented; L1-only resets remain refused.
   `RemoteBridgeDrillIT` with the C2 attack still must pass on a deployed stack
   before the bridge opens.

@@ -559,7 +559,7 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work).
 
 | Finding | Fix / evidence |
 |---|---|
-| **1** SOCIAL/L0 reset lost bridge config or dropped a fresh L0 spec | `prod-social.sh`, `prod-order.sh` and `prod.sh` capture and validate each live node's full configuration before `cmd_down` (API key, DB password, vault + per-chain/per-node custody keys, issuance pair, trusted L0 source, weak-subjectivity checkpoint, notifier, validator key/keystore staged to the host path). All three refuse a missing bridge vault configuration before any container, database or topic work. `BRIDGE_BOOTSTRAP_STATES` is forwarded by `start_one` whether or not a vault is configured (social and order moved out of the `bridge_env` conditional; social appends rather than overwriting the L1 genesis bootstrap env). `reset.md` now says never to run `down` first and lists the required exports per script. Fixture: `helper/prod/reset-guards-test.sh` (capture for all three, missing-vault refusal before `cmd_down` for all three, bootstrap forwarding without a vault for social/order). |
+| **1** SOCIAL/L0 reset lost bridge config or dropped a fresh L0 spec | `prod-social.sh`, `prod-order.sh` and `prod.sh` capture and validate each live node's full configuration before `cmd_down` (API key, DB password, vault + per-chain/per-node custody keys, issuance pair, trusted L0 source, notifier, validator key/keystore staged to the host path; the weak-subjectivity checkpoint is deliberately not carried into a fresh genesis, corrected in the sixteenth pass). All three refuse a missing bridge vault configuration before any container, database or topic work. `BRIDGE_BOOTSTRAP_STATES` is forwarded by `start_one` whether or not a vault is configured (social and order moved out of the `bridge_env` conditional; social appends rather than overwriting the L1 genesis bootstrap env). `reset.md` now says never to run `down` first and lists the required exports per script. Fixture: `helper/prod/reset-guards-test.sh` (capture for all three, missing-vault refusal before `cmd_down` for all three, bootstrap forwarding without a vault for social/order). |
 | **2** unknown-chain anchors became `MissingCalculation` | `AnchorService.requireKnownBridgeSourceChain` rejects any chain absent from the genesis-fixed `getBridgeVaultScripts()` map with `BlockInvalidException` before branch-state replay, SPV and position checks; a known chain whose bootstrap is missing still defers. Tests: `L0AnchorUnknownChainTest` (unknown `Invalid`, known missing bootstrap `MissingCalculation`) plus the existing anchor suites. |
 | **3** supported ORDER reset failed on any unburned non-BIG lock | `snapshot_big` now applies the non-BIG refusal only when a carry-over will happen (`ORDER_RESET_KEEP_BIG=1` **and** `ORDER_RESET_CARRYOVER=1`); `ORDER_RESET_KEEP_BIG=0` succeeds. Also fixed the lock-list header redirect that wrote `outpoint,amount,token,status` to stdout and made the awk row count skip the first lock. Fixture: `reset-guards-test.sh` KEEP_BIG=0 with a non-BIG lock (header + row verified) and carry-over refusal/tokens-carried override. |
 | **4** documented legacy reset could not run | `prod-order-reset.sh reset` (including `--dry-run`) exits immediately with a retired message before snapshot/preflight/chain work; dead `ORDER_RESET_WITH_L0`/`DRY_RUN` code removed. `prod-order.sh` removed unreachable carry-over branches from `cmd_reset`, refuses `ORDER_RESET_KEEP_BIG=1` unconditionally, and help says legacy modes are retired. `reset-order.md` replaces the legacy procedure with retirement text and keeps `snapshot`/`carryover`/`verify` read-only diagnostics. Fixture covers immediate refusal and no snapshot directory. |
@@ -618,6 +618,57 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work).
   `prod-social.sh`, `prod-order-reset.sh` and `reset-order.md`. Owner decision
   needed if L1-only resets should ever be supported; otherwise the Phase 2
   guards remain the supported path.
+- **Deployed-stack bridge drill (finding 7):** `RemoteBridgeDrillIT` with the
+  C2 attack has not been run on a deployed stack and remains required before
+  opening the bridge.
+
+## Sixteenth pass (2026-12-26): latest review findings 1-5 addressed
+
+Baseline: `3f020116c` plus the sixteenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+This pass changed shell reset scripts, their fixtures and runbooks only; the
+Java tree was not modified.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** L0 reset aborted after dropping every database (`pk` unset under `set -u`; undefined `ssh_run`) | `prod.sh start_one` now declares `local pk=""` and uses `remote` for the host-staged keystore probe. Fixture: `t_prod_start_one_keystore_no_hex` (keystore on the host, no hex key, `PKEYS=()`); reverting either change makes it fail. |
+| **2** L0 reset carried the old chain's weak-subjectivity pin into the fresh genesis | `prod.sh reset` refuses an exported `POS_WEAKSUBJECTIVITYCHECKPOINT` before any destructive step and `capture_live_node_config` no longer captures the live pin. Fixtures: `t_prod_reset_refuses_wsc` and the capture fixture now expects an empty `wsc`. `reset.md` lists the pin as unset for a coordinated reset and explains why. |
+| **3** Documented SOCIAL reset deployed the stale `0.6.87` default image | `prod-social.sh` requires an explicit `IMAGE_TAG` for `up`/`up-one`/`reset` (no default) and pulls it on every host before `cmd_down` (single pull; `cmd_up` reuses it). Fixtures: `t_social_reset_requires_image_tag` and `t_social_pull_before_down`. `reset.md` and `reset-order.md` add `IMAGE_TAG` to the SOCIAL reset commands. |
+| **4** SOCIAL reset lost a non-default DB password passed as `--db.password` | `start_one` forwards `-e DB_PASSWORD` (no `--db.password` CLI argument); `capture_live_node_config` recovers the live env or legacy `--db.password=...` argument and refuses an unreadable live container before `cmd_down` unless `DB_PASSWORD` was exported. Fixtures: `t_social_start_one_db_password_env`, `t_social_capture_db_password_from_args`, `t_social_missing_db_password_refused`, plus the capture fixture's `DB_PASSWORD` env case. This also makes the fifteenth-pass SOCIAL DB-password capture claim true. |
+| **5** SOCIAL reset accepted a missing API key | `cmd_reset` checks `SERVER_APIKEY` per node on Mainnet before `cmd_down` (`ALLOW_NO_APIKEY=true` opt-out), like L0/ORDER. Fixture: `t_social_missing_api_key_refused`. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **19 passed, 0 failed** (8 new
+  fixtures covering findings 1-5).
+- Mutation checks (temporary copies; each reverted fix makes its fixture fail):
+  - reverting `pk=""`/`remote` in `prod.sh start_one` -> `t_prod_start_one_keystore_no_hex` fails;
+  - re-enabling the weak-subjectivity capture and removing the reset refusal ->
+    `t_prod_capture` / `t_prod_reset_refuses_wsc` fail;
+  - restoring the `0.6.87` default and removing the pre-`cmd_down` pull ->
+    `t_social_reset_requires_image_tag` / `t_social_pull_before_down` fail;
+  - restoring `--db.password` CLI forwarding, removing DB capture, or removing
+    the unreadable-password refusal -> the three finding-4 fixtures fail;
+  - removing the API-key gate -> `t_social_missing_api_key_refused` fails.
+- `bash -n` on `prod.sh`, `prod-social.sh` and `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -q -DskipTests package` -> exit 0.
+- **Not run (environment gap):** PostgreSQL is not available in this
+  environment (`psql`/`pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not rerun. The
+  fifteenth-pass full PostgreSQL run (2898 tests, 0 failures, 27 skipped) is
+  still the last full-suite record; no Java code changed since it.
+
+### Approval record and remaining gaps
+
+- No separate item-specific approval was given in this session beyond the
+  owner instruction to implement the plan and address every outstanding review
+  finding; no production deployment or fresh-genesis cut was performed.
+- **Phase 4 (per-L1-generation bootstrap replay):** still unimplemented and
+  approval-gated; L1-only resets remain refused.
 - **Deployed-stack bridge drill (finding 7):** `RemoteBridgeDrillIT` with the
   C2 attack has not been run on a deployed stack and remains required before
   opening the bridge.

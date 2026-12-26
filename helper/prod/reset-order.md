@@ -154,7 +154,9 @@ starts at 0 BIG and is funded from the fresh L0.
       chain from the fresh L0 with `init-setup` or peg-ins.
 - [ ] Re-cut SOCIAL in the same window with
       `SOCIAL_RESET_WITH_L0=true SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>`
-      `helper/prod/prod-social.sh reset --yes`.
+      `IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes` (the tag is
+      required and pulled before `cmd_down`; missing API key or bridge vault
+      config is refused before any destructive step).
 - [ ] After all L1 cuts, read the new specs with `getBridgeBootstrapState` and
       add L0's source-chain specs on every L0 node:
       `BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>'`
