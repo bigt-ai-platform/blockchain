@@ -56,6 +56,37 @@ class WithdrawalBranchDerivationTest {
     }
 
     @Test
+    void aHighSafeEpochWithNoWithdrawalsDoesNoPerEpochWork() throws Exception {
+        NetworkParameters params = TestParams.get();
+        BranchTestStore store = new BranchTestStore(params);
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        store.putBlock(genesis, 0L, true);
+        Block beacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(),
+                4L * params.getSlotsPerEpoch(), List.of());
+        store.putBlock(beacon, 4L * params.getSlotsPerEpoch(), true);
+        BranchFactTestSupport.recordConfirmed(beacon, List.of(), store.proxy());
+
+        StakeRecord row = new StakeRecord(new byte[] { 9, 9, 9 },
+                StakeService.MIN_STAKE, null);
+        row.setWithdrawableEpoch(5);
+        row.setActivatedEpoch(0);
+        store.deposits.put(BranchTestStore.hex(row.getPubkey()), row);
+
+        service(params).processWithdrawalsThrough(1_000_000L, null, beacon, store.proxy());
+
+        assertNotNull(store.getStakeDeposit(row.getPubkey()),
+                "a local row with no branch exit fact must not be released");
+        String expected = "withdraw/relb_" + beacon.getHash() + "_1000000";
+        long markers = store.pos.keySet().stream()
+                .filter(key -> key.startsWith("withdraw/relb_"))
+                .count();
+        org.junit.jupiter.api.Assertions.assertEquals(1L, markers,
+                "only the requested epoch is recorded, not every intermediate epoch");
+        assertNotNull(store.pos.get(expected),
+                "the requested epoch still records its deterministic empty release set");
+    }
+
+    @Test
     void aRefundLockIsReleasedFromTheBranchSlashOutcome() throws Exception {
         NetworkParameters params = TestParams.get();
         BranchTestStore store = new BranchTestStore(params);
