@@ -1258,10 +1258,12 @@ start_one() { # $1=host-index
     fi
     local chainl_args=""
     if [ -n "$vault_pubs" ]; then
-        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
+        # ANCHOR_ACTIVE: light-client withdrawals advance only when this node
+        # posts burn anchors to L0; anchor.active defaults to false.
+        bridge_env="-e BRIDGE_ACTIVE=true -e ANCHOR_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEXLIST='${vault_pubs}' -e BRIDGE_VAULTM='${vault_m}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         log "${host} (${adv}): bridge enabled (M-of-N vault M=${vault_m} → L0 ${l0url})"
     elif [ -n "$vault_pub" ]; then
-        bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
+        bridge_env="-e BRIDGE_ACTIVE=true -e ANCHOR_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     # Finding 1 (2026-12-26 review): a bootstrap spec is a handshake fact and

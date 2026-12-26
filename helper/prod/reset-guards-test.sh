@@ -437,6 +437,133 @@ t_order_bootstrap_without_vault() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: production L1 nodes enable anchor posting ------------
+t_social_anchor_active() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        POS_VALIDATOR_KEY=valkey
+        SERVER_APIKEY=api
+        DB_PASSWORD=db-secret
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_TRUSTED_L0_SOURCE=true
+        BRIDGE_ISSUANCE_PUBKEY=ipub
+        BRIDGE_ISSUANCE_PRIKEY=ipri
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_M=''
+        BRIDGE_VAULT_PUBKEY=''
+        SOCIAL_IMAGE_PULLED=true
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_db() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+                *) return 0 ;;
+            esac
+        }
+        {
+            BRIDGE_VAULT_PUBKEYS='v1,v2'
+            BRIDGE_VAULT_M=2
+            start_one 0 > "$wd/log1" 2>&1
+            echo "rc1=$?"
+            echo "a1=$(grep -c -- '-e ANCHOR_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            echo "b1=$(grep -c -- '-e BRIDGE_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            BRIDGE_VAULT_PUBKEYS=''
+            BRIDGE_VAULT_PUBKEY='vpub'
+            rm -f "$wd/run"
+            start_one 0 > "$wd/log2" 2>&1
+            echo "rc2=$?"
+            echo "a2=$(grep -c -- '-e ANCHOR_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            echo "b2=$(grep -c -- '-e BRIDGE_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+        } > "$wd/out" 2>&1
+    )
+    out="$(cat "$wd/out" 2>/dev/null)"
+    if printf '%s\n' "$out" | grep -qx 'rc1=0' \
+        && printf '%s\n' "$out" | grep -qx 'a1=1' \
+        && printf '%s\n' "$out" | grep -qx 'b1=1' \
+        && printf '%s\n' "$out" | grep -qx 'rc2=0' \
+        && printf '%s\n' "$out" | grep -qx 'a2=1' \
+        && printf '%s\n' "$out" | grep -qx 'b2=1'; then
+        pass "latest SOCIAL start_one enables anchor posting in both vault modes"
+    else
+        fail "latest SOCIAL start_one enables anchor posting in both vault modes" \
+            "$out $(tail -3 "$wd/log1" 2>/dev/null) $(tail -3 "$wd/log2" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_anchor_active() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        POS_VALIDATOR_KEY=valkey
+        SERVER_APIKEY=api
+        DB_PASSWORD=db-secret
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_TRUSTED_L0_SOURCE=true
+        BRIDGE_ISSUANCE_PUBKEY=ipub
+        BRIDGE_ISSUANCE_PRIKEY=ipri
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_M=''
+        BRIDGE_VAULT_PUBKEY=''
+        ORDER_IMAGE_PULLED=true
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_db() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+                *"docker inspect"*) return 0 ;;
+                *"test -s"*) return 1 ;;
+                *) return 0 ;;
+            esac
+        }
+        {
+            BRIDGE_VAULT_PUBKEYS='v1,v2'
+            BRIDGE_VAULT_M=2
+            start_one 0 > "$wd/log1" 2>&1
+            echo "rc1=$?"
+            echo "a1=$(grep -c -- '-e ANCHOR_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            echo "b1=$(grep -c -- '-e BRIDGE_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            BRIDGE_VAULT_PUBKEYS=''
+            BRIDGE_VAULT_PUBKEY='vpub'
+            rm -f "$wd/run"
+            start_one 0 > "$wd/log2" 2>&1
+            echo "rc2=$?"
+            echo "a2=$(grep -c -- '-e ANCHOR_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+            echo "b2=$(grep -c -- '-e BRIDGE_ACTIVE=true' "$wd/run" 2>/dev/null || true)"
+        } > "$wd/out" 2>&1
+    )
+    out="$(cat "$wd/out" 2>/dev/null)"
+    if printf '%s\n' "$out" | grep -qx 'rc1=0' \
+        && printf '%s\n' "$out" | grep -qx 'a1=1' \
+        && printf '%s\n' "$out" | grep -qx 'b1=1' \
+        && printf '%s\n' "$out" | grep -qx 'rc2=0' \
+        && printf '%s\n' "$out" | grep -qx 'a2=1' \
+        && printf '%s\n' "$out" | grep -qx 'b2=1'; then
+        pass "latest ORDER start_one enables anchor posting in both vault modes"
+    else
+        fail "latest ORDER start_one enables anchor posting in both vault modes" \
+            "$out $(tail -3 "$wd/log1" 2>/dev/null) $(tail -3 "$wd/log2" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
 t_prod_missing_vault_refused() {
     local wd out
     wd="$(mktemp -d)"
@@ -2442,6 +2569,8 @@ t_prod_missing_vault_refused
 t_order_missing_vault_refused
 t_social_bootstrap_without_vault
 t_order_bootstrap_without_vault
+t_social_anchor_active
+t_order_anchor_active
 t_prod_start_one_keystore_no_hex
 t_prod_reset_refuses_wsc
 t_social_reset_requires_image_tag

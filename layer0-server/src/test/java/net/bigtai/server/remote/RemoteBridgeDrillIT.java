@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.slf4j.Logger;
@@ -46,6 +48,7 @@ import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
+import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.utils.Json;
 import net.bigtai.utils.OkHttp3Util;
 import net.bigtai.wallet.FreeStandingTransactionOutput;
@@ -407,11 +410,11 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         assertNotNull(hostileAnchorBlock, "C2: hostile L1 self-anchor was not confirmed on L1");
 
         // --- 5) Anchor to L0 + 6) release on L0 -----------------------------
-        Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
+        AnchorRecord anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
         log.info("anchor confirmed on L0: block={} l1Height={} burnJson={}",
-                anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
+                anchor.getBlockHash(), anchor.getL1Height(), anchor.getBurnJson());
         LayerAnchor acceptedAnchor = anchorInBlock(contextRoot,
-                String.valueOf(anchor.get("blockHash")));
+                anchor.getBlockHash().toString());
         assertFalse(Arrays.equals(acceptedAnchor.toByteArray(), hostileAnchor.toByteArray()),
                 "C2: L0 accepted the hostile L1 self-anchor instead of a different valid anchor");
         List<BridgeCheckpointCertificate> acceptedCerts = acceptedAnchor.getCertificates();
@@ -449,14 +452,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 l0ChainLengthBeforeLock);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
-                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
+                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.getL1Height());
         verifyWrappedSupplyMatchesVault(key, vaultAddress);
 
         log.info("BRIDGE DRILL OK: lock={} -> gap {}s (epoch {} -> {}) -> mint {} -> burn {} "
                         + "-> hostile self-anchor {} rejected -> anchor {} -> release (L0 {} -> {})",
                 lockTxId, pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
                 l1AfterMint, burnTxId, hostileAnchorBlock.getHash(),
-                anchor.get("blockHash"), l0Before, l0After);
+                anchor.getBlockHash(), l0Before, l0After);
     }
 
     /**
@@ -483,16 +486,16 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         assertTrue(vaultAddressRaw != null && !vaultAddressRaw.toString().isBlank(),
                 "no vaultAddress in bridge info: " + info);
         String vaultAddress = vaultAddressRaw.toString();
-        Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
+        AnchorRecord anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
         log.info("resume: anchor confirmed on L0: block={} l1Height={} burnJson={}",
-                anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
+                anchor.getBlockHash(), anchor.getL1Height(), anchor.getBurnJson());
         BigInteger l0After = verifyRelease(key, l0Before.add(AMOUNT), vaultAddress, vaultRef,
                 0L);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("resume: L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
-                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
+                l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.getL1Height());
         log.info("BRIDGE DRILL RESUME OK: vaultRef={} anchor={} release (L0 {} -> {})",
-                vaultRef, anchor.get("blockHash"), l0Before, l0After);
+                vaultRef, anchor.getBlockHash(), l0Before, l0After);
     }
 
     /**
@@ -555,11 +558,6 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
 
     private Map<?, ?> json(byte[] raw) throws Exception {
         return Json.jsonmapper().readValue(raw, Map.class);
-    }
-
-    /** {@code getAnchors} answers with a JSON array, not an object. */
-    private List<?> jsonArray(byte[] raw) throws Exception {
-        return Json.jsonmapper().readValue(raw, List.class);
     }
 
     private BridgeLightClientState bridgeState(String baseUrl, String sourceChainId) throws Exception {
@@ -980,46 +978,33 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         throw new IllegalStateException("block " + blockHash + " carries no LayerAnchor");
     }
 
+    /** Every anchor row for the chain, paging past the endpoint's 100-row window. */
+    private List<AnchorRecord> fetchAllAnchors(String chainId) throws Exception {
+        return AnchorPages.fetchAll(chainId, request -> {
+            byte[] raw = post(contextRoot + ReqCmd.getAnchors.name(), request);
+            return Json.jsonmapper().readValue(raw,
+                    new TypeReference<List<AnchorRecord>>() { });
+        });
+    }
+
     private int confirmedBurnAnchorCount(String chainId, String vaultRef) throws Exception {
-        Map<String, Object> request = new HashMap<>();
-        request.put("chainId", chainId);
-        request.put("sinceHeight", 0);
-        request.put("limit", 100);
-        Object anchors = jsonArray(post(contextRoot + ReqCmd.getAnchors.name(), request));
         int count = 0;
-        if (anchors instanceof List<?> list) {
-            for (Object item : list) {
-                if (!(item instanceof Map<?, ?> anchor)) {
-                    continue;
-                }
-                Object burnJson = anchor.get("burnJson");
-                if (Boolean.TRUE.equals(anchor.get("confirmed")) && burnJson != null
-                        && burnJson.toString().contains(vaultRef)) {
-                    count++;
-                }
+        for (AnchorRecord anchor : fetchAllAnchors(chainId)) {
+            String burnJson = anchor.getBurnJson();
+            if (anchor.isConfirmed() && burnJson != null && burnJson.contains(vaultRef)) {
+                count++;
             }
         }
         return count;
     }
 
-    private Map<?, ?> waitForBurnAnchor(String chainId, String vaultRef, int timeoutSec) throws Exception {
+    private AnchorRecord waitForBurnAnchor(String chainId, String vaultRef, int timeoutSec)
+            throws Exception {
         for (int i = 0; i < timeoutSec; i += 3) {
-            Map<String, Object> request = new HashMap<>();
-            request.put("chainId", chainId);
-            request.put("sinceHeight", 0);
-            request.put("limit", 100);
-            Object anchors = jsonArray(post(contextRoot + ReqCmd.getAnchors.name(), request));
-            if (anchors instanceof List<?> list) {
-                for (Object item : list) {
-                    if (!(item instanceof Map<?, ?> anchor)) {
-                        continue;
-                    }
-                    Object burnJson = anchor.get("burnJson");
-                    Object confirmed = anchor.get("confirmed");
-                    if (Boolean.TRUE.equals(confirmed) && burnJson != null
-                            && burnJson.toString().contains(vaultRef)) {
-                        return anchor;
-                    }
+            for (AnchorRecord anchor : fetchAllAnchors(chainId)) {
+                String burnJson = anchor.getBurnJson();
+                if (anchor.isConfirmed() && burnJson != null && burnJson.contains(vaultRef)) {
+                    return anchor;
                 }
             }
             Thread.sleep(3000);

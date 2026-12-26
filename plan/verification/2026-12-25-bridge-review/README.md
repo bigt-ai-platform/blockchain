@@ -1027,3 +1027,50 @@ PostgreSQL build.
 - **Deployed-stack bridge drill:** required before opening the bridge.
 - No production deployment, fresh-genesis cut or deployed-stack drill was
   performed.
+
+## Twenty-fourth pass (2026-12-26): latest review findings 1-2 addressed
+
+Baseline: `8ff779548` plus the twenty-fourth-pass working tree. No production
+deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** production ORDER/SOCIAL scripts enabled the bridge but never `anchor.active`, so withdrawals would stall | `prod-order.sh` and `prod-social.sh` now pass `-e ANCHOR_ACTIVE=true` in both the M-of-N vault list branch and the legacy single-vault branch (`anchor.active` defaults to `false`). `reset-guards-test.sh` fixtures `t_order_anchor_active` and `t_social_anchor_active` run `start_one` in both modes and assert the `docker run` args contain exactly one `ANCHOR_ACTIVE=true` alongside `BRIDGE_ACTIVE=true`. Removing `ANCHOR_ACTIVE=true` from both scripts made both new fixtures fail (`82 passed, 2 failed`); restoring it made all 84 pass. |
+| **2 (medium)** the drill read only the oldest 100 `getAnchors` rows | `RemoteBridgeDrillIT` now calls new test helper `AnchorPages.fetchAll`, which follows the endpoint's `(l1Height, blockHash)` cursor (`sinceHeight` + `sinceBlockHash`) until a page is short, detects a non-advancing cursor, and decodes anchor JSON into typed `AnchorRecord` rows instead of raw maps. `confirmedBurnAnchorCount` and `waitForBurnAnchor` both scan every page. This also fixes an adjacent drill defect the old raw-map code masked: `AnchorRecord` serializes `Sha256Hash` as a `{bytes, reversedBytes}` JSON object, so the previous `String.valueOf(anchor.get("blockHash"))` passed a map dump to `anchorInBlock` and could not build a valid cursor. New `AnchorPagesTest` (3 tests) covers 235 rows requiring three pages, a page boundary inside one height using `sinceBlockHash`, and the real `AnchorRecord` JSON round-trip. Replacing the page tail with a single-page return made the new tests fail (`expected: <235> but was: <100>`, `expected: <8> but was: <3>`); restoring it made the tests pass. |
+
+### Verification (this pass)
+
+- `bash helper/prod/reset-guards-test.sh` -> **84 passed, 0 failed** (2 new
+  anchor-active fixtures).
+- Mutation check in the working tree (temporarily removing `ANCHOR_ACTIVE=true`
+  from both scripts) -> **82 passed, 2 failed**, both new fixtures; scripts
+  restored.
+- `mvn -q -pl layer0-server -am -Dtest=AnchorPagesTest
+  -Dsurefire.failIfNoSpecifiedTests=false test` -> exit 0, **3 tests, 0
+  failures**. Mutation to single-page behavior -> exit 1, **2 failures**;
+  restored -> exit 0. `mvn -q -DskipTests package` -> exit 0.
+- `bash -n` on `prod-order.sh`, `prod-social.sh`, `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- **Not run (environment gap):** PostgreSQL is unavailable (`psql`/
+  `pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not run. Docker is
+  unavailable (`/var/run/docker.sock` absent), so the opt-in
+  `RemoteBridgeDrillIT` with the C2 attack was not run against a deployed
+  stack.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
+  bridge enabled until the Phase 4 decision and approvals are recorded.
