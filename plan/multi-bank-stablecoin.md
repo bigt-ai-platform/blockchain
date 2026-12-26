@@ -52,6 +52,62 @@ Non-goals for v1:
 - Routing native `L1-order` stablecoins through the existing L0 BIG vault or
   cross-chain bridge. That bridge is for BIG on L0 and L1, not issuer tokens.
 
+### 1.1 Decentralization position
+
+This design is **not a decentralized stablecoin** in the crypto-native sense.
+It is a federated, permissioned, fiat-backed stablecoin or tokenized fiat on a
+shared settlement ledger. Do not market it as trustless or decentralized money.
+
+What is decentralized or federated:
+
+- Multiple independent issuers use a common `L1-order` ledger without a global
+  issuer admin key. One issuer cannot pause or freeze another issuer's token.
+- Customers can self-custody an address, verify their token balance and verify
+  supply and transfers on chain.
+- Each issuer keeps a separate reserve, token id, key set and policy. There is
+  no shared reserve pool that lets one issuer spend another issuer's backing.
+- `L0` remains the neutral BIG settlement chain and does not gain a stablecoin
+  admin role.
+
+What remains centralized or trusted:
+
+- The fiat reserve is a bank balance. A bank or trustee can freeze, close or
+  delay it, and the issuer may fail or refuse redemption despite the terms.
+- The issuer is a legal entity with a licence, KYC/AML obligations, HSM keys
+  and policy authority. It can pause or freeze under its registered policy.
+- The address-to-bank binding and payout rails are off-chain bank operations.
+  A customer cannot redeem trustlessly without the bank and issuer cooperating.
+- Reserve attestations trust a bank, auditor or attestor set. The chain cannot
+  independently verify a bank balance.
+- Issuer onboarding is permissioned. An anonymous company cannot create a
+  recognised stablecoin in this model.
+
+Strengths for a regulated product:
+
+- Clear 1:1 reserve and redemption obligations, per-issuer audit and direct
+  fiat deposit and payout.
+- Issuer isolation and self-custody balances are meaningful improvements over a
+  single operator's internal ledger.
+- A bank consortium can issue competing EUR tokens on one settlement layer
+  without giving one bank control over another bank's liabilities.
+
+Weaknesses if the goal is crypto-native decentralization:
+
+- Fiat-backed issuance always depends on a legal issuer and a bank rail. Those
+  are trusted, permissioned and censorable components.
+- Policy freeze, pause, KYC allowlists and issuer suspension are built in.
+- Multiple EUR tokens fragment liquidity. Merchants must accept specific
+  issuers or use a swap and clearing layer, and the tokens are not fungible by
+  currency code alone.
+- A public transaction graph plus bank KYC can expose customer payment
+  relationships unless a privacy design is added.
+
+If the real goal is a decentralized stablecoin, design it separately with
+on-chain collateral, permissionless mint and redeem, decentralized price feeds
+and governance, and no issuer freeze key. A fiat-backed bank stablecoin and a
+crypto-collateralized stablecoin are different products with different risk
+and regulatory profiles. This plan is the regulated fiat-backed product.
+
 ## 2. Current facts that shape the design
 
 The repository already has useful building blocks and some gaps:
