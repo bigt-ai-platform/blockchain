@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.Test;
 
@@ -31,6 +32,7 @@ import net.bigtai.bridge.lightclient.BridgeProofService;
 import net.bigtai.bridge.lightclient.ValidatorSetSnapshot;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.BitcoinSerializer;
 import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
@@ -40,11 +42,11 @@ import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.BlockSaveService;
 import net.bigtai.server.service.CacheBlockPrototypeService;
 import net.bigtai.server.service.CacheBlockService;
-import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -95,6 +97,7 @@ class AnchorL0StateFailoverTest {
         final AtomicInteger stateRequests = new AtomicInteger();
         final AtomicInteger anchorPosts = new AtomicInteger();
         final AtomicInteger remainingFailures = new AtomicInteger();
+        final List<byte[]> postedBodies = new CopyOnWriteArrayList<>();
 
         L0Endpoint(BridgeLightClientState state) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -113,7 +116,7 @@ class AnchorL0StateFailoverTest {
             });
             server.createContext("/batchBlock", exchange -> {
                 anchorPosts.incrementAndGet();
-                exchange.getRequestBody().readAllBytes();
+                postedBodies.add(exchange.getRequestBody().readAllBytes());
                 if (remainingFailures.get() > 0 && remainingFailures.getAndDecrement() > 0) {
                     exchange.sendResponseHeaders(500, 0);
                     exchange.close();
@@ -146,7 +149,7 @@ class AnchorL0StateFailoverTest {
             });
             server.createContext("/batchBlock", exchange -> {
                 anchorPosts.incrementAndGet();
-                exchange.getRequestBody().readAllBytes();
+                postedBodies.add(exchange.getRequestBody().readAllBytes());
                 if (remainingFailures.get() > 0 && remainingFailures.getAndDecrement() > 0) {
                     exchange.sendResponseHeaders(500, 0);
                     exchange.close();
@@ -180,6 +183,13 @@ class AnchorL0StateFailoverTest {
                 checkpoint, set.getHash(), root, set,
                 List.of(new BridgeCheckpointCertificate.Signature(signer.getPubKey(),
                         signer.sign(digest).serialize())));
+    }
+
+    private static LayerAnchor anchorFrom(NetworkParameters params, byte[] body)
+            throws Exception {
+        Block block = Block.setBlock5(params, body, 0,
+                new BitcoinSerializer(params, false), body.length);
+        return LayerAnchor.parseCanonical(block.getTransactions().get(0).getData());
     }
 
     private static Block boundaryBlock(TestParams params, long chainlength,
@@ -350,11 +360,11 @@ class AnchorL0StateFailoverTest {
 
             service.postAnchor(store);
 
-            assertEquals(1, saver.saved.size(),
+            assertTrue(saver.saved.isEmpty(),
+                    "light-client anchors must be posted straight to L0, not saved on L1");
+            assertEquals(1, good.postedBodies.size(),
                     "an unusable lying first state must not stop the honest state from posting");
-            Block anchorBlock = saver.saved.get(0);
-            Transaction anchorTx = anchorBlock.getTransactions().get(0);
-            LayerAnchor anchor = LayerAnchor.parseCanonical(anchorTx.getData());
+            LayerAnchor anchor = anchorFrom(params, good.postedBodies.get(0));
             assertEquals(2L, anchor.getCheckpointEpoch());
             assertEquals(cp2Block.getHash(), anchor.getL1RewardHeadHash());
             assertEquals(3, anchor.getCertificates().size());
@@ -382,12 +392,10 @@ class AnchorL0StateFailoverTest {
 
             service.postAnchor(s.store());
 
-            assertEquals(2, s.saver().saved.size(),
+            assertEquals(2, honestEndpoint.postedBodies.size(),
                     "N3: a stale first state and the honest state each get an anchor plan");
-            LayerAnchor first = LayerAnchor.parseCanonical(
-                    s.saver().saved.get(0).getTransactions().get(0).getData());
-            LayerAnchor second = LayerAnchor.parseCanonical(
-                    s.saver().saved.get(1).getTransactions().get(0).getData());
+            LayerAnchor first = anchorFrom(s.params(), honestEndpoint.postedBodies.get(0));
+            LayerAnchor second = anchorFrom(s.params(), honestEndpoint.postedBodies.get(1));
             assertEquals(0L, first.getCertificates().get(0).getPreviousEpoch(),
                     "first anchor starts from the stale first state");
             assertEquals(2L, second.getCertificates().get(0).getPreviousEpoch(),
@@ -413,12 +421,10 @@ class AnchorL0StateFailoverTest {
 
             service.postAnchor(s.store());
 
-            assertEquals(2, s.saver().saved.size(),
+            assertEquals(2, honestEndpoint.postedBodies.size(),
                     "N3: a real but too-new checkpoint and the honest state each get an anchor plan");
-            LayerAnchor first = LayerAnchor.parseCanonical(
-                    s.saver().saved.get(0).getTransactions().get(0).getData());
-            LayerAnchor second = LayerAnchor.parseCanonical(
-                    s.saver().saved.get(1).getTransactions().get(0).getData());
+            LayerAnchor first = anchorFrom(s.params(), honestEndpoint.postedBodies.get(0));
+            LayerAnchor second = anchorFrom(s.params(), honestEndpoint.postedBodies.get(1));
             assertEquals(3L, first.getCertificates().get(0).getPreviousEpoch(),
                     "first anchor starts from the too-new checkpoint");
             assertEquals(2L, second.getCertificates().get(0).getPreviousEpoch(),
@@ -445,7 +451,7 @@ class AnchorL0StateFailoverTest {
         try (L0Endpoint honest = new L0Endpoint(states)) {
             AnchorService service = service(s, List.of(honest.base()));
             service.postAnchor(s.store());
-            assertEquals(1, s.saver().saved.size(),
+            assertEquals(1, honest.postedBodies.size(),
                     "all historical states converge on one target checkpoint and must "
                             + "not create one anchor each");
             assertEquals(1, honest.anchorPosts.get());
@@ -469,7 +475,7 @@ class AnchorL0StateFailoverTest {
             AnchorService service = service(s,
                     List.of(oversizedEndpoint.base(), honest.base()));
             service.postAnchor(s.store());
-            assertEquals(1, s.saver().saved.size(),
+            assertEquals(1, honest.postedBodies.size(),
                     "an oversized state list from one endpoint must not consume the plan budget");
             assertEquals(1, honest.anchorPosts.get(),
                     "the honest endpoint still receives the anchor");
@@ -559,43 +565,37 @@ class AnchorL0StateFailoverTest {
     }
 
     @Test
-    void failedL0PostIsRepostedOnRetryWithoutReplayingTheSelfAnchor() throws Exception {
+    void failedL0PostIsRebuiltFromFreshL0StateWithoutSavingOrPendingASelfAnchor()
+            throws Exception {
         Scenario s = scenario();
         BridgeLightClientState honest = new BridgeLightClientState(s.chainId(), 2,
                 s.cp2Block().getHash(), s.root2(), s.set());
         try (L0Endpoint endpoint = new L0Endpoint(honest)) {
             endpoint.remainingFailures.set(1);
+            // A legacy pending row from an older build must be retired, never
+            // reposted from local state.
+            s.pos().put("anchor_post_pending\u0000" + s.chainId(),
+                    Sha256Hash.of("legacy-self-anchor".getBytes())
+                            .toString().getBytes(StandardCharsets.UTF_8));
             AnchorService service = service(s, List.of(endpoint.base()));
             service.postAnchor(s.store());
-            assertEquals(1, s.saver().saved.size(),
-                    "the first attempt saved the self-anchor locally");
+            assertTrue(s.saver().saved.isEmpty(),
+                    "a light-client anchor must not be saved on L1");
+            assertTrue(!s.pos().containsKey("anchor_post_pending\u0000" + s.chainId()),
+                    "the legacy pending self-anchor row must be retired");
             assertEquals(1, endpoint.anchorPosts.get(), "the first L0 post was attempted");
-            Block saved = s.saver().saved.get(0);
-            LayerAnchor anchor = LayerAnchor.parseCanonical(
-                    saved.getTransactions().get(0).getData());
-
-            // The accepted anchor is on the L1 branch: store the block and the
-            // branch summary naming it as winner for each conflict key.
-            s.blocks().put(saved.getHash(), saved);
-            StringBuilder summary = new StringBuilder("B|1\n");
-            for (String key : L1CrosstangleHandler.layerAnchorConflictKeys(anchor.toByteArray())) {
-                String keyHash = Sha256Hash.of(key.getBytes(StandardCharsets.UTF_8)).toString();
-                summary.append("W|").append(keyHash).append('|').append(saved.getHash())
-                        .append('\n');
-            }
-            summary.append("A|").append(saved.getHash()).append('\n');
-            s.pos().put(ReferenceVerdicts.OUTCOME_SERVICE + "\u0000sum|"
-                            + Utils.HEX.encode(anchor.getL1RewardHeadHash().getBytes()),
-                    ReferenceVerdicts.frameSummary(summary.toString()));
 
             service.postAnchor(s.store());
 
-            assertEquals(1, s.saver().saved.size(),
-                    "the retry must repost the accepted anchor, not save a conflicting duplicate");
+            assertTrue(s.saver().saved.isEmpty(),
+                    "the retry must still not save a self-anchor on L1");
             assertEquals(2, endpoint.anchorPosts.get(),
-                    "the retry must reach L0 with the already accepted block");
+                    "the retry must rebuild and post an anchor from fresh L0 state");
+            assertTrue(!java.util.Arrays.equals(endpoint.postedBodies.get(0),
+                            endpoint.postedBodies.get(1)),
+                    "the retry must build a fresh anchor block, not repost the failed one");
             assertTrue(!s.pos().containsKey("anchor_post_pending\u0000" + s.chainId()),
-                    "the pending self-anchor marker must clear after L0 accepts the repost");
+                    "no pending self-anchor row may be written in light-client mode");
         }
     }
 
@@ -641,7 +641,9 @@ class AnchorL0StateFailoverTest {
             set(service, "blockSaveService", saver);
             set(service, "cacheBlockPrototypeService", new FakeBlockPrototype(params));
             service.postAnchor(store);
-            assertEquals(0, saver.saved.size(), "only unusable endpoint states must post no anchor");
+            assertTrue(saver.saved.isEmpty(), "no self-anchor may be saved on L1");
+            assertTrue(bad.postedBodies.isEmpty(),
+                    "only unusable endpoint states must post no anchor");
         }
     }
 

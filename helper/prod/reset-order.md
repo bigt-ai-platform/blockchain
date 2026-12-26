@@ -9,6 +9,13 @@ L0 runbook `reset.md`.
 
 - **L0 is untouched.** `reset_db` drops only the `ordermatch` database on the
   shared postgres server; the L0 database, its ledger and the vault locks stay.
+  **This script now refuses to run while the light-client bridge is enabled**
+  (2026-12-26 review): an L1-only reset lets carried-over locks mint again on
+  the fresh chain and leaves L0's stored `ordermatch` bootstrap pointing at
+  the old genesis, so L0 rejects every later anchor from the new chain (and a
+  resyncing L0 node reaches a different verdict). Reset L0 and ORDER together
+  and supply the new ORDER bootstrap to L0 as part of that fresh cut; only
+  then set `ORDER_RESET_WITH_L0=true` to acknowledge the coordinated reset.
 - **The ORDER ledger is replaced.** All L1 state (BIG UTXOs, orders,
   predictions, stake deposits) dies with the `DROP DATABASE`. The
   `bigtangle-*-ordermatch` Kafka topics are purged, so the old blocks cannot
@@ -175,11 +182,15 @@ Key requirements:
       bootstrap spec, identical everywhere:
       `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 genesis hash>:<L0 validator set hex>`
       (the spec is `getBridgeBootstrapState` on L0, `{"text": "0:<hash>:<set>"}`),
-      and L0 needs `ordermatch=0:<ORDER genesis hash>:<ORDER set>` after this
-      reset. Bootstrap states are handshake facts, not part of the genesis
-      hash, so they can be added after the cut; without them the bridge fails
-      closed and a mismatch between nodes breaks the handshake. ORDER also needs
-      `anchor.l0Url`/`anchor.l0Urls` pointing at the fresh L0.
+      and L0 needs `ordermatch=0:<ORDER genesis hash>:<ORDER set>` **only as
+      part of a fresh L0 cut**. Never change L0's stored `ordermatch` bootstrap
+      on a running L0 that has accepted anchors: `loadSnapshotStates` then puts
+      two different epoch-0 checkpoints in front of the same history, so L0
+      rejects later anchors and a node syncing from scratch disagrees with a
+      long-running one. Bootstrap states are handshake facts, not part of the
+      genesis hash, so they can be added after the cut; without them the bridge
+      fails closed and a mismatch between nodes breaks the handshake. ORDER
+      also needs `anchor.l0Url`/`anchor.l0Urls` pointing at the fresh L0.
 - [ ] Every node must run the `SlotDataCodec` v5 image: a version-4 store is
       refused by the replay preflight, so the ORDER chain is re-cut from genesis
       rather than upgraded.

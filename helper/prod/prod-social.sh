@@ -211,6 +211,11 @@ RUN_KAFKA="${RUN_KAFKA:-true}"
 JAVA_OPTS="${JAVA_OPTS:--Xmx3g -Xlog:gc:stdout:time,uptime,level,tags}"
 # Fresh-chain duty migration flags; reset sets floor 0 for the first start.
 SOCIAL_DUTY_MIGRATE_ARGS="${SOCIAL_DUTY_MIGRATE_ARGS:-}"
+# C2/C3 guard (2026-12-26 review): an L1-only SOCIAL reset is refused while
+# the light-client bridge is enabled. Set true ONLY when L0 is re-cut together
+# with this SOCIAL genesis and every node's bootstrap is updated in the same
+# change.
+SOCIAL_RESET_WITH_L0="${SOCIAL_RESET_WITH_L0:-false}"
 # Fee policy: SOCIAL is a fee-free chain. Coin.FEE_DEFAULT is a JVM system
 # property read at class init, so it can only be changed by a restart, and
 # EVERY validator must boot with the same value: a node still at 1000 rejects
@@ -1191,6 +1196,14 @@ purge_kafka() { # chain topics only; dai's social.v1 is a different topic and is
 
 cmd_reset() {
     [ "${1:-}" = "--yes" ] || die "reset drops the SOCIAL databases on ${HOSTS[*]} (new genesis) — pass --yes"
+    # C2/C3 guard (2026-12-26 review): SOCIAL enables the decentralized bridge
+    # light client from genesis. An L1-only reset while L0 keeps the old
+    # bridge state double-mints carried-over locks and strands anchors, so
+    # refuse before touching any container, database or topic.
+    if [ "$SOCIAL_RESET_WITH_L0" != "true" ]; then
+        die "reset refused: the SOCIAL light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and SOCIAL together, update BRIDGE_BOOTSTRAP_STATES on every node, and set SOCIAL_RESET_WITH_L0=true to confirm."
+    fi
+    log "reset: SOCIAL_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this SOCIAL genesis"
     if [ -z "${GENESIS_VALIDATORS:-}" ]; then
         GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" GENESIS_VALIDATORS)" || true
         [ -n "${GENESIS_VALIDATORS:-}" ] \

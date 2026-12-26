@@ -446,6 +446,11 @@ ORDER_RESET_CARRYOVER="${ORDER_RESET_CARRYOVER:-1}"      # 0 = bridge re-mint
 ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"
 ORDER_RESET_VERIFY_STRICT="${ORDER_RESET_VERIFY_STRICT:-false}"
 ALLOW_SKIP_BIG_SNAPSHOT="${ALLOW_SKIP_BIG_SNAPSHOT:-false}"
+# C2/C3 guard (2026-12-26 review): an L1-only reset is refused while the
+# light-client bridge is enabled. Set true ONLY when L0 is re-cut together
+# with this ORDER genesis and every node's bootstrap is updated in the same
+# change.
+ORDER_RESET_WITH_L0="${ORDER_RESET_WITH_L0:-false}"
 ALLOW_CARRYOVER_UNSAFE="${ALLOW_CARRYOVER_UNSAFE:-false}"
 # Host paths are bind-mounted read-only into every node. They must be identical
 # mesh-wide: the carry-over is part of the genesis hash and the skip list keeps
@@ -2233,6 +2238,17 @@ purge_kafka() {
 cmd_reset() {
     local yes=false reuse_locks=false carryover=false ref_digest pair di
     [ "${1:-}" = "--yes" ] && yes=true
+    # C2/C3 guard (2026-12-26 review): the ORDER chain enables the
+    # decentralized bridge light client from genesis. Resetting ORDER alone
+    # while L0 keeps the old bridge state re-mints carried-over locks (the
+    # skip list is only enforced by the mint producer) and leaves L0 with the
+    # old bootstrap, which rejects every later anchor from the fresh chain and
+    # forks nodes that resync. Until per-generation bootstraps exist, refuse
+    # an L1-only reset before touching any container, database or topic.
+    if [ "$ORDER_RESET_WITH_L0" != "true" ]; then
+        die "reset refused: the ORDER light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and ORDER together, update BRIDGE_BOOTSTRAP_STATES on every node, and set ORDER_RESET_WITH_L0=true to confirm."
+    fi
+    log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops the ordermatch databases (fresh genesis; stake the validators afterwards) — pass --yes to confirm non-interactively"

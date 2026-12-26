@@ -186,13 +186,23 @@ public class AnchorService {
             logger.debug("Anchor service is not active");
             return;
         }
-        // Finding 1: a previous attempt may have saved this self-anchor on L1
-        // and failed to reach L0. Repost it before planning a new anchor.
-        if (repostPendingAnchor(store)) {
-            return;
-        }
         boolean lightClientMode = networkParameters != null
                 && networkParameters.isBridgeLightClientEnabled();
+        if (lightClientMode) {
+            // C2 (latest review): light-client anchors are posted straight to
+            // L0 and rebuilt from fresh L0 state on every pass. Retire a
+            // pending self-anchor marker left by an older build; reposting a
+            // previously saved L1 self-anchor would let a hostile or stale
+            // anchor keep occupying the burn conflict key.
+            retirePendingAnchor(store);
+        }
+        // Finding 1: a previous attempt may have saved this self-anchor on L1
+        // and failed to reach L0. Repost it before planning a new anchor. In
+        // light-client mode no L1 self-anchor is saved, so this legacy path is
+        // skipped and the anchor is rebuilt from fresh L0 state instead.
+        else if (repostPendingAnchor(store)) {
+            return;
+        }
         String priKeyHex = anchorConfiguration.getPriKeyHex();
         java.util.List<PQKey> signerKeys = new ArrayList<>();
         java.util.List<String> priKeyHexList = anchorConfiguration.getPriKeyHexList();
@@ -417,7 +427,15 @@ public class AnchorService {
         // branch anchor used by replay validation is the nearest stored reward
         // beacon of the new block (or the explicit branch view anchor), so try
         // those plus the light-client reward head.
-        if (l1RewardHeadHash != null && networkParameters != null
+        // C2 (latest review): on light-client chains an attacker can post a
+        // fee-free L1 self-anchor whose certificate chain starts at a
+        // checkpoint L0 does not trust. L1 accepts it (it describes L1's own
+        // chain) and it consumes the burn's branch conflict key, while L0
+        // rejects it. Consulting L1 branch winners here would make the honest
+        // producer keep reposting that rejected anchor forever. Light-client
+        // anchors are never saved on L1 and are always rebuilt from fresh L0
+        // state, so this legacy replay precheck is skipped.
+        if (!lightClientMode && l1RewardHeadHash != null && networkParameters != null
                 && networkParameters.getChainId() != null) {
             try {
                 java.util.List<Sha256Hash> branchAnchors = new ArrayList<>(
@@ -491,6 +509,18 @@ public class AnchorService {
         tx.setData(anchor.toByteArray());
         b.addTransaction(tx);
 
+        boolean hasL0Urls = l0Urls != null && !l0Urls.isEmpty();
+        if (lightClientMode) {
+            // C2: submit the anchor straight to L0 without saving it on L1.
+            // An HTTP 200 only means an endpoint accepted the request, not
+            // that the anchor was queued or confirmed, so it is never used as
+            // a settlement proof or recorded as a pending self-anchor. The
+            // next pass rebuilds from fresh L0 state until L0 proves the burn
+            // VERIFIED.
+            postAnchorToL0Endpoints(b, l0Urls);
+            return true;
+        }
+
         // Permissive save: CROSSTANGLE blocks are signed cross-chain messages,
         // not fee-bearing value transfers; the strict saveBlock path (which
         // enforces input/output conservation and a fee) would reject them.
@@ -498,7 +528,6 @@ public class AnchorService {
         logger.info("Anchor block saved locally: {} for chain {} at height {}", b.getHashAsString(),
                 anchor.getChainId(), l1Height);
 
-        boolean hasL0Urls = l0Urls != null && !l0Urls.isEmpty();
         if (hasL0Urls) {
             savePendingAnchor(store, b.getHash());
         }
@@ -507,6 +536,29 @@ public class AnchorService {
             clearPendingAnchor(store);
         }
         return !hasL0Urls || posted;
+    }
+
+    /**
+     * C2: retires an {@code anchor_post_pending} row written by an older build.
+     * Light-client anchors are rebuilt from fresh L0 state on each pass, so a
+     * saved self-anchor must never be reposted from local state.
+     */
+    private void retirePendingAnchor(BlockStoreInterface store) {
+        if (networkParameters == null || networkParameters.getChainId() == null) {
+            return;
+        }
+        String chainId = networkParameters.getChainId();
+        try {
+            byte[] raw = store.getPosState(PENDING_ANCHOR_SERVICE, chainId);
+            if (raw == null || raw.length == 0) {
+                return;
+            }
+            logger.info("Retiring legacy pending self-anchor state for chain {}; "
+                    + "light-client anchors are rebuilt from L0 state", chainId);
+            store.deletePosState(PENDING_ANCHOR_SERVICE, chainId);
+        } catch (Exception e) {
+            logger.debug("Cannot retire pending self-anchor state: {}", e.getMessage());
+        }
     }
 
     private boolean repostAcceptedAnchorToL0(BlockStoreInterface store, Sha256Hash winner,

@@ -518,3 +518,37 @@ Tests: `L0AnchorFetcherTest`, `BridgeLightClientStoreTest` R3/R4 cases,
 existing bridge/layer0/servercore targets pass. R1/R5 require the shared
 fresh-genesis, identical-image cut; no production deployment or multi-node
 drill was run from agent work.
+
+### Review fixes (2026-12-26, thirteenth pass: C1-C3)
+
+The review found three critical defects. Phase 1 (C2) and the Phase 2 reset
+script/doc guard are implemented; Phases 2 (L0 startup check), 3 (C1) and 4
+(C3) remain approval-gated and are **not** implemented.
+
+- **C2 (implemented, L1 producer only):** on light-client chains `AnchorService`
+  no longer saves a self-anchor on L1 (`saveBlockPermissive` is skipped) and no
+  longer consults L1 branch conflict winners or reposts a saved anchor. The
+  anchor is built from fresh L0 state and posted straight to every configured
+  L0 endpoint on each pass. An HTTP 200 is never treated as settlement proof:
+  no `anchor_post_pending` row is written, and a legacy pending row is retired
+  at the start of `postAnchor`. The burn remains eligible until L0 proves it
+  `VERIFIED`. Tests: `AnchorLightClientRebuildTest` (hostile confirmed L1
+  self-anchor with the burn conflict key is not reposted; HTTP 200 plus drop
+  rebuilds a fresh anchor carrying the burn; lying plus honest endpoint still
+  delivers) and updated `AnchorL0StateFailoverTest`. Reverting only
+  `AnchorService` makes these tests fail.
+- **Phase 2 script/doc guard (implemented, no consensus change):**
+  `prod-order.sh reset`, `prod-order-reset.sh reset` and `prod-social.sh reset`
+  refuse an L1-only reset with a clear error before touching any container,
+  database or topic, because the light-client bridge is genesis-enabled and an
+  L1-only reset double-mints carried-over locks and strands L0 anchors. A
+  coordinated L0+L1 cut must explicitly acknowledge it with
+  `ORDER_RESET_WITH_L0=true` or `SOCIAL_RESET_WITH_L0=true`.
+  `reset-order.md` and `reset.md` now state that L0's stored L1 bootstrap must
+  never be changed on a running L0 and that both chains are reset together.
+- **Still pending explicit approval (no code or failing tests added):**
+  Phase 2 L0 startup refusal on a stored/bootstrap mismatch; Phase 3 C1
+  genesis-committed lock list (carried/consumed locks rejected by consensus,
+  carried locks burnable once); Phase 4 C3 per-L1-generation bootstraps bound
+  to the L1 genesis hash with old-generation replay. Until these land, L1-only
+  resets remain refused and C1/C3 are known open defects.

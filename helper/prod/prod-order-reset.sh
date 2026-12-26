@@ -109,6 +109,7 @@ ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"
 ORDER_RESET_TOOL_CACHE="${ORDER_RESET_TOOL_CACHE:-/tmp/bigt-ai-order-reset-tool}"
 ALLOW_TOKEN_SNAPSHOT_DIVERGENCE="${ALLOW_TOKEN_SNAPSHOT_DIVERGENCE:-false}"
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
+ORDER_RESET_WITH_L0="${ORDER_RESET_WITH_L0:-false}"
 
 IFS=',' read -ra HOSTS <<< "$ORDER_HOSTS"
 IFS=',' read -ra ADVS <<< "$ORDER_ADVERTISED"
@@ -675,6 +676,14 @@ cmd_preflight_only() {
 
 cmd_reset() {
     [ "$YES" = true ] || die "reset is destructive (drops the ordermatch databases and purges Kafka) — pass --yes to confirm"
+    # C2/C3 guard (2026-12-26 review): this script only resets ORDER. With the
+    # light-client bridge enabled from genesis an L1-only reset double-mints
+    # carried-over locks and strands L0 anchors. Refuse before snapshot,
+    # container, database or topic work.
+    if [ "$ORDER_RESET_WITH_L0" != "true" ]; then
+        die "reset refused: the ORDER light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and ORDER together, update BRIDGE_BOOTSTRAP_STATES on every node, and set ORDER_RESET_WITH_L0=true to confirm."
+    fi
+    log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
     if [ "$DRY_RUN" = true ]; then
         # Still take a fresh snapshot + preflight so the dry run proves the
         # carryover is viable without touching the chain.
@@ -690,7 +699,7 @@ cmd_reset() {
     preflight_tokens "$SNAP_DIR"
 
     log "reset: invoking ${PROD_DIR}/prod-order.sh reset --yes (BIG genesis carryover enforced)"
-    ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 \
+    ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 ORDER_RESET_WITH_L0="$ORDER_RESET_WITH_L0" \
         "${PROD_DIR}/prod-order.sh" reset --yes
 
     fetch_new_genesis

@@ -449,3 +449,32 @@ change was made from agent work.
   an unrelated flaky `UserdataL1Test.testSaveUserDataWithECKey` NPE once and
   passed on rerun (3 tests); `bigt-ai-evm` (27) and `l1-contract-server` (7)
   passed.
+
+## Thirteenth pass (2026-12-26): C1-C3 review
+
+Baseline was `a55fb3cfa` (twelfth pass). No production deployment,
+fresh-genesis cut or multi-node drill was run from agent work.
+
+| Finding | Status | Fix / evidence |
+|---|---|---|
+| **C2** hostile or dropped L1 anchor blocked withdrawals | fixed (Phase 1, L1 producer only) | Light-client `AnchorService` skips saving self-anchors on L1, skips the L1 branch-winner/repost precheck and never writes or trusts `anchor_post_pending`; each pass rebuilds from fresh L0 state and posts every plan to each L0 endpoint until the burn is `VERIFIED`. Legacy pending rows are retired. Tests: `AnchorLightClientRebuildTest` (hostile confirmed L1 anchor not reposted; HTTP 200 then drop retried with a fresh block still carrying the burn; lying + honest endpoint), updated `AnchorL0StateFailoverTest`. |
+| **C2/C3 reset guard** | fixed (Phase 2 scripts/docs, no consensus change) | `helper/prod/prod-order.sh`, `prod-order-reset.sh` and `prod-social.sh` refuse an L1-only reset before any container, database or topic work (a coordinated L0+L1 cut acknowledges with `ORDER_RESET_WITH_L0=true` / `SOCIAL_RESET_WITH_L0=true`); `reset-order.md` and `reset.md` require L0+ORDER to be re-cut together and warn against changing L0's stored L1 bootstrap on a running chain. |
+| **C1** carried/consumed locks mint again; carried BIG cannot burn | pending approval | Needs a consensus-committed lock list at L1 genesis (Phase 3) and a new L1 genesis. Not implemented; no failing test left in the tree. |
+| **C3** changing L1 bootstrap on a running L0 forks/rejects anchors | pending approval | Phase 2's L0 startup refusal and Phase 4 per-generation bootstraps both need explicit approval. Not implemented; L1-only resets are refused by the scripts in the meantime. |
+
+### Thirteenth-pass verification
+
+- `mvn -o -q -pl bigt-ai-bridge test` -> all bridge tests pass (including the
+  3 new `AnchorLightClientRebuildTest` cases and the 7 `AnchorL0StateFailoverTest`
+  cases).
+- Mutation check: reverting only `AnchorService.java` to the twelfth-pass
+  version fails 5 of those 10 tests (hostile anchor reposted, dropped anchor not
+  rebuilt, and L1 self-anchors saved); restoring the fix makes them pass.
+- `bash -n` on the three edited scripts -> OK; running each reset command exits
+  non-zero with the guard message before any side effect.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`; `git diff --check`
+  -> clean.
+- Full `mvn -q -DskipTests package` and `mvn -q -Pcontract -DskipTests package`
+  -> exit 0.
+- PostgreSQL is not available in this environment, so `mvn -B -Pcontract verify`
+  was not run; the bridge test suite was run against the unit/fixture stores.

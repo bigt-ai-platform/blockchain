@@ -149,9 +149,17 @@ Both chains run the decentralized bridge light client, which is **genesis-fixed*
    its spec fails closed (no mint, no anchor), and nodes with different specs do
    not handshake.
 
-Order of work after the cut: cut L0, read L0's spec, cut ORDER with
-`BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 hash>:<L0 set>`, read ORDER's spec, then
-restart every L0 node with `BRIDGE_BOOTSTRAP_STATES=ordermatch=0:<ORDER hash>:<ORDER set>`.
+Order of work after the cut: cut L0 and ORDER together, read L0's spec, start
+ORDER with `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 hash>:<L0 set>`, read ORDER's
+spec, then start L0 with
+`BRIDGE_BOOTSTRAP_STATES=ordermatch=0:<ORDER hash>:<ORDER set>`. Never change
+L0's stored `ordermatch` bootstrap on a running L0 that has accepted anchors:
+the old epoch-0 checkpoint remains in its snapshots, so the chain rejects
+later anchors and a freshly syncing node reaches a different verdict. An
+L1-only reset is refused by the ORDER/SOCIAL reset scripts for the same
+reason (2026-12-26 review); the coordinated cut sets `ORDER_RESET_WITH_L0=true`
+or `SOCIAL_RESET_WITH_L0=true` only after acknowledging that both chains are
+being re-cut together.
 Verify `getBridgeState` on both chains, then run the bridge drill (local
 harness: `RemoteBridgeDrillIT`, see
 `plan/verification/2026-12-25-bridge-review/README.md`) before opening the
