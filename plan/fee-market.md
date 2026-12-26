@@ -531,7 +531,84 @@ Main risks:
 - **Test churn:** many fixtures use `Coin.FEE_DEFAULT`; update them to the
   policy or chain parameter rather than silently keeping node-local defaults.
 
-## 13. Recommendation
+## 13. Robustness and economic assessment
+
+**Robustness: good for v1 basic abuse protection, but not proven yet.**
+
+The simple weight formula covers the main abuse vectors:
+
+- large bytes and persistent payloads pay more and hit per-block caps;
+- many signatures pay more through `64 * sigOps` and sigop caps;
+- the mempool can reject and evict low fee-rate spam;
+- protocol exemptions are exact-shaped and capped;
+- fee arithmetic is integer-based, bounded and paid only in BIG.
+
+It is not automatically robust. These gaps must be closed before activation:
+
+1. **Per-transaction fee enforcement.** The current fee gate is block-level and
+   the batch producer path has shortcuts. If one paying transaction can cover a
+   batch, the whole model leaks. Per-transaction enforcement and producer/peer
+   parity are mandatory.
+2. **Native validation cost without execution metering.** With no EVM and no
+   execution units, native order, prediction, contract and bridge proof checks
+   must be measured. If a low-byte transaction can consume high CPU, add a
+   fixed per-block-type weight or a hard cap; do not use wall-clock time.
+3. **Consensus block ceiling.** The 20 MiB consensus ceiling is much larger
+   than the 2 MiB production batch. Until those are aligned, a malicious
+   producer can force expensive 20 MiB validation on peers. Choose the ceiling
+   deliberately and price it conservatively.
+4. **Stuck transactions.** Simple fee-rate ordering with no replacement and no
+   child-pays-for-parent means a low-fee transaction can remain stuck while
+   blocks are full. Either add a minimal opt-in fee bump later or document the
+   resubmission/eviction path and wallet behaviour clearly.
+5. **Storage lifetime.** One-time fees plus hard caps limit growth but do not
+   create a dedicated perpetual storage fund. Future validators still pay
+   indefinite disk cost. Decide whether bounded retention or a later storage
+   endowment is required.
+6. **Fee schedule overflow and bounds.** `SlotData.feePool` is a `long`. Bound
+   per-epoch fees, per-transaction fees and weight before activation.
+
+**Economics: acceptable shape, not yet calibrated.**
+
+The model is fair in structure:
+
+- small ordinary payments stay at the current 1000 BIG floor;
+- large data and many-signature transactions pay for their extra resources;
+- overpayment becomes BIG change, so users do not lose excess fees;
+- fees go to all validators through the epoch pool, not to a hidden operator;
+- protocol messages needed for consensus are exempt and capped, not paid by
+  users through arbitrary hidden waivers.
+
+Economic risks remain:
+
+1. **Fee level is unknown until measured.** `minFeeFloor` and `feeRatePerKb`
+   must be set from validator CPU, bandwidth, database growth and BIG market
+   value. If too low, spam is still cheap; if too high, ordinary payments and
+   small users are excluded.
+2. **BIG price volatility.** A static BIG fee means the real resource price
+   changes when BIG price changes. v1 is predictable, but it needs periodic
+   review or a future deterministic adjustment design.
+3. **Proposer incentive.** Fees go to the shared epoch pool rather than the
+   block producer. That is fair across validators, but it gives a producer less
+   direct incentive to maximize fee-rate ordering. The node should still order
+   by fee rate, and the network should monitor whether blocks fill in fee-rate
+   order.
+4. **Token-only users.** Stablecoin users may hold no BIG. A fee sponsor solves
+   UX but creates a sponsor policy and liquidity decision. Document who pays,
+   how the sponsor is repaid and what happens if sponsorship stops.
+5. **Long-term storage.** One-time storage fees are simple and fair for current
+   block production, but they are not a perpetual storage endowment. Keep hard
+   caps conservative and revisit if archival cost becomes material.
+6. **No dynamic congestion fee.** Static fees avoid complexity and sudden fee
+   spikes, but users may overpay during quiet periods or underpay in a surge.
+   Fee-rate ordering handles priority; revisit a deterministic base fee only
+   after real congestion data.
+
+Verdict: **good simple v1 foundation, conditional on measurement, per-tx
+enforcement, block-ceiling review and a small fee-bump plan.** Do not describe
+it as economically final until Phase 0 data and operator approval exist.
+
+## 14. Recommendation
 
 Adopt a **simple Bitcoin-style weight fee** first:
 
