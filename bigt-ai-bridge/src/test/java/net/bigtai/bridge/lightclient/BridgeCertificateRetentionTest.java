@@ -28,10 +28,10 @@ class BridgeCertificateRetentionTest {
 
     @Test
     void pruningKeepsTheUsablePathAndDeletesUnrelatedCertificates() throws Exception {
-        Fixture f = new Fixture(20, 5000);
+        Fixture f = new Fixture(20, 50000);
         f.seedTrustedState(0, f.cp[0]);
         int deleted = BridgeProofService.pruneSavedCertificates("L0", f.params, f.proxy());
-        assertTrue(deleted >= 5000,
+        assertTrue(deleted >= 50000,
                 "unrelated historical certificates must be deleted (deleted " + deleted + ")");
         assertEquals(20, f.certificateCount(),
                 "only the furthest advancing path from the trusted state is retained");
@@ -39,16 +39,39 @@ class BridgeCertificateRetentionTest {
     }
 
     @Test
-    void withoutTrustedStatesPruningKeepsOnlyTheNewestBoundedRows() throws Exception {
-        Fixture f = new Fixture(5000, 0);
+    void catchUpBeyond512EpochsKeepsTheWholeGenesisPathEvenWithoutOwnBootstrap()
+            throws Exception {
+        // Production stores own-chain certificates and has no light-client
+        // bootstrap for its own chain. Retention must still keep the complete
+        // path from the genesis link rather than the newest 512 hops.
+        Fixture f = new Fixture(600, 0);
+        int deleted = BridgeProofService.pruneSavedCertificates("L0", f.params, f.proxy());
+        assertEquals(0, deleted, "a complete genesis path must not be pruned");
+        assertEquals(600, f.certificateCount(),
+                "all 600 links from genesis must be retained for catch-up");
+        assertTrue(f.hasPath(0, 600), "the path must still start at epoch 0 and reach 600");
+
+        // Even with a trusted state far ahead, the genesis path survives.
+        Fixture seeded = new Fixture(600, 0);
+        seeded.seedTrustedState(599, seeded.cp[599]);
+        BridgeProofService.pruneSavedCertificates("L0", seeded.params, seeded.proxy());
+        assertEquals(600, seeded.certificateCount());
+        assertTrue(seeded.hasPath(0, 600));
+    }
+
+    @Test
+    void withoutAnyUsablePathPruningKeepsOnlyTheNewestBoundedRows() throws Exception {
+        // Disconnected rows (no genesis-rooted path and no trusted state) cannot
+        // form a catch-up chain, so retention stays bounded to the newest rows.
+        Fixture f = new Fixture(0, 5000);
         int deleted = BridgeProofService.pruneSavedCertificates("L0", f.params, f.proxy());
         assertEquals(5000 - BridgeProofService.MAX_RETAINED_CERTIFICATES, deleted,
-                "a store with no readable trusted state must stay bounded");
+                "an unusable certificate set must stay bounded");
         assertEquals(BridgeProofService.MAX_RETAINED_CERTIFICATES, f.certificateCount());
-        assertTrue(f.certificateEpochs().contains(5000L),
+        assertTrue(f.certificateEpochs().contains(5999L),
                 "the newest certificate must be retained");
-        assertTrue(!f.certificateEpochs().contains(1L),
-                "the oldest certificate must be pruned");
+        assertTrue(!f.certificateEpochs().contains(1000L),
+                "the oldest certificate must be pruned when no path exists");
     }
 
     @Test

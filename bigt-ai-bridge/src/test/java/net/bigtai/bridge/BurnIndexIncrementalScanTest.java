@@ -1,6 +1,8 @@
 package net.bigtai.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
@@ -21,8 +23,10 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
+import net.bigtai.exception.BlockStoreException;
 import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.data.AnchorRecord;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -98,6 +102,148 @@ class BurnIndexIncrementalScanTest {
         assertEquals(102L, fake.intervalRequests.get(1)[1]);
     }
 
+    @Test
+    void indexedBurnBuildsItsProofFromConfirmedHashes() throws Exception {
+        TestParams params = new TestParams();
+        Fixture fake = new Fixture(params);
+        for (int height = 1; height <= 100; height++) {
+            fake.addBlock(height, emptyBlock(params, height));
+        }
+        Block burn = burnBlock(params, "burn-proof", "recipient-p");
+        fake.addBlock(101, burn);
+        AnchorService service = service(params);
+        List<Sha256Hash> confirmed = List.of(burn.getHash());
+        Object plan = collectPlan(service, fake.proxy(), 101L, confirmed);
+        List<?> regular = regularPlanEntries(plan);
+        assertEquals(1, regular.size(), "the indexed burn must be in the regular plan");
+        assertNotNull(proofOf(regular.get(0)),
+                "confirmed hashes must exercise proof building, not skip it");
+    }
+
+    @Test
+    void reorgedBurnIsReindexedInsteadOfKeptForever() throws Exception {
+        TestParams params = new TestParams();
+        Fixture fake = new Fixture(params);
+        for (int height = 1; height <= 100; height++) {
+            fake.addBlock(height, emptyBlock(params, height));
+        }
+        Block original = burnBlock(params, "burn-reorg-a", "recipient-a");
+        fake.addBlock(101, original);
+        AnchorService service = service(params);
+        List<LayerAnchor.AnchorBurn> before = collect(service, fake.proxy(), 101L);
+        assertEquals(1, before.size());
+        String oldRecipient = before.get(0).getRecipient();
+        String oldVaultRef = before.get(0).getVaultRef();
+        assertEquals(0L, fake.intervalRequests.get(0)[0]);
+
+        Block replacement = burnBlock(params, "burn-reorg-b", "recipient-b");
+        fake.replaceBlock(101, original, replacement);
+        List<LayerAnchor.AnchorBurn> afterReorg = collect(service, fake.proxy(), 102L);
+        assertEquals(1, afterReorg.size(), "the reorged block's burn must replace the old one");
+        assertTrue(!oldRecipient.equals(afterReorg.get(0).getRecipient())
+                        || !oldVaultRef.equals(afterReorg.get(0).getVaultRef()),
+                "the reorged burn must come from the replacement block");
+        assertEquals(0L, fake.intervalRequests.get(fake.intervalRequests.size() - 1)[0],
+                "a cursor whose reward hash changed must reset and rescan");
+    }
+
+    @Test
+    void missingBlockBodyDefersWithoutAdvancingTheCursor() throws Exception {
+        TestParams params = new TestParams();
+        Fixture fake = new Fixture(params);
+        for (int height = 1; height <= 100; height++) {
+            fake.addBlock(height, emptyBlock(params, height));
+        }
+        Block burn = burnBlock(params, "burn-missing-body", "recipient-a");
+        fake.addBlock(101, burn);
+        fake.hideBody(burn.getHash());
+        AnchorService service = service(params);
+        assertThrows(BlockStoreException.class, () -> collect(service, fake.proxy(), 101L),
+                "a missing body must defer instead of skipping the block");
+        fake.restoreBody(burn.getHash(), burn);
+        List<LayerAnchor.AnchorBurn> recovered = collect(service, fake.proxy(), 101L);
+        assertEquals(1, recovered.size(),
+                "the deferred height must be rescanned once the body is readable");
+    }
+
+    @Test
+    void confirmationReadErrorDefersAndKeepsTheIndexedBurn() throws Exception {
+        TestParams params = new TestParams();
+        Fixture fake = new Fixture(params);
+        for (int height = 1; height <= 100; height++) {
+            fake.addBlock(height, emptyBlock(params, height));
+        }
+        Block burn = burnBlock(params, "burn-read-error", "recipient-a");
+        fake.addBlock(101, burn);
+        AnchorService service = service(params);
+        assertEquals(1, collect(service, fake.proxy(), 101L).size());
+        fake.failIsBlockConfirmed = true;
+        assertThrows(Exception.class, () -> collect(service, fake.proxy(), 102L),
+                "a temporary confirmation read error must defer, not delete the burn");
+        fake.failIsBlockConfirmed = false;
+        assertEquals(1, collect(service, fake.proxy(), 102L).size(),
+                "the indexed burn must remain after the read error clears");
+    }
+
+    @Test
+    void committedAnchorsAreIndexedIncrementallyAndNeverLoadedAllAtOnce() throws Exception {
+        TestParams params = new TestParams();
+        Fixture fake = new Fixture(params);
+        for (int height = 1; height <= 100; height++) {
+            fake.addBlock(height, emptyBlock(params, height));
+        }
+        Block firstBurn = burnBlock(params, "burn-committed", "recipient-c");
+        fake.addBlock(101, firstBurn);
+        LayerAnchor.AnchorBurn first = BridgeBurnInfo.fromBytes(
+                firstBurn.getTransactions().get(0).getData()).toAnchorBurn();
+        AnchorRecord firstAnchor = new AnchorRecord(params.getChainId(),
+                Sha256Hash.of("anchor-head-1".getBytes()), 50L,
+                Sha256Hash.of("anchor-root-1".getBytes()), "sig",
+                Sha256Hash.of("anchor-block-1".getBytes()), true);
+        firstAnchor.setBurnJson(AnchorBurnList.toJson(List.of(first)));
+        fake.addAnchor(firstAnchor);
+
+        AnchorService service = service(params);
+        assertEquals(0, collect(service, fake.proxy(), 101L).size(),
+                "a burn already committed by a confirmed anchor record must be excluded");
+        assertEquals(0, fake.getAllAnchorsCalls,
+                "posting must never call getAllAnchors() over all history");
+
+        Block secondBurn = burnBlock(params, "burn-after-anchor", "recipient-d");
+        fake.addBlock(102, secondBurn);
+        AnchorService restarted = service(params);
+        assertEquals(1, collect(restarted, fake.proxy(), 102L).size(),
+                "only the new uncommitted burn must remain after a restart");
+        assertEquals(0, fake.getAllAnchorsCalls,
+                "the committed-burn index must scan anchor rows incrementally");
+        assertTrue(fake.anchorPageRequests.size() >= 2);
+        long resumeHeight = fake.anchorPageRequests.get(
+                fake.anchorPageRequests.size() - 1);
+        assertTrue(resumeHeight >= 50L,
+                "anchor row scanning must resume from the durable cursor, not height 0 (got "
+                        + resumeHeight + ")");
+    }
+
+    private static Object collectPlan(AnchorService service, BlockStoreInterface store,
+            long upToHeight, List<Sha256Hash> confirmedHashes) throws Exception {
+        Method method = AnchorService.class.getDeclaredMethod("collectBurnPlan",
+                BlockStoreInterface.class, long.class, List.class);
+        method.setAccessible(true);
+        return method.invoke(service, store, upToHeight, confirmedHashes);
+    }
+
+    private static List<?> regularPlanEntries(Object plan) throws Exception {
+        Method method = plan.getClass().getDeclaredMethod("regular");
+        method.setAccessible(true);
+        return (List<?>) method.invoke(plan);
+    }
+
+    private static Object proofOf(Object confirmedBurn) throws Exception {
+        Field field = confirmedBurn.getClass().getDeclaredField("proof");
+        field.setAccessible(true);
+        return field.get(confirmedBurn);
+    }
+
     private static AnchorService service(TestParams params) throws Exception {
         AnchorService service = new AnchorService();
         Field f = AnchorService.class.getDeclaredField("networkParameters");
@@ -111,10 +257,17 @@ class BurnIndexIncrementalScanTest {
         Method collect = AnchorService.class.getDeclaredMethod("collectConfirmedBurns",
                 BlockStoreInterface.class, long.class);
         collect.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        List<LayerAnchor.AnchorBurn> burns =
-                (List<LayerAnchor.AnchorBurn>) collect.invoke(service, store, upToHeight);
-        return burns;
+        try {
+            @SuppressWarnings("unchecked")
+            List<LayerAnchor.AnchorBurn> burns =
+                    (List<LayerAnchor.AnchorBurn>) collect.invoke(service, store, upToHeight);
+            return burns;
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            if (failure.getCause() instanceof Exception cause) {
+                throw cause;
+            }
+            throw failure;
+        }
     }
 
     private static Block emptyBlock(TestParams params, int height) {
@@ -147,7 +300,13 @@ class BurnIndexIncrementalScanTest {
         private final Map<Sha256Hash, Long> chainlengths = new HashMap<>();
         private final Map<String, byte[]> posState = new HashMap<>();
         private final List<long[]> intervalRequests = new ArrayList<>();
+        private final Map<Sha256Hash, AnchorRecord> anchorsByBlockHash = new LinkedHashMap<>();
+        private final List<AnchorRecord> anchorRows = new ArrayList<>();
+        private final List<Long> anchorPageRequests = new ArrayList<>();
+        private int getAllAnchorsCalls;
         private long blockReads;
+        private boolean failIsBlockConfirmed;
+        private final java.util.Set<Sha256Hash> hiddenBodies = new java.util.HashSet<>();
 
         Fixture(TestParams params) {
             this.params = params;
@@ -160,6 +319,52 @@ class BurnIndexIncrementalScanTest {
             chainlengths.put(block.getHash(), height);
         }
 
+        void replaceBlock(long height, Block previous, Block replacement) {
+            blocks.remove(previous.getHash());
+            chainlengths.remove(previous.getHash());
+            addBlock(height, replacement);
+        }
+
+        void addAnchor(AnchorRecord anchor) {
+            anchorsByBlockHash.put(anchor.getBlockHash(), anchor);
+            anchorRows.add(anchor);
+        }
+
+        private List<AnchorRecord> anchorsByChainId(String chainId, long sinceHeight,
+                String sinceBlockHash, int limit) {
+            anchorPageRequests.add(sinceHeight);
+            List<AnchorRecord> out = new ArrayList<>();
+            for (AnchorRecord anchor : anchorRows) {
+                if (!anchor.getChainId().equals(chainId)) {
+                    continue;
+                }
+                String hash = anchor.getBlockHash().toString();
+                if (sinceHeight < 0) {
+                    out.add(anchor);
+                } else if (sinceBlockHash == null) {
+                    if (anchor.getL1Height() >= sinceHeight) {
+                        out.add(anchor);
+                    }
+                } else if (anchor.getL1Height() > sinceHeight
+                        || (anchor.getL1Height() == sinceHeight
+                                && hash.compareTo(sinceBlockHash) > 0)) {
+                    out.add(anchor);
+                }
+            }
+            out.sort(java.util.Comparator.comparingLong(AnchorRecord::getL1Height)
+                    .thenComparing(a -> a.getBlockHash().toString()));
+            return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
+        }
+
+        void hideBody(Sha256Hash hash) {
+            hiddenBodies.add(hash);
+        }
+
+        void restoreBody(Sha256Hash hash, Block block) {
+            hiddenBodies.remove(hash);
+            blocks.put(hash, block);
+        }
+
         BlockStoreInterface proxy() {
             return (BlockStoreInterface) Proxy.newProxyInstance(
                     BurnIndexIncrementalScanTest.class.getClassLoader(),
@@ -168,9 +373,16 @@ class BurnIndexIncrementalScanTest {
                         switch (name) {
                             case "get": {
                                 blockReads++;
-                                return blocks.get(args[0]);
+                                Sha256Hash requested = (Sha256Hash) args[0];
+                                if (hiddenBodies.contains(requested)) {
+                                    return null;
+                                }
+                                return blocks.get(requested);
                             }
                             case "isBlockConfirmed":
+                                if (failIsBlockConfirmed) {
+                                    throw new BlockStoreException("temporary read failure");
+                                }
                                 return blocks.containsKey(args[0]);
                             case "getBlocksInChainlengthInterval": {
                                 long from = (Long) args[0];
@@ -233,6 +445,21 @@ class BurnIndexIncrementalScanTest {
                                 }
                                 return out;
                             }
+                            case "getAnchorsByChainId": {
+                                String chainId = (String) args[0];
+                                long sinceHeight = (Long) args[1];
+                                if (args.length >= 4) {
+                                    return anchorsByChainId(chainId, sinceHeight,
+                                            (String) args[2], (Integer) args[3]);
+                                }
+                                return anchorsByChainId(chainId, sinceHeight, null,
+                                        (Integer) args[2]);
+                            }
+                            case "getAnchorByBlockHash":
+                                return anchorsByBlockHash.get(args[0]);
+                            case "getAllAnchors":
+                                getAllAnchorsCalls++;
+                                return new ArrayList<AnchorRecord>();
                             case "getParams":
                                 return params;
                             default:

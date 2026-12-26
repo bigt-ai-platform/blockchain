@@ -523,7 +523,7 @@ public class BridgeService {
         if (chainId == null || bridgeConfiguration.getVaults() == null) {
             return global;
         }
-        BridgeConfiguration.ChainVault chain = bridgeConfiguration.getVaults().get(chainId);
+        BridgeConfiguration.ChainVault chain = findChainVault(bridgeConfiguration, chainId);
         if (chain == null || !chain.isConfigured()) {
             return global;
         }
@@ -549,6 +549,29 @@ public class BridgeService {
 
     private static boolean hasText(String value) {
         return value != null && !value.isEmpty();
+    }
+
+    /**
+     * Environment-bound map keys are lowercased by Spring Boot, while chain
+     * ids include uppercase names such as {@code SOCIAL}. Resolve the exact
+     * key first and then fall back to a case-insensitive match.
+     */
+    private static BridgeConfiguration.ChainVault findChainVault(
+            BridgeConfiguration configuration, String chainId) {
+        if (configuration == null || configuration.getVaults() == null || chainId == null) {
+            return null;
+        }
+        BridgeConfiguration.ChainVault exact = configuration.getVaults().get(chainId);
+        if (exact != null) {
+            return exact;
+        }
+        for (Map.Entry<String, BridgeConfiguration.ChainVault> entry
+                : configuration.getVaults().entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(chainId)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
     /** Legacy/default settings (global, else the first configured per-chain entry). */

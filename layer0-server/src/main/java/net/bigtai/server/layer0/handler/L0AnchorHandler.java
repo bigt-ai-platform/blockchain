@@ -618,8 +618,12 @@ public class L0AnchorHandler implements BlockTypeHandler {
                             continue;
                         }
                         keys.add("anchor-burn:" + anchor.getChainId() + ":"
-                                + burn.getVaultRef() + ":" + burn.getAmount() + ":"
-                                + burn.getTokenIdHex() + ":" + burn.getRecipient());
+                                + (burn.getVaultRef() == null ? ""
+                                        : burn.getVaultRef().toLowerCase(java.util.Locale.ROOT)) + ":"
+                                + burn.getAmount() + ":"
+                                + net.bigtai.bridge.BridgeBurnInfo
+                                        .normalizeTokenId(burn.getTokenIdHex()) + ":"
+                                + burn.getRecipient());
                     }
                 }
                 return keys;

@@ -112,6 +112,16 @@
 #     C4 startup guard refuses >= M matching keys in production). The legacy
 #     BRIDGE_VAULT_PUBKEY / BRIDGE_VAULT_PRIKEY single-key form is still
 #     accepted for old/test chains,
+#   BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEX / _VAULTPRIKEYHEX /
+#     _VAULTPUBKEYHEXLIST / _VAULTPRIKEYHEXLIST / _VAULTM / _VAULTOPERATORURLS
+#     (optional per-destination-chain vault custody, e.g. ORDERMATCH and
+#     SOCIAL on one L0 mesh; each entry overrides the global vault settings for
+#     that chain and absent entries inherit them. Values are preserved from the
+#     live container on a restart when not supplied),
+#   BRIDGE_VAULTS_<CHAIN>_OPERATOR_PRIKEYS (optional CSV parallel to L0_HOSTS
+#     with ONE per-chain operator signing key per node; forwarded as that
+#     chain's VAULTPRIKEYHEXLIST so one L0 mesh can hold distinct M-of-N
+#     custody keys for several destination chains),
 #   BRIDGE_BOOTSTRAP_STATES (light-client mode; on L0 one entry per source L1
 #     chain "chainId=0:<genesisHash>:<validatorSetHex>" separated by ';',
 #     sourced from each chain's getBridgeBootstrapState and identical on every
@@ -345,6 +355,19 @@ VAULT_OPERATOR_PRIKEYS=()
 if [ -n "$BRIDGE_VAULT_OPERATOR_PRIKEYS" ]; then
     IFS=',' read -ra VAULT_OPERATOR_PRIKEYS <<< "$BRIDGE_VAULT_OPERATOR_PRIKEYS"
     [ "${#VAULT_OPERATOR_PRIKEYS[@]}" -eq "${#HOSTS[@]}" ] || die "BRIDGE_VAULT_OPERATOR_PRIKEYS (${#VAULT_OPERATOR_PRIKEYS[@]}) must match L0_HOSTS (${#HOSTS[@]})"
+fi
+# Optional per-host, per-chain C4 operator vault keys (CSV parallel to
+# L0_HOSTS for each BRIDGE_VAULTS_<CHAIN>_OPERATOR_PRIKEYS).
+BRIDGE_VAULT_CHAIN_OPERATOR_CHAINS=()
+if command -v compgen >/dev/null 2>&1; then
+    while IFS= read -r _chain_key_var; do
+        [ -n "$_chain_key_var" ] || continue
+        _chain_name="${_chain_key_var#BRIDGE_VAULTS_}"
+        _chain_name="${_chain_name%_OPERATOR_PRIKEYS}"
+        IFS=',' read -ra _chain_keys <<< "${!_chain_key_var}"
+        [ "${#_chain_keys[@]}" -eq "${#HOSTS[@]}" ] || die "$_chain_key_var (${#_chain_keys[@]}) must match L0_HOSTS (${#HOSTS[@]})"
+        BRIDGE_VAULT_CHAIN_OPERATOR_CHAINS+=("$_chain_name")
+    done < <(compgen -e | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_OPERATOR_PRIKEYS$' | sort)
 fi
 # Optional per-host validator keystore files + password files (CSV, same
 # order as L0_HOSTS; pass.md §5). Singular POS_VALIDATOR_KEYFILE /
@@ -962,6 +985,15 @@ start_one() { # $1=host-index
         fi
         log "${host} (${adv}): bridge enabled (vault pubkey ${vault_pub:0:16}…)"
     fi
+    local per_chain_bridge_env
+    per_chain_bridge_env="$(per_chain_vault_env_args "$host" "$idx" "$cname")"
+    if [ -n "$per_chain_bridge_env" ]; then
+        if [ -z "$bridge_env" ]; then
+            bridge_env="-e BRIDGE_ACTIVE=true"
+        fi
+        bridge_env="${bridge_env} ${per_chain_bridge_env}"
+        log "${host} (${adv}): per-chain bridge vault custody configuration passed"
+    fi
     # Genesis distribution: a chain minted from a per-address CSV needs that
     # file for its WHOLE lifetime, not only when the genesis block is first
     # created — the server calls UtilGeneseBlock.createGenesis at runtime (e.g.
@@ -1310,6 +1342,39 @@ live_env_value() {
     [ "$rc" -eq 255 ] && echo "[prod] WARN $1: ssh failed reading live $3 after retries" >&2
     printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
     return 0
+}
+
+# Per-chain bridge vault custody: pass every BRIDGE_VAULTS_<CHAIN>_<FIELD>
+# variable through to the container, or preserve the live container's values on
+# a restart/upgrade when the operator did not supply them again. Values are
+# never logged.
+per_chain_vault_env_args() {
+    local host=$1 idx=$2 cname=$3 v out="" live line
+    if command -v compgen >/dev/null 2>&1; then
+        while IFS= read -r v; do
+            [ -n "$v" ] || continue
+            out="${out} -e ${v}='${!v}'"
+        done < <(compgen -e | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)$' | sort)
+    fi
+    if [ -z "$out" ]; then
+        live="$(remote "$host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $cname 2>/dev/null | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)='" || true)"
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            v=${line%%=*}
+            out="${out} -e ${v}='${line#*=}'"
+        done <<< "$live"
+    fi
+    local chain key_var keys key
+    for chain in "${BRIDGE_VAULT_CHAIN_OPERATOR_CHAINS[@]}"; do
+        key_var="BRIDGE_VAULTS_${chain}_OPERATOR_PRIKEYS"
+        keys=()
+        IFS=',' read -ra keys <<< "${!key_var}"
+        key="${keys[$idx]:-}"
+        if [ -n "$key" ]; then
+            out="${out} -e BRIDGE_VAULTS_${chain}_VAULTPRIKEYHEXLIST='${key}'"
+        fi
+    done
+    printf '%s' "$out"
 }
 
 # One bind-mount of the live container, re-applied when the operator did not

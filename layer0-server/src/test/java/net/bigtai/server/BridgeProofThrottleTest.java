@@ -6,8 +6,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -18,8 +16,9 @@ import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
- * Item 2 (2026-12-26 review): bridge proof/update requests run
- * single-flight with a minimum interval and return 429 on excess calls.
+ * Item 2 (2026-12-26 review): bridge proof/update requests run single-flight
+ * per caller with a minimum interval and return 429 on excess calls. One busy
+ * caller must not starve an unrelated bridge caller.
  */
 class BridgeProofThrottleTest {
 
@@ -44,22 +43,30 @@ class BridgeProofThrottleTest {
         return response;
     }
 
-    private static boolean throttled(DispatcherController controller, AtomicBoolean running,
-            AtomicLong lastRunMs, HttpServletResponse response) throws Exception {
+    private static boolean throttled(DispatcherController controller, String caller,
+            HttpServletResponse response) throws Exception {
         Method method = DispatcherController.class.getDeclaredMethod("bridgeReadThrottled",
-                AtomicBoolean.class, AtomicLong.class, HttpServletResponse.class,
-                Stopwatch.class, String.class);
+                String.class, String.class, HttpServletResponse.class, Stopwatch.class);
         method.setAccessible(true);
-        return (Boolean) method.invoke(controller, running, lastRunMs, response,
-                Stopwatch.createStarted(), "getBridgeProof");
+        return (Boolean) method.invoke(controller, "getBridgeProof", caller, response,
+                Stopwatch.createStarted());
+    }
+
+    private static void end(DispatcherController controller, String caller) throws Exception {
+        Method method = DispatcherController.class.getDeclaredMethod("endBridgeRead",
+                String.class, String.class);
+        method.setAccessible(true);
+        method.invoke(controller, "getBridgeProof", caller);
     }
 
     @Test
-    void anInFlightRequestRejectsConcurrentCallersWith429() throws Exception {
+    void anInFlightRequestRejectsConcurrentCallsFromTheSameCallerWith429() throws Exception {
         DispatcherController controller = new DispatcherController();
         StringBuilder body = new StringBuilder();
-        assertTrue(throttled(controller, new AtomicBoolean(true), new AtomicLong(0L),
-                responseCapturingBody(body)));
+        assertFalse(throttled(controller, "198.51.100.1", responseCapturingBody(body)),
+                "first request is admitted");
+        assertTrue(throttled(controller, "198.51.100.1", responseCapturingBody(body)),
+                "a second concurrent request from the same caller must be rejected");
         assertTrue(body.toString().contains("429"),
                 "an in-flight bridge proof request must answer 429: " + body);
     }
@@ -67,10 +74,12 @@ class BridgeProofThrottleTest {
     @Test
     void aCallInsideTheMinimumIntervalIsRejectedWith429() throws Exception {
         DispatcherController controller = new DispatcherController();
+        StringBuilder firstBody = new StringBuilder();
+        assertFalse(throttled(controller, "198.51.100.2", responseCapturingBody(firstBody)));
+        end(controller, "198.51.100.2");
         StringBuilder body = new StringBuilder();
-        AtomicLong last = new AtomicLong(System.currentTimeMillis());
-        assertTrue(throttled(controller, new AtomicBoolean(false), last,
-                responseCapturingBody(body)));
+        assertTrue(throttled(controller, "198.51.100.2", responseCapturingBody(body)),
+                "a call inside the interval must be rejected");
         assertTrue(body.toString().contains("429"));
     }
 
@@ -78,8 +87,19 @@ class BridgeProofThrottleTest {
     void aFreshRequestIsAdmitted() throws Exception {
         DispatcherController controller = new DispatcherController();
         StringBuilder body = new StringBuilder();
-        assertFalse(throttled(controller, new AtomicBoolean(false), new AtomicLong(0L),
-                responseCapturingBody(body)));
+        assertFalse(throttled(controller, "198.51.100.3", responseCapturingBody(body)));
         assertTrue(body.length() == 0);
+    }
+
+    @Test
+    void oneBusyCallerDoesNotStarveAnotherCaller() throws Exception {
+        DispatcherController controller = new DispatcherController();
+        StringBuilder body = new StringBuilder();
+        assertFalse(throttled(controller, "198.51.100.4", responseCapturingBody(body)),
+                "busy caller admitted");
+        assertTrue(throttled(controller, "198.51.100.4", responseCapturingBody(body)),
+                "busy caller is rate limited");
+        assertFalse(throttled(controller, "203.0.113.9", responseCapturingBody(body)),
+                "a different caller must still be admitted while the first is throttled");
     }
 }

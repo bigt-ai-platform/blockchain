@@ -128,21 +128,58 @@ public class DispatcherController extends BaseDispatcherController {
 	 * processPegOut uses.
 	 */
 	static final long BRIDGE_PROOF_MIN_INTERVAL_MS = 250L;
-	private final java.util.concurrent.atomic.AtomicBoolean getBridgeProofRunning =
-			new java.util.concurrent.atomic.AtomicBoolean();
-	private final java.util.concurrent.atomic.AtomicLong getBridgeProofLastRunMs =
-			new java.util.concurrent.atomic.AtomicLong();
-	private final java.util.concurrent.atomic.AtomicBoolean getBridgeUpdateRunning =
-			new java.util.concurrent.atomic.AtomicBoolean();
-	private final java.util.concurrent.atomic.AtomicLong getBridgeUpdateLastRunMs =
-			new java.util.concurrent.atomic.AtomicLong();
+	static final int MAX_BRIDGE_READ_CALLERS = 1024;
+	private final java.util.concurrent.ConcurrentHashMap<String, BridgeReadSlot>
+			bridgeReadSlots = new java.util.concurrent.ConcurrentHashMap<>();
 
-	private boolean bridgeReadThrottled(java.util.concurrent.atomic.AtomicBoolean running,
-			java.util.concurrent.atomic.AtomicLong lastRunMs, HttpServletResponse response,
-			Stopwatch watch, String reqCmdName) throws Exception {
+	private static final class BridgeReadSlot {
+		final java.util.concurrent.atomic.AtomicBoolean running =
+				new java.util.concurrent.atomic.AtomicBoolean();
+		final java.util.concurrent.atomic.AtomicLong lastRunMs =
+				new java.util.concurrent.atomic.AtomicLong();
+	}
+
+	private BridgeReadSlot bridgeReadSlot(String reqCmdName, String caller) {
+		String key = reqCmdName + "|" + (caller == null ? "" : caller);
+		BridgeReadSlot existing = bridgeReadSlots.get(key);
+		if (existing != null) {
+			return existing;
+		}
+		if (bridgeReadSlots.size() >= MAX_BRIDGE_READ_CALLERS) {
+			long now = System.currentTimeMillis();
+			bridgeReadSlots.entrySet().removeIf(entry ->
+					!entry.getValue().running.get()
+							&& now - entry.getValue().lastRunMs.get()
+									>= BRIDGE_PROOF_MIN_INTERVAL_MS);
+		}
+		if (bridgeReadSlots.size() >= MAX_BRIDGE_READ_CALLERS) {
+			// Every slot is recent or in flight: evict the least recently
+			// used idle caller so a flood of addresses cannot grow the map
+			// without bound.
+			java.util.Map.Entry<String, BridgeReadSlot> oldest = null;
+			for (java.util.Map.Entry<String, BridgeReadSlot> entry
+					: bridgeReadSlots.entrySet()) {
+				if (entry.getValue().running.get()) {
+					continue;
+				}
+				if (oldest == null || entry.getValue().lastRunMs.get()
+						< oldest.getValue().lastRunMs.get()) {
+					oldest = entry;
+				}
+			}
+			if (oldest != null) {
+				bridgeReadSlots.remove(oldest.getKey(), oldest.getValue());
+			}
+		}
+		return bridgeReadSlots.computeIfAbsent(key, k -> new BridgeReadSlot());
+	}
+
+	private boolean bridgeReadThrottled(String reqCmdName, String caller,
+			HttpServletResponse response, Stopwatch watch) throws Exception {
+		BridgeReadSlot slot = bridgeReadSlot(reqCmdName, caller);
 		long now = System.currentTimeMillis();
-		if (now - lastRunMs.get() < BRIDGE_PROOF_MIN_INTERVAL_MS
-				|| !running.compareAndSet(false, true)) {
+		if (now - slot.lastRunMs.get() < BRIDGE_PROOF_MIN_INTERVAL_MS
+				|| !slot.running.compareAndSet(false, true)) {
 			net.bigtai.response.AbstractResponse throttled = ErrorResponse.create(429);
 			throttled.setMessage(reqCmdName + " is rate-limited; retry later");
 			this.outPrintJSONString(response, throttled, watch, reqCmdName);
@@ -151,10 +188,10 @@ public class DispatcherController extends BaseDispatcherController {
 		return false;
 	}
 
-	private void endBridgeRead(java.util.concurrent.atomic.AtomicBoolean running,
-			java.util.concurrent.atomic.AtomicLong lastRunMs) {
-		lastRunMs.set(System.currentTimeMillis());
-		running.set(false);
+	private void endBridgeRead(String reqCmdName, String caller) {
+		BridgeReadSlot slot = bridgeReadSlot(reqCmdName, caller);
+		slot.lastRunMs.set(System.currentTimeMillis());
+		slot.running.set(false);
 	}
 
 	static int clampAnchorQueryLimit(Object requested) {
@@ -333,8 +370,8 @@ public class DispatcherController extends BaseDispatcherController {
 			return true;
 		}
 		case getBridgeProof: {
-			if (bridgeReadThrottled(getBridgeProofRunning, getBridgeProofLastRunMs,
-					httpServletResponse, watch, reqCmdName)) {
+			if (bridgeReadThrottled(reqCmdName, currentCaller(),
+					httpServletResponse, watch)) {
 				return true;
 			}
 			try {
@@ -378,13 +415,13 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
 			}
 			} finally {
-				endBridgeRead(getBridgeProofRunning, getBridgeProofLastRunMs);
+				endBridgeRead(reqCmdName, currentCaller());
 			}
 			return true;
 		}
 		case getBridgeUpdate: {
-			if (bridgeReadThrottled(getBridgeUpdateRunning, getBridgeUpdateLastRunMs,
-					httpServletResponse, watch, reqCmdName)) {
+			if (bridgeReadThrottled(reqCmdName, currentCaller(),
+					httpServletResponse, watch)) {
 				return true;
 			}
 			try {
@@ -421,7 +458,7 @@ public class DispatcherController extends BaseDispatcherController {
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
 			}
 			} finally {
-				endBridgeRead(getBridgeUpdateRunning, getBridgeUpdateLastRunMs);
+				endBridgeRead(reqCmdName, currentCaller());
 			}
 			return true;
 		}

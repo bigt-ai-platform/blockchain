@@ -165,7 +165,15 @@ vault configuration plus ONE vault private key
 (`BRIDGE_VAULT_OPERATOR_PRIKEYS` is a per-host CSV parallel to `L0_HOSTS`),
 and pass `BRIDGE_VAULT_OPERATOR_URLS` with the L0 operator API bases. A
 production node holding `>= vaultM` matching keys now refuses to start; do not
-set `bridge.allowColocatedVaultKeys=true` in production.
+set `bridge.allowColocatedVaultKeys=true` in production. When one L0 mesh
+releases for several destination chains, configure custody per chain with
+`BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEXLIST`, `..._VAULTM`,
+`..._VAULTOPERATORURLS` and the per-host CSV
+`BRIDGE_VAULTS_<CHAIN>_OPERATOR_PRIKEYS` (one key per L0 host, in `L0_HOSTS`
+order; also the single-key `..._VAULTPUBKEYHEX` / `..._VAULTPRIKEYHEX` and
+explicit `..._VAULTPRIKEYHEXLIST` forms). `prod.sh` forwards these per-chain
+settings to every L0 container and preserves the live values on restart; an
+absent chain entry inherits the global vault configuration.
 
 The sixth-pass (2026-12-25) rules are also genesis-fixed and require the same
 image on every node: the bridge recent-start window is measured from the

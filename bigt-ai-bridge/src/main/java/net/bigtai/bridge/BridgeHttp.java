@@ -21,7 +21,58 @@ import net.bigtai.utils.OkHttp3Util;
  */
 public final class BridgeHttp {
 
+    /** Finding 6 (2026-12-26 review): bounded retries with backoff on HTTP 429. */
+    static final int MAX_RATE_LIMIT_RETRIES = 2;
+    static final long RATE_LIMIT_BACKOFF_MS = 100L;
+
     private BridgeHttp() {
+    }
+
+    private static boolean isRateLimited(Throwable error) {
+        return error instanceof net.bigtai.exception.ServerErrorException server
+                && server.getCode() == 429;
+    }
+
+    private static byte[] postWithRateLimitRetry(String url, String body, long timeoutMillis,
+            long deadlineNanos) throws IOException {
+        int retries = 0;
+        while (true) {
+            long effectiveTimeout = timeoutMillis;
+            if (deadlineNanos != Long.MAX_VALUE) {
+                long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+                if (remainingMs <= 0) {
+                    throw new IOException("bridge request deadline exceeded");
+                }
+                effectiveTimeout = timeoutMillis > 0
+                        ? Math.min(timeoutMillis, remainingMs)
+                        : remainingMs;
+            }
+            try {
+                return effectiveTimeout > 0
+                        ? OkHttp3Util.postAndGetBlock(url, body, Math.max(1L, effectiveTimeout))
+                        : OkHttp3Util.postAndGetBlock(url, body);
+            } catch (RuntimeException error) {
+                if (!isRateLimited(error) || retries >= MAX_RATE_LIMIT_RETRIES) {
+                    throw error;
+                }
+                long backoffMs = RATE_LIMIT_BACKOFF_MS * (1L << retries);
+                retries++;
+                if (deadlineNanos != Long.MAX_VALUE) {
+                    long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+                    if (remainingMs <= 0) {
+                        throw new IOException(
+                                "bridge request rate-limited until deadline", error);
+                    }
+                    backoffMs = Math.min(backoffMs, Math.max(1L, remainingMs));
+                }
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("bridge request retry interrupted", interrupted);
+                }
+            }
+        }
     }
 
     /**
@@ -68,12 +119,10 @@ public final class BridgeHttp {
                 String url = AnchorConfiguration.paths(List.of(base), reqCmd)[0];
                 byte[] raw;
                 if (bounded) {
-                    long remainingMs = Math.max(1L,
-                            (deadlineNanos - System.nanoTime()) / 1_000_000L);
-                    raw = OkHttp3Util.postAndGetBlock(url, body,
-                            Math.min(BOUNDED_ATTEMPT_TIMEOUT_MS, remainingMs));
+                    raw = postWithRateLimitRetry(url, body, BOUNDED_ATTEMPT_TIMEOUT_MS,
+                            deadlineNanos);
                 } else {
-                    raw = OkHttp3Util.postAndGetBlock(url, body);
+                    raw = postWithRateLimitRetry(url, body, 0L, Long.MAX_VALUE);
                 }
                 if (raw != null && raw.length > 0) {
                     if (verifier == null || verifier.test(raw)) {
@@ -135,7 +184,8 @@ public final class BridgeHttp {
                     }
                     attemptTimeoutMs = Math.min(timeoutMs, Math.max(1L, remainingMs));
                 }
-                byte[] raw = OkHttp3Util.postAndGetBlock(url, body, attemptTimeoutMs);
+                byte[] raw = postWithRateLimitRetry(url, body, attemptTimeoutMs,
+                        bounded ? deadlineNanos : Long.MAX_VALUE);
                 if (raw != null && raw.length > 0) {
                     if (verifier == null || verifier.test(raw)) {
                         return raw;

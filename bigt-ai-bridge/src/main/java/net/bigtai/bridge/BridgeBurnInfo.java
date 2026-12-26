@@ -39,6 +39,17 @@ public class BridgeBurnInfo {
     private static final java.util.regex.Pattern CANONICAL_TOKEN_ID =
             java.util.regex.Pattern.compile("([0-9a-f]{2}){1,32}");
 
+    /** Canonical lowercase-hex token id check shared by burn/anchor validation. */
+    public static boolean isCanonicalTokenId(String tokenIdHex) {
+        return tokenIdHex != null && CANONICAL_TOKEN_ID.matcher(tokenIdHex).matches();
+    }
+
+    /** Normalize a token id for conflict/replay keys so case cannot fork them. */
+    public static String normalizeTokenId(String tokenIdHex) {
+        return tokenIdHex == null ? null
+                : tokenIdHex.toLowerCase(java.util.Locale.ROOT);
+    }
+
     private String chainId;
     /** Canonical L0 vault output reference {@code <64-lowercase-hex>:0}. */
     private String vaultRef;
@@ -137,7 +148,7 @@ public class BridgeBurnInfo {
         if (amount <= 0) {
             throw new BlockInvalidException("BridgeBurnInfo burn amount must be positive");
         }
-        if (tokenIdHex == null || !CANONICAL_TOKEN_ID.matcher(tokenIdHex).matches()) {
+        if (!isCanonicalTokenId(tokenIdHex)) {
             throw new BlockInvalidException(
                     "BridgeBurnInfo tokenIdHex must be a canonical lowercase-hex token id (2..64 chars)");
         }

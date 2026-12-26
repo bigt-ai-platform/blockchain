@@ -1121,57 +1121,53 @@ public final class BridgeProofService {
                             : l.targetCheckpoint.toString()));
         }
         Set<String> keep = new HashSet<>();
-        List<BridgeLightClientState> trusted = new ArrayList<>();
+        Set<String> starts = new LinkedHashSet<>();
         if (params != null) {
             try {
-                trusted.addAll(BridgeLightClientStore.recentTrustedStates(sourceChainId, params,
-                        store, BridgeLightClientStore.MAX_RECENT_TRUSTED_STATES));
+                for (BridgeLightClientState state
+                        : BridgeLightClientStore.recentTrustedStates(sourceChainId, params,
+                                store, BridgeLightClientStore.MAX_RECENT_TRUSTED_STATES)) {
+                    if (state != null && state.getCheckpointHash() != null) {
+                        starts.add(state.getEpoch() + ":" + state.getCheckpointHash());
+                    }
+                }
             } catch (Exception ignoredTrusted) {
                 // fall through to the bounded newest-rows fallback
             }
         }
-        for (BridgeLightClientState state : trusted) {
-            if (state == null || state.getCheckpointHash() == null) {
+        // Finding 2 (2026-12-26 review): own-chain certificates have no
+        // light-client trusted state on the node that stores them (the
+        // bootstrap is configured for the OTHER chain). Anchor retention at
+        // the chain's genesis link (epoch 0) so a receiver starting from
+        // genesis keeps a complete path, then retain every forward-reachable
+        // link without truncating the path at 512 hops.
+        Set<String> incoming = new HashSet<>();
+        for (SavedLink link : links.values()) {
+            incoming.add(link.targetStateKey());
+        }
+        for (SavedLink link : links.values()) {
+            if (link.sourceEpoch == 0L && !incoming.contains(link.sourceStateKey())) {
+                starts.add(link.sourceStateKey());
+            }
+        }
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>(starts);
+        Set<String> visitedStates = new HashSet<>();
+        while (!queue.isEmpty()) {
+            String stateKey = queue.poll();
+            if (stateKey == null || !visitedStates.add(stateKey)) {
                 continue;
             }
-            long epoch = state.getEpoch();
-            Sha256Hash checkpoint = state.getCheckpointHash();
-            Set<String> visited = new HashSet<>();
-            while (visited.add(epoch + ":" + checkpoint)) {
-                if (keep.size() >= MAX_RETAINED_CERTIFICATES) {
-                    break;
+            List<SavedLink> options = bySource.get(stateKey);
+            if (options == null || options.isEmpty()) {
+                continue;
+            }
+            for (SavedLink option : options) {
+                if (option.targetEpoch <= option.sourceEpoch) {
+                    continue;
                 }
-                List<SavedLink> options = bySource.get(epoch + ":" + checkpoint);
-                if (options == null || options.isEmpty()) {
-                    break;
+                if (keep.add(option.key)) {
+                    queue.add(option.targetStateKey());
                 }
-                // Prefer the furthest hop that can itself advance (or has a
-                // consecutive finality link), so the retained path stays
-                // usable for catch-up rather than ending on a dead link.
-                SavedLink chosen = null;
-                for (SavedLink option : options) {
-                    if (option.targetEpoch <= epoch) {
-                        continue;
-                    }
-                    if (chosen == null) {
-                        // Furthest advancing hop is the fallback when no hop
-                        // has a continuation of its own.
-                        chosen = option;
-                    }
-                    boolean targetContinues = bySource.containsKey(option.targetStateKey());
-                    boolean targetFinality = hasSavedTarget(bySource.get(option.targetStateKey()),
-                            option.targetEpoch + 1);
-                    if (targetContinues || targetFinality) {
-                        chosen = option;
-                        break;
-                    }
-                }
-                if (chosen == null) {
-                    break;
-                }
-                keep.add(chosen.key);
-                epoch = chosen.targetEpoch;
-                checkpoint = chosen.targetCheckpoint;
             }
         }
         if (keep.isEmpty()) {
@@ -1199,18 +1195,6 @@ public final class BridgeProofService {
             }
         }
         return deleted;
-    }
-
-    private static boolean hasSavedTarget(List<SavedLink> options, long targetEpoch) {
-        if (options == null) {
-            return false;
-        }
-        for (SavedLink option : options) {
-            if (option.targetEpoch == targetEpoch) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static final class SavedLink {

@@ -11,6 +11,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,6 +44,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.server.service.BlockSaveService;
 import net.bigtai.server.service.CacheBlockPrototypeService;
 import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -92,6 +94,7 @@ class AnchorL0StateFailoverTest {
         final HttpServer server;
         final AtomicInteger stateRequests = new AtomicInteger();
         final AtomicInteger anchorPosts = new AtomicInteger();
+        final AtomicInteger remainingFailures = new AtomicInteger();
 
         L0Endpoint(BridgeLightClientState state) throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -111,6 +114,11 @@ class AnchorL0StateFailoverTest {
             server.createContext("/batchBlock", exchange -> {
                 anchorPosts.incrementAndGet();
                 exchange.getRequestBody().readAllBytes();
+                if (remainingFailures.get() > 0 && remainingFailures.getAndDecrement() > 0) {
+                    exchange.sendResponseHeaders(500, 0);
+                    exchange.close();
+                    return;
+                }
                 byte[] response = "{}".getBytes();
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
@@ -139,6 +147,11 @@ class AnchorL0StateFailoverTest {
             server.createContext("/batchBlock", exchange -> {
                 anchorPosts.incrementAndGet();
                 exchange.getRequestBody().readAllBytes();
+                if (remainingFailures.get() > 0 && remainingFailures.getAndDecrement() > 0) {
+                    exchange.sendResponseHeaders(500, 0);
+                    exchange.close();
+                    return;
+                }
                 byte[] response = "{}".getBytes();
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);
@@ -466,7 +479,8 @@ class AnchorL0StateFailoverTest {
     private record Scenario(TestParams params, String chainId, ValidatorSetSnapshot set,
             PQKey validator, Block cp0Block, Block cp1Block, Block cp2Block, Block cp3Block,
             Sha256Hash root2, Sha256Hash root3, BlockStoreInterface store,
-            TXReward tipReward, FakeBlockSaveService saver) {
+            TXReward tipReward, FakeBlockSaveService saver,
+            Map<Sha256Hash, Block> blocks, Map<String, byte[]> pos) {
     }
 
     private static Scenario scenario() throws Exception {
@@ -525,7 +539,8 @@ class AnchorL0StateFailoverTest {
         BlockStoreInterface store = store(params, blocks, pos, rewards, active);
         FakeBlockSaveService saver = new FakeBlockSaveService();
         return new Scenario(params, chainId, set, validator, cp0Block, cp1Block, cp2Block,
-                cp3Block, root2, root3, store, reward(tipBlock.getHash(), 97L), saver);
+                cp3Block, root2, root3, store, reward(tipBlock.getHash(), 97L), saver,
+                blocks, pos);
     }
 
     private static AnchorService service(Scenario s, List<String> l0Urls) throws Exception {
@@ -541,6 +556,47 @@ class AnchorL0StateFailoverTest {
         set(service, "blockSaveService", s.saver());
         set(service, "cacheBlockPrototypeService", new FakeBlockPrototype(s.params()));
         return service;
+    }
+
+    @Test
+    void failedL0PostIsRepostedOnRetryWithoutReplayingTheSelfAnchor() throws Exception {
+        Scenario s = scenario();
+        BridgeLightClientState honest = new BridgeLightClientState(s.chainId(), 2,
+                s.cp2Block().getHash(), s.root2(), s.set());
+        try (L0Endpoint endpoint = new L0Endpoint(honest)) {
+            endpoint.remainingFailures.set(1);
+            AnchorService service = service(s, List.of(endpoint.base()));
+            service.postAnchor(s.store());
+            assertEquals(1, s.saver().saved.size(),
+                    "the first attempt saved the self-anchor locally");
+            assertEquals(1, endpoint.anchorPosts.get(), "the first L0 post was attempted");
+            Block saved = s.saver().saved.get(0);
+            LayerAnchor anchor = LayerAnchor.parseCanonical(
+                    saved.getTransactions().get(0).getData());
+
+            // The accepted anchor is on the L1 branch: store the block and the
+            // branch summary naming it as winner for each conflict key.
+            s.blocks().put(saved.getHash(), saved);
+            StringBuilder summary = new StringBuilder("B|1\n");
+            for (String key : L1CrosstangleHandler.layerAnchorConflictKeys(anchor.toByteArray())) {
+                String keyHash = Sha256Hash.of(key.getBytes(StandardCharsets.UTF_8)).toString();
+                summary.append("W|").append(keyHash).append('|').append(saved.getHash())
+                        .append('\n');
+            }
+            summary.append("A|").append(saved.getHash()).append('\n');
+            s.pos().put(ReferenceVerdicts.OUTCOME_SERVICE + "\u0000sum|"
+                            + Utils.HEX.encode(anchor.getL1RewardHeadHash().getBytes()),
+                    ReferenceVerdicts.frameSummary(summary.toString()));
+
+            service.postAnchor(s.store());
+
+            assertEquals(1, s.saver().saved.size(),
+                    "the retry must repost the accepted anchor, not save a conflicting duplicate");
+            assertEquals(2, endpoint.anchorPosts.get(),
+                    "the retry must reach L0 with the already accepted block");
+            assertTrue(!s.pos().containsKey("anchor_post_pending\u0000" + s.chainId()),
+                    "the pending self-anchor marker must clear after L0 accepts the repost");
+        }
     }
 
     @Test

@@ -85,6 +85,44 @@ public class AnchorService {
     private final java.util.Map<String, BurnIndexState> burnIndexStates =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Finding 5 (2026-12-26 review): committed burns used to be rebuilt from
+     * {@code getAllAnchors()} on every post. This durable index scans anchor
+     * rows once and then incrementally from its cursor, tracking only anchors
+     * that actually carry burns. Confirmed anchors exclude their burns;
+     * unconfirmed anchors are tracked (not excluded) and re-checked for a
+     * confirmation/downgrade without rescanning history.
+     */
+    private static final String COMMITTED_BURN_SERVICE = "anchor_burn_committed";
+    private static final String COMMITTED_BURN_CURSOR_PREFIX = "cursor:";
+    private static final String COMMITTED_BURN_ENTRY_PREFIX = "anchor:";
+    private static final int COMMITTED_BURN_PAGE_SIZE = 256;
+    private final Object committedBurnLock = new Object();
+    private final java.util.Map<String, CommittedBurnState> committedBurnStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Finding 1 (2026-12-26 review): a self-anchor is saved on L1 before it is
+     * posted to L0. Remember the saved block hash until at least one L0
+     * endpoint accepts it, so a retry reposts the already accepted anchor
+     * instead of building a duplicate that L1 branch replay rejects.
+     */
+    private static final String PENDING_ANCHOR_SERVICE = "anchor_post_pending";
+
+    private static final class CommittedBurnState {
+        boolean loaded;
+        boolean dirty;
+        long scannedHeight = -1L;
+        String scannedBlockHash = "";
+        String scannedFirstAnchorHash = "";
+        final java.util.Map<String, java.util.Set<String>> confirmedAnchors =
+                new java.util.LinkedHashMap<>();
+        final java.util.Map<String, java.util.Set<String>> pendingAnchors =
+                new java.util.LinkedHashMap<>();
+        final java.util.Set<String> dirtyAnchors = new java.util.LinkedHashSet<>();
+        final java.util.Set<String> removedAnchors = new java.util.LinkedHashSet<>();
+    }
+
     private static final class IndexedBurn {
         final Sha256Hash sourceBlockHash;
         final Sha256Hash txHash;
@@ -146,6 +184,11 @@ public class AnchorService {
     public void postAnchor(BlockStoreInterface store) throws Exception {
         if (!anchorConfiguration.isActive()) {
             logger.debug("Anchor service is not active");
+            return;
+        }
+        // Finding 1: a previous attempt may have saved this self-anchor on L1
+        // and failed to reach L0. Repost it before planning a new anchor.
+        if (repostPendingAnchor(store)) {
             return;
         }
         boolean lightClientMode = networkParameters != null
@@ -243,9 +286,13 @@ public class AnchorService {
                     logger.warn("Finalized checkpoint chainlength overflows, skipping anchor plan");
                     continue;
                 }
-                buildAndPostAnchor(store, signerKeys, true, plan.fields.getCheckpointBlock(),
-                        l1Height, targetEpoch, plan.fields.getConfirmedBlocksRoot(),
-                        plan.furthest.getCertificates());
+                if (!buildAndPostAnchor(store, signerKeys, true,
+                        plan.fields.getCheckpointBlock(), l1Height, targetEpoch,
+                        plan.fields.getConfirmedBlocksRoot(), plan.furthest.getCertificates())) {
+                    // A delivery is outstanding; stop emitting more anchors so
+                    // the pending record stays the single accepted block.
+                    return;
+                }
             }
             return;
         }
@@ -253,7 +300,7 @@ public class AnchorService {
                 maxConfirmedReward.getChainLength(), -1L, null, List.of());
     }
 
-    private void buildAndPostAnchor(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
+    private boolean buildAndPostAnchor(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
             boolean lightClientMode, Sha256Hash l1RewardHeadHash, long l1Height, long targetEpoch,
             Sha256Hash lightClientConfirmedRoot,
             java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates)
@@ -268,7 +315,7 @@ public class AnchorService {
                     && !lightClientConfirmedRoot.equals(computedRoot)) {
                 logger.warn("Confirmed-block list for checkpoint {} does not match its "
                         + "committed root; skipping anchor post", l1RewardHeadHash);
-                return;
+                return true;
             }
             confirmedRoot = lightClientConfirmedRoot != null
                     ? lightClientConfirmedRoot : computedRoot;
@@ -284,17 +331,22 @@ public class AnchorService {
         // isolated anchor and never the other burns carried here.
         BurnPlan burnPlan = collectBurnPlan(store, l1Height, confirmedHashes);
         if (!burnPlan.regular().isEmpty() || burnPlan.solo().isEmpty()) {
-            emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
-                    targetEpoch, confirmedRoot, spvProof, certificates, burnPlan.regular());
+            if (!emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
+                    targetEpoch, confirmedRoot, spvProof, certificates, burnPlan.regular())) {
+                return false;
+            }
         }
         for (ConfirmedBurn soloBurn : burnPlan.solo()) {
-            emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
+            if (!emitAnchorBlock(store, signerKeys, lightClientMode, l1RewardHeadHash, l1Height,
                     targetEpoch, confirmedRoot, spvProof, certificates,
-                    java.util.List.of(soloBurn));
+                    java.util.List.of(soloBurn))) {
+                return false;
+            }
         }
+        return true;
     }
 
-    private void emitAnchorBlock(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
+    private boolean emitAnchorBlock(BlockStoreInterface store, java.util.List<PQKey> signerKeys,
             boolean lightClientMode, Sha256Hash l1RewardHeadHash, long l1Height, long targetEpoch,
             Sha256Hash confirmedRoot, MerkleProof spvProof,
             java.util.List<net.bigtai.bridge.lightclient.BridgeCheckpointCertificate> certificates,
@@ -354,6 +406,73 @@ public class AnchorService {
             acceptedBurns = tryBurns;
             acceptedProofs = tryProofs;
         }
+        java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
+        Block prototype = cacheBlockPrototypeService.getBlockPrototype(store);
+        // Finding 1 (2026-12-26 review): a previous attempt may already have
+        // accepted this self-anchor on L1 before its L0 post failed. The retry
+        // must repost that accepted block to L0; building a second anchor with
+        // the same burn key would be rejected by L1 branch replay *before* any
+        // L0 post. Filter out already-accepted burns (reposting their accepted
+        // blocks) so new burns can still be batched in a fresh anchor. The
+        // branch anchor used by replay validation is the nearest stored reward
+        // beacon of the new block (or the explicit branch view anchor), so try
+        // those plus the light-client reward head.
+        if (l1RewardHeadHash != null && networkParameters != null
+                && networkParameters.getChainId() != null) {
+            try {
+                java.util.List<Sha256Hash> branchAnchors = new ArrayList<>(
+                        branchAnchorCandidates(store, prototype, l1RewardHeadHash));
+                java.util.Set<Sha256Hash> reposted = new java.util.HashSet<>();
+                if (acceptedBurns.isEmpty()) {
+                    Sha256Hash winner = findBranchWinner(store, branchAnchors,
+                            L1CrosstangleHandler.emptyAnchorConflictKey(
+                                    networkParameters.getChainId(), l1Height));
+                    if (winner != null) {
+                        return repostAcceptedAnchorToL0(store, winner, l0Urls, reposted);
+                    }
+                } else {
+                    java.util.List<LayerAnchor.AnchorBurn> newBurns = new ArrayList<>();
+                    java.util.List<net.bigtai.bridge.lightclient.BridgeBlockProof> newProofs =
+                            new ArrayList<>();
+                    boolean anyAccepted = false;
+                    boolean repostOk = true;
+                    for (int i = 0; i < acceptedBurns.size(); i++) {
+                        String key = L1CrosstangleHandler.burnAnchorConflictKey(
+                                networkParameters.getChainId(), acceptedBurns.get(i));
+                        Sha256Hash winner = findBranchWinner(store, branchAnchors, key);
+                        if (winner != null) {
+                            anyAccepted = true;
+                            repostOk &= repostAcceptedAnchorToL0(store, winner, l0Urls, reposted);
+                            continue;
+                        }
+                        newBurns.add(acceptedBurns.get(i));
+                        if (lightClientMode) {
+                            newProofs.add(acceptedProofs.get(i));
+                        }
+                    }
+                    if (anyAccepted) {
+                        if (!repostOk) {
+                            return false;
+                        }
+                        if (newBurns.isEmpty()) {
+                            return true;
+                        }
+                        acceptedBurns = newBurns;
+                        acceptedProofs = newProofs;
+                        anchor.setBurns(acceptedBurns);
+                        if (lightClientMode) {
+                            anchor.setBurnProofs(acceptedProofs);
+                        }
+                    }
+                }
+            } catch (Exception branchUnavailable) {
+                // The branch summary may not be readable on a fixture or a
+                // fresh store. Fall through to the normal save, which applies
+                // the same replay rule and defers when the branch is missing.
+                logger.debug("Self-anchor replay precheck unavailable: {}",
+                        branchUnavailable.getMessage());
+            }
+        }
         // Sign with every configured key: the first becomes the primary
         // signature (legacy single-key format), the rest are appended as the
         // M-of-N quorum set (LayerAnchor.signatures).
@@ -364,7 +483,7 @@ public class AnchorService {
             }
         }
 
-        Block b = cacheBlockPrototypeService.getBlockPrototype(store);
+        Block b = prototype;
         b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
 
         Transaction tx = new Transaction(networkParameters);
@@ -379,8 +498,223 @@ public class AnchorService {
         logger.info("Anchor block saved locally: {} for chain {} at height {}", b.getHashAsString(),
                 anchor.getChainId(), l1Height);
 
+        boolean hasL0Urls = l0Urls != null && !l0Urls.isEmpty();
+        if (hasL0Urls) {
+            savePendingAnchor(store, b.getHash());
+        }
+        boolean posted = postAnchorToL0Endpoints(b, l0Urls);
+        if (!hasL0Urls || posted) {
+            clearPendingAnchor(store);
+        }
+        return !hasL0Urls || posted;
+    }
+
+    private boolean repostAcceptedAnchorToL0(BlockStoreInterface store, Sha256Hash winner,
+            java.util.List<String> l0Urls, java.util.Set<Sha256Hash> reposted) {
+        if (winner == null || !reposted.add(winner)) {
+            return true;
+        }
+        try {
+            Block prior = store.get(winner);
+            if (prior == null) {
+                logger.warn("Already accepted self-anchor {} is unavailable for L0 repost", winner);
+                return false;
+            }
+            logger.info("Reposting already accepted self-anchor {} to L0 on retry", winner);
+            if (postAnchorToL0Endpoints(prior, l0Urls)) {
+                clearPendingAnchor(store);
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            logger.warn("Failed to repost accepted self-anchor {} to L0: {}",
+                    winner, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Finding 1: repost a self-anchor accepted on L1 whose L0 post failed.
+     * Returns true when a pending record was handled (whether the repost
+     * succeeded or is still failing), so the caller does not build a duplicate
+     * anchor while delivery is outstanding.
+     */
+    private boolean repostPendingAnchor(BlockStoreInterface store) throws Exception {
+        if (networkParameters == null || networkParameters.getChainId() == null) {
+            return false;
+        }
+        String chainId = networkParameters.getChainId();
+        byte[] raw = null;
+        try {
+            raw = store.getPosState(PENDING_ANCHOR_SERVICE, chainId);
+        } catch (Exception e) {
+            logger.debug("Cannot read pending self-anchor state: {}", e.getMessage());
+            return false;
+        }
+        if (raw == null || raw.length == 0) {
+            return false;
+        }
+        Sha256Hash hash = null;
+        try {
+            hash = Sha256Hash.wrap(new String(raw, StandardCharsets.UTF_8).trim());
+        } catch (Exception ignored) {
+            // corrupt marker: clear it and let the normal post run
+        }
+        if (hash == null) {
+            clearPendingAnchor(store);
+            return false;
+        }
+        Block prior = store.get(hash);
+        if (prior == null) {
+            clearPendingAnchor(store);
+            return false;
+        }
         java.util.List<String> l0Urls = anchorConfiguration.getEffectiveL0Urls();
-        postAnchorToL0Endpoints(b, l0Urls);
+        if (l0Urls == null || l0Urls.isEmpty()) {
+            return false;
+        }
+        if (pendingAnchorReplaced(store, prior)) {
+            logger.info("Pending self-anchor {} is no longer the branch winner; dropping it",
+                    hash);
+            clearPendingAnchor(store);
+            return false;
+        }
+        logger.info("Reposting pending self-anchor {} to L0", hash);
+        if (postAnchorToL0Endpoints(prior, l0Urls)) {
+            clearPendingAnchor(store);
+        } else {
+            logger.warn("Pending self-anchor {} was not accepted by any L0 endpoint; will retry",
+                    hash);
+        }
+        return true;
+    }
+
+    private boolean pendingAnchorReplaced(BlockStoreInterface store, Block prior) {
+        try {
+            if (prior.getTransactions() == null || prior.getTransactions().isEmpty()) {
+                return false;
+            }
+            LayerAnchor anchor = LayerAnchor.parseCanonical(
+                    prior.getTransactions().get(0).getData());
+            java.util.List<String> keys =
+                    L1CrosstangleHandler.layerAnchorConflictKeys(anchor.toByteArray());
+            if (keys.isEmpty()) {
+                return false;
+            }
+            java.util.List<Sha256Hash> branchAnchors =
+                    branchAnchorCandidates(store, null, anchor.getL1RewardHeadHash());
+            for (String key : keys) {
+                Sha256Hash winner = findBranchWinner(store, branchAnchors, key);
+                if (winner != null && !winner.equals(prior.getHash())) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            logger.debug("Pending self-anchor branch check unavailable: {}", e.getMessage());
+        }
+        return false;
+    }
+
+    private void savePendingAnchor(BlockStoreInterface store, Sha256Hash hash) {
+        if (hash == null || networkParameters == null
+                || networkParameters.getChainId() == null) {
+            return;
+        }
+        try {
+            store.savePosState(PENDING_ANCHOR_SERVICE, networkParameters.getChainId(),
+                    hash.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            logger.warn("Cannot record pending self-anchor {}: {}", hash, e.getMessage());
+        }
+    }
+
+    private void clearPendingAnchor(BlockStoreInterface store) {
+        if (networkParameters == null || networkParameters.getChainId() == null) {
+            return;
+        }
+        try {
+            store.deletePosState(PENDING_ANCHOR_SERVICE, networkParameters.getChainId());
+        } catch (Exception e) {
+            logger.debug("Cannot clear pending self-anchor state: {}", e.getMessage());
+        }
+    }
+
+    private java.util.List<Sha256Hash> branchAnchorCandidates(BlockStoreInterface store,
+            Block prototype, Sha256Hash l1RewardHeadHash) {
+        java.util.LinkedHashSet<Sha256Hash> candidates = new java.util.LinkedHashSet<>();
+        Sha256Hash scoped = net.bigtai.server.service.base.ReferenceVerdicts
+                .branchAnchorOf(store);
+        if (scoped != null) {
+            candidates.add(scoped);
+        }
+        if (prototype != null) {
+            try {
+                Sha256Hash nearest = nearestStoredRewardAnchor(prototype, store);
+                if (nearest != null) {
+                    candidates.add(nearest);
+                }
+            } catch (Exception e) {
+                logger.debug("Nearest reward anchor unavailable: {}", e.getMessage());
+            }
+        }
+        if (l1RewardHeadHash != null) {
+            candidates.add(l1RewardHeadHash);
+        }
+        return new ArrayList<>(candidates);
+    }
+
+    private static Sha256Hash nearestStoredRewardAnchor(Block block, BlockStoreInterface store)
+            throws BlockStoreException {
+        if (block == null) {
+            return null;
+        }
+        java.util.ArrayDeque<Sha256Hash> queue = new java.util.ArrayDeque<>();
+        java.util.Set<Sha256Hash> seen = new java.util.HashSet<>();
+        if (block.getPrevBlockHash() != null) {
+            queue.addLast(block.getPrevBlockHash());
+        }
+        if (block.getPrevBranchBlockHash() != null) {
+            queue.addLast(block.getPrevBranchBlockHash());
+        }
+        int budget = 2 * NetworkParameters.CHAINLENGTH_CUTOFF;
+        while (!queue.isEmpty() && budget-- > 0) {
+            Sha256Hash hash = queue.removeFirst();
+            if (hash == null || !seen.add(hash)) {
+                continue;
+            }
+            Block parent = store.get(hash);
+            if (parent == null) {
+                continue;
+            }
+            if (parent.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                    || parent.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                return parent.getHash();
+            }
+            if (parent.getPrevBlockHash() != null) {
+                queue.addLast(parent.getPrevBlockHash());
+            }
+            if (parent.getPrevBranchBlockHash() != null) {
+                queue.addLast(parent.getPrevBranchBlockHash());
+            }
+        }
+        return null;
+    }
+
+    private Sha256Hash findBranchWinner(BlockStoreInterface store,
+            java.util.List<Sha256Hash> branchAnchors, String key) {
+        for (Sha256Hash anchor : branchAnchors) {
+            try {
+                Sha256Hash winner = net.bigtai.server.service.base.ReferenceVerdicts
+                        .branchConflictWinner(store, anchor, key);
+                if (winner != null) {
+                    return winner;
+                }
+            } catch (Exception e) {
+                logger.debug("Branch conflict lookup at {} unavailable: {}",
+                        anchor, e.getMessage());
+            }
+        }
+        return null;
     }
 
     /**
@@ -389,9 +723,9 @@ public class AnchorService {
      * 200 {} and drops the block must not prevent the honest endpoint from
      * receiving it.
      */
-    private void postAnchorToL0Endpoints(Block block, java.util.List<String> l0Urls) {
+    private boolean postAnchorToL0Endpoints(Block block, java.util.List<String> l0Urls) {
         if (l0Urls == null || l0Urls.isEmpty()) {
-            return;
+            return false;
         }
         int posted = 0;
         for (String base : l0Urls) {
@@ -415,6 +749,7 @@ public class AnchorService {
             logger.warn("Failed to post anchor {} to any L0 endpoint at {}",
                     block.getHashAsString(), l0Urls);
         }
+        return posted > 0;
     }
 
     /**
@@ -888,8 +1223,9 @@ public class AnchorService {
         if (burn.getRecipient() == null || burn.getRecipient().isEmpty()) {
             throw new BlockInvalidException("Anchor burn recipient is missing");
         }
-        if (burn.getTokenIdHex() == null || burn.getTokenIdHex().isEmpty()) {
-            throw new BlockInvalidException("Anchor burn token id is missing");
+        if (!BridgeBurnInfo.isCanonicalTokenId(burn.getTokenIdHex())) {
+            throw new BlockInvalidException(
+                    "Anchor burn token id must be a canonical lowercase-hex token id");
         }
         String vaultRef = burn.getVaultRef();
         // M1 (2026-12-23 connect review): consensus requires the exact
@@ -1035,7 +1371,9 @@ public class AnchorService {
 
     private static String burnIdentity(String vaultRef, String recipient, long amount,
             String tokenIdHex) {
-        return vaultRef + "\u0000" + recipient + "\u0000" + amount + "\u0000" + tokenIdHex;
+        return (vaultRef == null ? "" : vaultRef.toLowerCase(java.util.Locale.ROOT))
+                + "\u0000" + recipient + "\u0000" + amount + "\u0000"
+                + BridgeBurnInfo.normalizeTokenId(tokenIdHex);
     }
 
     private static String burnIdentity(LayerAnchor.AnchorBurn burn) {
@@ -1132,15 +1470,6 @@ public class AnchorService {
             if (!burnCursorStillOnBranch(store, state)) {
                 resetBurnIndexState(store, chainId, state);
             }
-            if (state.scannedHeight > upToHeight && state.scannedHeight > 0) {
-                // Stale/older anchor height: answer from the bounded full scan
-                // without rewinding the canonical cursor.
-                List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, upToHeight);
-                if (hashes == null || hashes.isEmpty()) {
-                    return new ArrayList<>();
-                }
-                return scanConfirmedBurnCandidates(store, confirmedHashes, hashes, committed);
-            }
             if (state.scannedHeight < upToHeight) {
                 long fromHeight = Math.max(0L, state.scannedHeight + 1L);
                 List<Sha256Hash> hashes =
@@ -1182,8 +1511,15 @@ public class AnchorService {
             boolean confirmed;
             try {
                 confirmed = store.isBlockConfirmed(entry.sourceBlockHash);
+            } catch (BlockStoreException unreadable) {
+                // Finding 4 (2026-12-26 review): a temporary read error must
+                // not look like an unconfirmed block and delete the indexed
+                // burn; defer instead so the whole post retries.
+                throw unreadable;
             } catch (Exception unreadable) {
-                confirmed = false;
+                throw new BlockStoreException(
+                        "burn index source block confirmation is unreadable: "
+                                + entry.sourceBlockHash, unreadable);
             }
             if (!confirmed) {
                 removeIndexedBurn(store, chainIdOrEmpty(), entry.txHash);
@@ -1294,8 +1630,23 @@ public class AnchorService {
             if (!store.isBlockConfirmed(hash)) {
                 continue;
             }
-            Block block = store.get(hash);
-            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+            Block block;
+            try {
+                block = store.get(hash);
+            } catch (BlockStoreException unreadable) {
+                throw unreadable;
+            } catch (Exception unreadable) {
+                throw new BlockStoreException(
+                        "burn index block body is unreadable: " + hash, unreadable);
+            }
+            if (block == null) {
+                // Finding 4: a missing body is missing state, not an empty
+                // block. Do not advance the cursor past a height we could not
+                // inspect; the next post retries from the previous cursor.
+                throw new BlockStoreException(
+                        "burn index block body is unavailable: " + hash);
+            }
+            if (block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
                     || block.getTransactions() == null) {
                 continue;
             }
@@ -1427,93 +1778,332 @@ public class AnchorService {
     private java.util.Set<String> collectLocallyCommittedBurns(BlockStoreInterface store,
             java.util.Set<Sha256Hash> settledAnchorBlocks) throws BlockStoreException {
         java.util.Set<String> committed = new java.util.HashSet<>();
-        List<AnchorRecord> existingAnchors = store.getAllAnchors();
-        if (existingAnchors == null) {
+        String chainId = networkParameters == null ? null : networkParameters.getChainId();
+        if (store == null || chainId == null || chainId.isEmpty()) {
             return committed;
         }
-        String chainId = networkParameters.getChainId();
-        for (AnchorRecord record : existingAnchors) {
-            if (record == null || chainId == null || !chainId.equals(record.getChainId())) {
-                continue;
-            }
-            // F7: an unconfirmed local anchor row (for example a self-anchor
-            // whose L0 post failed or was reorged out) must never exclude a
-            // burn from later anchors.
-            if (!record.isConfirmed()) {
-                continue;
-            }
-            if (record.getBlockHash() != null) {
-                settledAnchorBlocks.add(record.getBlockHash());
-            }
-            try {
-                for (LayerAnchor.AnchorBurn committedBurn
-                        : AnchorBurnList.parse(record.getBurnJson())) {
-                    if (committedBurn != null) {
-                        committed.add(burnIdentity(committedBurn));
+        synchronized (committedBurnLock) {
+            CommittedBurnState state = committedBurnStates.computeIfAbsent(chainId,
+                    k -> new CommittedBurnState());
+            loadCommittedBurnState(store, chainId, state);
+            scanCommittedAnchorRows(store, chainId, state);
+            refreshTrackedBurnAnchors(store, state);
+            persistCommittedBurnState(store, chainId, state);
+            // F7: only CONFIRMED anchors exclude a burn. An unconfirmed local
+            // anchor row (a self-anchor whose L0 post failed or was reorged)
+            // stays tracked but never removes its burns from later anchors.
+            for (java.util.Map.Entry<String, java.util.Set<String>> entry
+                    : state.confirmedAnchors.entrySet()) {
+                if (entry.getKey() != null) {
+                    try {
+                        settledAnchorBlocks.add(Sha256Hash.wrap(entry.getKey()));
+                    } catch (Exception ignoredHash) {
+                        // malformed persisted key: identity still excludes the burns
                     }
                 }
-            } catch (Exception e) {
-                logger.warn("Cannot parse burnJson for anchor record {}: {}",
-                        record.getBlockHash(), e.getMessage());
+                if (entry.getValue() != null) {
+                    committed.addAll(entry.getValue());
+                }
             }
         }
         return committed;
     }
 
-    private List<ConfirmedBurn> scanConfirmedBurnCandidates(BlockStoreInterface store,
-            List<Sha256Hash> confirmedHashes, List<Sha256Hash> hashes,
-            java.util.Set<String> committed) throws BlockStoreException {
-        List<Sha256Hash> sorted = new ArrayList<>(hashes);
-        sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
-        java.util.List<ConfirmedBurn> burns = new ArrayList<>();
-        java.util.Set<String> seenTx = new java.util.HashSet<>();
-        for (Sha256Hash hash : sorted) {
-            if (hash == null || !store.isBlockConfirmed(hash)) {
-                continue;
-            }
-            Block block = store.get(hash);
-            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
-                    || block.getTransactions() == null) {
-                continue;
-            }
-            long sourceChainlength = chainlengthOfConfirmedBlock(store, hash, block);
-            for (int txIndex = 0; txIndex < block.getTransactions().size(); txIndex++) {
-                Transaction tx = block.getTransactions().get(txIndex);
-                if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
-                    continue;
-                }
-                if (!seenTx.add(tx.getHash().toString())) {
-                    continue;
-                }
-                try {
-                    BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
-                    info.validate(networkParameters);
-                    LayerAnchor.AnchorBurn anchorBurn = info.toAnchorBurn();
-                    if (committed.contains(burnIdentity(anchorBurn))) {
-                        continue;
-                    }
-                    net.bigtai.bridge.lightclient.BridgeBlockProof proof = null;
-                    if (confirmedHashes != null && !confirmedHashes.isEmpty()) {
-                        List<Sha256Hash> leaves = new ArrayList<>(block.getTransactions().size());
-                        for (Transaction leafTx : block.getTransactions()) {
-                            leaves.add(leafTx.getWitnessHash());
+    private static String committedBurnCursorKey(String chainId) {
+        return COMMITTED_BURN_CURSOR_PREFIX + chainId;
+    }
+
+    private static String committedBurnEntryKey(String chainId, String anchorHash) {
+        return COMMITTED_BURN_ENTRY_PREFIX + chainId + ":" + anchorHash;
+    }
+
+    private void loadCommittedBurnState(BlockStoreInterface store, String chainId,
+            CommittedBurnState state) {
+        if (state.loaded) {
+            return;
+        }
+        state.loaded = true;
+        boolean loadedFromStore = false;
+        try {
+            byte[] raw = store.getPosState(COMMITTED_BURN_SERVICE,
+                    committedBurnCursorKey(chainId));
+            if (raw != null && raw.length > 0) {
+                String[] parts = new String(raw, StandardCharsets.UTF_8).split("\\|", 3);
+                state.scannedHeight = Long.parseLong(parts[0]);
+                state.scannedBlockHash = parts.length > 1 ? parts[1] : "";
+                state.scannedFirstAnchorHash = parts.length > 2 ? parts[2] : "";
+                java.util.Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                        COMMITTED_BURN_SERVICE,
+                        COMMITTED_BURN_ENTRY_PREFIX + chainId + ":");
+                if (rows != null) {
+                    String prefix = COMMITTED_BURN_ENTRY_PREFIX + chainId + ":";
+                    for (java.util.Map.Entry<String, byte[]> row : rows.entrySet()) {
+                        String key = row.getKey();
+                        if (key == null || !key.startsWith(prefix) || row.getValue() == null) {
+                            continue;
                         }
-                        net.bigtai.core.BlockMerkleProof txProof =
-                                net.bigtai.core.BlockMerkleProof.build(leaves, txIndex);
-                        MerkleProof blockProof = MerkleProof.buildProofFor(confirmedHashes,
-                                block.getHash());
-                        proof = new net.bigtai.bridge.lightclient.BridgeBlockProof(
-                                block.bitcoinSerialize(), txIndex, txProof, blockProof);
+                        String anchorHash = key.substring(prefix.length());
+                        String value = new String(row.getValue(), StandardCharsets.UTF_8);
+                        boolean confirmed = value.startsWith("c|");
+                        java.util.Set<String> identities =
+                                parseCommittedIdentities(value.substring(2));
+                        if (identities.isEmpty()) {
+                            continue;
+                        }
+                        if (confirmed) {
+                            state.confirmedAnchors.put(anchorHash, identities);
+                        } else {
+                            state.pendingAnchors.put(anchorHash, identities);
+                        }
                     }
-                    burns.add(new ConfirmedBurn(anchorBurn, proof, hash, tx.getHash(),
-                            sourceChainlength));
-                } catch (Exception invalidBurn) {
-                    logger.warn("Skipping invalid confirmed BridgeBurnInfo tx {} in block {}: {}",
-                            tx.getHash(), hash, invalidBurn.getMessage());
+                    loadedFromStore = true;
+                }
+            }
+        } catch (Exception unreadable) {
+            logger.debug("Cannot read committed-burn index, rebuilding from anchors: {}",
+                    unreadable.getMessage());
+        }
+        if (!loadedFromStore) {
+            // First use: one bounded pagination over existing anchor rows. The
+            // cursor is then persisted so later posts read only new rows.
+            state.scannedHeight = -1L;
+            state.scannedBlockHash = "";
+        }
+    }
+
+    private static java.util.Set<String> parseCommittedIdentities(String json) {
+        java.util.Set<String> identities = new java.util.LinkedHashSet<>();
+        if (json == null || json.isEmpty()) {
+            return identities;
+        }
+        try {
+            List<String> parsed = Json.jsonmapper().readValue(json,
+                    new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {
+                    });
+            if (parsed != null) {
+                for (String identity : parsed) {
+                    if (identity != null && !identity.isEmpty()) {
+                        identities.add(identity);
+                    }
+                }
+            }
+        } catch (Exception malformed) {
+            // A malformed row is skipped and rebuilt from the anchor record.
+        }
+        return identities;
+    }
+
+    private void scanCommittedAnchorRows(BlockStoreInterface store, String chainId,
+            CommittedBurnState state) throws BlockStoreException {
+        // One-row probe detects a newly arrived anchor below the current
+        // cursor (source-chain anchors can be persisted out of height order,
+        // e.g. a late lower-height anchor after a third-party empty anchor).
+        // In that case the incremental index is rebuilt once from the rows.
+        String firstAnchorHash = "";
+        try {
+            List<AnchorRecord> firstPage =
+                    store.getAnchorsByChainId(chainId, -1L, 1);
+            if (firstPage != null && !firstPage.isEmpty()
+                    && firstPage.get(0) != null && firstPage.get(0).getBlockHash() != null) {
+                firstAnchorHash = firstPage.get(0).getBlockHash().toString();
+            } else if (firstPage == null) {
+                // Minimal fixture without anchor paging: keep scanning as a no-op.
+                return;
+            }
+        } catch (Exception unreadable) {
+            throw new BlockStoreException(
+                    "committed-burn anchor floor is unreadable for chain " + chainId,
+                    unreadable);
+        }
+        if (!firstAnchorHash.equals(state.scannedFirstAnchorHash)
+                && (state.scannedHeight >= 0 || !state.scannedFirstAnchorHash.isEmpty())) {
+            resetCommittedBurnState(state);
+        }
+        if (!firstAnchorHash.equals(state.scannedFirstAnchorHash)) {
+            state.scannedFirstAnchorHash = firstAnchorHash;
+            state.dirty = true;
+        }
+        long height = state.scannedHeight;
+        String hash = state.scannedBlockHash == null ? "" : state.scannedBlockHash;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int pages = 0;
+        while (pages < 100_000) {
+            List<AnchorRecord> page;
+            try {
+                if (height < 0) {
+                    page = store.getAnchorsByChainId(chainId, -1L, COMMITTED_BURN_PAGE_SIZE);
+                } else {
+                    page = store.getAnchorsByChainId(chainId, height,
+                            hash.isEmpty() ? null : hash, COMMITTED_BURN_PAGE_SIZE);
+                }
+            } catch (Exception unreadable) {
+                throw new BlockStoreException(
+                        "committed-burn anchor rows are unreadable for chain " + chainId,
+                        unreadable);
+            }
+            if (page == null || page.isEmpty()) {
+                break;
+            }
+            boolean progressed = false;
+            for (AnchorRecord record : page) {
+                if (record == null) {
+                    continue;
+                }
+                String recordHash = record.getBlockHash() == null ? null
+                        : record.getBlockHash().toString();
+                if (recordHash != null && !seen.add(recordHash)) {
+                    continue;
+                }
+                applyCommittedAnchorRecord(state, record);
+                long recordHeight = record.getL1Height();
+                if (recordHeight > height || (recordHeight == height && recordHash != null
+                        && recordHash.compareTo(hash) > 0)) {
+                    height = recordHeight;
+                    hash = recordHash;
+                    progressed = true;
+                }
+            }
+            pages++;
+            if (page.size() < COMMITTED_BURN_PAGE_SIZE || !progressed) {
+                break;
+            }
+        }
+        if (height != state.scannedHeight || !hash.equals(state.scannedBlockHash)) {
+            state.scannedHeight = height;
+            state.scannedBlockHash = hash;
+            state.dirty = true;
+        }
+    }
+
+    private void refreshTrackedBurnAnchors(BlockStoreInterface store,
+            CommittedBurnState state) throws BlockStoreException {
+        java.util.Set<String> tracked = new java.util.LinkedHashSet<>();
+        tracked.addAll(state.confirmedAnchors.keySet());
+        tracked.addAll(state.pendingAnchors.keySet());
+        for (String anchorHash : tracked) {
+            AnchorRecord current;
+            try {
+                current = store.getAnchorByBlockHash(Sha256Hash.wrap(anchorHash));
+            } catch (Exception unreadable) {
+                throw new BlockStoreException(
+                        "anchor confirmation state is unreadable for " + anchorHash,
+                        unreadable);
+            }
+            if (current == null) {
+                removeTrackedCommittedAnchor(state, anchorHash);
+            } else {
+                applyCommittedAnchorRecord(state, current);
+            }
+        }
+    }
+
+    private void resetCommittedBurnState(CommittedBurnState state) {
+        for (String anchorHash : state.confirmedAnchors.keySet()) {
+            state.removedAnchors.add(anchorHash);
+        }
+        for (String anchorHash : state.pendingAnchors.keySet()) {
+            state.removedAnchors.add(anchorHash);
+        }
+        state.confirmedAnchors.clear();
+        state.pendingAnchors.clear();
+        state.scannedHeight = -1L;
+        state.scannedBlockHash = "";
+        state.dirty = true;
+    }
+
+    private void applyCommittedAnchorRecord(CommittedBurnState state, AnchorRecord record) {
+        if (record == null || record.getBlockHash() == null) {
+            return;
+        }
+        String anchorHash = record.getBlockHash().toString();
+        java.util.Set<String> identities = new java.util.LinkedHashSet<>();
+        List<LayerAnchor.AnchorBurn> burns;
+        try {
+            burns = AnchorBurnList.parse(record.getBurnJson());
+        } catch (Exception unparseable) {
+            logger.warn("Cannot parse burnJson for anchor record {}: {}",
+                    anchorHash, unparseable.getMessage());
+            return;
+        }
+        if (burns != null) {
+            for (LayerAnchor.AnchorBurn burn : burns) {
+                if (burn != null) {
+                    identities.add(burnIdentity(burn));
                 }
             }
         }
-        return burns;
+        java.util.Set<String> previousConfirmed = state.confirmedAnchors.remove(anchorHash);
+        java.util.Set<String> previousPending = state.pendingAnchors.remove(anchorHash);
+        if (identities.isEmpty()) {
+            if (previousConfirmed != null || previousPending != null) {
+                state.dirtyAnchors.remove(anchorHash);
+                state.removedAnchors.add(anchorHash);
+                state.dirty = true;
+            }
+            return;
+        }
+        boolean changed;
+        if (record.isConfirmed()) {
+            state.confirmedAnchors.put(anchorHash, identities);
+            changed = previousConfirmed == null || !identities.equals(previousConfirmed);
+        } else {
+            state.pendingAnchors.put(anchorHash, identities);
+            changed = previousPending == null || !identities.equals(previousPending);
+        }
+        state.removedAnchors.remove(anchorHash);
+        if (changed) {
+            state.dirtyAnchors.add(anchorHash);
+            state.dirty = true;
+        }
+    }
+
+    private void removeTrackedCommittedAnchor(CommittedBurnState state, String anchorHash) {
+        boolean removed = state.confirmedAnchors.remove(anchorHash) != null;
+        removed |= state.pendingAnchors.remove(anchorHash) != null;
+        if (removed) {
+            state.dirtyAnchors.remove(anchorHash);
+            state.removedAnchors.add(anchorHash);
+            state.dirty = true;
+        }
+    }
+
+    private void persistCommittedBurnState(BlockStoreInterface store, String chainId,
+            CommittedBurnState state) {
+        if (!state.dirty) {
+            return;
+        }
+        try {
+            String cursor = state.scannedHeight + "|"
+                    + (state.scannedBlockHash == null ? "" : state.scannedBlockHash)
+                    + "|" + state.scannedFirstAnchorHash;
+            store.savePosState(COMMITTED_BURN_SERVICE, committedBurnCursorKey(chainId),
+                    cursor.getBytes(StandardCharsets.UTF_8));
+            for (String removed : state.removedAnchors) {
+                store.deletePosState(COMMITTED_BURN_SERVICE,
+                        committedBurnEntryKey(chainId, removed));
+            }
+            state.removedAnchors.clear();
+            for (String anchorHash : state.dirtyAnchors) {
+                java.util.Set<String> identities = state.confirmedAnchors.get(anchorHash);
+                String flag = "c|";
+                if (identities == null) {
+                    identities = state.pendingAnchors.get(anchorHash);
+                    flag = "p|";
+                }
+                if (identities == null) {
+                    continue;
+                }
+                String value = flag + Json.jsonmapper().writeValueAsString(
+                        new ArrayList<>(identities));
+                store.savePosState(COMMITTED_BURN_SERVICE,
+                        committedBurnEntryKey(chainId, anchorHash),
+                        value.getBytes(StandardCharsets.UTF_8));
+            }
+            state.dirtyAnchors.clear();
+            state.dirty = false;
+        } catch (Exception ignored) {
+            // best effort; the in-memory index still serves this process
+        }
     }
 
     /**

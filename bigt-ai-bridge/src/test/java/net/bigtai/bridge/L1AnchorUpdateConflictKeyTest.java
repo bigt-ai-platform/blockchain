@@ -92,6 +92,20 @@ class L1AnchorUpdateConflictKeyTest {
     }
 
     @Test
+    void mixedCaseTokenIdCannotBypassTheBurnReplayKey() throws Exception {
+        LayerAnchor lower = burnAnchor("ordermatch", 100L,
+                new LayerAnchor.AnchorBurn("aa:0", "recipient-a", 1000L, "aabb"));
+        LayerAnchor upper = burnAnchor("ordermatch", 100L,
+                new LayerAnchor.AnchorBurn("aa:0", "recipient-a", 1000L, "AABB"));
+        assertEquals(L1CrosstangleHandler.layerAnchorConflictKeys(lower.toByteArray()),
+                L1CrosstangleHandler.layerAnchorConflictKeys(upper.toByteArray()),
+                "token-id letter case must not create a fresh replay identity");
+        assertFalse(BridgeBurnInfo.isCanonicalTokenId("AABB"),
+                "a mixed-case burn token id is not canonical");
+        assertTrue(BridgeBurnInfo.isCanonicalTokenId("aabb"));
+    }
+
+    @Test
     void updateKeyIsSourceChainAndCheckpointEpochOnly() throws Exception {
         byte[] first = update("src", 5L, Sha256Hash.of("checkpoint-a".getBytes()));
         byte[] rewrapped = update("src", 5L, Sha256Hash.of("checkpoint-b".getBytes()));

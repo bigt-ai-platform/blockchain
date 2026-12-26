@@ -63,6 +63,35 @@ class C4EmptyAnchorBurnRetentionTest {
                                 return new ArrayList<>(blocks.keySet());
                             case "getAllAnchors":
                                 return new ArrayList<>(anchors.values());
+                            case "getAnchorsByChainId": {
+                                String chainId = (String) args[0];
+                                long sinceHeight = (Long) args[1];
+                                String sinceHash = args.length >= 4 ? (String) args[2] : null;
+                                int limit = (Integer) args[args.length - 1];
+                                List<AnchorRecord> out = new ArrayList<>();
+                                for (AnchorRecord a : anchors.values()) {
+                                    if (!a.getChainId().equals(chainId)) {
+                                        continue;
+                                    }
+                                    String hash = a.getBlockHash().toString();
+                                    if (sinceHeight < 0
+                                            || (sinceHash == null
+                                                    ? a.getL1Height() >= sinceHeight
+                                                    : (a.getL1Height() > sinceHeight
+                                                            || (a.getL1Height() == sinceHeight
+                                                                    && hash.compareTo(
+                                                                            sinceHash) > 0)))) {
+                                        out.add(a);
+                                    }
+                                }
+                                out.sort(java.util.Comparator.comparingLong(
+                                        AnchorRecord::getL1Height)
+                                        .thenComparing(a -> a.getBlockHash().toString()));
+                                return out.size() > limit
+                                        ? new ArrayList<>(out.subList(0, limit)) : out;
+                            }
+                            case "getAnchorByBlockHash":
+                                return anchors.get(args[0]);
                             case "getLatestConfirmedAnchorByChainId": {
                                 AnchorRecord best = null;
                                 for (AnchorRecord a : anchors.values()) {

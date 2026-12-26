@@ -404,3 +404,35 @@ finality.
 - `git diff --check` -> clean.
 - No production deployment, fresh-genesis cut or multi-node drill was run from
   agent work.
+
+## Twelfth pass (2026-12-26): review follow-up on `00536e228`
+
+Baseline was `00536e228` ("fix(bridge): close 2026-12-26 review items 1-7").
+No production deployment, fresh-genesis cut or multi-node drill was run from
+agent work.
+
+| Finding | Fix | Tests / evidence |
+|---|---|---|
+| **1** a failed L0 post stranded the accepted L1 self-anchor (L1 branch replay rejected the duplicate before delivery) | `AnchorService` records the saved self-anchor hash in durable pos-state `anchor_post_pending` until at least one L0 endpoint accepts it. A retry reposts that accepted block instead of building a duplicate; a failed delivery stops further anchor emission in the same pass. The pre-save branch precheck also looks up the accepted winner at the branch-view/nearest-beacon/light-client reward-head anchors, reposts already accepted burn anchors, and filters their burns from a fresh anchor. | `AnchorL0StateFailoverTest#failedL0PostIsRepostedOnRetryWithoutReplayingTheSelfAnchor` |
+| **2** certificate retention dropped catch-up paths beyond 512 epochs | `BridgeProofService.pruneSavedCertificates` walks forward from every recent trusted state **and** from genesis-rooted links (epoch 0 with no incoming edge), retaining the full reachable path with no 512-hop cap; the newest-bounded fallback applies only when no usable path exists. | `BridgeCertificateRetentionTest#pruningKeepsTheUsablePathAndDeletesUnrelatedCertificates` (50,000 unrelated rows), `#catchUpBeyond512EpochsKeepsTheWholeGenesisPathEvenWithoutOwnBootstrap` (600 epochs), `#withoutAnyUsablePathPruningKeepsOnlyTheNewestBoundedRows` |
+| **3** token-id case enabled replay-key bypass | `BridgeBurnInfo.isCanonicalTokenId`/`normalizeTokenId` are shared by L1/L0 burn conflict keys and burn identities in `AnchorService`; anchor burn validation requires a canonical lowercase token id, so a case variant cannot obtain a fresh replay key. | `L1AnchorUpdateConflictKeyTest#mixedCaseTokenIdCannotBypassTheBurnReplayKey` |
+| **4** a temporary read error or missing body could permanently drop an indexed burn | `collectIndexedBurnCandidates` rethrows `isBlockConfirmed` read failures instead of deleting the entry; `scanIntoBurnIndex` throws on a missing block body or unreadable body so the cursor does not advance. | `BurnIndexIncrementalScanTest#confirmationReadErrorDefersAndKeepsTheIndexedBurn`, `#missingBlockBodyDefersWithoutAdvancingTheCursor` |
+| **5** per-post work still depended on history | removed the stale-height full rescan (older heights are served from the index); replaced `getAllAnchors()` with a durable incremental `anchor_burn_committed` index (cursor, per-anchor burn identities, pending/confirmed tracking, one-row floor probe for out-of-order anchor rows). | `BurnIndexIncrementalScanTest#committedAnchorsAreIndexedIncrementallyAndNeverLoadedAllAtOnce`, existing burn-index tests |
+| **6** global 429 slot starved other bridge callers and the client did not back off | `DispatcherController` throttles per `(reqCmd, caller)` with a bounded `ConcurrentHashMap` (1024 slots, idle/least-recent eviction); `BaseDispatcherController` exposes the request caller via a cleared `ThreadLocal`. `BridgeHttp` retries HTTP 429 up to 2 times with 100 ms exponential backoff inside the remaining deadline. | `BridgeProofThrottleTest` (per-caller isolation), `BridgeHttpTest#http429IsRetriedWithBackoffBeforeFailingOver` |
+| **7** per-chain vaults were not wired into deployment | `prod.sh` forwards/preserves `BRIDGE_VAULTS_<CHAIN>_<FIELD>` settings and maps per-host `BRIDGE_VAULTS_<CHAIN>_OPERATOR_PRIKEYS` CSV to that chain's key list; `BridgeService` resolves map keys case-insensitively (Spring lowercases env-bound map keys, chain ids include uppercase `SOCIAL`); `reset.md` documents the settings. | `PerChainVaultConfigTest#envLowercasedPerChainMapResolvesTwoChainCustody`, `#twoChainsSignAndCombineReleasesWithTheirOwnCustodyKeys` |
+| **8** missing acceptance tests | added the scale/read/wiring tests above: constant store reads (100 vs 10,000 beacons), 50,000-row retention and >512-epoch catch-up, reorg + proof building + deferred read errors in the burn index, 429 retry, per-caller throttle and two-chain release signing. | `ReferenceSummaryConstantReadsTest#storeReadsAreConstantBetweenHundredAndTenThousandBeacons`, plus tests above |
+
+The adapted `FinalitySurvivesRestartIT` and `ReorgFinalityGuardIT` from
+`00536e228` were re-read: the restart/reorg assertions remain, the chain-derived
+finality accessor is asserted directly, and the temporary `slotsPerEpoch(1L)`
+fixture is restored in `finally` / `@AfterEach`.
+
+### Twelfth-pass verification
+
+- `mvn -q -o -pl bigt-ai-bridge test` -> 247 tests, 0 failures, 0 errors.
+- `mvn -q -o -pl bigt-ai-servercore test -Dtest='ReferenceSummaryConstantReadsTest,DispatcherErrorSanitizationTest'` -> 3 tests, 0 failures.
+- `mvn -q -o -pl layer0-server test -Dtest='BridgeProofThrottleTest'` -> 4 tests, 0 failures.
+- `mvn -q -o -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`; `git diff --check` -> clean.
+- Full `mvn -B -Pcontract verify` is run separately on the final tree; the targeted
+  module tests above cover every changed module.

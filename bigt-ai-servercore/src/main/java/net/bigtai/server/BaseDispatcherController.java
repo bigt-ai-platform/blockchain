@@ -206,6 +206,10 @@ public abstract class BaseDispatcherController implements DisposableBean {
 		Stopwatch watch = Stopwatch.createStarted();
 		BlockStoreInterface store = storeService.getStore();
 		byte[] bodyByte = new byte[0];
+		// Per-request caller identity for layer handlers that throttle per
+		// caller (bridge proof/update). Cleared in the finally below so a
+		// pooled request thread never carries a previous caller.
+		CURRENT_REQUEST_CALLER.set(remoteAddr(httprequest));
 		try {
 
 			logger.trace("reqCmd : {} from {}, size : {}, started.", reqCmd, httprequest.getRemoteAddr(),
@@ -888,11 +892,22 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			resp.setMessage("internal server error");
 			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
 		} finally {
+			CURRENT_REQUEST_CALLER.remove();
 			store.close();
 			if (watch.elapsed(TimeUnit.MILLISECONDS) > 1000)
 				logger.info("{} takes {} from {}", reqCmd, watch.elapsed(TimeUnit.MILLISECONDS), remoteAddr(httprequest));
 			watch.stop();
 		}
+	}
+
+	private static final ThreadLocal<String> CURRENT_REQUEST_CALLER = new ThreadLocal<>();
+
+	/**
+	 * Remote caller address of the request currently handled on this thread,
+	 * or {@code null} outside a request.
+	 */
+	protected String currentCaller() {
+		return CURRENT_REQUEST_CALLER.get();
 	}
 
 	protected void batchBlock(byte[] bodyByte, HttpServletResponse httpServletResponse, Stopwatch watch,

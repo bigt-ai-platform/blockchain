@@ -9,12 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import com.sun.net.httpserver.HttpServer;
+
+import net.bigtai.core.Utils;
 
 import org.junit.jupiter.api.Test;
 
@@ -157,6 +162,44 @@ class BridgeHttpTest {
             assertTrue(elapsedMs < 1_400L,
                     "each endpoint has its own timeout instead of sharing one deadline: "
                             + elapsedMs + "ms");
+        }
+    }
+
+
+    @Test
+    void http429IsRetriedWithBackoffBeforeFailingOver() throws Exception {
+        byte[] accepted = new byte[] { 0x0a, 0x0b };
+        AtomicInteger calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/getBridgeUpdate", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            int call = calls.incrementAndGet();
+            byte[] payload;
+            int status;
+            if (call <= BridgeHttp.MAX_RATE_LIMIT_RETRIES) {
+                status = 429;
+                payload = "{\"message\":\"rate-limited\"}".getBytes(StandardCharsets.UTF_8);
+            } else {
+                status = 200;
+                payload = ("{\"dataHex\":\"" + Utils.HEX.encode(accepted) + "\"}")
+                        .getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            byte[] out = BridgeHttp.postBinary(List.of(base), "getBridgeUpdate", Map.of(),
+                    reply -> java.util.Arrays.equals(reply, accepted));
+            assertArrayEquals(accepted, out,
+                    "a 429 must be retried with backoff until the honest reply arrives");
+            assertEquals(BridgeHttp.MAX_RATE_LIMIT_RETRIES + 1, calls.get(),
+                    "retry count must stay bounded");
+        } finally {
+            server.stop(0);
         }
     }
 

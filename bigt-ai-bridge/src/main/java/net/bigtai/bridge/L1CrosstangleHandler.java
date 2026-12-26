@@ -311,22 +311,37 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
             java.util.List<LayerAnchor.AnchorBurn> burns = anchor.getBurns();
             if (burns == null || burns.isEmpty()) {
-                keys.add("crosstangle-anchor-empty:" + anchor.getChainId() + ":"
-                        + anchor.getL1Height());
+                keys.add(emptyAnchorConflictKey(anchor.getChainId(), anchor.getL1Height()));
             } else {
                 for (LayerAnchor.AnchorBurn burn : burns) {
                     if (burn == null) {
                         continue;
                     }
-                    keys.add("crosstangle-anchor-burn:" + anchor.getChainId() + ":"
-                            + burn.getVaultRef() + ":" + burn.getAmount() + ":"
-                            + burn.getTokenIdHex() + ":" + burn.getRecipient());
+                    keys.add(burnAnchorConflictKey(anchor.getChainId(), burn));
                 }
             }
         } catch (Exception ignored) {
             // A malformed payload is rejected by validateLayerAnchorOnL1.
         }
         return keys;
+    }
+
+    /** Conflict key of an empty self-anchor (unique by chain id and height). */
+    static String emptyAnchorConflictKey(String chainId, long l1Height) {
+        return "crosstangle-anchor-empty:" + chainId + ":" + l1Height;
+    }
+
+    /**
+     * Conflict key of a burn-carrying self-anchor. The burn fields are
+     * normalized (lowercase vault ref and token id) so a case variant cannot
+     * obtain a fresh replay key.
+     */
+    static String burnAnchorConflictKey(String chainId, LayerAnchor.AnchorBurn burn) {
+        return "crosstangle-anchor-burn:" + chainId + ":"
+                + (burn.getVaultRef() == null ? "" : burn.getVaultRef().toLowerCase(java.util.Locale.ROOT))
+                + ":" + burn.getAmount() + ":"
+                + BridgeBurnInfo.normalizeTokenId(burn.getTokenIdHex()) + ":"
+                + burn.getRecipient();
     }
 
     static String lightClientUpdateConflictKey(byte[] data) {
@@ -1200,8 +1215,8 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
 
     private void validateAnchorBurnShape(LayerAnchor.AnchorBurn burn) throws BlockInvalidException {
         if (burn == null || burn.getAmount() <= 0 || burn.getRecipient() == null
-                || burn.getRecipient().isEmpty() || burn.getTokenIdHex() == null
-                || burn.getTokenIdHex().isEmpty()
+                || burn.getRecipient().isEmpty()
+                || !BridgeBurnInfo.isCanonicalTokenId(burn.getTokenIdHex())
                 || !BridgeBurnInfo.isCanonicalVaultRef(burn.getVaultRef())) {
             throw new BlockInvalidException("L1 CROSSTANGLE LayerAnchor has a malformed burn");
         }
