@@ -63,7 +63,9 @@ Per node (`prod.sh` `cmd_reset`):
   pre-reset blocks replay on every node and can never connect (endless
   `chain-connect deferral` / `Beacon isDirectlyMissing` churn). Only
   `SERVER_CHAIN` topics are touched, so the co-located SOCIAL log and its
-  committed offsets are untouched. Skip with `RUN_KAFKA=false`;
+  committed offsets are untouched. Skip only with the explicit opt-out
+  `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` (without it the reset refuses,
+  because stale pre-reset blocks would replay forever);
 - runs `cmd_up`: fresh DB mints the code-default genesis (total supply to
   the ceremony 2-of-3 multisig, `MainNetParams.genesisPub` — `GENESIS_CSV`
   defaults to empty; set it explicitly for legacy prodsim-style per-address

@@ -93,7 +93,9 @@
 #     test1234 — WARN-only on Mainnet (postgres is loopback-bound, see
 #     ensure_pg); passed to the app as a container env var, never a CLI arg),
 #   PG_CONTAINERS (optional per-node pinning like "l0eu-pg,l0eu-pg"),
-#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), RUN_KAFKA (default true),
+#   KAFKA_BOOTSTRAP (default the 3 prod mirrors), RUN_KAFKA (default true —
+#     false disables the Kafka producer + streams on this chain and skips the
+#     reset purge; a reset then also needs ALLOW_KAFKA_PURGE_SKIP=true),
 #   L0_PEER_UDP L0_PEER_TCP L0_GOSSIP (default 30317/30318/9195),
 #   L0_PEER_UDP_PORTS / L0_PEER_TCP_PORTS / L0_GOSSIP_PORTS (optional CSVs
 #     parallel to L0_HOSTS for co-located nodes — each process on a host needs
@@ -1737,10 +1739,15 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
 # database: a missing helper is fatal and must not surface after the old chain
 # is already gone.
 kafka_purge_preflight() {
-    if [ "${RUN_KAFKA:-true}" = "true" ]; then
-        local helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
-        [ -x "$helper" ] || die "Kafka purge helper not found: ${helper} — refusing reset (pre-reset blocks would replay)"
+    if [ "${RUN_KAFKA:-true}" != "true" ]; then
+        if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
+            die "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA:-true}): refusing reset: stale pre-reset blocks would replay forever. Set ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+        fi
+        log "WARN: Kafka purge skipped by explicit operator opt-out (RUN_KAFKA=${RUN_KAFKA:-true}, ALLOW_KAFKA_PURGE_SKIP=true): stale blocks may replay"
+        return 0
     fi
+    local helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
+    [ -x "$helper" ] || die "Kafka purge helper not found: ${helper} — refusing reset (pre-reset blocks would replay)"
     return 0
 }
 

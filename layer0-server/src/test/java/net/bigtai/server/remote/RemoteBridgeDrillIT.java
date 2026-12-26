@@ -30,6 +30,7 @@ import net.bigtai.bridge.lightclient.BridgeLightClientStore;
 import net.bigtai.bridge.lightclient.BridgeProofBundle;
 import net.bigtai.core.Address;
 import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluationDisplay;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
@@ -40,6 +41,7 @@ import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.ReqCmd;
 import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.response.GetBlockEvaluationsResponse;
 import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.script.Script;
@@ -707,14 +709,19 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     }
 
     /**
-     * Counts confirmed VaultReleaseInfo transactions naming {@code vaultRef} in
-     * the canonical chain across the chainlength window.
+     * Counts distinct containing blocks with a server-reported confirmed
+     * VaultReleaseInfo transaction naming {@code vaultRef} in the canonical
+     * chain across the chainlength window. Confirmation is read from
+     * {@code searchBlockByBlockHashs} because {@code blocksFromChainLength}
+     * returns every block in the height window, including unconfirmed or
+     * orphaned ones, and two blocks carrying the same deterministic release
+     * transaction must still count as two.
      */
     private int confirmedReleaseCount(String vaultRef, long fromChainLength,
             long toChainLength) throws Exception {
         long from = Math.max(0L, Math.min(fromChainLength, toChainLength));
         long to = Math.max(from, toChainLength);
-        Set<String> releaseTransactions = new HashSet<>();
+        Set<String> releaseBlocks = new HashSet<>();
         for (long chunkStart = from; chunkStart <= to; chunkStart += 2000L) {
             long chunkEnd = Math.min(to, chunkStart + 1999L);
             long afterHeight = -1L;
@@ -747,7 +754,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                         }
                         VaultReleaseInfo info = VaultReleaseInfo.fromBytes(tx.getData());
                         if (vaultRef.equals(info.getVaultRef())) {
-                            releaseTransactions.add(tx.getHashAsString());
+                            releaseBlocks.add(block.getHash().toString());
                         }
                     }
                 }
@@ -763,7 +770,27 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 afterHash = nextHash;
             }
         }
-        return releaseTransactions.size();
+        if (releaseBlocks.isEmpty()) {
+            return 0;
+        }
+        Map<String, Object> request = new HashMap<>();
+        request.put("blockhashs", new ArrayList<>(releaseBlocks));
+        byte[] raw = post(contextRoot + ReqCmd.searchBlockByBlockHashs.name(), request);
+        GetBlockEvaluationsResponse response = Json.jsonmapper().readValue(raw,
+                GetBlockEvaluationsResponse.class);
+        Set<String> confirmedBlocks = new HashSet<>();
+        if (response != null && response.getEvaluations() != null) {
+            for (BlockEvaluationDisplay evaluation : response.getEvaluations()) {
+                if (evaluation != null && evaluation.isConfirmed()
+                        && evaluation.getBlockHash() != null) {
+                    String hash = evaluation.getBlockHash().toString();
+                    if (releaseBlocks.contains(hash)) {
+                        confirmedBlocks.add(hash);
+                    }
+                }
+            }
+        }
+        return confirmedBlocks.size();
     }
 
     private BigInteger confirmedTokenBalance(String baseUrl, String hash160Hex) throws Exception {

@@ -1035,6 +1035,71 @@ t_prod_reset_preflights_before_down() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: L0 Kafka preflight refuses a silent purge skip --------
+t_prod_kafka_preflight_before_down() {
+    local wd out rc trace scenario
+    wd="$(mktemp -d)"
+    for scenario in deny allow; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            L0_RESET_WITH_L1=true
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            GENESIS_CSV="$wd/genesis.csv"
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+            case "$scenario" in
+                deny) RUN_KAFKA=false ;;
+                allow) RUN_KAFKA=false; ALLOW_KAFKA_PURGE_SKIP=true ;;
+            esac
+            KAFKA_PURGE_SCRIPT="$wd/no-such-kafka.sh"
+            capture_live_node_config() { :; }
+            validate_genesis_local() { echo genesis >> "$wd/trace"; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            pg_container_of() { echo pg; }
+            remote() { echo drop >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        case "$scenario" in
+            deny)
+                if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'Kafka purge skipped' \
+                    && printf '%s' "$out" | grep -q 'ALLOW_KAFKA_PURGE_SKIP=true' \
+                    && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+                    pass "L0 reset refuses RUN_KAFKA=false without ALLOW_KAFKA_PURGE_SKIP before cmd_down"
+                else
+                    fail "L0 reset refuses RUN_KAFKA=false without ALLOW_KAFKA_PURGE_SKIP before cmd_down" "out=$out trace=$trace"
+                fi ;;
+            allow)
+                if [ "$rc" = "0" ] \
+                    && printf '%s' "$out" | grep -q 'WARN: Kafka purge skipped' \
+                    && printf '%s\n' "$trace" | grep -qx 'down' \
+                    && printf '%s\n' "$trace" | grep -qx 'drop' \
+                    && printf '%s\n' "$trace" | grep -qx 'up'; then
+                    pass "L0 reset allows RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true"
+                else
+                    fail "L0 reset allows RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true" "out=$out trace=$trace"
+                fi ;;
+        esac
+    done
+    rm -rf "$wd"
+}
+
 t_order_reset_preflights_before_down() {
     local wd out rc hook trace pull_line quorum_line kafka_line down_line drop_line purge_line up_line
     wd="$(mktemp -d)"
@@ -1577,6 +1642,7 @@ t_social_missing_db_password_refused
 t_social_missing_api_key_refused
 t_social_pull_before_down
 t_prod_reset_preflights_before_down
+t_prod_kafka_preflight_before_down
 t_order_reset_preflights_before_down
 t_prod_order_db_password_refusal
 t_order_social_cached_image_fallback

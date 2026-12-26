@@ -749,3 +749,46 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   approval-gated; L1-only resets remain refused.
 - **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
   remains required before opening the bridge.
+
+## Nineteenth pass (2026-12-26): latest review findings 1-3 addressed
+
+Baseline: `f1d0c5dcd` plus the nineteenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** L0 reset skipped the Kafka purge with `RUN_KAFKA=false` without the required opt-out | `prod.sh kafka_purge_preflight` now refuses `RUN_KAFKA=false` unless `ALLOW_KAFKA_PURGE_SKIP=true` (logs a warning when explicitly opted out) and still requires an executable helper when `RUN_KAFKA=true`, matching ORDER/SOCIAL. `reset.md` documents the explicit opt-out and the replay risk instead of saying `RUN_KAFKA=false` alone is enough. Fixture `t_prod_kafka_preflight_before_down` covers refusal before `cmd_down`/staging/database/topic work and success with the opt-out; reverting the guard makes both new cases fail. |
+| **2** drill `confirmedReleaseCount` counted unconfirmed/orphaned blocks and hid duplicate deterministic releases | It now counts distinct containing block hashes for matching `VaultReleaseInfo` transactions and keeps only blocks that `searchBlockByBlockHashs` reports `confirmed`. Two confirmed blocks carrying the same deterministic release transaction now count as two; an unconfirmed or orphaned containing block counts zero. |
+| **3** release-gate items | No code change was possible for the open owner/operator items here. The deployed-stack `RemoteBridgeDrillIT` with the C2 attack remains unrun (no Docker daemon available; no PostgreSQL); item-specific owner approval for the L0 startup bootstrap check and C1 genesis lock list remains unrecorded; Phase 4 per-generation bootstrap replay remains approval-gated and unimplemented, with L1-only resets still refused. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **60 passed, 0 failed** (2 new L0
+  fixtures).
+- Mutation check: restoring the baseline `prod.sh` preflight made both new L0
+  cases fail (refusal returned rc 0 with no guard; opt-out case lacked the
+  warning), and restoring the fix made all 60 pass.
+- `mvn -q -DskipTests package` -> exit 0 (includes compiling the edited
+  `RemoteBridgeDrillIT`).
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `bash -n` on `prod.sh` and `reset-guards-test.sh` -> OK;
+  `git diff --check` -> clean.
+- **Not run (environment gap):** PostgreSQL is unavailable (`psql`/
+  `pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not run.
+  Docker is unavailable (`/var/run/docker.sock` absent), so the opt-in
+  `RemoteBridgeDrillIT` was not run against a deployed stack.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented in the earlier
+  working tree and retained; no item-specific owner approval line has been
+  recorded for it.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded for it.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge.
