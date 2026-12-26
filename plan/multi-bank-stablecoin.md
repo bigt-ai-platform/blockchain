@@ -1214,7 +1214,178 @@ Integration and acceptance tests:
 | Not enough liquidity at bank for payouts | Maintain payout reserve above circulating supply; monitor bank account balance and payout pipeline; issuer liquidity agreement |
 | Regulatory change | Issuer registry status, jurisdiction and capability gates; legal review before each new issuer or product |
 
-## 16. Recommendation
+## 16. Critique, missing pieces and advantages
+
+### 16.1 Hard criticisms
+
+1. **It is not decentralized money.** The bank reserve, issuer licence, KYC,
+   bank payout rails and attestor are trusted. Calling it a decentralized
+   stablecoin is inaccurate and could create legal or marketing risk.
+2. **A reserve at the issuer itself is weak isolation.** In the EUR example,
+   `RSV-ATLAS-EUR-1` at Bank Atlas is a claim on Bank Atlas, not a
+   bankruptcy-remote asset outside Bank Atlas. If Bank Atlas fails, `ATL-EUR`
+   holders lose the bank and may still hold the token. Meridian's reserve at
+   Bank Atlas means Bank Atlas failure also hits `MER-EUR`. Legal segregation
+   and a third-party trustee or central bank account are required for real
+   isolation.
+3. **Token fragmentation is a business blocker.** Four EUR tokens are not
+   interchangeable. Merchants and users must accept specific issuers or use a
+   swap and clearing layer. Network effects may push users back to one issuer,
+   undoing the multi-bank benefit.
+4. **Attestation is evidence, not truth.** A bank or auditor signature shows
+   what the signer claims at one point in time. It does not prove the account is
+   unencumbered, not pledged, not a demand deposit subject to set-off, or
+   sufficient for liabilities the issuer has not disclosed.
+5. **Compliance powers remain central.** Issuers can pause, freeze or reject
+   transfers under policy. That is required for regulated payments but is the
+   opposite of censorship resistance.
+6. **Public chain privacy is weak.** Balances and payment relationships are
+   visible. Once a bank links an address to a customer, the customer's payment
+   graph is exposed. A privacy design is missing.
+7. **Retail custody is unresolved.** A virtual bank customer will not manage
+   UTXO keys and seed phrases. Self-custody gives control but loses funds on
+   key loss. A custodial wallet gives recovery but needs a licence and creates
+   a central operator. The plan cannot promise both without choosing.
+8. **A multi-leg fiat path is not a payment network.** Burn, bank payout,
+   deposit and mint are separate irreversible steps. Each step can fail, be
+   delayed or be reversed. The design is complex compared with one SEPA
+   transfer.
+
+### 16.2 Missing pieces before implementation
+
+Priority P0, required before external users:
+
+- **Legal classification and licensing.** Decide whether each token is an
+  e-money token, a bank deposit claim, a payment instrument or another
+  regulated asset in each target jurisdiction. Resolve MiCA, payment services,
+  AML, sanctions, consumer protection, accounting and tax treatment. A company
+  needs its own licence or a permitted issuer/bank structure.
+- **Reserve trust structure.** Define a bankruptcy-remote reserve trust,
+  account control agreement, eligible reserve assets, liquidity policy,
+  custody, interest ownership, audit rights, redemption priority and resolution
+  if the issuer or reserve bank fails. Do not treat a bank's own deposit as
+  safe collateral without legal analysis.
+- **Concentration limits.** Limit how much of one issuer's reserve can sit at
+  one bank, and limit cross-issuer exposure to the same bank. Publish related
+  party and reserve-bank concentration risk.
+- **Issuer registry governance.** Decide who approves issuers, how legal
+  identity is verified (LEI, BIC, incorporation number, licence), how keys are
+  rotated and revoked, how the registry is governed and how disputes work. A
+  discretionary registry becomes a central chokepoint. An on-chain allowlist
+  needs a concrete block format, activation and fresh-genesis plan.
+- **Finality and reorg rule.** Fiat payout is effectively irreversible. Define
+  the exact finality condition before burning and paying: L1-order finality
+  plus L0 anchor or an explicit confirmation depth. Handle a reorg that removes
+  a mint after fiat receipt or removes a burn after fiat payout.
+- **Compensation state machine.** Specify what happens when a burn is final
+  but the bank payout is delayed or permanently fails, when a bank deposit is
+  recalled or reversed after mint, when an issuer HSM is unavailable after a
+  deposit, and when two webhooks arrive out of order. A failed payout may need
+  a controlled re-mint or reserve refund with fresh authorization. A recalled
+  deposit needs a documented recovery or loss rule. Idempotency alone is not
+  enough.
+- **Reserve attestation protocol.** Define the signed payload, attestor keys
+  and threshold, expiry, statement format, period, reserve account mapping,
+  liabilities, conflict rules, key rotation and how consensus or the asset API
+  enforces a mint cap. Define declared reserve asset composition and haircuts.
+- **Redeem block protocol.** Specify UTXO selection, change, `bc` fee, multi-token
+  transactions, policy checks on inputs and outputs, replay protection, block
+  size limits, store schema and activation. Confirm how the existing
+  `plan/stablecoin-policy.md` testnet only labels and §12 blockers affect this.
+- **Address and bank binding lifecycle.** Require proof of control of the chain
+  address and proof of ownership of the bank account. Define nonce, binding
+  version, cooldown, 2FA or step-up, closure, status changes, address reuse,
+  migration to a new address and old deposit references. A stolen address
+  binding must not redirect someone else's redemption.
+- **AML, sanctions and Travel Rule.** Define screening for on-chain transfers,
+  third-party payouts, self-hosted addresses, high-risk jurisdictions and
+  frozen addresses. Define who screens, who can freeze, how legal orders are
+  evidenced, false-positive appeals and data retention. If transfer is limited
+  to an allowlist, say so and design the onboarding.
+- **Third-party payout controls.** Confirm beneficiary name matching
+  (Confirmation of Payee or equivalent), SEPA/RTGS return handling, payment
+  limits, cooling periods, fraud/APP scam checks, purpose codes, refund rules
+  and who bears loss.
+- **Bank adapter specification.** Map ISO 20022 `pain` and `camt` messages,
+  SEPA Instant, RTGS, statements, returns, bank holidays, cutoffs, webhook
+  signatures, replay windows, idempotency and status codes. Confirm each
+  partner bank really offers virtual accounts or a usable reference model.
+- **Clearing decision for same-currency issuers.** Pick the v1 cross-issuer
+  path: SEPA/RTGS redeem and mint, a clearing house, a swap network or one
+  consortium token. Without this, two EUR issuers produce a poor payment UX.
+- **Custody and recovery model.** Decide self-custody wallet with recovery and
+  guardians, custodial wallet under a licence, or both. Specify lost-key,
+  inheritance, mistaken-transfer, wrong-token and victim-recovery policies.
+- **Standards and UX.** Define payment URIs or QR payloads with chain, issuer,
+  token id and amount, wallet labels, masked bank details, deposit instructions
+  and history. Avoid one-ticker display and address-copy mistakes.
+- **Operational architecture.** Define high availability of the asset API,
+  signer, bank adapter and reconciliation worker. Specify SLOs, alerting,
+  reconciliation before status changes, manual review queues, backup, disaster
+  recovery, incident response and a bank sandbox with duplicate, delayed and
+  out-of-order events.
+
+Priority P1, before scaling to many issuers:
+
+- **Privacy design.** Off-chain or selective-disclosure attestations, zero
+  knowledge address credentials, customer graph protection and data retention
+  policy. Reconcile this with Travel Rule and audit duties.
+- **Formal money model.** Use integer minor units, restrict EUR to two decimals
+  and define fee denomination, rounding, maximum supply, overflow and negative
+  balance handling.
+- **Multi-issuer registry uniqueness.** Use legal entity identifiers and
+  licence proof to prevent two issuers claiming the same name or market.
+- **Ecosystem and economics.** Define reserve interest ownership, issuer,
+  bank, attestor, platform, chain and redemption fees, market-maker incentives,
+  merchant acceptance and deposit protection messaging.
+- **Formal state model and tests.** Model deposit, mint, transfer, burn, payout,
+  failure and reversal as explicit states. Test reorgs, double events, partial
+  failures, bank outages, statement mismatch and issuer key compromise.
+- **Security review and audit.** Threat-model issuer keys, platform admin,
+  bank adapter, webhook forgery, HSM compromise, internal fraud and privacy
+  leakage. Pen-test before real money.
+- **Scope of L1-order features.** Decide whether stablecoins can be used in
+  order matching, contracts or other value paths. Any bypass of issuer policy
+  is a critical bug.
+
+### 16.3 Advantages
+
+- **Federated control.** No single issuer or platform key controls all banks.
+  One issuer's policy failure does not automatically freeze another issuer's
+  token.
+- **Clear identity and audit.** Issuer, token id, currency, reserve and policy
+  are explicit. Supply and transfers are verifiable on chain, and bank
+  statements can be reconciled per issuer.
+- **Self-custody option.** A customer can hold and transfer the token without
+  relying on one platform's internal balance ledger.
+- **Direct fiat mapping.** Dedicated virtual accounts per address give a clear
+  cash-in and cash-out path for non-crypto users. Real bank details stay off
+  chain.
+- **Dual rail.** Customers can send same-token value on chain or pay fiat to an
+  external bank account, with each rail clearly identified.
+- **Regulatory fit if designed honestly.** 1:1 segregated reserves, issuer
+  licensing, KYC/AML, attested statements and direct redemption are closer to
+  regulated payment and e-money rules than an uncollateralized token.
+- **Incremental chain path.** Reuses `L1-order` token creation, issuer M-of-N
+  reissuance and `StablecoinPolicy`, keeps L0 untouched, and can run a pilot
+  before adding consensus redeem or attestation blocks.
+- **Competition and risk pricing.** Multiple issuers can compete on service,
+  transparency and fees. Merchants can choose issuers with acceptable
+  reserve and credit risk.
+- **Bank consortium model.** Banks can share a settlement and audit layer
+  without giving one bank control over another bank's liabilities.
+
+### 16.4 Verdict
+
+The idea is good for a **regulated multi-bank EUR payment or tokenized fiat
+network**, not for a decentralized stablecoin. Its biggest blockers are not the
+solidity of the chain code. They are reserve bankruptcy remoteness, license and
+stablecoin classification, same-currency clearing across issuers, irreversible
+fiat finality versus chain reorg, fraud/AML and privacy, and retail custody UX.
+Do not start external customer onboarding until the P0 legal, bank partner,
+reserve trust and failure-compensation decisions are written down and funded.
+
+## 17. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
 
