@@ -2452,6 +2452,13 @@ public class BridgeService {
      * closed) so a broken file can never double-mint collateral.
      */
     boolean pegInOutpointSkipped(Sha256Hash blockHash, long index) {
+        // C1: a lock listed in the genesis-committed carry-over lock list is
+        // never minted by consensus; skip it in the producer as well so the
+        // poll does not resubmit a doomed issuance.
+        if (networkParameters != null
+                && networkParameters.getBridgeGenesisLock(blockHash, index) != null) {
+            return true;
+        }
         String file = bridgeConfiguration.getPegInSkipOutpointsFile();
         if (file == null || file.isBlank()) {
             return false;

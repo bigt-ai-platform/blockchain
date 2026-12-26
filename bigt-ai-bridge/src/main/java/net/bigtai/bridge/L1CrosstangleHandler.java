@@ -1399,6 +1399,21 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE issuance has no canonical lock reference");
         }
+        // C1 (2026-12-26 review): the genesis-committed carry-over lock list is
+        // consensus. Every node rejects a mint of any listed lock, carried or
+        // consumed, regardless of any node-local replay file.
+        if (networkParameters != null) {
+            net.bigtai.core.BridgeGenesisLock genesisLock = networkParameters
+                    .getBridgeGenesisLock(
+                            Sha256Hash.wrap(canonicalLockBlockHash(lockBlockHash)),
+                            canonicalLockIndex(lockIndex));
+            if (genesisLock != null) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE issuance lock " + genesisLock.outpoint()
+                                + " is " + (genesisLock.isConsumed() ? "consumed"
+                                        : "carried") + " in the genesis lock list");
+            }
+        }
         if (networkParameters != null && networkParameters.isBridgeLightClientEnabled()) {
             validateLightClientProof(tx, data, store);
         }
@@ -2009,11 +2024,25 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new VerificationException.MissingDependencyException(
                     "L1 CROSSTANGLE burn validation has no branch anchor");
         }
-        Sha256Hash issuerBlock = ReferenceVerdicts.branchConflictWinner(store, branchAnchor,
-                "crosstangle-lock:" + lockKey);
-        if (issuerBlock == null) {
+        // C1 (2026-12-26 review): a carried-over lock has no issuance block on
+        // this fresh chain. Its genesis row marks it CARRIED (one burn allowed)
+        // or CONSUMED (already burned; never burn again). Unlisted locks still
+        // require an issuer on the branch.
+        net.bigtai.core.BridgeGenesisLock genesisLock = networkParameters == null ? null
+                : networkParameters.getBridgeGenesisLock(lockBlockHash, lockIndex);
+        if (genesisLock != null && genesisLock.isConsumed()) {
             throw new BlockInvalidException(
-                    "L1 CROSSTANGLE burn redeems a lock that was never issued: " + lockKey);
+                    "L1 CROSSTANGLE burn redeems a lock consumed in the genesis lock list: "
+                            + lockKey);
+        }
+        Sha256Hash issuerBlock = null;
+        if (genesisLock == null) {
+            issuerBlock = ReferenceVerdicts.branchConflictWinner(store, branchAnchor,
+                    "crosstangle-lock:" + lockKey);
+            if (issuerBlock == null) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE burn redeems a lock that was never issued: " + lockKey);
+            }
         }
         // A burn already committed by ANOTHER block on this branch is a replay.
         String burnKey = "crosstangle-burn:" + burn.getChainId() + ":"
@@ -2024,30 +2053,35 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             throw new BlockInvalidException(
                     "L1 CROSSTANGLE burn was already committed by another block: " + burnKey);
         }
-        Block block;
-        try {
-            block = store.get(issuerBlock);
-        } catch (BlockStoreException e) {
-            throw new VerificationException.MissingDependencyException(
-                    "L1 CROSSTANGLE burn issuing block is not readable: " + issuerBlock
-                            + ": " + e.getMessage());
-        }
-        if (block == null) {
-            throw new VerificationException.MissingDependencyException(
-                    "L1 CROSSTANGLE burn issuing block is unavailable: " + issuerBlock);
-        }
         Long lockAmount = null;
         String lockToken = null;
-        for (Transaction issuanceTx : block.getTransactions()) {
-            if (issuanceTx != null && lockKey.equals(issuanceLock(issuanceTx))) {
-                Map<String, Object> data = readIssuanceData(issuanceTx);
-                Long amount = data == null ? null : positiveLong(data.get(LOCK_AMOUNT_KEY));
-                Object token = data == null ? null : data.get(LOCK_TOKEN_ID_KEY);
-                if (amount != null && token != null) {
-                    lockAmount = amount;
-                    lockToken = token.toString();
+        if (genesisLock != null) {
+            lockAmount = genesisLock.getAmount();
+            lockToken = genesisLock.getTokenIdHex();
+        } else {
+            Block block;
+            try {
+                block = store.get(issuerBlock);
+            } catch (BlockStoreException e) {
+                throw new VerificationException.MissingDependencyException(
+                        "L1 CROSSTANGLE burn issuing block is not readable: " + issuerBlock
+                                + ": " + e.getMessage());
+            }
+            if (block == null) {
+                throw new VerificationException.MissingDependencyException(
+                        "L1 CROSSTANGLE burn issuing block is unavailable: " + issuerBlock);
+            }
+            for (Transaction issuanceTx : block.getTransactions()) {
+                if (issuanceTx != null && lockKey.equals(issuanceLock(issuanceTx))) {
+                    Map<String, Object> data = readIssuanceData(issuanceTx);
+                    Long amount = data == null ? null : positiveLong(data.get(LOCK_AMOUNT_KEY));
+                    Object token = data == null ? null : data.get(LOCK_TOKEN_ID_KEY);
+                    if (amount != null && token != null) {
+                        lockAmount = amount;
+                        lockToken = token.toString();
+                    }
+                    break;
                 }
-                break;
             }
         }
         if (lockAmount == null || lockToken == null) {

@@ -251,6 +251,13 @@ public class UtilGeneseBlock {
 	    if (!vaultDigest.isEmpty()) {
 	        inputBuilder.data(("bridgevault:" + vaultDigest).getBytes(StandardCharsets.UTF_8));
 	    }
+	    // C1 (2026-12-26 review): the pre-reset bridge lock list is consensus
+	    // input. Empty lists add nothing so a chain that never carried BIG over
+	    // keeps its historical genesis hash; changing one row changes the hash.
+	    String lockDigest = params.bridgeGenesisLocksDigest();
+	    if (!lockDigest.isEmpty()) {
+	        inputBuilder.data(("bridgelocks:" + lockDigest).getBytes(StandardCharsets.UTF_8));
+	    }
 	    coinbase.addInput(  TransactionInput.fromScriptBytes(params, coinbase, inputBuilder.build().getProgram())); 
 	    RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
 	            new HashSet<>(), 0L);

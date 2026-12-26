@@ -298,6 +298,19 @@ public abstract class NetworkParameters {
 	protected java.util.Map<String, String> bridgeBootstrapStates = new java.util.HashMap<>();
 
 	/**
+	 * C1 (2026-12-26 review): pre-reset L1 bridge locks committed into genesis.
+	 * Keyed by canonical {@code <lower-hex-blockhash>:<index>}. The digest is
+	 * folded into the genesis hash; empty keeps the historical genesis hash for
+	 * chains that never used the carry-over lock list.
+	 */
+	public static final String L1_BRIDGE_LOCKS_PROPERTY =
+			"bigtangle.genesis.l1BridgeLocks";
+	public static final String L1_BRIDGE_LOCKS_ENV =
+			"BIGT_AI_GENESIS_L1_BRIDGE_LOCKS";
+	protected java.util.Map<String, net.bigtai.core.BridgeGenesisLock> bridgeGenesisLocks =
+			new java.util.LinkedHashMap<>();
+
+	/**
 	 * 2026-12-19 review: material length lead that breaks a fork-choice vote
 	 * deadlock. It was a per-node JVM property feeding `decideAdoptBranch`, so
 	 * two nodes with different values could adopt different branches. It is a
@@ -418,6 +431,49 @@ public abstract class NetworkParameters {
 
 	public String getBridgeBootstrapState(String chainId) {
 		return chainId == null ? null : bridgeBootstrapStates.get(chainId);
+	}
+
+	/** Genesis-committed C1 lock list keyed by canonical outpoint. */
+	public java.util.Map<String, net.bigtai.core.BridgeGenesisLock> getBridgeGenesisLocks() {
+		return bridgeGenesisLocks;
+	}
+
+	/** Replaces the lock list, rejecting duplicate outpoints deterministically. */
+	public void setBridgeGenesisLocks(
+			java.util.Collection<net.bigtai.core.BridgeGenesisLock> locks) {
+		java.util.Map<String, net.bigtai.core.BridgeGenesisLock> copy =
+				new java.util.LinkedHashMap<>();
+		if (locks != null) {
+			for (net.bigtai.core.BridgeGenesisLock lock : locks) {
+				if (lock == null) {
+					continue;
+				}
+				String key = lock.outpoint();
+				if (copy.put(key, lock) != null) {
+					throw new IllegalArgumentException("duplicate bridge genesis lock " + key);
+				}
+			}
+		}
+		this.bridgeGenesisLocks = copy;
+	}
+
+	public net.bigtai.core.BridgeGenesisLock getBridgeGenesisLock(
+			net.bigtai.core.Sha256Hash lockBlockHash, long lockIndex) {
+		if (lockBlockHash == null || lockIndex < 0) {
+			return null;
+		}
+		return bridgeGenesisLocks.get(
+				net.bigtai.core.BridgeGenesisLock.outpoint(lockBlockHash, lockIndex));
+	}
+
+	/**
+	 * Canonical digest of the genesis-committed bridge lock list. Empty when no
+	 * lock is listed, so a chain without a carry-over keeps its old genesis
+	 * hash; changing one row changes the digest and the genesis hash.
+	 */
+	public String bridgeGenesisLocksDigest() {
+		return net.bigtai.core.BridgeGenesisLock.canonicalDigest(
+				bridgeGenesisLocks.values());
 	}
 
 	/**
@@ -726,6 +782,7 @@ public abstract class NetworkParameters {
 
 	protected NetworkParameters() {
 		this.bridgeBootstrapStates = configuredBridgeBootstrapStates();
+		this.bridgeGenesisLocks = configuredBridgeGenesisLocks();
 	}
 
 	/**
@@ -778,6 +835,34 @@ public abstract class NetworkParameters {
 			}
 		}
 		return states;
+	}
+
+	/**
+	 * Loads the C1 pre-reset L1 lock list from
+	 * {@value #L1_BRIDGE_LOCKS_PROPERTY} / {@value #L1_BRIDGE_LOCKS_ENV}. The
+	 * file is an optional CSV (outpoint,amount,token,status). A configured but
+	 * unreadable or malformed file fails startup: the lock list is consensus
+	 * input, never a best-effort local replay cache.
+	 */
+	private static java.util.Map<String, net.bigtai.core.BridgeGenesisLock>
+			configuredBridgeGenesisLocks() {
+		String path = System.getProperty(L1_BRIDGE_LOCKS_PROPERTY);
+		if (path == null || path.trim().isEmpty()) {
+			path = System.getenv(L1_BRIDGE_LOCKS_ENV);
+		}
+		java.util.Map<String, net.bigtai.core.BridgeGenesisLock> locks =
+				new java.util.LinkedHashMap<>();
+		if (path == null || path.trim().isEmpty()) {
+			return locks;
+		}
+		for (net.bigtai.core.BridgeGenesisLock lock
+				: net.bigtai.core.BridgeGenesisLock.readCsv(path.trim())) {
+			String key = lock.outpoint();
+			if (locks.put(key, lock) != null) {
+				throw new IllegalArgumentException("duplicate bridge genesis lock " + key);
+			}
+		}
+		return locks;
 	}
 
 	/**
@@ -1108,6 +1193,7 @@ public abstract class NetworkParameters {
 		out.append("};");
 		out.append(canonicalPart("issuanceChainSignersRequired", getIssuanceChainSignersRequired()));
 		out.append(canonicalPart("bridgeLightClientEnabled", isBridgeLightClientEnabled()));
+		out.append(canonicalPart("bridgeGenesisLocksDigest", bridgeGenesisLocksDigest()));
 		return out.toString();
 	}
 
@@ -1208,7 +1294,8 @@ public abstract class NetworkParameters {
 		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)", canonicalFeesAndForkChoice());
 		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
 				+ "anchorSignersGenesisFixed,bridgeVaultReleaseChain,bridgeVaultScripts,"
-				+ "bridgeVaultMinAmount,issuanceChainPubKeys,issuanceChainSignersRequired)",
+				+ "bridgeVaultMinAmount,issuanceChainPubKeys,issuanceChainSignersRequired,"
+				+ "bridgeLightClientEnabled,bridgeGenesisLocksDigest)",
 				canonicalGenesisFixed());
 		groups.put("bridge-bootstrap(bridgeBootstrapStates)",
 				canonicalBridgeBootstrapStates());
