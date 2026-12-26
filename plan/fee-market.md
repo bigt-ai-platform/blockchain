@@ -460,7 +460,7 @@ leaves a large data transaction room to pay more through the weight rate.
   validator operating cost and BIG market value must be measured. If average
   TPS is 10 instead of 100, revenue is one tenth of the table.
 
-For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG is the balanced
+For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG is the low-cost
 starting point for ordinary payments; 0.5 BIG is the choice if the security
 target is deliberately higher**. The right rule is to pick the target staked
 yield and stake share first: annual fee revenue must equal
@@ -468,6 +468,14 @@ yield and stake share first: annual fee revenue must equal
 example, 5% yield on 30% of 100B BIG requires 1.5B BIG/year, which is about
 0.48 BIG per transaction at 100 TPS. A static floor cannot guarantee that if
 real traffic is lower than 100 TPS.
+
+Under the stated assumptions, 100B fixed supply, fee-only rewards, sustained
+100 TPS and a 5% target yield on 30% staked, **0.5 BIG is the best single
+floor**. It gives about 5.26% at 30% staked and 7.88% at 20% staked; 0.1 BIG
+would give only about 1.05% to 1.58% and underfund security. If 0.5 BIG is too
+expensive in fiat terms for ordinary payments, reduce the security target, raise
+stake participation, or introduce a deterministic base fee; do not rely on a
+lower floor without checking the resulting security budget.
 
 Keep the chosen floor with a weight rate that makes large data and
 many-signature transactions pay above it; do not rely on the floor alone. If
