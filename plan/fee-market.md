@@ -398,14 +398,14 @@ A probe of the current Java tree for a simple 1-input, 1-output payment with
 | ML-DSA-87 only (default `PQKey.createNew()`) | 12,025 | 1 | 12,089 |
 | ML-DSA-87 + SLH-DSA-SHA2-256s | 71,682 | 1 | 71,746 |
 
-The proposed `includedWeight = 13,000` covers the default ML-DSA-87 simple
-payment with margin, so that payment pays exactly 0.5 BIG. It does not cover
-the optional SLH-DSA backstop. A dual-suite payment has 58,746 weight above the
-allowance; at rate 10,000 that adds 587,460 units (0.58746 BIG), for a total of
-1.08746 BIG. If dual-suite simple payments must also pay exactly 0.5 BIG, set
-`includedWeight` near 72,000 to 75,000, but that grants much more free weight
-and needs a separate review. Phase 0 must repeat this measurement with the
-actual standard wallet transaction and freeze the allowance.
+The proposed `includedWeight = 13,000` covers only the default ML-DSA-87
+simple payment with margin, so that payment pays exactly 0.5 BIG. It does not
+cover the optional SLH-DSA backstop. A dual-suite payment has 58,746 weight
+above the allowance; at rate 10,000 that adds 587,460 units (0.58746 BIG), for
+a total of 1.08746 BIG. **Decision: do not raise `includedWeight` to cover the
+71,746-weight dual-suite payment in v1.** It pays the excess-weight fee. Phase
+0 must repeat this measurement with the actual standard wallet transaction and
+freeze the 13,000 allowance.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
@@ -584,9 +584,8 @@ and one output, so both pay exactly 500,000 units (0.5 BIG) at any
 
 A dual-suite ML-DSA-87 plus SLH-DSA-SHA2-256s payment has weight 71,746. It has
 58,746 chargeable weight; at rate 10,000 that adds 587,460 units (0.58746 BIG),
-for a total of 1.08746 BIG. Covering that optional suite for 0.5 BIG would need
-`includedWeight` near 72,000 to 75,000 and a separate review of the much larger
-free allowance.
+for a total of 1.08746 BIG. This suite is intentionally not covered by the
+13,000 allowance and pays the excess fee in v1.
 
 A 10-output EC transaction with `extraOutputs = 9` has 576 output billable
 weight even while its base weight stays under 13,000. At rate 10,000 that adds
@@ -601,7 +600,7 @@ fees are added above this. A 1 MB transaction with weight about 1,000,000 has
 This is the simplest design that satisfies both constraints: a default
 ML-DSA-87 PQ payment pays exactly 0.5 BIG, and only transactions that exceed
 one standard payment envelope or add outputs pay the extra fee. Dual-suite
-SLH-DSA is optional and pays above the base unless the allowance is raised.
+SLH-DSA is intentionally not covered and pays above the base.
 
 ## 6. Storage protection
 
@@ -772,6 +771,47 @@ If TypeScript is only a wallet, a mismatch causes rejected or overpaid
 transactions. If TypeScript also validates or indexes blocks, the same mismatch
 is a consensus divergence.
 
+### 8.2 Authoritative Java fee calculation fallback
+
+The fee calculator must have one authoritative implementation in Java, used by
+consensus and exposed to TypeScript clients. TypeScript must first match it with
+the shared golden vectors in 8.1. If a TS wallet cannot reproduce the exact Java
+result, it must use the server fee endpoint instead of guessing.
+
+Proposed server endpoint:
+
+```text
+POST /fee/calculate
+body: { rawTxHex, policyVersion }
+response: {
+  policyVersion, policyHash,
+  canonicalTxBytes, outputCount, extraOutputs,
+  sigOps, persistentPayloadBytes,
+  weight, includedWeight, chargeableWeight, extraOutputWeight, billableWeight,
+  baseFee, feeRatePerKb, requiredFee, breakdown
+}
+```
+
+The endpoint calls the same pure Java `TransactionFeePolicy` used by mempool
+and block validation, parses raw canonical transaction bytes, and rejects
+non-canonical or malformed input. It must not use node-local fee properties or
+the mutable `FeeService`. A response with a different policy version or hash is
+a hard error for the wallet.
+
+Rules for TypeScript clients:
+
+- Use the server `requiredFee` for preflight and display, and mark any local TS
+  estimate as advisory when it differs.
+- Before signing, estimate with the fixed PQ signature sizes or a server
+  template call; after signing, call `/fee/calculate` with the raw signed bytes
+  and rebuild or adjust the change/fee output if the result differs.
+- Never broadcast a transaction whose fee is below the server Java result.
+- The server endpoint is authoritative for fee calculation but does not replace
+  consensus validation. A TS validator or indexer must still implement the
+  shared policy and golden vectors; it cannot call the endpoint for block
+  validation.
+- Log and test every Java/TS disagreement as a release blocker.
+
 ## 9. Rollout and consensus constraints
 
 Fee validation changes which blocks are accepted. It is a consensus change,
@@ -823,6 +863,8 @@ Consensus and policy tests:
   576 output weight even below 13,000;
 - Java and TypeScript golden vectors match raw bytes, weight, required fee and
   transaction/witness hash, including PQ and non-ASCII negative cases;
+- the Java `/fee/calculate` endpoint returns the same breakdown as the pure
+  policy and rejects malformed or non-canonical raw transactions;
 - fee is monotonic in canonical bytes, persistent bytes, sigops and outputs;
 - the first output has no extra-output charge, and each additional output adds
   64 weight, including change outputs;
