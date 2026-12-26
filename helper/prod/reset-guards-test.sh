@@ -3,7 +3,9 @@
 # Covers: live-config capture, KEEP_BIG=0 non-BIG lock fixture, legacy reset
 # retirement, L0 start_one keystore/key fallback, reset weak-subjectivity pin
 # refusal, SOCIAL explicit image tag / image-pull-before-down / DB-password
-# capture+refusal / API-key refusal. Run from the repo root or any directory.
+# capture+refusal / API-key refusal, L0/ORDER preflight-before-down ordering,
+# cached-image fallback/single pull reuse, and genesis5 explicit-tag refusal.
+# Run from the repo root or any directory.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROD="$ROOT/helper/prod"
@@ -747,6 +749,434 @@ t_social_pull_before_down() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: L0/ORDER preflights run before cmd_down -----------------
+t_prod_reset_preflights_before_down() {
+    local wd out rc hook trace
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+        capture_live_node_config() { :; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        check_genesis_agreement() { echo genesis >> "$wd/trace"; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        pg_container_of() { echo pg; }
+        remote() { echo drop >> "$wd/trace"; }
+        KAFKA_PURGE_SCRIPT="$wd/kafka.sh"
+        cmd_up() { echo up >> "$wd/trace"; }
+        printf '#!/bin/sh\necho kafka_purge >> "%s"\n' "$wd/trace" > "$wd/kafka.sh"
+        chmod +x "$wd/kafka.sh"
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "0" ] \
+        && [ "$(printf '%s\n' "$trace" | sed -n '1,5p' | tr '\n' ',')" = "quorum,genesis,pull,kafka_check,down," ] \
+        && printf '%s\n' "$trace" | grep -qx 'drop' \
+        && printf '%s\n' "$trace" | grep -qx 'up'; then
+        pass "preflight L0 reset runs quorum/genesis/pull/Kafka before cmd_down"
+    else
+        fail "preflight L0 reset runs quorum/genesis/pull/Kafka before cmd_down" "out=$out trace=$trace"
+    fi
+
+    for hook in check_quorum_layout check_genesis_agreement pull_all kafka_purge_preflight; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            L0_RESET_WITH_L1=true
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            GENESIS_CSV="$wd/genesis.csv"
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+            capture_live_node_config() { :; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            check_genesis_agreement() { echo genesis >> "$wd/trace"; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            pg_container_of() { echo pg; }
+            remote() { echo drop >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            case "$hook" in
+                check_quorum_layout) check_quorum_layout() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+                check_genesis_agreement) check_genesis_agreement() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+                pull_all) pull_all() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+                kafka_purge_preflight) kafka_purge_preflight() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+            esac
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "injected $hook failure" \
+            && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+            pass "preflight L0 $hook failure leaves containers/databases untouched"
+        else
+            fail "preflight L0 $hook failure leaves containers/databases untouched" "out=$out trace=$trace"
+        fi
+    done
+
+    # Missing IMAGE_TAG is refused before any preflight or destructive step.
+    rm -f "$wd/trace" "$wd/out"
+    (
+        set +e
+        unset IMAGE_TAG
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+        capture_live_node_config() { :; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        remote() { echo drop >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'IMAGE_TAG is unset' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+        pass "preflight L0 reset refuses a missing IMAGE_TAG before any work"
+    else
+        fail "preflight L0 reset refuses a missing IMAGE_TAG before any work" "out=$out trace=$trace"
+    fi
+
+    rm -f "$wd/trace" "$wd/out"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=true
+        KAFKA_PURGE_SCRIPT="$wd/no-such-kafka.sh"
+        unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+        capture_live_node_config() { :; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        check_genesis_agreement() { echo genesis >> "$wd/trace"; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        pg_container_of() { echo pg; }
+        remote() { echo drop >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'Kafka purge helper not found' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+        pass "preflight L0 reset refuses a missing Kafka helper before cmd_down"
+    else
+        fail "preflight L0 reset refuses a missing Kafka helper before cmd_down" "out=$out trace=$trace"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_reset_preflights_before_down() {
+    local wd out rc hook trace pull_line quorum_line kafka_line down_line drop_line purge_line up_line
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        ORDER_RESET_WITH_L0=true
+        ORDER_RESET_KEEP_BIG=0
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        POS_VALIDATOR_KEY=val
+        ORDER_INIT_PEGIN=0
+        unset BRIDGE_BOOTSTRAP_STATES
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        require_apikey_gate() { :; }
+        snapshot_big() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        init_setup_preflight() { :; }
+        init_setup_require_bootstrap() { :; }
+        capture_live_node_config() { :; }
+        pull_image() { echo pull >> "$wd/trace"; }
+        node_has_validator_key() { return 0; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        remote() { echo remote >> "$wd/trace"; }
+        purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    pull_line="$(printf '%s\n' "$trace" | grep -n '^pull$' | tail -1 | cut -d: -f1)"
+    quorum_line="$(printf '%s\n' "$trace" | grep -n '^quorum$' | head -1 | cut -d: -f1)"
+    kafka_line="$(printf '%s\n' "$trace" | grep -n '^kafka_check$' | head -1 | cut -d: -f1)"
+    down_line="$(printf '%s\n' "$trace" | grep -n '^down$' | head -1 | cut -d: -f1)"
+    drop_line="$(printf '%s\n' "$trace" | grep -n '^drop$' | head -1 | cut -d: -f1)"
+    purge_line="$(printf '%s\n' "$trace" | grep -n '^kafka_purge$' | head -1 | cut -d: -f1)"
+    up_line="$(printf '%s\n' "$trace" | grep -n '^up$' | head -1 | cut -d: -f1)"
+    if [ "$rc" = "0" ] \
+        && [ -n "$pull_line" ] && [ -n "$quorum_line" ] && [ -n "$kafka_line" ] \
+        && [ -n "$down_line" ] && [ -n "$drop_line" ] && [ -n "$purge_line" ] \
+        && [ "$pull_line" -lt "$quorum_line" ] && [ "$quorum_line" -lt "$kafka_line" ] \
+        && [ "$kafka_line" -lt "$down_line" ] && [ "$down_line" -lt "$drop_line" ] \
+        && [ "$drop_line" -lt "$purge_line" ] && [ "$purge_line" -lt "$up_line" ]; then
+        pass "preflight ORDER reset pulls and validates quorum/Kafka before cmd_down"
+    else
+        fail "preflight ORDER reset pulls and validates quorum/Kafka before cmd_down" "out=$out trace=$trace"
+    fi
+
+    for hook in pull_image check_quorum_layout kafka_purge_preflight; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+            source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            ORDER_RESET_WITH_L0=true
+            ORDER_RESET_KEEP_BIG=0
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            SERVER_APIKEY=api
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            POS_VALIDATOR_KEY=val
+            ORDER_INIT_PEGIN=0
+            unset BRIDGE_BOOTSTRAP_STATES
+            previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+            l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+            require_apikey_gate() { :; }
+            snapshot_big() { return 0; }
+            capture_live_genesis_bootstrap() { :; }
+            init_setup_preflight() { :; }
+            init_setup_require_bootstrap() { :; }
+            capture_live_node_config() { :; }
+            pull_image() { echo pull >> "$wd/trace"; }
+            node_has_validator_key() { return 0; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            kafka_purge_preflight() { echo kafka_check >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            reset_db() { echo drop >> "$wd/trace"; }
+            remote() { echo remote >> "$wd/trace"; }
+            purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            case "$hook" in
+                pull_image) pull_image() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+                check_quorum_layout) check_quorum_layout() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+                kafka_purge_preflight) kafka_purge_preflight() { echo fail >> "$wd/trace"; die "injected $hook failure"; } ;;
+            esac
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "injected $hook failure" \
+            && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+            pass "preflight ORDER $hook failure leaves containers/databases untouched"
+        else
+            fail "preflight ORDER $hook failure leaves containers/databases untouched" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: L0/ORDER exact DB password refusal -----------------------
+t_prod_order_db_password_refusal() {
+    local wd out rc script label
+    label=""
+    wd="$(mktemp -d)"
+    for label in "prod.sh" "prod-order.sh"; do
+        script="$PROD/$label"
+        rm -f "$wd/out"
+        out="$(
+            set +e
+            unset DB_PASSWORD
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            DB_PASSWORD_EXPLICIT=false
+            DB_PASSWORD=test1234
+            live_env_value() { :; }
+            inherit_mount() { :; }
+            remote() { return 1; }
+            ( capture_live_node_config 0 ) > "$wd/out" 2>&1
+            printf 'rc=%s\n' "$?"
+            tail -1 "$wd/out"
+        )"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        if [ "$rc" = "1" ] \
+            && printf '%s' "$out" | grep -q 'cannot read the live DB password'; then
+            pass "latest DB-password capture refuses an unreadable live container ($label)"
+        else
+            fail "latest DB-password capture refuses an unreadable live container ($label)" "$out"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: cached-image fallback and single reused pull ------------
+t_order_social_cached_image_fallback() {
+    local wd out script label
+    wd="$(mktemp -d)"
+    for label in "prod-order.sh" "prod-social.sh"; do
+        script="$PROD/$label"
+        out="$(
+            set +e
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            IMAGE_TAG=0.6.126
+            log() { :; }
+            remote() {
+                case "$*" in
+                    *"docker pull"*) return 1 ;;
+                    *"docker image inspect"*) return 0 ;;
+                esac
+                return 1
+            }
+            ensure_image host >/dev/null 2>&1
+            printf 'rc=%s\n' "$?"
+        )"
+        if [ "$(printf '%s\n' "$out" | tail -1)" = "rc=0" ]; then
+            pass "latest $label ensure_image falls back to the cached pinned tag"
+        else
+            fail "latest $label ensure_image falls back to the cached pinned tag" "$out"
+        fi
+        # No cached image: both pull and inspect fail.
+        out="$(
+            set +e
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            IMAGE_TAG=0.6.126
+            log() { :; }
+            remote() { return 1; }
+            ensure_image host >/dev/null 2>&1
+            printf 'rc=%s\n' "$?"
+        )"
+        if [ "$(printf '%s\n' "$out" | tail -1)" = "rc=1" ]; then
+            pass "latest $label ensure_image fails when neither pull nor cached tag exists"
+        else
+            fail "latest $label ensure_image fails when neither pull nor cached tag exists" "$out"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+t_order_social_start_one_reuses_image() {
+    local wd out rc label script
+    wd="$(mktemp -d)"
+    for label in "prod-order.sh" "prod-social.sh"; do
+        script="$PROD/$label"
+        rm -f "$wd/trace"
+        (
+            set +e
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            POS_VALIDATOR_KEY=valkey
+            SERVER_APIKEY=api
+            BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+            BRIDGE_VAULT_PUBKEYS=''
+            BRIDGE_VAULT_PUBKEY=''
+            live_env_value() { :; }
+            inherit_mount() { :; }
+            ensure_db() { :; }
+            ensure_hazelcast_firewall() { :; }
+            ensure_peer_firewall() { :; }
+            ensure_caddy() { :; }
+            ensure_image() { echo pull >> "$wd/trace"; }
+            if [ "$label" = "prod-order.sh" ]; then
+                ORDER_IMAGE_PULLED=true
+            else
+                SOCIAL_IMAGE_PULLED=true
+            fi
+            remote() {
+                case "$*" in
+                    *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+                    *"docker inspect"*) return 0 ;;
+                    *"test -s"*) return 1 ;;
+                esac
+                return 0
+            }
+            start_one 0 > "$wd/log" 2>&1
+            echo "rc=$?" > "$wd/rc"
+        )
+        out="$(cat "$wd/rc" 2>/dev/null) $(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$out" = "rc=0 " ]; then
+            pass "latest $label start_one reuses the pre-down pinned image pull"
+        else
+            fail "latest $label start_one reuses the pre-down pinned image pull" "$out $(tail -3 "$wd/log" 2>/dev/null)"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: genesis5 never derives IMAGE_TAG from KEYTOOL_IMAGE ----
+t_genesis5_requires_explicit_image_tag() {
+    local wd out rc spec
+    wd="$(mktemp -d)"
+    for spec in "l0 up" "order up-one 0" "all reset --yes"; do
+        out="$(env -u IMAGE_TAG \
+            KEYTOOL_IMAGE="ghcr.io/bigt-ai-platform/layer0-server:0.6.46" \
+            VALIDATORS_DIR="$wd/no-validators" \
+            bash "$PROD/validators/genesis5.sh" $spec 2>&1)"
+        rc=$?
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'IMAGE_TAG is unset' \
+            && ! printf '%s' "$out" | grep -q 'missing .*keystore'; then
+            pass "genesis5 $spec refuses an unpinned IMAGE_TAG instead of inheriting KEYTOOL_IMAGE"
+        else
+            fail "genesis5 $spec refuses an unpinned IMAGE_TAG instead of inheriting KEYTOOL_IMAGE" "rc=$rc out=$out"
+        fi
+    done
+    rm -rf "$wd"
+}
+
 t_keep_big_zero
 t_carryover_guard
 t_legacy_retired
@@ -766,6 +1196,12 @@ t_social_capture_db_password_from_args
 t_social_missing_db_password_refused
 t_social_missing_api_key_refused
 t_social_pull_before_down
+t_prod_reset_preflights_before_down
+t_order_reset_preflights_before_down
+t_prod_order_db_password_refusal
+t_order_social_cached_image_fallback
+t_order_social_start_one_reuses_image
+t_genesis5_requires_explicit_image_tag
 
 echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
 exit "$FAIL"

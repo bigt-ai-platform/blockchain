@@ -151,12 +151,16 @@ starts at 0 BIG and is funded from the fresh L0.
       helper/prod/prod-order.sh reset --yes` (the script reads L0's live spec
       itself and verifies L0 really serves a new genesis). Old BIG is not
       carried over because there is no old L0 vault collateral; fund the fresh
-      chain from the fresh L0 with `init-setup` or peg-ins.
+      chain from the fresh L0 with `init-setup` or peg-ins. The script pulls
+      the pinned image and validates quorum/Kafka before `cmd_down`; the fresh
+      nodes reuse that per-host pull (cached fallback only if present).
 - [ ] Re-cut SOCIAL in the same window with
       `SOCIAL_RESET_WITH_L0=true SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>`
       `IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes` (the tag is
-      required and pulled before `cmd_down`; missing API key or bridge vault
-      config is refused before any destructive step).
+      required and pulled before `cmd_down`; the fresh SOCIAL nodes reuse that
+      pulled image, and a registry outage can only fall back to the cached
+      pinned tag when present. Missing API key or bridge vault config is
+      refused before any destructive step).
 - [ ] After all L1 cuts, read the new specs with `getBridgeBootstrapState` and
       add L0's source-chain specs on every L0 node:
       `BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>'`

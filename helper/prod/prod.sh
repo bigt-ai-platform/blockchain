@@ -222,6 +222,8 @@ DB_NAME="${DB_NAME:-layer0}"
 L0_DB_PORTS="${L0_DB_PORTS:-}"
 L0_DB_NAMES="${L0_DB_NAMES:-}"
 DB_USERNAME="${DB_USERNAME:-root}"
+DB_PASSWORD_EXPLICIT=false
+if [ -n "${DB_PASSWORD:-}" ]; then DB_PASSWORD_EXPLICIT=true; fi
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 PG_CONTAINERS="${PG_CONTAINERS:-${L0_PG_CONTAINERS:-}}"
 PG_IMAGE="${PG_IMAGE:-postgres:16}"
@@ -350,6 +352,11 @@ require_image_tag() {
     fi
     die "IMAGE_TAG is unset — refusing to deploy an unpinned image${_hint}. Set IMAGE_TAG=<version> explicitly, e.g. IMAGE_TAG=0.6.20 $0 up"
 }
+# True once this invocation has already passed a reset preflight; cmd_up then
+# skips the duplicate check/pull after the old containers are gone.
+L0_IMAGE_PULLED=false
+L0_QUORUM_CHECKED=false
+L0_GENESIS_CHECKED=false
 # Rolling upgrade order (default reverse host index so index 0 restarts LAST).
 # Override, e.g. UPGRADE_ORDER="2,1,0" or UPGRADE_ORDER="0".
 UPGRADE_ORDER="${UPGRADE_ORDER:-}"
@@ -862,8 +869,10 @@ start_one() { # $1=host-index
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
     fi
-    log "${host} (${adv}): pulling ${L0_IMAGE}:${IMAGE_TAG}"
-    ensure_image "$host" || die "${host}: image pull failed"
+    if [ "${L0_IMAGE_PULLED:-false}" != "true" ]; then
+        log "${host} (${adv}): pulling ${L0_IMAGE}:${IMAGE_TAG}"
+        ensure_image "$host" || die "${host}: image pull failed (no cached ${L0_IMAGE}:${IMAGE_TAG})"
+    fi
     log "${host} (${adv}): starting ${cname} on 0.0.0.0:${port} (db=${dbn}@${pgc}:${dbp})"
     # NOTE: the live container is the inheritance source for everything
     # resolved below, so it is removed only just before `docker run`.
@@ -997,9 +1006,9 @@ start_one() { # $1=host-index
     # rolling upgrades never downgrade a rotated password back to test1234.
     local db_pass="${DB_PASSWORD}"
     if [ "$db_pass" = "test1234" ]; then
-        _live_db="$(live_env_value "$host" "$cname" DB_PASSWORD || true)"
-        if [ -n "${_live_db:-}" ]; then
-            db_pass="$_live_db"
+        local live_dbp=""
+        if live_dbp="$(live_db_password "$host" "$cname")" && [ -n "$live_dbp" ]; then
+            db_pass="$live_dbp"
             log "${host} (${adv}): inherited DB_PASSWORD from live container"
         fi
     fi
@@ -1280,7 +1289,10 @@ node_has_apikey() { # $1=node-index
 
 cmd_up() {
     require_image_tag
-    check_quorum_layout
+    if [ "${L0_QUORUM_CHECKED:-false}" != "true" ]; then
+        check_quorum_layout
+        L0_QUORUM_CHECKED=true
+    fi
     if [ "$DB_PASSWORD" = "test1234" ]; then
         # Deliberately WARN-only: postgres is loopback-bound (127.0.0.1, see
         # ensure_pg), so the default is not remotely exploitable. Residual risk
@@ -1312,8 +1324,14 @@ cmd_up() {
     for i in "${!HOSTS[@]}"; do
         ensure_db "$i"
     done
-    pull_all
-    check_genesis_agreement
+    if [ "${L0_IMAGE_PULLED:-false}" != "true" ]; then
+        pull_all
+        L0_IMAGE_PULLED=true
+    fi
+    if [ "${L0_GENESIS_CHECKED:-false}" != "true" ]; then
+        check_genesis_agreement
+        L0_GENESIS_CHECKED=true
+    fi
     # Rolling restart (index 0 last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
     # touched. Any failure aborts with the remaining hosts still on the old
@@ -1405,6 +1423,28 @@ live_env_value() {
     return 0
 }
 
+# Read the DB password a live container actually uses. New containers receive
+# DB_PASSWORD as an env var; older containers carried --db.password=<value> in
+# their command arguments. Prints the value (empty when the container used the
+# default) and returns 1 when the container config cannot be read.
+live_db_password() { # $1=host $2=container
+    local host="$1" cname="$2" v args
+    v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    args="$(remote "$host" "docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' $cname 2>/dev/null" 2>/dev/null)" || return 1
+    v="$(printf '%s\n' "$args" | awk '
+        {
+            for (i = 1; i <= NF; i++) {
+                if (index($i, "--db.password=") == 1) {
+                    print substr($i, length("--db.password=") + 1); exit
+                }
+                if ($i == "--db.password" && i < NF) { print $(i + 1); exit }
+            }
+        }')"
+    printf '%s' "$v"
+    return 0
+}
+
 # Preserve an inherited keystore bind mount source as the host-local path
 # start_one knows after the containers are removed.
 stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 = NOT preserved
@@ -1430,9 +1470,15 @@ capture_live_node_config() { # $1=node-index
         v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
     fi
-    if [ "$DB_PASSWORD" = "test1234" ]; then
-        v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
-        if [ -n "$v" ]; then DB_PASSWORD="$v"; log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"; fi
+    if [ "$DB_PASSWORD" = "test1234" ] && [ "${DB_PASSWORD_EXPLICIT:-false}" != "true" ]; then
+        if v="$(live_db_password "$host" "$cname")"; then
+            if [ -n "$v" ]; then
+                DB_PASSWORD="$v"
+                log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"
+            fi
+        else
+            die "reset refused: cannot read the live DB password of ${cname} on ${host} — export DB_PASSWORD before reset (or keep the container running so its environment or command arguments can be read)"
+        fi
     fi
     if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
         v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
@@ -1622,6 +1668,17 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
     wait_api "${HOSTS[$idx]}" "${ADVS[$idx]}" "${APORTS[$idx]}" "${CNAMES[$idx]}"
 }
 
+# Validate the Kafka purge helper before removing containers or dropping any
+# database: a missing helper is fatal and must not surface after the old chain
+# is already gone.
+kafka_purge_preflight() {
+    if [ "${RUN_KAFKA:-true}" = "true" ]; then
+        local helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
+        [ -x "$helper" ] || die "Kafka purge helper not found: ${helper} — refusing reset (pre-reset blocks would replay)"
+    fi
+    return 0
+}
+
 # ── reset: fresh L0 genesis (D6, 2026-12-02) ────────────────────────────
 # One-way: drops every node's L0 database, purges the L0 Kafka topics (which
 # also resets consumer offsets), refuses a stale staged genesis CSV, and
@@ -1723,6 +1780,16 @@ cmd_reset() {
     fi
     has_bridge_vault_config \
         || die "reset refused: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M, BRIDGE_VAULT_PUBKEY or BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEX/LIST). Export it or keep the live containers running so reset can capture it; the L0 light-client bridge needs its vault keys after the cut."
+    # Finding 1 (latest review): every fatal image, quorum, genesis and Kafka
+    # preflight must complete while the old chain is still intact. cmd_up
+    # repeats none of these checks when cmd_reset has already passed them.
+    check_quorum_layout
+    L0_QUORUM_CHECKED=true
+    check_genesis_agreement
+    L0_GENESIS_CHECKED=true
+    pull_all
+    L0_IMAGE_PULLED=true
+    kafka_purge_preflight
     cmd_down
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}"
@@ -1734,9 +1801,7 @@ cmd_reset() {
             || die "${host}: cannot drop database ${dbn}"
     done
     if [ "${RUN_KAFKA:-true}" = "true" ]; then
-        local kafka_helper
-        kafka_helper="$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh"
-        [ -x "$kafka_helper" ] || die "Kafka purge helper not found: ${kafka_helper} — refusing reset (pre-reset blocks would replay)"
+        local kafka_helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
         KAFKA_CHAINS=L0 "$kafka_helper" purge \
             || die "Kafka purge failed — refusing reset"
     fi

@@ -124,7 +124,10 @@ L0 and every L1 chain are re-cut in one coordinated window. Order matters:
      SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>
      IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes`.
      `IMAGE_TAG` is required (there is no baked-in default); the script pulls
-     it on every host before `cmd_down`. A non-default DB password is recovered
+     it on every host before `cmd_down` and reuses that pulled image in
+     `start_one`. A registry outage after the drop can only fall back to the
+     cached pinned tag when that tag is already present on the host. A
+     non-default DB password is recovered
      from the live container's `DB_PASSWORD` env or its legacy
      `--db.password=...` argument and passed to the fresh node as
      `-e DB_PASSWORD`; if a live container cannot be read and no explicit

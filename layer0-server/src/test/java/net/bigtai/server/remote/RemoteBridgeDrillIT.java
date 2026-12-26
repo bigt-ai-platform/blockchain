@@ -21,9 +21,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import net.bigtai.bridge.BridgeBurnInfo;
+import net.bigtai.bridge.LayerAnchor;
+import net.bigtai.bridge.lightclient.BridgeBlockProof;
+import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
 import net.bigtai.bridge.lightclient.BridgeLightClientState;
 import net.bigtai.bridge.lightclient.BridgeLightClientStore;
+import net.bigtai.bridge.lightclient.BridgeProofBundle;
 import net.bigtai.core.Address;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
@@ -62,10 +68,15 @@ import net.bigtai.wallet.Wallet;
  *       against the L1 light client);</li>
  *   <li>burn: a {@code BridgeBurnInfo} transaction destroys exactly the locked
  *       amount on L1 and confirms;</li>
+ *   <li>C2 attack: while L0 is paused, build and confirm a hostile L1
+ *       CROSSTANGLE self-anchor whose certificate chain starts at a checkpoint
+ *       L0 does not trust yet and which carries the same burn;</li>
  *   <li>anchor: the L1 anchor poster embeds the confirmed burn in an anchor;
- *       the anchor confirms on L0 and advances L0's light client of L1;</li>
+ *       after L0 resumes, a different valid anchor confirms on L0 and advances
+ *       L0's light client of L1;</li>
  *   <li>release: L0's peg-out operator spends the vault UTXO to the declared
- *       recipient and the released amount confirms back at the wallet key.</li>
+ *       recipient and the released amount confirms back at the wallet key
+ *       exactly once.</li>
  * </ol>
  *
  * <p>Opt-in because it moves funds and pauses the L1 node:</p>
@@ -78,6 +89,7 @@ import net.bigtai.wallet.Wallet;
  * {@code bridge.drill.gapEpochs} (default 2), {@code bridge.drill.gapMaxSec}
  * (default 600), {@code bridge.drill.mintTimeoutSec} (default 1800),
  * {@code bridge.drill.burnTimeoutSec} (default 1800),
+ * {@code bridge.drill.anchorTimeoutSec} (default 1800),
  * {@code bridge.drill.releaseTimeoutSec} (default 1800). Finality lags the
  * head by about two epochs (a single-validator chain plus the epoch-boundary
  * reorg abstention), so the mint/anchor waits must span several epochs. The
@@ -106,6 +118,9 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
      */
     private static final int BURN_TIMEOUT_SEC = Math.max(120,
             Integer.getInteger("bridge.drill.burnTimeoutSec", 1800));
+    /** Time allowed for L1 to finalize the burn and accept the hostile anchor. */
+    private static final int ANCHOR_TIMEOUT_SEC = Math.max(120,
+            Integer.getInteger("bridge.drill.anchorTimeoutSec", 1800));
 
     @Test
     @EnabledIfSystemProperty(named = "bridge.drill", matches = "true")
@@ -292,23 +307,105 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             burnTx.getInputs().get(i).setScriptSig(
                     ScriptBuilder.createInputScriptForPQ(key.sign(burnSighash), key));
         }
+        // --- 4b) C2: hostile L1 self-anchor for this burn -------------------
+        // An attacker can post a fee-free L1 CROSSTANGLE self-anchor whose
+        // certificate chain starts at a checkpoint L0 has not trusted yet (the
+        // anchor epoch itself). L1 accepts it because it describes L1's own
+        // chain. Freeze L0 before the burn is submitted so the honest anchor
+        // producer cannot race us to L0 while L1 finalizes the burn and the
+        // hostile anchor is installed; after the attack is confirmed, resume
+        // L0 and require a different, valid anchor to reach L0 and the burn to
+        // release exactly once.
+        BridgeLightClientState l0OfL1BeforeAttack = bridgeState(contextRoot, CHAIN_ID);
+        List<ProcessHandle> l0Processes = serverProcesses(contextRoot);
+        assertFalse(l0Processes.isEmpty(), "no L0 server JVM found to pause for the C2 attack");
+        log.info("C2 attack: pausing L0 ({} process(es)) before burn from checkpoint epoch {}",
+                l0Processes.size(), l0OfL1BeforeAttack.getEpoch());
+        boolean l0Paused = false;
+        LayerAnchor hostileAnchor = null;
+        Block hostileAnchorBlock = null;
         String burnTxId = burnTx.getHashAsString();
-        l1Wallet.submitTransaction(burnTx);
-        log.info("burn submitted on L1: txid={} amount={} fee={} vaultRef={} recipient={}",
-                burnTxId, AMOUNT, feeAmount, vaultRef, l0Recipient);
-        String burnStatus = waitForTxStatus(l1Url, burnTxId, "CONFIRMED", BURN_TIMEOUT_SEC);
-        assertEquals("CONFIRMED", burnStatus, "burn transaction did not confirm on L1");
-        log.info("burn confirmed on L1: {}", burnTxId);
-        BigInteger l1AfterBurn = confirmedBig(l1Url, key);
-        BigInteger expectedAfterBurn = l1AfterMint.subtract(AMOUNT).subtract(feeAmount);
-        log.info("L1 balance after burn: {} (expected {})", l1AfterBurn, expectedAfterBurn);
-        assertEquals(expectedAfterBurn, l1AfterBurn,
-                "L1 wrapped bc must decrease by exactly AMOUNT + the explicit fee");
+        try {
+            pause(l0Processes, true);
+            l0Paused = true;
+            l1Wallet.submitTransaction(burnTx);
+            log.info("burn submitted on L1: txid={} amount={} fee={} vaultRef={} recipient={}",
+                    burnTxId, AMOUNT, feeAmount, vaultRef, l0Recipient);
+            Map<?, ?> burnStatus = waitForTxStatus(l1Url, burnTxId, "CONFIRMED", BURN_TIMEOUT_SEC);
+            assertEquals("CONFIRMED", String.valueOf(burnStatus.get("status")),
+                    "burn transaction did not confirm on L1: " + burnStatus);
+            Object burnBlockHashRaw = burnStatus.get("blockHash");
+            assertNotNull(burnBlockHashRaw,
+                    "confirmed burn transaction has no blockHash: " + burnStatus);
+            String burnBlockHash = burnBlockHashRaw.toString();
+            log.info("burn confirmed on L1: txid={} block={}", burnTxId, burnBlockHash);
+            BigInteger l1AfterBurn = confirmedBig(l1Url, key);
+            BigInteger expectedAfterBurn = l1AfterMint.subtract(AMOUNT).subtract(feeAmount);
+            log.info("L1 balance after burn: {} (expected {})", l1AfterBurn, expectedAfterBurn);
+            assertEquals(expectedAfterBurn, l1AfterBurn,
+                    "L1 wrapped bc must decrease by exactly AMOUNT + the explicit fee");
+
+            BridgeProofBundle burnBundle = waitForBurnProofOnL1(burnBlockHash,
+                    l0OfL1BeforeAttack, RELEASE_TIMEOUT_SEC);
+            long anchorEpoch = burnBundle.getCheckpointEpoch();
+            BridgeProofBundle headBundle = requestL1BridgeProof(l0OfL1BeforeAttack,
+                    anchorEpoch, burnBundle.getCheckpointHash().toString());
+            assertEquals(burnBundle.getCheckpointHash(), headBundle.getCheckpointHash(),
+                    "head proof checkpoint does not match the burn proof checkpoint");
+            assertEquals(burnBundle.getConfirmedRoot(), headBundle.getConfirmedRoot(),
+                    "head proof root does not match the burn proof root");
+
+            List<BridgeCheckpointCertificate> certs = burnBundle.getCertificates();
+            assertFalse(certs == null || certs.isEmpty(),
+                    "L1 proof bundle has no certificate chain");
+            BridgeCheckpointCertificate finalityLink = certs.get(certs.size() - 1);
+            assertEquals(anchorEpoch, finalityLink.getPreviousEpoch(),
+                    "proof bundle does not end with a finality link from the anchor epoch");
+            assertEquals(anchorEpoch + 1, finalityLink.getEpoch(),
+                    "proof bundle finality link does not advance one epoch");
+            assertEquals(burnBundle.getCheckpointHash(),
+                    finalityLink.getPreviousCheckpointHash(),
+                    "proof bundle finality link does not start at the checkpoint head");
+
+            long anchorHeight = Math.multiplyExact(anchorEpoch,
+                    networkParameters.getSlotsPerEpoch());
+            hostileAnchor = new LayerAnchor(CHAIN_ID, CHAIN_ID + ":" + anchorHeight,
+                    burnBundle.getCheckpointHash(), anchorHeight,
+                    burnBundle.getConfirmedRoot(), null, headBundle.getBlockProof(), null);
+            hostileAnchor.setCheckpointEpoch(anchorEpoch);
+            hostileAnchor.setCertificates(List.of(finalityLink));
+            hostileAnchor.setBurns(List.of(new LayerAnchor.AnchorBurn(
+                    vaultRef, l0Recipient, AMOUNT.longValueExact(), tokenIdHex)));
+            hostileAnchor.setBurnProofs(List.of(new BridgeBlockProof(
+                    burnBundle.getBlockBytes(), burnBundle.getTransactionIndex(),
+                    burnBundle.getTransactionProof(), burnBundle.getBlockProof())));
+            hostileAnchorBlock = submitL1SelfAnchor(hostileAnchor, ANCHOR_TIMEOUT_SEC);
+            log.info("C2 attack: hostile L1 self-anchor confirmed: tx={} block={} epoch={} "
+                            + "certs={} burn={}",
+                    hostileAnchorBlock.getTransactions().get(0).getHash(),
+                    hostileAnchorBlock.getHash(), anchorEpoch,
+                    hostileAnchor.getCertificates().size(), vaultRef);
+        } finally {
+            if (l0Paused) {
+                pause(l0Processes, false);
+                log.info("C2 attack: L0 resumed");
+            }
+        }
+        assertNotNull(hostileAnchor, "C2: hostile L1 self-anchor was not built");
+        assertNotNull(hostileAnchorBlock, "C2: hostile L1 self-anchor was not confirmed on L1");
 
         // --- 5) Anchor to L0 + 6) release on L0 -----------------------------
         Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
         log.info("anchor confirmed on L0: block={} l1Height={} burnJson={}",
                 anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
+        LayerAnchor acceptedAnchor = anchorInBlock(contextRoot,
+                String.valueOf(anchor.get("blockHash")));
+        assertFalse(Arrays.equals(acceptedAnchor.toByteArray(), hostileAnchor.toByteArray()),
+                "C2: L0 accepted the hostile L1 self-anchor instead of a different valid anchor");
+        assertNotNull(acceptedAnchor.getSignature(),
+                "C2: the valid anchor accepted by L0 must carry its signer signature");
+        assertEquals(1, confirmedBurnAnchorCount(CHAIN_ID, vaultRef),
+                "C2: exactly one confirmed anchor may carry this burn");
         BigInteger l0After = verifyRelease(key, l0Before);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
@@ -316,9 +413,10 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         verifyWrappedSupplyMatchesVault(key, vaultAddress);
 
         log.info("BRIDGE DRILL OK: lock={} -> gap {}s (epoch {} -> {}) -> mint {} -> burn {} "
-                        + "-> anchor {} -> release (L0 {} -> {})",
+                        + "-> hostile self-anchor {} rejected -> anchor {} -> release (L0 {} -> {})",
                 lockTxId, pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
-                l1AfterMint, burnTxId, anchor.get("blockHash"), l0Before, l0After);
+                l1AfterMint, burnTxId, hostileAnchorBlock.getHash(),
+                anchor.get("blockHash"), l0Before, l0After);
     }
 
     /**
@@ -358,6 +456,9 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         log.info("L0 balance after release: {} (expected >= {})", l0After, expectedAtLeast);
         assertTrue(l0After.compareTo(expectedAtLeast) >= 0,
                 "L0 release did not restore the locked amount: " + l0After + " < " + expectedAtLeast);
+        assertTrue(l0After.compareTo(expectedAtLeast.add(AMOUNT)) < 0,
+                "C2: the burn was released more than once on L0: " + l0After
+                        + " >= " + expectedAtLeast + " + " + AMOUNT);
         return l0After;
     }
 
@@ -550,29 +651,145 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         return false;
     }
 
-    private String waitForTxStatus(String baseUrl, String txHash, String expected, int timeoutSec)
+    private Map<?, ?> waitForTxStatus(String baseUrl, String txHash, String expected,
+            int timeoutSec)
             throws Exception {
         String last = "UNKNOWN";
+        Map<?, ?> status = null;
         for (int i = 0; i < timeoutSec; i += 2) {
             Map<String, String> request = new HashMap<>();
             request.put("txHash", txHash);
-            Map<?, ?> status = json(OkHttp3Util.postString(
+            status = json(OkHttp3Util.postString(
                     baseUrl + ReqCmd.getTransactionStatus.name(),
                     Json.jsonmapper().writeValueAsString(request)));
             Object s = status.get("status");
             last = s == null ? "UNKNOWN" : s.toString();
             if (expected.equals(last)) {
-                return last;
+                return status;
             }
             if ("DROPPED".equals(last)) {
-                return last;
+                return status;
             }
             if (i > 0 && i % 60 == 0) {
                 log.info("still waiting for {} {}: {} ({}s)", txHash, expected, last, i);
             }
             Thread.sleep(2000);
         }
-        return last;
+        return status;
+    }
+
+    private BridgeProofBundle requestL1BridgeProof(BridgeLightClientState from, long targetEpoch,
+            String blockHash, int txIndex) throws Exception {
+        Map<String, Object> request = new HashMap<>();
+        request.put("fromEpoch", from.getEpoch());
+        request.put("fromCheckpoint", from.getCheckpointHash().toString());
+        request.put("targetEpoch", targetEpoch < 0 ? "latest" : targetEpoch);
+        request.put("lockBlockHash", blockHash);
+        request.put("txIndex", txIndex);
+        Map<?, ?> resp = json(post(l1Url + ReqCmd.getBridgeProof.name(), request));
+        Object hex = resp.get("dataHex");
+        if (hex == null || hex.toString().isEmpty()) {
+            throw new IllegalStateException("L1 getBridgeProof failed: " + resp);
+        }
+        return BridgeProofBundle.parse(Utils.HEX.decode(hex.toString()));
+    }
+
+    private BridgeProofBundle requestL1BridgeProof(BridgeLightClientState from, long targetEpoch,
+            String blockHash) throws Exception {
+        return requestL1BridgeProof(from, targetEpoch, blockHash, 0);
+    }
+
+    private BridgeProofBundle waitForBurnProofOnL1(String burnBlockHash,
+            BridgeLightClientState from, int timeoutSec) throws Exception {
+        Exception last = null;
+        for (int i = 0; i < timeoutSec; i += 2) {
+            try {
+                return requestL1BridgeProof(from, -1L, burnBlockHash);
+            } catch (Exception notYet) {
+                last = notYet;
+            }
+            if (i > 0 && i % 30 == 0) {
+                log.info("C2 attack: waiting for L1 finalized root to include burn block {} ({}s): {}",
+                        burnBlockHash, i, last.getMessage());
+            }
+            Thread.sleep(2000);
+        }
+        throw new IllegalStateException("L1 never finalized a checkpoint including burn block "
+                + burnBlockHash + " in " + timeoutSec + "s", last);
+    }
+
+    private Block fetchL1TipBlock() throws Exception {
+        Map<?, ?> resp = json(post(l1Url + ReqCmd.getTips.name(), Map.of()));
+        Object text = resp.get("text");
+        if (text == null) {
+            throw new IllegalStateException("L1 getTips returned no text: " + resp);
+        }
+        Map<?, ?> tips = Json.jsonmapper().readValue(text.toString(), Map.class);
+        Block block = Block.setBlock7(networkParameters,
+                Sha256Hash.wrap(String.valueOf(tips.get("prevBlockHash"))),
+                Sha256Hash.wrap(String.valueOf(tips.get("prevBranchBlockHash"))),
+                BlockType.BLOCKTYPE_TRANSFER.name(), 0,
+                ((Number) tips.get("lastMiningRewardBlock")).longValue());
+        block.setHeight(((Number) tips.get("height")).longValue());
+        return block;
+    }
+
+    private Block submitL1SelfAnchor(LayerAnchor anchor, int timeoutSec) throws Exception {
+        Block block = fetchL1TipBlock();
+        block.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        Transaction tx = new Transaction(networkParameters);
+        tx.setDataClassName("LayerAnchor");
+        tx.setData(anchor.toByteArray());
+        block.addTransaction(tx);
+        block.invalidateTransactionHashes();
+        String txId = tx.getHashAsString();
+        Map<?, ?> resp = json(post(l1Url + ReqCmd.batchBlock.name(), block.bitcoinSerialize()));
+        Object errorCode = resp.get("errorcode");
+        assertTrue(errorCode == null || (errorCode instanceof Number
+                        && ((Number) errorCode).intValue() == 0),
+                "L1 rejected the hostile self-anchor block: " + resp);
+        Map<?, ?> status = waitForTxStatus(l1Url, txId, "CONFIRMED", timeoutSec);
+        assertEquals("CONFIRMED", String.valueOf(status.get("status")),
+                "hostile L1 self-anchor did not confirm: " + status + " block=" + resp);
+        return block;
+    }
+
+    private LayerAnchor anchorInBlock(String baseUrl, String blockHash) throws Exception {
+        Map<String, Object> request = new HashMap<>();
+        request.put("hashHex", blockHash);
+        Map<?, ?> resp = json(post(baseUrl + ReqCmd.getBlockByHash.name(), request));
+        Object hex = resp.get("dataHex");
+        assertNotNull(hex, "no block data for " + blockHash + ": " + resp);
+        Block block = networkParameters.getDefaultSerializer()
+                .makeBlock(Utils.HEX.decode(hex.toString()));
+        for (Transaction tx : block.getTransactions()) {
+            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                return LayerAnchor.parseCanonical(tx.getData());
+            }
+        }
+        throw new IllegalStateException("block " + blockHash + " carries no LayerAnchor");
+    }
+
+    private int confirmedBurnAnchorCount(String chainId, String vaultRef) throws Exception {
+        Map<String, Object> request = new HashMap<>();
+        request.put("chainId", chainId);
+        request.put("sinceHeight", 0);
+        request.put("limit", 100);
+        Object anchors = jsonArray(post(contextRoot + ReqCmd.getAnchors.name(), request));
+        int count = 0;
+        if (anchors instanceof List<?> list) {
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> anchor)) {
+                    continue;
+                }
+                Object burnJson = anchor.get("burnJson");
+                if (Boolean.TRUE.equals(anchor.get("confirmed")) && burnJson != null
+                        && burnJson.toString().contains(vaultRef)) {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     private Map<?, ?> waitForBurnAnchor(String chainId, String vaultRef, int timeoutSec) throws Exception {
@@ -609,8 +826,12 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
      * pgrep -f on the main class.
      */
     private List<ProcessHandle> l1Processes() throws Exception {
+        return serverProcesses(l1Url);
+    }
+
+    private List<ProcessHandle> serverProcesses(String baseUrl) throws Exception {
         java.util.Set<Long> pids = new java.util.LinkedHashSet<>();
-        int port = java.net.URI.create(l1Url).getPort();
+        int port = java.net.URI.create(baseUrl).getPort();
         if (port > 0) {
             Process ss = new ProcessBuilder("ss", "-tlnp").redirectErrorStream(true).start();
             try (java.io.BufferedReader r = new java.io.BufferedReader(
@@ -630,7 +851,9 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             ss.waitFor();
         }
         if (pids.isEmpty()) {
-            Process pgrep = new ProcessBuilder("pgrep", "-f", "OrderMatchL1ServerStart")
+            String mainClass = baseUrl.equals(l1Url)
+                    ? "OrderMatchL1ServerStart" : "Layer0ServerStart";
+            Process pgrep = new ProcessBuilder("pgrep", "-f", mainClass)
                     .redirectErrorStream(true).start();
             try (java.io.BufferedReader r = new java.io.BufferedReader(
                     new java.io.InputStreamReader(pgrep.getInputStream()))) {

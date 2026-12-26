@@ -17,7 +17,8 @@
 #   all reset --yes   → l0 reset, then order reset, then social reset
 #
 # Env:
-#   IMAGE_TAG          required for mutating commands (default: the KEYTOOL_IMAGE tag)
+#   IMAGE_TAG          required for mutating commands (up, up-one, reset) —
+#                      never inherited from KEYTOOL_IMAGE
 #   GENESIS_VALUE_SAT  per-validator genesis funding (default 1e9; genesis5.env)
 #   VALIDATORS_DIR     keystore dir (default /home/jcui/keys/validators)
 #   MASTER_PASSWORD_FILE / PASSWORD_FILE  master password file (else validatorpass prompts)
@@ -41,6 +42,18 @@ STAKE_AMOUNT="${STAKE_AMOUNT:-32000000000}"
 
 [ $# -ge 2 ] || { sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 TARGET="$1"; shift
+CMD="${1:-}"
+
+# The target image must be pinned explicitly for anything that changes a
+# chain. KEYTOOL_IMAGE pins the keystore tool, not the server being deployed;
+# deriving IMAGE_TAG from it deployed the wrong server version.
+require_explicit_image_tag() {
+    [ -n "${IMAGE_TAG:-}" ] \
+        || die "IMAGE_TAG is unset — refusing mutating ${TARGET} ${CMD}; set IMAGE_TAG=<version> explicitly (the KEYTOOL_IMAGE tag is not inherited)"
+}
+case "$CMD" in
+    up | up-one | reset) require_explicit_image_tag ;;
+esac
 
 # One authenticated POST to a node's local API (the API key is read from that
 # node's own container so it never crosses to the workstation).
@@ -133,10 +146,6 @@ except Exception: print(-1)' 2>/dev/null || echo -1)"
     done
 }
 
-# Default IMAGE_TAG to the tag of the validator-tool image.
-if [ -z "${IMAGE_TAG:-}" ]; then
-    IMAGE_TAG="${KEYTOOL_IMAGE##*:}"
-fi
 export IMAGE_TAG
 
 # Temp dirs holding the transient plaintext passwords for this run.

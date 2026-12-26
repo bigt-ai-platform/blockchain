@@ -283,6 +283,10 @@ require_image_tag() {
     if [ -n "$IMAGE_TAG" ]; then return 0; fi
     die "IMAGE_TAG is unset — refusing to deploy an unpinned image. Set IMAGE_TAG=<version> explicitly, e.g. IMAGE_TAG=0.6.20 $0 up"
 }
+# True once reset has already passed the pre-down quorum/image checks; cmd_up
+# then does not repeat them after the old containers are gone.
+ORDER_IMAGE_PULLED=false
+ORDER_QUORUM_CHECKED=false
 # Rolling upgrade order (default reverse host index so index 0 restarts LAST).
 # Override, e.g. UPGRADE_ORDER="1,0" or UPGRADE_ORDER="0".
 UPGRADE_ORDER="${UPGRADE_ORDER:-}"
@@ -317,6 +321,8 @@ SERVER_NET="${SERVER_NET:-Mainnet}"
 DB_NAME="${DB_NAME:-ordermatch}"
 DB_PORT="${DB_PORT:-5432}"
 DB_USERNAME="${DB_USERNAME:-root}"
+DB_PASSWORD_EXPLICIT=false
+if [ -n "${DB_PASSWORD:-}" ]; then DB_PASSWORD_EXPLICIT=true; fi
 DB_PASSWORD="${DB_PASSWORD:-test1234}"
 # Per-host postgres pinning (CSV parallel to ORDER_HOSTS; default derives
 # social-pg on s1001, l0-pg on s2001 — the order nodes share those servers
@@ -824,13 +830,32 @@ upgrade_order() {
     for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
 }
 
+# Always ask the registry, and only fall back to the cached image when the
+# registry is unreachable and the tag is already present. Reset pulls before
+# cmd_down, so a later registry outage must not strand a freshly cut DB.
+ensure_image() { # $1=host
+    local host="$1"
+    if [ "${IMAGE_PULL:-always}" = "missing" ]; then
+        remote "$host" "docker image inspect ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null"
+        return
+    fi
+    if remote "$host" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        return 0
+    fi
+    if remote "$host" "docker image inspect ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        log "WARN ${host}: pull of ${ORDER_IMAGE}:${IMAGE_TAG} failed — reusing the cached image (may be stale)"
+        return 0
+    fi
+    return 1
+}
+
 # Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
 # anything restarts (parallel pulls; any failure aborts while everything
 # still serves the old version).
 pull_all() {
     local i pids="" rc=0 p
     for i in "${!HOSTS[@]}"; do
-        remote "${HOSTS[$i]}" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null" &
+        ensure_image "${HOSTS[$i]}" &
         pids="$pids $!"
     done
     for p in $pids; do wait "$p" || rc=1; done
@@ -885,9 +910,10 @@ start_one() { # $1=host-index
     else
         csfx="${adv%%.*}"
     fi
-    log "${host} (${adv}): pulling ${ORDER_IMAGE}:${IMAGE_TAG}"
-    remote "$host" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null" \
-        || die "${host}: image pull failed"
+    if [ "${ORDER_IMAGE_PULLED:-false}" != "true" ]; then
+        log "${host} (${adv}): pulling ${ORDER_IMAGE}:${IMAGE_TAG}"
+        ensure_image "$host" || die "${host}: image pull failed (no cached ${ORDER_IMAGE}:${IMAGE_TAG})"
+    fi
     ensure_db "$idx"
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
@@ -976,9 +1002,9 @@ start_one() { # $1=host-index
     # rolling upgrades never downgrade a rotated password back to test1234.
     local db_pass="${DB_PASSWORD}"
     if [ "$db_pass" = "test1234" ]; then
-        _live_db="$(live_env_value "$host" "$cname" DB_PASSWORD || true)"
-        if [ -n "${_live_db:-}" ]; then
-            db_pass="$_live_db"
+        local live_dbp=""
+        if live_dbp="$(live_db_password "$host" "$cname")" && [ -n "$live_dbp" ]; then
+            db_pass="$live_dbp"
             log "${host} (${adv}): inherited DB_PASSWORD from live container"
         fi
     fi
@@ -1637,7 +1663,10 @@ require_apikey_gate() { # [$1="strict"]
 
 cmd_up() {
     require_image_tag
-    check_quorum_layout
+    if [ "${ORDER_QUORUM_CHECKED:-false}" != "true" ]; then
+        check_quorum_layout
+        ORDER_QUORUM_CHECKED=true
+    fi
     if [ "$DB_PASSWORD" = "test1234" ]; then
         # Deliberately WARN-only: the postgres servers are host-local
         # (loopback / docker-internal), so the default is not remotely
@@ -1647,7 +1676,10 @@ cmd_up() {
         log "WARN: default DB_PASSWORD in use (host-local postgres, not remotely exploitable — rotate to a unique password when convenient)"
     fi
     require_apikey_gate
-    pull_all
+    if [ "${ORDER_IMAGE_PULLED:-false}" != "true" ]; then
+        pull_all
+        ORDER_IMAGE_PULLED=true
+    fi
     # Rolling restart (index 0 last): at least one node keeps serving while
     # each upgraded node must pass its health gate before the next is
     # touched. Any failure aborts with the remaining hosts still on the old
@@ -2262,8 +2294,8 @@ cmd_big_report() { # [$1=snapshot CSV] — default: newest under ORDER_BIG_SNAPS
 # Pull the pinned image on one host before anything destructive, so a bad or
 # missing tag fails while the old container is still there to fall back to.
 pull_image() { # $1=host
-    remote "$1" "docker pull ${ORDER_IMAGE}:${IMAGE_TAG} >/dev/null" \
-        || die "${1}: image pull failed for ${ORDER_IMAGE}:${IMAGE_TAG}"
+    ensure_image "$1" \
+        || die "${1}: image pull failed for ${ORDER_IMAGE}:${IMAGE_TAG} (no cached image)"
 }
 
 # Keep an inherited keystore bind mount discoverable after the container is
@@ -2292,9 +2324,15 @@ capture_live_node_config() { # $1=node-index
         v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
         if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
     fi
-    if [ "$DB_PASSWORD" = "test1234" ]; then
-        v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
-        if [ -n "$v" ]; then DB_PASSWORD="$v"; log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"; fi
+    if [ "$DB_PASSWORD" = "test1234" ] && [ "${DB_PASSWORD_EXPLICIT:-false}" != "true" ]; then
+        if v="$(live_db_password "$host" "$cname")"; then
+            if [ -n "$v" ]; then
+                DB_PASSWORD="$v"
+                log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"
+            fi
+        else
+            die "reset refused: cannot read the live DB password of ${cname} on ${host} — export DB_PASSWORD before reset (or keep the container running so its environment or command arguments can be read)"
+        fi
     fi
     if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
         v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
@@ -2425,7 +2463,7 @@ cmd_resync() { # $1 = node selector
 
 # Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
 # retains data forever, retention.ms=-1) cannot replay on the fresh chain.
-purge_kafka() {
+kafka_purge_preflight() {
     if [ "$RUN_KAFKA" != "true" ]; then
         if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
             die "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA}) — refusing reset: stale pre-reset blocks would replay forever. Set ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
@@ -2437,6 +2475,13 @@ purge_kafka() {
     if [ ! -x "$script" ]; then
         die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
     fi
+    return 0
+}
+
+purge_kafka() {
+    kafka_purge_preflight
+    [ "$RUN_KAFKA" = "true" ] || return 0
+    local script="${PROD_DIR}/kafka/prod-kafka.sh"
     log "purging Kafka topics for chain ${ORDER_KAFKA_CHAINS} (drops pre-reset blocks that would otherwise replay forever)"
     KAFKA_CHAINS="${ORDER_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" purge \
         || die "Kafka purge failed — refusing reset: nodes would replay stale pre-reset blocks. Fix the broker/topic state, or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
@@ -2545,6 +2590,12 @@ cmd_reset() {
         && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "true" ] && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "false" ]; then
         die "refusing reset: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
     fi
+    # Every fatal image, quorum and Kafka preflight must complete while the old
+    # chain is still serving: cmd_up skips none of them after the drop.
+    ORDER_IMAGE_PULLED=true
+    check_quorum_layout
+    ORDER_QUORUM_CHECKED=true
+    kafka_purge_preflight
     # Stop every node first so no connection holds the databases open.
     cmd_down
     # Remove any stale carry-over/skip/lock-list files: a coordinated fresh cut
@@ -2591,6 +2642,28 @@ live_env_value() {
     done
     [ "$rc" -eq 255 ] && echo "[prod-order] WARN $1: ssh failed reading live $3 after retries" >&2
     printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
+    return 0
+}
+
+# Read the DB password a live container actually uses. New containers receive
+# DB_PASSWORD as an env var; older containers carried --db.password=<value> in
+# their command arguments. Prints the value (empty when the container used the
+# default) and returns 1 when the container config cannot be read.
+live_db_password() { # $1=host $2=container
+    local host="$1" cname="$2" v args
+    v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+    args="$(remote "$host" "docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' $cname 2>/dev/null" 2>/dev/null)" || return 1
+    v="$(printf '%s\n' "$args" | awk '
+        {
+            for (i = 1; i <= NF; i++) {
+                if (index($i, "--db.password=") == 1) {
+                    print substr($i, length("--db.password=") + 1); exit
+                }
+                if ($i == "--db.password" && i < NF) { print $(i + 1); exit }
+            }
+        }')"
+    printf '%s' "$v"
     return 0
 }
 

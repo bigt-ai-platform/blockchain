@@ -699,8 +699,10 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
 - **Finding 3 (documented SOCIAL reset deployed the old default image):**
   `prod-social.sh` now requires an explicit `IMAGE_TAG` for `up`, `up-one` and
   `reset` (the baked-in `0.6.87` default is gone) and pulls the pinned image on
-  every host before `cmd_down` (a single pull; `cmd_up` reuses it). `reset.md`
-  and `reset-order.md` include `IMAGE_TAG` in the SOCIAL reset commands.
+  every host before `cmd_down`; `cmd_up`/`start_one` reuse that per-host pull
+  and a later registry failure falls back to the cached pinned tag only when
+  present. `reset.md` and `reset-order.md` include `IMAGE_TAG` in the SOCIAL
+  reset commands.
 - **Finding 4 (SOCIAL reset lost a non-default DB password):**
   `prod-social.sh` passes `DB_PASSWORD` as `-e DB_PASSWORD` (env, never
   `--db.password` on the command line), and `capture_live_node_config`

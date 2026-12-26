@@ -663,7 +663,7 @@ one `--network host` container per host on `:8091` (`Mainnet`,
 
 ```bash
 export PG_CONTAINERS="social-pg,l0-pg"
-helper/prod/prod-social.sh up      # pull 0.6.20, ensure DB, start, verify API
+IMAGE_TAG=0.6.20 helper/prod/prod-social.sh up  # pull pinned 0.6.20, ensure DB, start, verify API
 helper/prod/prod-social.sh status  # container + API health per host/domain
 helper/prod/prod-social.sh logs 50 # tail logs on both hosts
 ```

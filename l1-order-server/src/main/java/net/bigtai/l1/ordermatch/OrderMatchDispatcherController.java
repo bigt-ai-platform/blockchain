@@ -19,8 +19,10 @@ import com.google.common.base.Stopwatch;
 import jakarta.servlet.http.HttpServletResponse;
 import net.bigtai.l1.contract.store.ContractBlockStore;
 import net.bigtai.core.Address;
+import net.bigtai.core.Block;
 import net.bigtai.core.ContractExecutionResult;
 import net.bigtai.core.PQKey;
+import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
@@ -78,6 +80,76 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 	private net.bigtai.layer1.service.SecurityQueryService securityQueryService;
 	@Autowired
 	private net.bigtai.l1.order.security.SecuritySnapshotService securitySnapshotService;
+
+	/**
+	 * Bound bridge-proof construction on L1 exactly like L0: one in-flight
+	 * request per caller with a short minimum interval. The proof builder walks
+	 * the local chain and retained certificates, so unbounded calls could
+	 * exhaust CPU/memory.
+	 */
+	private static final long BRIDGE_PROOF_MIN_INTERVAL_MS = 250L;
+	private static final int MAX_BRIDGE_PROOF_CALLERS = 1024;
+	private final java.util.concurrent.ConcurrentHashMap<String, BridgeProofSlot>
+			bridgeProofSlots = new java.util.concurrent.ConcurrentHashMap<>();
+
+	private static final class BridgeProofSlot {
+		final java.util.concurrent.atomic.AtomicBoolean running =
+				new java.util.concurrent.atomic.AtomicBoolean();
+		final java.util.concurrent.atomic.AtomicLong lastRunMs =
+				new java.util.concurrent.atomic.AtomicLong();
+	}
+
+	private BridgeProofSlot bridgeProofSlot(String caller) {
+		String key = caller == null ? "" : caller;
+		BridgeProofSlot existing = bridgeProofSlots.get(key);
+		if (existing != null) {
+			return existing;
+		}
+		if (bridgeProofSlots.size() >= MAX_BRIDGE_PROOF_CALLERS) {
+			long now = System.currentTimeMillis();
+			bridgeProofSlots.entrySet().removeIf(entry ->
+					!entry.getValue().running.get()
+							&& now - entry.getValue().lastRunMs.get()
+									>= BRIDGE_PROOF_MIN_INTERVAL_MS);
+		}
+		if (bridgeProofSlots.size() >= MAX_BRIDGE_PROOF_CALLERS) {
+			java.util.Map.Entry<String, BridgeProofSlot> oldest = null;
+			for (java.util.Map.Entry<String, BridgeProofSlot> entry
+					: bridgeProofSlots.entrySet()) {
+				if (entry.getValue().running.get()) {
+					continue;
+				}
+				if (oldest == null || entry.getValue().lastRunMs.get()
+						< oldest.getValue().lastRunMs.get()) {
+					oldest = entry;
+				}
+			}
+			if (oldest != null) {
+				bridgeProofSlots.remove(oldest.getKey(), oldest.getValue());
+			}
+		}
+		return bridgeProofSlots.computeIfAbsent(key, k -> new BridgeProofSlot());
+	}
+
+	private boolean bridgeProofThrottled(String reqCmdName, String caller,
+			HttpServletResponse httpServletResponse, Stopwatch watch) throws Exception {
+		BridgeProofSlot slot = bridgeProofSlot(caller);
+		long now = System.currentTimeMillis();
+		if (now - slot.lastRunMs.get() < BRIDGE_PROOF_MIN_INTERVAL_MS
+				|| !slot.running.compareAndSet(false, true)) {
+			AbstractResponse throttled = ErrorResponse.create(429);
+			throttled.setMessage(reqCmdName + " is rate-limited; retry later");
+			this.outPrintJSONString(httpServletResponse, throttled, watch, reqCmdName);
+			return true;
+		}
+		return false;
+	}
+
+	private void endBridgeProof(String caller) {
+		BridgeProofSlot slot = bridgeProofSlot(caller);
+		slot.lastRunMs.set(System.currentTimeMillis());
+		slot.running.set(false);
+	}
 
 	@Override
 	protected String getChainName() {
@@ -238,6 +310,61 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtai.response.GetStringResponse.create(
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
+			return true;
+		}
+		case getBridgeProof: {
+			// Read-only parity with L0: build a self-contained proof bundle
+			// from this chain's retained link certificates. No consensus
+			// effect; used by bridge tooling and the deployed light-client
+			// drill to construct a hostile-anchor proof locally.
+			String caller = currentCaller();
+			if (bridgeProofThrottled(reqCmdName, caller, httpServletResponse, watch)) {
+				return true;
+			}
+			try {
+				Map<String, Object> request = Json.jsonmapper().readValue(
+						new String(bodyByte, StandardCharsets.UTF_8), Map.class);
+				long fromEpoch = Long.parseLong(
+						String.valueOf(request.getOrDefault("fromEpoch", "0")));
+				long targetEpoch;
+				if (request.get("targetEpoch") == null
+						|| "latest".equalsIgnoreCase(request.get("targetEpoch").toString())) {
+					net.bigtai.core.TXReward maxReward = store.getMaxConfirmedReward();
+					Block tip = maxReward == null ? null : store.get(maxReward.getBlockHash());
+					net.bigtai.server.service.CasperService.ChainFinalityAnchor fin =
+							net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+									tip, store, networkParameters.getSlotsPerEpoch());
+					if (fin == null) {
+						throw new IllegalStateException("no finalized checkpoint available");
+					}
+					targetEpoch = fin.epoch();
+				} else {
+					targetEpoch = Long.parseLong(request.get("targetEpoch").toString());
+				}
+				Object fromHashRaw = request.get("fromCheckpoint");
+				Sha256Hash fromCheckpoint = fromHashRaw == null
+						|| fromHashRaw.toString().isEmpty()
+						? null : Sha256Hash.wrap(fromHashRaw.toString());
+				Object lockHashRaw = request.get("lockBlockHash");
+				if (lockHashRaw == null) {
+					throw new IllegalArgumentException("lockBlockHash is required");
+				}
+				Sha256Hash lockBlockHash = Sha256Hash.wrap(lockHashRaw.toString());
+				int txIndex = request.get("txIndex") == null ? 0
+						: Integer.parseInt(request.get("txIndex").toString());
+				net.bigtai.bridge.lightclient.BridgeProofBundle bundle =
+						net.bigtai.bridge.lightclient.BridgeProofService
+								.buildProofBundleChoosingTarget(
+										networkParameters.getChainId(), fromEpoch,
+										fromCheckpoint, targetEpoch, lockBlockHash,
+										txIndex, networkParameters, store);
+				this.outPointBinaryArray(httpServletResponse, bundle.toByteArray(), reqCmdName);
+			} catch (Exception e) {
+				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404),
+						watch, reqCmdName);
+			} finally {
+				endBridgeProof(caller);
+			}
 			return true;
 		}
 		case getFinalityEvidence: {

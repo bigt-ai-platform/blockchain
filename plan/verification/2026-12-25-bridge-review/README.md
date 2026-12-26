@@ -635,7 +635,7 @@ Java tree was not modified.
 |---|---|
 | **1** L0 reset aborted after dropping every database (`pk` unset under `set -u`; undefined `ssh_run`) | `prod.sh start_one` now declares `local pk=""` and uses `remote` for the host-staged keystore probe. Fixture: `t_prod_start_one_keystore_no_hex` (keystore on the host, no hex key, `PKEYS=()`); reverting either change makes it fail. |
 | **2** L0 reset carried the old chain's weak-subjectivity pin into the fresh genesis | `prod.sh reset` refuses an exported `POS_WEAKSUBJECTIVITYCHECKPOINT` before any destructive step and `capture_live_node_config` no longer captures the live pin. Fixtures: `t_prod_reset_refuses_wsc` and the capture fixture now expects an empty `wsc`. `reset.md` lists the pin as unset for a coordinated reset and explains why. |
-| **3** Documented SOCIAL reset deployed the stale `0.6.87` default image | `prod-social.sh` requires an explicit `IMAGE_TAG` for `up`/`up-one`/`reset` (no default) and pulls it on every host before `cmd_down` (single pull; `cmd_up` reuses it). Fixtures: `t_social_reset_requires_image_tag` and `t_social_pull_before_down`. `reset.md` and `reset-order.md` add `IMAGE_TAG` to the SOCIAL reset commands. |
+| **3** Documented SOCIAL reset deployed the stale `0.6.87` default image | `prod-social.sh` requires an explicit `IMAGE_TAG` for `up`/`up-one`/`reset` (no default) and pulls it on every host before `cmd_down`; `cmd_up` and `start_one` reuse that pull (one pull per host, not one global pull), and a later registry failure falls back to the cached pinned tag only when present. Fixtures: `t_social_reset_requires_image_tag`, `t_social_pull_before_down`, `t_order_social_cached_image_fallback` and `t_order_social_start_one_reuses_image`. `reset.md` and `reset-order.md` add `IMAGE_TAG` to the SOCIAL reset commands. |
 | **4** SOCIAL reset lost a non-default DB password passed as `--db.password` | `start_one` forwards `-e DB_PASSWORD` (no `--db.password` CLI argument); `capture_live_node_config` recovers the live env or legacy `--db.password=...` argument and refuses an unreadable live container before `cmd_down` unless `DB_PASSWORD` was exported. Fixtures: `t_social_start_one_db_password_env`, `t_social_capture_db_password_from_args`, `t_social_missing_db_password_refused`, plus the capture fixture's `DB_PASSWORD` env case. This also makes the fifteenth-pass SOCIAL DB-password capture claim true. |
 | **5** SOCIAL reset accepted a missing API key | `cmd_reset` checks `SERVER_APIKEY` per node on Mainnet before `cmd_down` (`ALLOW_NO_APIKEY=true` opt-out), like L0/ORDER. Fixture: `t_social_missing_api_key_refused`. |
 
@@ -672,3 +672,30 @@ Java tree was not modified.
 - **Deployed-stack bridge drill (finding 7):** `RemoteBridgeDrillIT` with the
   C2 attack has not been run on a deployed stack and remains required before
   opening the bridge.
+
+## Seventeenth pass (2026-12-26): latest review findings 1-5 addressed
+
+Baseline: `144c531f6` plus the seventeenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** L0/ORDER reset ran fatal image, quorum, genesis and Kafka checks only after dropping databases | `prod.sh reset` now runs `check_quorum_layout`, `check_genesis_agreement`, `pull_all` and `kafka_purge_preflight` before `cmd_down`; `prod-order.sh reset` runs `pull_image`, `check_quorum_layout` and `kafka_purge_preflight` before `cmd_down`. Both set checked/pulled flags so the post-reset `cmd_up` skips duplicate checks and pulls. Fixtures assert the preflight trace order and that an injected quorum/genesis/pull/Kafka failure leaves `cmd_down`/drop/up untouched; L0 also asserts a missing IMAGE_TAG and missing Kafka helper are refused before `cmd_down`. |
+| **2** `genesis5.sh` silently derived `IMAGE_TAG` from `KEYTOOL_IMAGE` | The derivation is removed: `up`, `up-one` and `reset` (including `all reset`) require an explicit `IMAGE_TAG` and fail before materializing keys or touching a chain. Fixtures run all three forms with `KEYTOOL_IMAGE` set and no `IMAGE_TAG`. `prod.md`'s SOCIAL `up` example now pins `IMAGE_TAG=0.6.20`. |
+| **3** `RemoteBridgeDrillIT` lacked the C2 attack | The drill now pauses L0 at the burn, builds a hostile L1 CROSSTANGLE self-anchor whose certificate chain starts at an untrusted checkpoint and carries the same burn (via the new read-only L1 `getBridgeProof` parity endpoint), confirms it on L1, resumes L0, and asserts a different signed anchor reaches L0 and the burn is released once. `verifyRelease` rejects a second credit and the accepted-anchor count must be one. |
+| **4** L0/ORDER `capture_live_node_config` did not refuse an unreadable live DB password | Both scripts now track `DB_PASSWORD_EXPLICIT`, reuse the shared `live_db_password` helper (env or legacy `--db.password` argument), and refuse an unreadable live container before `cmd_down`. Fixtures cover both scripts. |
+| **5** SOCIAL/ORDER still pulled from the registry inside `start_one` after reset | `ensure_image` asks the registry and falls back to the cached pinned tag only when present; reset pulls once per host before `cmd_down`, `cmd_up`/`start_one` reuse that pull, and `start_one` skips the duplicate pull when the flag is set (L0 too). Fixtures cover cached fallback, no-cache failure, and the single reused pull for ORDER and SOCIAL. Runbooks/README now describe one pull per host rather than one global pull. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **41 passed, 0 failed** (22 new fixtures).
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  `validators/genesis5.sh` and `reset-guards-test.sh` -> OK.
+- `mvn -q -DskipTests package` -> exit 0 (including the modified
+  `OrderMatchDispatcherController` and `RemoteBridgeDrillIT` test compilation).
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`;
+  `git diff --check` -> clean.
+- **Not run (environment gap):** PostgreSQL-backed `mvn -B verify` and the
+  opt-in `RemoteBridgeDrillIT` against a real L0/L1 stack were not run here.
+  The deployed-stack C2 drill remains the operator gate before opening the
+  bridge.

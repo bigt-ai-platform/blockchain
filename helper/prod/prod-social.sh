@@ -654,10 +654,29 @@ upgrade_order() {
 # Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
 # anything restarts (parallel pulls; any failure aborts while everything
 # still serves the old version).
+# Always ask the registry, and only fall back to the cached image when the
+# registry is unreachable and the tag is already present. Reset pulls before
+# cmd_down, so a later registry outage must not strand a freshly cut DB.
+ensure_image() { # $1=host
+    local host="$1"
+    if [ "${IMAGE_PULL:-always}" = "missing" ]; then
+        remote "$host" "docker image inspect ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1 || docker pull ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null"
+        return
+    fi
+    if remote "$host" "docker pull ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        return 0
+    fi
+    if remote "$host" "docker image inspect ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null 2>&1"; then
+        log "WARN ${host}: pull of ${SOCIAL_IMAGE}:${IMAGE_TAG} failed — reusing the cached image (may be stale)"
+        return 0
+    fi
+    return 1
+}
+
 pull_all() {
     local i pids="" rc=0 p
     for i in "${!HOSTS[@]}"; do
-        remote "${HOSTS[$i]}" "docker pull ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null" &
+        ensure_image "${HOSTS[$i]}" &
         pids="$pids $!"
     done
     for p in $pids; do wait "$p" || rc=1; done
@@ -713,9 +732,10 @@ start_one() { # $1=host-index
         csfx="${adv%%.*}"
     fi
     req="$(requester_of "$idx")"
-    log "${host} (${adv}): pulling ${SOCIAL_IMAGE}:${IMAGE_TAG}"
-    remote "$host" "docker pull ${SOCIAL_IMAGE}:${IMAGE_TAG} >/dev/null" \
-        || die "${host}: image pull failed"
+    if [ "${SOCIAL_IMAGE_PULLED:-false}" != "true" ]; then
+        log "${host} (${adv}): pulling ${SOCIAL_IMAGE}:${IMAGE_TAG}"
+        ensure_image "$host" || die "${host}: image pull failed (no cached ${SOCIAL_IMAGE}:${IMAGE_TAG})"
+    fi
     ensure_db "$idx"
     if ! getent hosts "$adv" >/dev/null 2>&1; then
         log "WARN: ${adv} does not resolve locally — create the DNS A record"
