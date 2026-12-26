@@ -22,6 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -141,6 +142,123 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	@RequestMapping("/")
 	public String index() {
 		return getChainName();
+	}
+
+	/**
+	 * Authoritative Java fee calculation endpoint (plan/fee-market.md §8.2).
+	 * Body: {@code {"rawTxHex":"...", "policyVersion":1}}. Returns the same
+	 * pure-policy breakdown used by mempool and block validation. Malformed,
+	 * non-canonical frames and policy-version mismatches are hard errors.
+	 */
+	@PostMapping("/fee/calculate")
+	public void calculateFee(@RequestBody byte[] contentBytes,
+			HttpServletResponse httpServletResponse) throws Exception {
+		Stopwatch watch = Stopwatch.createStarted();
+		if (contentBytes != null && contentBytes.length > MAX_REQUEST_BODY_BYTES) {
+			this.outPrintJSONString(httpServletResponse, ErrorResponse.create(100), watch, "feeCalculate");
+			return;
+		}
+		try {
+			@SuppressWarnings("unchecked")
+			Map<String, Object> request = Json.jsonmapper().readValue(
+					contentBytes == null ? new byte[0] : contentBytes, Map.class);
+			Object rawObj = request == null ? null : request.get("rawTxHex");
+			if (!(rawObj instanceof String rawHex) || rawHex.isBlank()) {
+				throw new IllegalArgumentException("rawTxHex is required");
+			}
+			byte[] raw;
+			try {
+				raw = Utils.HEX.decode(rawHex.trim());
+			} catch (RuntimeException e) {
+				throw new IllegalArgumentException("rawTxHex is not valid hex");
+			}
+			Transaction tx;
+			try {
+				tx = networkParameters.getDefaultSerializer().makeTransaction(raw);
+			} catch (RuntimeException e) {
+				throw new IllegalArgumentException("rawTxHex is not a canonical transaction: "
+						+ e.getMessage());
+			}
+			byte[] canonical = tx.bitcoinSerialize();
+			if (!Arrays.equals(canonical, raw)) {
+				throw new IllegalArgumentException("rawTxHex is not canonical serialization");
+			}
+			boolean active = networkParameters.isFeeScheduleActive();
+			net.bigtai.core.FeeSchedule schedule = active
+					? networkParameters.getFeeSchedule()
+					: net.bigtai.core.FeeSchedule.disabled();
+			Object versionObj = request.get("policyVersion");
+			if (versionObj != null) {
+				int requested;
+				try {
+					requested = versionObj instanceof Number n
+							? n.intValue() : Integer.parseInt(versionObj.toString().trim());
+				} catch (RuntimeException e) {
+					throw new IllegalArgumentException("policyVersion is not an integer");
+				}
+				int actual = schedule.getVersion();
+				if (requested != actual) {
+					throw new IllegalArgumentException("policyVersion mismatch: requested "
+							+ requested + ", node has " + actual);
+				}
+			}
+			net.bigtai.core.TransactionFeePolicy.Breakdown b;
+			java.math.BigInteger requiredFee;
+			if (active) {
+				b = net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+				requiredFee = b.requiredFee();
+			} else {
+				// Legacy/flat chains report the flat fee; still compute the
+				// canonical bytes/sigops with the v1 pure policy so callers see
+				// the same wire measurement without applying the schedule.
+				net.bigtai.core.TransactionFeePolicy.Breakdown measured =
+						net.bigtai.core.TransactionFeePolicy.analyze(tx,
+								net.bigtai.core.FeeSchedule.v1());
+				long flat = networkParameters.getDefaultFee();
+				b = new net.bigtai.core.TransactionFeePolicy.Breakdown(
+						0, false, measured.canonicalTxBytes(), measured.outputCount(),
+						measured.extraOutputs(), measured.sigOps(),
+						measured.persistentPayloadBytes(), measured.weight(),
+						measured.includedWeight(), measured.chargeableWeight(),
+						measured.extraOutputWeight(), measured.billableWeight(),
+						java.math.BigInteger.valueOf(flat), 0L,
+						java.math.BigInteger.ZERO, java.math.BigInteger.valueOf(flat));
+				requiredFee = java.math.BigInteger.valueOf(flat);
+			}
+			Map<String, Object> result = new java.util.LinkedHashMap<>();
+			result.put("policyVersion", b.policyVersion());
+			result.put("policyEnabled", b.policyEnabled());
+			result.put("policyHash", networkParameters.consensusDigestHex());
+			result.put("canonicalTxBytes", b.canonicalTxBytes());
+			result.put("outputCount", b.outputCount());
+			result.put("extraOutputs", b.extraOutputs());
+			result.put("sigOps", b.sigOps());
+			result.put("persistentPayloadBytes", b.persistentPayloadBytes());
+			result.put("weight", b.weight());
+			result.put("includedWeight", b.includedWeight());
+			result.put("chargeableWeight", b.chargeableWeight());
+			result.put("extraOutputWeight", b.extraOutputWeight());
+			result.put("billableWeight", b.billableWeight());
+			result.put("baseFee", b.baseFee().toString());
+			result.put("feeRatePerKb", b.feeRatePerKb());
+			result.put("weightFee", b.weightFee().toString());
+			result.put("requiredFee", requiredFee.toString());
+			result.put("breakdown", "weight=" + b.weight() + " = bytes " + b.canonicalTxBytes()
+					+ " + persistent " + b.persistentPayloadBytes() + " + 64*sigOps("
+					+ b.sigOps() + "); chargeable " + b.chargeableWeight()
+					+ " + extraOutputs " + b.extraOutputs() + "*64; requiredFee="
+					+ requiredFee);
+			byte[] json = Json.jsonmapper().writeValueAsBytes(result);
+			httpServletResponse.setStatus(HttpServletResponse.SC_OK);
+			httpServletResponse.setContentType("application/json");
+			httpServletResponse.setContentLength(json.length);
+			httpServletResponse.getOutputStream().write(json);
+			httpServletResponse.getOutputStream().flush();
+		} catch (IllegalArgumentException invalid) {
+			AbstractResponse resp = ErrorResponse.create(400);
+			resp.setMessage(invalid.getMessage());
+			this.outPrintJSONString(httpServletResponse, resp, watch, "feeCalculate");
+		}
 	}
 
 	@SuppressWarnings("unchecked")

@@ -34,6 +34,7 @@ import com.google.common.math.LongMath;
 
 import net.bigtai.core.BitcoinSerializer;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.FeeSchedule;
 import net.bigtai.core.MessageSerializer;
 import net.bigtai.core.PermissionDomainname;
 import net.bigtai.script.Script;
@@ -688,6 +689,28 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * Fee-market v1 schedule (plan/fee-market.md). Disabled by default so
+	 * legacy/test networks keep the historical flat defaultFee rules and
+	 * genesis hash. Production chain parameters opt in with
+	 * {@link #setFeeSchedule(FeeSchedule)}. A defaultFee=0 chain is always
+	 * fee-free regardless of the schedule field.
+	 */
+	private FeeSchedule feeSchedule = FeeSchedule.disabled();
+
+	public FeeSchedule getFeeSchedule() {
+		return feeSchedule;
+	}
+
+	public void setFeeSchedule(@Nullable FeeSchedule feeSchedule) {
+		this.feeSchedule = feeSchedule == null ? FeeSchedule.disabled() : feeSchedule;
+	}
+
+	/** True only when the chain has both a non-zero fee flag and an enabled schedule. */
+	public boolean isFeeScheduleActive() {
+		return defaultFee > 0L && feeSchedule != null && feeSchedule.isEnabled();
+	}
+
+	/**
 	 * M5 — CONSENSUS: the slot interval every node of this chain uses. It must
 	 * be identical across the mesh; the node-local {@code pos.slotIntervalMs}
 	 * property is only allowed to agree with it (SlotService refuses to start
@@ -1136,6 +1159,11 @@ public abstract class NetworkParameters {
 		StringBuilder out = new StringBuilder();
 		out.append(canonicalPart("defaultFee", getDefaultFee()));
 		out.append(canonicalPart("forkOrderLengthLead", getForkOrderLengthLead()));
+		// Only an ACTIVE schedule is committed: disabled legacy/test chains keep
+		// their historical digest and genesis hash byte-for-byte.
+		if (isFeeScheduleActive()) {
+			out.append(canonicalPart("feeSchedule", feeSchedule.canonicalString()));
+		}
 		return out.toString();
 	}
 
@@ -1291,7 +1319,10 @@ public abstract class NetworkParameters {
 				+ "genesisMintsBIG,genesisCarryoverAllowed)", canonicalChainIdentity());
 		groups.put("slot-schedule(slotsPerEpoch,slotIntervalMs,maxSlotIntervalMs,beaconClockSkewMs,"
 				+ "singleProposer,singleProposerRotationSlots)", canonicalSlotSchedule());
-		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)", canonicalFeesAndForkChoice());
+		// Keep the group label stable for legacy chains; an active schedule
+		// adds its canonical fields inside this group's digest.
+		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)",
+				canonicalFeesAndForkChoice());
 		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
 				+ "anchorSignersGenesisFixed,bridgeVaultReleaseChain,bridgeVaultScripts,"
 				+ "bridgeVaultMinAmount,issuanceChainPubKeys,issuanceChainSignersRequired,"

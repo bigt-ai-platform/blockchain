@@ -47,6 +47,11 @@ class ConsensusParameterDigestTest {
                 setDefaultFee(2000L);
             }
         });
+        assertChangesDigest("feeSchedule", new TestParams() {
+            {
+                setFeeSchedule(net.bigtai.core.FeeSchedule.v1());
+            }
+        });
         assertChangesDigest("slotIntervalMs", new TestParams() {
             {
                 setSlotIntervalMs(13_000L);
