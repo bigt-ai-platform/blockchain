@@ -1,32 +1,41 @@
-# ORDER chain reset — what happens to BIG
+# ORDER chain reset — coordinated L0 + L1 light-client cut
 
 `helper/prod/prod-order.sh reset --yes` drops the `ordermatch` databases and
-brings the chain up on a fresh genesis. This note explains how BIG survives and
-how to prove it. Companion to `prod-order.sh`, `resync-order-node.md` and the
-L0 runbook `reset.md`.
+brings the chain up on a fresh genesis. Because the decentralized bridge light
+client is enabled from genesis, an ORDER reset must be part of a coordinated
+L0+ORDER cut: the ORDER scripts refuse an L1-only reset, and they also refuse
+a coordinated reset that carries over old BIG because re-cutting L0 removes
+the matching vault collateral. Companion to `prod-order.sh`,
+`resync-order-node.md` and the L0 runbook `reset.md`.
 
 ## What the reset touches
 
-- **L0 is untouched.** `reset_db` drops only the `ordermatch` database on the
-  shared postgres server; the L0 database, its ledger and the vault locks stay.
-  **This script now refuses to run while the light-client bridge is enabled**
-  (2026-12-26 review): an L1-only reset lets carried-over locks mint again on
-  the fresh chain and leaves L0's stored `ordermatch` bootstrap pointing at
-  the old genesis, so L0 rejects every later anchor from the new chain (and a
-  resyncing L0 node reaches a different verdict). Reset L0 and ORDER together
-  and supply the new ORDER bootstrap to L0 as part of that fresh cut; only
-  then set `ORDER_RESET_WITH_L0=true` to acknowledge the coordinated reset.
+- **L0 is not touched by this command, but it must be re-cut alongside ORDER.**
+  `reset_db` drops only the `ordermatch` database on the shared postgres
+  server. Under the light-client bridge, an L1-only reset is refused
+  (`ORDER_RESET_WITH_L0=false`): carried-over locks could mint again and L0's
+  stored `ordermatch` bootstrap would either reject every new anchor or fork
+  branch replay. Run `prod.sh reset` with `L0_RESET_WITH_L1=true` in the same
+  window and set `ORDER_RESET_WITH_L0=true` for this reset. The ORDER script
+  verifies that L0 really serves a different genesis before proceeding; the
+  flag alone is not accepted.
 - **The ORDER ledger is replaced.** All L1 state (BIG UTXOs, orders,
   predictions, stake deposits) dies with the `DROP DATABASE`. The
   `bigtangle-*-ordermatch` Kafka topics are purged, so the old blocks cannot
   replay.
-- **The fresh genesis carries the BIG ledger** by default
-  (`ORDER_RESET_CARRYOVER=1`): the pre-reset unspent BIG outputs become the
-  genesis coinbase distribution, so every holder keeps its exact balance.
+- **BIG is not carried over in a coordinated cut.** Re-cutting L0 destroys the
+  old vault locks, so old BIG would have no L0 collateral to release against.
+  A coordinated reset therefore requires `ORDER_RESET_KEEP_BIG=0` (fresh
+  genesis; fund from the fresh L0 with `init-setup` or the normal peg-in flow).
 
-## How existing BIG comes back
+## Preservation modes (legacy L1-only ledger carry-over)
 
-Two preservation modes exist:
+The two BIG preservation modes below are only valid when L0's vault collateral
+and lock records are kept (an L1-only reset). With the light-client bridge
+enabled those resets are refused: `ORDER_RESET_WITH_L0=false` fails, and
+`ORDER_RESET_WITH_L0=true` requires `ORDER_RESET_KEEP_BIG=0` unless
+`ORDER_L0_COLLATERAL_PRESERVED=true` explicitly confirms the L0 vault and lock
+records were preserved outside the L0 re-cut.
 
 1. **Genesis carry-over (default).** Before anything destructive, `reset`
    reads the unspent BIG ledger and writes
@@ -40,10 +49,20 @@ Two preservation modes exist:
    Because the snapshot already contains the BIG minted from the L0 locks,
    the bridge must not mint them again. `reset` also writes
    `ordermatch-big-<ts>.peg-in-skip.txt` (every outpoint in the old `vault`
-   table) and mounts it as
-   `BRIDGE_PEG_IN_SKIP_OUTPOINTS_FILE`. Locks listed there are skipped; an
-   outstanding lock that was never minted is not listed and still mints
-   normally. A missing/unreadable skip list fails closed (no peg-in mints).
+   table) and mounts it as `BRIDGE_PEG_IN_SKIP_OUTPOINTS_FILE`. Locks listed
+   there are skipped; an outstanding lock that was never minted is not listed
+   and still mints normally. A missing/unreadable skip list fails closed (no
+   peg-in mints).
+
+   The skip list is producer-side only. Consensus enforcement is the
+   **genesis-committed lock list** (`ordermatch-big-<ts>.bridge-locks.csv`,
+   mounted as `BIGT_AI_GENESIS_L1_BRIDGE_LOCKS`): one row per old lock with
+   `outpoint,amount,token,status` where `status` is `carried` (the BIG value is
+   in the genesis carry-over) or `consumed` (already burned/released). L1
+   rejects any mint of a listed lock, allows exactly one burn of a `carried`
+   lock for its exact amount/token, and rejects a burn of a `consumed` lock.
+   The file's canonical digest is part of the ORDER genesis hash, so changing
+   one row changes the genesis.
 
 2. **Bridge re-mint (`ORDER_RESET_CARRYOVER=0`).** The older behaviour: the
    wiped store forgets every `vault` row, so `processPegInFromL0` re-mints each
@@ -59,12 +78,12 @@ it). `init-setup` remains the explicit top-up.
 
 1. **Before** anything destructive it writes
    `helper/prod/big-snapshots/ordermatch-big-<ts>.csv` (address,sat + TOTAL),
-   `.genesis.csv` (address,pubkey,value), `.peg-in-skip.txt`, and a `.sha256`
-   for each. If the ledger cannot be read the reset aborts unless
-   `ALLOW_SKIP_BIG_SNAPSHOT=true`.
-2. The carry-over file and skip list are uploaded to every host **after the old
-   containers stop** and verified by sha256. Overwriting them while a node is
-   running would change the genesis it recomputes.
+   `.genesis.csv` (address,pubkey,value), `.peg-in-skip.txt`,
+   `.bridge-locks.csv`, and a `.sha256` for each. If the ledger cannot be read
+   the reset aborts unless `ALLOW_SKIP_BIG_SNAPSHOT=true`.
+2. The carry-over file, skip list and bridge lock list are uploaded to every
+   host **after the old containers stop** and verified by sha256. Overwriting
+   them while a node is running would change the genesis it recomputes.
 3. The new genesis is built from the identical file on every node. A node
    without it advertises a different genesis hash and every P2P handshake
    fails.
@@ -76,7 +95,7 @@ it). `init-setup` remains the explicit top-up.
 Manual checks:
 
 ```bash
-helper/prod/prod-order.sh big-snapshot      # read-only ledger + carry-over + skip list
+helper/prod/prod-order.sh big-snapshot      # read-only ledger + carry-over + skip list + lock list
 helper/prod/prod-order.sh big-report [CSV]  # live total vs a snapshot
 ```
 
@@ -101,10 +120,11 @@ the snapshot.
   `L1_BOOTSTRAP_PUBKEYS` for that reset; the script suppresses it. The
   snapshot must leave at least one validator with enough BIG to stake
   (`MIN_STAKE` is 32,000 BIG), or the chain cannot elect its first proposer.
-- **The files must persist.** `/data/ordermatch-genesis-carryover.csv` and
-  `/data/ordermatch-peg-in-skip.txt` are part of the chain's identity. A later
-  `up`/`up-one` reuses them (or the live container env); deleting them makes a
-  restart advertise a different genesis.
+- **The files must persist.** `/data/ordermatch-genesis-carryover.csv`,
+  `/data/ordermatch-peg-in-skip.txt` and `/data/ordermatch-bridge-locks.csv`
+  are part of the chain's identity. A later `up`/`up-one` reuses them (or the
+  live container env); deleting them makes a restart advertise a different
+  genesis or drop consensus replay protection.
 - **Recovering a failed reset.** Staging happens after the old containers stop
   and before the databases are dropped. If reset fails after staging, run
   `prod-order.sh up` (it reuses the staged files) rather than re-running
@@ -117,18 +137,38 @@ the snapshot.
 extends the reset to every non-BIG token and every confirmed unspent token
 output while still delegating BIG to the genesis carry-over above.
 
+**Not usable for a coordinated L0+ORDER cut while the light-client bridge is
+enabled.** This script always forces `ORDER_RESET_CARRYOVER=1` (BIG genesis
+carry-over), and `ORDER_RESET_WITH_L0=true` re-cuts L0 and removes the matching
+vault collateral, so the carried BIG would be unredeemable. The script refuses
+that combination unless `ORDER_L0_COLLATERAL_PRESERVED=true` confirms the L0
+vault and lock records really were preserved. For a coordinated fresh cut use
+the procedure in `reset.md` (`prod.sh reset` with `L0_RESET_WITH_L1=true`, then
+`prod-order.sh reset` with `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0`),
+and re-create/re-peg tokens from the fresh L0 as needed.
+
 ```bash
-# 1. Read-only snapshot + full preflight (keys, domains, fee funding) before
-#    anything is destroyed. Equivalent to the start of `reset`.
+# Legacy L1-only ledger-carryover path (refused while the light-client bridge
+# is enabled; kept for the legacy/disabled-bridge procedure).
 helper/prod/prod-order-reset.sh snapshot
 
-# 2. Destructive reset + post-reset staking + token recreation + verification.
 ORDER_RESET_SIGNER_KEYS="/path/issuer.json:/path/root-domain.json" \
 ORDER_RESET_FEE_KEY="/path/fee-wallet.json" \
 IMAGE_TAG=<tag> \
 helper/prod/prod-order-reset.sh reset --yes
+```
 
-# Resume/verify after a partial run (the snapshot directory is retained):
+For the coordinated light-client cut, the equivalent sequence is:
+
+```bash
+# 1. Re-cut L0 and bring it up (coordinated acknowledgement required).
+L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes
+
+# 2. Re-cut ORDER on a fresh genesis; no old BIG carry-over.
+ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0 \
+IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes
+
+# 3. (optional) Resume/verify token recreation on the legacy snapshot path.
 helper/prod/prod-order-reset.sh carryover --snapshot-dir <dir>
 helper/prod/prod-order-reset.sh verify    --snapshot-dir <dir>
 ```
@@ -173,24 +213,37 @@ Key requirements:
 
 ## Checklist
 
-- [ ] All nodes healthy and on the same BIG total; note the snapshot path
-      printed by `reset`.
-- [ ] `prod-order.sh reset --yes` (default carry-over).
-- [ ] Confirm the three files were staged and checksum-verified on every host.
+- [ ] All nodes healthy; coordinate L0 and ORDER in one window. Re-cut L0
+      first: `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`, then run
+      the genesis payout ceremony and stake the fresh L0 validators.
+- [ ] Re-cut ORDER on a fresh genesis, explicitly acknowledging the coordinated
+      cut and refusing old BIG carry-over:
+      `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0
+      helper/prod/prod-order.sh reset --yes` (the script verifies that L0
+      really serves a new genesis). Old BIG is not carried over because there
+      is no old L0 vault collateral; fund the fresh chain from the fresh L0
+      with `init-setup` or peg-ins.
+- [ ] Confirm the carry-over/skip/lock-list files were staged and
+      checksum-verified on every host if any legacy L1-only reset was used
+      (the lock list is part of the genesis hash and consensus replay guard).
 - [ ] Bridge light client (2026-12-24 review): the fresh ORDER genesis enables
       the light client (`OrderMatchL1Params`), so every node needs L0's
       bootstrap spec, identical everywhere:
       `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 genesis hash>:<L0 validator set hex>`
       (the spec is `getBridgeBootstrapState` on L0, `{"text": "0:<hash>:<set>"}`),
-      and L0 needs `ordermatch=0:<ORDER genesis hash>:<ORDER set>` **only as
-      part of a fresh L0 cut**. Never change L0's stored `ordermatch` bootstrap
-      on a running L0 that has accepted anchors: `loadSnapshotStates` then puts
-      two different epoch-0 checkpoints in front of the same history, so L0
-      rejects later anchors and a node syncing from scratch disagrees with a
-      long-running one. Bootstrap states are handshake facts, not part of the
-      genesis hash, so they can be added after the cut; without them the bridge
-      fails closed and a mismatch between nodes breaks the handshake. ORDER
-      also needs `anchor.l0Url`/`anchor.l0Urls` pointing at the fresh L0.
+      and L0 needs the ORDER generation:
+      `ordermatch=0:<ORDER genesis hash>:<ORDER validator set hex>`. The
+      coordinated cut starts both stores empty, so there is no old generation
+      to keep. Never change a configured bootstrap on a running L0: startup
+      refuses it with `bridge bootstrap preflight FAILED` (the check compares
+      the configured spec with the stored current state, full branch snapshot
+      or bootstrap marker). Side-by-side old/new generations for replay are
+      not implemented and remain an approval-gated L0 change; L1-only resets
+      stay refused. Bootstrap states are handshake
+      facts, not part of the genesis hash, so they can be added after the cut;
+      without them the bridge fails closed and a mismatch between nodes breaks
+      the handshake. ORDER also needs `anchor.l0Url`/`anchor.l0Urls` pointing
+      at the fresh L0.
 - [ ] Every node must run the `SlotDataCodec` v5 image: a version-4 store is
       refused by the replay preflight, so the ORDER chain is re-cut from genesis
       rather than upgraded.

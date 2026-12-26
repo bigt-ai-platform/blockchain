@@ -116,10 +116,12 @@
 #   ORDER_BIG_SNAPSHOT_DIR    where reset writes the pre-drop ledger snapshot,
 #                             genesis carry-over and peg-in skip list
 #                             (default helper/prod/big-snapshots)
-#   ORDER_CARRYOVER_HOST_FILE / ORDER_PEG_IN_SKIP_HOST_FILE
+#   ORDER_CARRYOVER_HOST_FILE / ORDER_PEG_IN_SKIP_HOST_FILE /
+#   ORDER_BRIDGE_LOCKS_HOST_FILE
 #                             host paths bind-mounted into every node
-#                             (default /data/ordermatch-genesis-carryover.csv and
-#                             /data/ordermatch-peg-in-skip.txt)
+#                             (default /data/ordermatch-genesis-carryover.csv,
+#                             /data/ordermatch-peg-in-skip.txt and
+#                             /data/ordermatch-bridge-locks.csv)
 #   ORDER_RESET_VERIFY_SEC    how long reset waits for the ledger to reappear
 #                             (default 600)
 #   ORDER_RESET_VERIFY_STRICT  fail the reset if the total/address stays below the
@@ -132,10 +134,13 @@
 #                             carry over node 0's ledger even when another node's
 #                             per-address digest differs (default false: refuse)
 #
-# The carry-over CSV and skip list are staged on every host after the old
-# containers stop and checksum-verified. They are part of the GENESIS HASH and
-# of the bridge's replay guard: every node must mount the SAME files, and they
-# must persist under /data so a later restart/adopt does not change the genesis.
+# The carry-over CSV, skip list and bridge lock list are staged on every host
+# after the old containers stop and checksum-verified. The carry-over and the
+# lock list are part of the GENESIS HASH; the skip list is the producer-side
+# guard. Every node must mount the SAME files, and they must persist under
+# /data so a later restart/adopt does not change the genesis. The lock list
+# records each pre-reset L1 lock as carried or consumed; L1 consensus rejects
+# minting any listed lock and allows exactly one burn of a carried lock.
 #
 # The init-setup refuses to start unless the bridge vault is configured
 # (BRIDGE_VAULT_PUBKEYS for the production 2-of-3 P2SH vault, or legacy
@@ -457,8 +462,16 @@ ALLOW_CARRYOVER_UNSAFE="${ALLOW_CARRYOVER_UNSAFE:-false}"
 # the bridge from re-minting its locks.
 ORDER_CARRYOVER_HOST_FILE="${ORDER_CARRYOVER_HOST_FILE:-/data/ordermatch-genesis-carryover.csv}"
 ORDER_PEG_IN_SKIP_HOST_FILE="${ORDER_PEG_IN_SKIP_HOST_FILE:-/data/ordermatch-peg-in-skip.txt}"
+ORDER_BRIDGE_LOCKS_HOST_FILE="${ORDER_BRIDGE_LOCKS_HOST_FILE:-/data/ordermatch-bridge-locks.csv}"
 ORDER_CARRYOVER_CONTAINER_FILE="${ORDER_CARRYOVER_CONTAINER_FILE:-/genesis-carryover.csv}"
 ORDER_PEG_IN_SKIP_CONTAINER_FILE="${ORDER_PEG_IN_SKIP_CONTAINER_FILE:-/bridge-peg-in-skip.txt}"
+ORDER_BRIDGE_LOCKS_CONTAINER_FILE="${ORDER_BRIDGE_LOCKS_CONTAINER_FILE:-/genesis-bridge-locks.csv}"
+# C1/C3 guard (2026-12-26 review): coordinated L0+ORDER reset. Re-cutting L0
+# destroys the old vault collateral, so a genesis carry-over (or a bridge
+# re-mint of old locks) would create unredeemable BIG. Set true ONLY when the
+# L0 vault/lock records really are preserved (normally false: use
+# ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut).
+ORDER_L0_COLLATERAL_PRESERVED="${ORDER_L0_COLLATERAL_PRESERVED:-false}"
 # Set true by reset while it deploys the fresh chain; start_one also detects it
 # from a live container / the staged host file so later restarts keep the same
 # genesis.
@@ -1033,16 +1046,20 @@ start_one() { # $1=host-index
             fi
         done
     fi
-    local carry_mount="" carry_env="" skip_mount="" skip_env=""
+    local carry_mount="" carry_env="" skip_mount="" skip_env="" locks_mount="" locks_env=""
     if [ "$carry_active" = true ]; then
         remote "$host" "test -s '${ORDER_CARRYOVER_HOST_FILE}'" >/dev/null 2>&1 \
             || die "${host} (${adv}): genesis carry-over is active but ${ORDER_CARRYOVER_HOST_FILE} is missing — stage this chain's carry-over CSV (an absent/different genesis cuts the node off P2P)"
         remote "$host" "test -f '${ORDER_PEG_IN_SKIP_HOST_FILE}'" >/dev/null 2>&1 \
             || die "${host} (${adv}): genesis carry-over is active but ${ORDER_PEG_IN_SKIP_HOST_FILE} is missing — the bridge would re-mint locks already carried over by genesis"
+        remote "$host" "test -f '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" >/dev/null 2>&1 \
+            || die "${host} (${adv}): genesis carry-over is active but ${ORDER_BRIDGE_LOCKS_HOST_FILE} is missing — L1 consensus needs the genesis-committed lock list (carried/consumed) for every pre-reset mint"
         carry_mount="-v ${ORDER_CARRYOVER_HOST_FILE}:${ORDER_CARRYOVER_CONTAINER_FILE}:ro"
         carry_env="-e BIGT_AI_GENESIS_L1_CARRYOVER_CSV='${ORDER_CARRYOVER_CONTAINER_FILE}'"
         skip_mount="-v ${ORDER_PEG_IN_SKIP_HOST_FILE}:${ORDER_PEG_IN_SKIP_CONTAINER_FILE}:ro"
         skip_env="-e BRIDGE_PEG_IN_SKIP_OUTPOINTS_FILE='${ORDER_PEG_IN_SKIP_CONTAINER_FILE}'"
+        locks_mount="-v ${ORDER_BRIDGE_LOCKS_HOST_FILE}:${ORDER_BRIDGE_LOCKS_CONTAINER_FILE}:ro"
+        locks_env="-e BIGT_AI_GENESIS_L1_BRIDGE_LOCKS='${ORDER_BRIDGE_LOCKS_CONTAINER_FILE}'"
         log "${host} (${adv}): genesis carry-over active (${ORDER_CARRYOVER_HOST_FILE}); bootstrap env suppressed"
     fi
     # ── L1 genesis bootstrap: part of the GENESIS HASH ───────────────────
@@ -1257,10 +1274,12 @@ start_one() { # $1=host-index
         "${bootstrap_env}" \
         "${carry_env}" \
         "${skip_env}" \
+        "${locks_env}" \
         "${keystore_mount}" \
         "${keypass_mount}" \
         "${carry_mount}" \
         "${skip_mount}" \
+        "${locks_mount}" \
         "--entrypoint java ${ORDER_IMAGE}:${IMAGE_TAG}" \
         "${JAVA_OPTS} ${ORDER_DUTY_MIGRATE_ARGS} -XX:+ExitOnOutOfMemoryError --add-exports java.base/sun.nio.ch=ALL-UNNAMED --add-exports java.base/java.lang=ALL-UNNAMED -Dhazelcast.socket.bind.any=false -Dbigtangle.readinessTimeoutMinutes=${READINESS_TIMEOUT_MINUTES} -Dbigtangle.fee.default=${ORDER_FEE_DEFAULT} -jar /app/app.jar" \
         "--server.port=${port}" "--server.address=${ORDER_BIND}" "--server.net=${SERVER_NET}" \
@@ -1837,9 +1856,19 @@ SQL
 
 # Every L0 vault lock this L1 already minted. The genesis carry-over replays the
 # resulting ledger, so the bridge must skip exactly these outpoints (and only
-# these: an outstanding lock that was never minted must still mint).
+# these: an outstanding lock that was never minted must still mint). The C1
+# genesis lock list additionally records amount, token and whether the lock was
+# carried into genesis or already consumed by a burn.
 big_skip_sql() {
-    printf "SELECT utxoblockhash || ':' || utxoindex FROM vault WHERE chainid = '%s' ORDER BY utxoblockhash, utxoindex;\n" \
+    printf "SELECT utxoblockhash || ':' || utxoindex || ',' || amount || ',' || lower(COALESCE(NULLIF(tokenidhex, ''), 'bc')) FROM vault WHERE chainid = '%s' ORDER BY lower(utxoblockhash), utxoindex;\n" \
+        "$ORDER_CHAIN_ID"
+}
+
+# Confirmed burns on this L1 (the C1 one-burn marker). Their lock outpoints are
+# `consumed`; every other previously-minted lock is `carried` (mint forbidden,
+# one burn allowed so the carried wrapped value can still release L0 collateral).
+big_burn_sql() {
+    printf "SELECT key FROM pos_state WHERE service = 'pos' AND key LIKE 'bridgeburn_crosstangle-burn:%s:%%' ORDER BY key;\n" \
         "$ORDER_CHAIN_ID"
 }
 
@@ -1894,8 +1923,10 @@ big_ledger_digest() { # $1=node-index -> "<total> <sha256|empty>"
 snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP_FILE
     BIG_SNAPSHOT_FILE=""; BIG_SNAPSHOT_TOTAL=0
     BIG_CARRYOVER_FILE=""; BIG_SKIP_FILE=""
+    BIG_BRIDGE_LOCKS_FILE=""
     BIG_CARRYOVER_ADDRS=0; BIG_SKIP_OUTPOINTS=0; BIG_CARRYOVER_SAFE=true; BIG_CARRYOVER_MAX=0
-    local idx="$1" host="${HOSTS[$1]}" rows err total f base carry skip skip_rows blanks
+    local idx="$1" host="${HOSTS[$1]}" rows err total f base carry skip locks skip_rows burn_rows
+    local burn_file blanks
     err="$(mktemp)"
     if ! rows="$(big_ledger_sql | query_big_ledger "$idx" 2>"$err")"; then
         if grep -qi 'does not exist' "$err"; then
@@ -1909,6 +1940,13 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     if ! skip_rows="$(big_skip_sql | query_big_ledger "$idx" 2>"$err")"; then
         if grep -qi 'does not exist' "$err"; then
             skip_rows=""
+        else
+            sed -n '1,5p' "$err" >&2; rm -f "$err"; return 1
+        fi
+    fi
+    if ! burn_rows="$(big_burn_sql | query_big_ledger "$idx" 2>"$err")"; then
+        if grep -qi 'does not exist' "$err"; then
+            burn_rows=""
         else
             sed -n '1,5p' "$err" >&2; rm -f "$err"; return 1
         fi
@@ -1947,19 +1985,33 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     base="${f%.csv}"
     carry="${base}.genesis.csv"
     skip="${base}.peg-in-skip.txt"
+    locks="${base}.bridge-locks.csv"
+    burn_file="$(mktemp)"
+    printf '%s\n' "$burn_rows" | sed '/^$/d' \
+        | sed 's/^bridgeburn_crosstangle-burn:[^:]*://' | sort -u > "$burn_file"
     {
         echo "address,pubkey,value"
         printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 != "" && $2 ~ /^[0-9]+$/ { print $1 ",," $2 }'
     } > "$carry"
     {
         echo "# L0 ${ORDER_CHAIN_ID} vault outpoints already represented in the genesis carry-over"
-        printf '%s\n' "$skip_rows" | sed '/^$/d'
+        printf '%s\n' "$skip_rows" | sed '/^$/d' | cut -d, -f1
     } > "$skip"
+    {
+        echo "outpoint,amount,token,status"
+        printf '%s\n' "$skip_rows" | sed '/^$/d' \
+            | awk -F, -v bf="$burn_file" '
+                BEGIN { while ((getline line < bf) > 0) burned[line] = 1 }
+                { print $0 "," (($1 in burned) ? "consumed" : "carried") }'
+    } > "$locks"
+    rm -f "$burn_file"
     sha256sum "$carry" | awk '{print $1}' > "${carry}.sha256"
     sha256sum "$skip" | awk '{print $1}' > "${skip}.sha256"
+    sha256sum "$locks" | awk '{print $1}' > "${locks}.sha256"
 
     BIG_CARRYOVER_ADDRS="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 != "" && $2 ~ /^[0-9]+$/ { n++ } END { print n+0 }')"
     BIG_SKIP_OUTPOINTS="$(printf '%s\n' "$skip_rows" | sed '/^$/d' | wc -l | tr -d ' ')"
+    BIG_BRIDGE_LOCKS_COUNT="$BIG_SKIP_OUTPOINTS"
     BIG_CARRYOVER_MAX="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $2 ~ /^[0-9]+$/ && $2+0 > m { m = $2+0 } END { print m+0 }')"
     blanks="$(printf '%s\n' "$rows" | awk -F, 'NF >= 2 && $1 == "" && $2 ~ /^[0-9]+$/ && $2+0 > 0 { n++ } END { print n+0 }')"
     if [ "$blanks" -gt 0 ]; then
@@ -1968,9 +2020,10 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     fi
 
     BIG_SNAPSHOT_FILE="$f"; BIG_SNAPSHOT_TOTAL="$total"
-    BIG_CARRYOVER_FILE="$carry"; BIG_SKIP_FILE="$skip"
+    BIG_CARRYOVER_FILE="$carry"; BIG_SKIP_FILE="$skip"; BIG_BRIDGE_LOCKS_FILE="$locks"
     log "${host}: BIG snapshot: ${BIG_CARRYOVER_ADDRS} addresses, ${total} sat -> ${f}"
     log "${host}: carry-over genesis ${carry} (${BIG_CARRYOVER_ADDRS} outputs), skip list ${skip} (${BIG_SKIP_OUTPOINTS} locks)"
+    log "${host}: bridge lock list ${locks} (${BIG_BRIDGE_LOCKS_COUNT} locks)"
 }
 
 # The re-mint needs the bridge active AND a signing key; without them the fresh
@@ -1980,6 +2033,20 @@ bridge_can_remint() { # $1=node-index
     active="${BRIDGE_ACTIVE:-$(live_env_value "$host" "$cname" BRIDGE_ACTIVE 2>/dev/null || true)}"
     pri="${BRIDGE_ISSUANCE_PRIKEY:-$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX 2>/dev/null || true)}"
     [ "$active" = "true" ] && [ -n "$pri" ]
+}
+
+# Reads L0's current genesis hash from its bootstrap endpoint. Used by the
+# coordinated-reset guard: ORDER_RESET_WITH_L0=true must not be a pure operator
+# assertion, because resetting ORDER against an un-re-cut L0 re-creates the
+# conflicting-bootstrap / carried-collateral defects.
+l0_live_genesis_hash() {
+    local url="${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}"
+    local response spec
+    response="$(curl -fsS -m 10 -X POST "${url%/}/getBridgeBootstrapState" \
+        -H 'Content-Type: application/json' -d '{}' 2>/dev/null)" || return 1
+    spec="$(printf '%s' "$response" | grep -oE '0:[0-9a-fA-F]{64}:[0-9a-fA-F]+' | head -n 1)"
+    [ -n "$spec" ] || return 1
+    printf '%s' "${spec#0:}" | cut -d: -f1
 }
 
 # Wait for the fresh chain's BIG total to reach the snapshot (the bridge mints
@@ -2034,6 +2101,7 @@ cmd_big_snapshot() {
     log "wrote ${BIG_SNAPSHOT_FILE} (${BIG_SNAPSHOT_TOTAL} sat)"
     log "genesis carry-over: ${BIG_CARRYOVER_FILE} (${BIG_CARRYOVER_ADDRS} outputs)"
     log "peg-in skip list:   ${BIG_SKIP_FILE} (${BIG_SKIP_OUTPOINTS} locks)"
+    log "bridge lock list:   ${BIG_BRIDGE_LOCKS_FILE} (${BIG_BRIDGE_LOCKS_COUNT:-0} locks)"
 }
 
 cmd_big_report() { # [$1=snapshot CSV] — default: newest under ORDER_BIG_SNAPSHOT_DIR
@@ -2249,6 +2317,29 @@ cmd_reset() {
         die "reset refused: the ORDER light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and ORDER together, update BRIDGE_BOOTSTRAP_STATES on every node, and set ORDER_RESET_WITH_L0=true to confirm."
     fi
     log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
+    # Coordinated reset: L0 is re-cut, so the old L0 vault collateral and lock
+    # records are gone. Carrying the old BIG ledger into the fresh ORDER
+    # genesis (or re-minting old locks) would create wrapped BIG without L0
+    # collateral: it could never be burned for release. Refuse unless the
+    # operator explicitly confirms the collateral was preserved outside L0.
+    if [ "$ORDER_RESET_WITH_L0" = "true" ] && [ "$ORDER_RESET_KEEP_BIG" = "1" ] \
+        && [ "${ORDER_L0_COLLATERAL_PRESERVED:-false}" != "true" ]; then
+        die "reset refused: ORDER_RESET_WITH_L0=true re-cuts L0 and destroys the old vault collateral, so preserving old BIG (ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1) would create unredeemable wrapped BIG with no L0 lock to burn against. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup), or set ORDER_L0_COLLATERAL_PRESERVED=true only when the L0 vault and lock records are genuinely preserved."
+    fi
+    # The flag alone is not proof: verify L0's live genesis really differs from
+    # the L0 bootstrap the running ORDER mesh was using.
+    if [ "$ORDER_RESET_WITH_L0" = "true" ]; then
+        local old_bootstrap current_l0_hash
+        old_bootstrap="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" BRIDGE_BOOTSTRAP_STATES 2>/dev/null || true)"
+        [ -n "$old_bootstrap" ] || old_bootstrap="${BRIDGE_BOOTSTRAP_STATES:-}"
+        [ -n "$old_bootstrap" ] \
+            || die "reset refused: no previous L0 bootstrap is available from the live ORDER container or BRIDGE_BOOTSTRAP_STATES, so the re-cut cannot be verified"
+        current_l0_hash="$(l0_live_genesis_hash)" \
+            || die "reset refused: cannot read L0's current bootstrap from ${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}/getBridgeBootstrapState — bring the freshly re-cut L0 up before resetting ORDER"
+        if printf '%s' "$old_bootstrap" | tr ';|' '\n\n' | grep -E '^L0=' | grep -qi "$current_l0_hash"; then
+            die "reset refused: L0 still serves its pre-reset genesis ${current_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset ORDER with ORDER_RESET_WITH_L0=true"
+        fi
+    fi
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops the ordermatch databases (fresh genesis; stake the validators afterwards) — pass --yes to confirm non-interactively"
@@ -2362,8 +2453,9 @@ cmd_reset() {
         if [ "$carryover" = true ]; then
             stage_public_file "$BIG_CARRYOVER_FILE" "${HOSTS[$ri]}" "$ORDER_CARRYOVER_HOST_FILE"
             stage_public_file "$BIG_SKIP_FILE" "${HOSTS[$ri]}" "$ORDER_PEG_IN_SKIP_HOST_FILE"
+            stage_public_file "$BIG_BRIDGE_LOCKS_FILE" "${HOSTS[$ri]}" "$ORDER_BRIDGE_LOCKS_HOST_FILE"
         else
-            remote "${HOSTS[$ri]}" "rm -f '${ORDER_CARRYOVER_HOST_FILE}' '${ORDER_PEG_IN_SKIP_HOST_FILE}'" \
+            remote "${HOSTS[$ri]}" "rm -f '${ORDER_CARRYOVER_HOST_FILE}' '${ORDER_PEG_IN_SKIP_HOST_FILE}' '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" \
                 || die "${HOSTS[$ri]}: could not remove stale genesis carry-over files — a later start would reuse them as this chain's genesis"
         fi
     done

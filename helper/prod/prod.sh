@@ -126,6 +126,11 @@
 #     chain "chainId=0:<genesisHash>:<validatorSetHex>" separated by ';',
 #     sourced from each chain's getBridgeBootstrapState and identical on every
 #     node; forwarded to every L0 container when set),
+#   L0_RESET_WITH_L1 (default false; `reset` refuses a standalone L0 re-cut
+#     while the light-client bridge is enabled because every L1 chain stores
+#     L0's bootstrap in its branch snapshots. Reset L0 together with every L1
+#     chain, update BRIDGE_BOOTSTRAP_STATES on every node, and set
+#     L0_RESET_WITH_L1=true to confirm the coordinated cut),
 #   NOTIFY_ENABLED (default false — run the payment notifier inside the L0
 #     server instead of a separate notifier process; requires NOTIFY_HMAC_KEY),
 #   NOTIFY_HMAC_KEY / NOTIFY_HMAC_KEY_FILE  shared HMAC master key (>= 32 chars)
@@ -281,6 +286,14 @@ L0_DUTY_MIGRATE_ARGS="${L0_DUTY_MIGRATE_ARGS:-}"
 L0_BATCH_TX_PER_BLOCK="${L0_BATCH_TX_PER_BLOCK:-250}"
 L0_BATCH_MAX_BLOCK_BYTES="${L0_BATCH_MAX_BLOCK_BYTES:-2097152}"
 L0_BATCH_MIN_TX="${L0_BATCH_MIN_TX:-250}"
+# C3 guard (2026-12-26 review): the light-client bridge is enabled from
+# genesis, and L1 chains persist L0's bootstrap state in their branch
+# snapshots. Re-cutting L0 alone leaves the old bootstrap in place (every new
+# L0 proof is rejected) or forces a changed bootstrap that creates conflicting
+# epoch-0 states. `reset` therefore requires an explicit coordinated-cut
+# acknowledgement. Set true ONLY when every L1 chain is re-cut in the same
+# window and every node gets the new BRIDGE_BOOTSTRAP_STATES.
+L0_RESET_WITH_L1="${L0_RESET_WITH_L1:-false}"
 # wait_api readiness poll budget (iterations × 3 s). Kafka Streams rebalance
 # after a node restart can exceed the old hard-coded 120 s, which aborted the
 # health gate on a node that was actually serving (DB already OK). 200 × 3 s.
@@ -1448,6 +1461,15 @@ cmd_up_one() { # $1=node index — single-node rolling-upgrade step (no DB wipe)
 cmd_reset() {
     local yes=false i host pgc dbn ans=""
     [ "${1:-}" = "--yes" ] && yes=true
+    # C3 guard (2026-12-26 review): rely on no state from a kept L1 chain. An
+    # L0-only reset strands every L1 chain's stored L0 bootstrap (keeping it
+    # rejects all new L0 proofs; changing it puts two different epoch-0
+    # checkpoints in the same branch history). Refuse before touching any
+    # container, database or topic unless the coordinated cut is confirmed.
+    if [ "$L0_RESET_WITH_L1" != "true" ]; then
+        die "reset refused: the L0 light-client bridge is enabled from genesis. An L0-only reset strands the bootstrap state stored by every L1 chain (ORDER and SOCIAL) and forks freshly synced nodes. Reset L0 and all L1 chains together, update BRIDGE_BOOTSTRAP_STATES on every node, and set L0_RESET_WITH_L1=true to confirm the coordinated cut."
+    fi
+    log "reset: L0_RESET_WITH_L1=true acknowledged — ORDER and SOCIAL must be re-cut together with this L0 genesis"
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops every L0 database and purges the L0 Kafka topics (new genesis) — pass --yes to confirm non-interactively"

@@ -1,24 +1,30 @@
-# L0 Reset Runbook — keep L1 (social) running
+# L0 Reset Runbook — coordinated L0 + L1 light-client cut
 
-`prod.sh reset --yes` wipes the L0 databases (fresh genesis) while the L1
-`l1-social-server` pair on the same hosts **keeps its `social` databases and
-keeps running**. No L1 wipe, no L1 redeploy, no consumer-group rotation.
-`prod-social.sh reset --yes` is a separate, SOCIAL-only gesture — never run it
-as part of an L0 reset.
+The decentralized bridge light client is **genesis-fixed** on L0 and every L1
+chain (`Layer0Params`, `OrderMatchL1Params`, `SocialL1Params`). Each L1 chain
+stores L0's bootstrap state in its branch snapshots and uses it to verify L0
+finality/inclusion proofs; L0 does the same for each source L1 chain per
+generation. Re-cutting L0 alone therefore **breaks the bridge**: keeping the
+old L0 bootstrap rejects every new L0 proof, and changing it creates two
+conflicting epoch-0 checkpoints in the same branch history (and a freshly
+synced node reaches a different verdict).
+
+`prod.sh reset` now refuses a standalone L0 re-cut unless
+`L0_RESET_WITH_L1=true` is set to confirm that L0 **and every L1 chain**
+(ORDER and SOCIAL) are re-cut together in the same window. `prod-social.sh
+reset` and `prod-order.sh reset` likewise refuse an L1-only reset unless it is
+part of a coordinated L0+L1 cut. Do not keep L1 running across an L0 re-cut.
 
 Companion to `prod.md` (deployment) and `golive-plan.md`.
 
-> Re-cutting **both** L0 and the ORDER chain from genesis — and shipping the
-> consensus gates active at epoch 0 — is planned in
-> `plan/fresh-reset-l0-order.md`. This runbook covers the L0-only reset that
-> keeps L1 running.
-
 ---
 
-## 1. What `prod.sh reset --yes` does (L0 only)
+## 1. What `prod.sh reset --yes` does (with L0_RESET_WITH_L1=true)
 
 Per node (`prod.sh` `cmd_reset`):
 
+- refuses to start unless `L0_RESET_WITH_L1=true` confirms the coordinated cut
+  (the failure is before any container, database or Kafka topic is touched);
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
@@ -46,80 +52,70 @@ Per node (`prod.sh` `cmd_reset`):
 
 Consequences on L0: new genesis, chain height back to ~0, all L0 validator
 deposits gone — **re-staking on the fresh L0 is required**. The L0 Kafka topics
-are deleted + recreated (see above), so their pre-reset log is gone; the SOCIAL
-topics and every consumer group's SOCIAL offsets are untouched.
+are deleted + recreated (see above), so their pre-reset log is gone. The
+companion ORDER/SOCIAL resets drop their databases and purge their own topics
+as part of the same coordinated cut.
 
 ---
 
-## 2. Why L1 survives an L0 reset (verified, not assumed)
+## 2. Why an L0-only reset is refused now
 
-The SOCIAL chain is self-contained; every L0 coupling degrades to a harmless
-no-op against a fresh L0:
+The older claim that "L1 survives an L0 reset" is false under the light-client
+bridge. The L1 chain's own consensus state lives in its database, but its view
+of L0 is a **chain-derived light client**:
 
-1. **No L0 block import.** A non-minting L1 skips L0 CROSSTANGLE blocks;
-   bridge state arrives via watchers, never via block sync
-   (`SyncBlockService.java:432-442`). Milestones, reward chain and finality
-   are computed from SOCIAL data only. SOCIAL genesis is code-deterministic
-   (no CSV), so the kept DB stays internally consistent.
-2. **Readiness gate passes trivially.** Startup waits only while
-   `local < target`, where target is the requester's (L0) finalized length
-   (`AbstractScheduleInitService.java:52-77`). After a reset the L0 target is
-   ~0, far below the kept SOCIAL height — an L1 restart goes ready
-   immediately (bounded by `-Dbigtangle.readinessTimeoutMinutes`, default 3).
-   While L0 is still down the probe returns -1 and the wait is skipped.
-3. **No cross-chain state adoption.** `CasperService.adoptFinalizedAnchor:543-562`
-   verifies any peer-advertised checkpoint against the node's **own**
-   chain-derived epoch boundary — an L0 hash can never match a SOCIAL
-   boundary, so adoption is refused. The cold-start path only fires when the
-   node's own finality has stalled (`SlotTickService.java:166-183`).
-4. **AnchorWatcher is monotonic on local state.** It tracks height from the
-   local latest anchor and asks L0 only for anchors above it
-   (`AnchorWatcherService.java:93-124`). A fresh L0 returns nothing — silent
-   no-op, no forced reorg. Later anchors for the continuing L1 heights flow
-   normally; the reorg path is additionally guarded by the
-   finalized-descendant check.
-5. **Bridge minting is idempotent across the reset.**
-   `BridgeService.processPegInFromL0:595-694` polls L0 over HTTP (no Kafka
-   offsets) with replay protection via VaultRecords keyed by
-   `(chainId, blockHash, index)` in the L1 store. A fresh L0 produces new
-   block hashes, so pre-reset records are inert and new locks mint exactly
-   once. L0 downtime only logs warn-and-skip.
-6. **Kafka is chain-scoped.** Topics resolve to `bigtangle-*-SOCIAL` vs
-   `bigtangle-*-L0` (`KafkaConfiguration.java:31-35`), so L0's post-reset
-   records never enter L1 topics and L1's committed offsets stay valid.
+- `L1CrosstangleHandler` and `BridgeLightClientStore` verify every L0 mint,
+  update and self-anchor against L1's branch snapshots, which were seeded from
+  the L0 bootstrap supplied at L1 genesis. Keeping the old bootstrap rejects
+  every proof from the fresh L0; changing the bootstrap makes branch replay see
+  two different epoch-0 checkpoints and produces conflicting-verdict forks.
+- An L1 reset that keeps L0 has the mirror problem: L0's per-source-chain
+  bootstrap and lock records must remain consistent with the L1 ledger that is
+  being re-cut. The C1 genesis-committed lock list and the startup bootstrap
+  guard keep that consistent, but scripts still require the
+  coordinated acknowledgement (`ORDER_RESET_WITH_L0=true`,
+  `SOCIAL_RESET_WITH_L0=true`, `L0_RESET_WITH_L1=true`) and a full bootstrap
+  update on every node.
 
 ---
 
 ## 3. Procedure
 
-L1 needs **zero commands**. Order matters — L0 first, then verify L1:
+L0 and every L1 chain are re-cut in one coordinated window. Order matters:
 
-1. Leave L1 alone: no `prod-social.sh down`, no `social` DB wipe, no env
-   changes. Let the containers keep running through the L0 outage (SOCIAL
-   duties continue; PegIn/Anchor watchers log warn-and-skip).
-2. Reset L0 (destructive — requires `--yes`):
-   `helper/prod/prod.sh reset --yes`
-3. Wait for `helper/prod/prod.sh status` healthy on **all** L0 nodes
-   (container running, API + HTTPS up) with finality advancing.
-4. Run the genesis payout ceremony (§6): `genesis-payout.sh preflight`,
-   `payout`, `verify`. Nothing downstream works until wallets hold funds.
-5. Verify L1 with `helper/prod/prod-social.sh status` (containers still
-   running, API + HTTPS up) and check `logs`: watchers resume once L0 is
-   back. If `bridge.requireFinality` is on, minting additionally waits for
-   fresh-L0 finality on its own.
-6. Re-stake the L0 validators on the fresh L0 (fresh genesis = no deposits),
-   fund the bridge vault, then peg-in L1.
-7. Settle the stranded wrapped supply, see §4.
+1. Back up every L0/ORDER/SOCIAL database and record the current bootstrap
+   specs (`getBridgeBootstrapState` on each chain) before destroying anything.
+   Stop all L0, ORDER and SOCIAL nodes so no stale block or proof is served.
+2. Reset L0 (destructive — requires `--yes` and the coordinated
+   acknowledgement): `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`.
+   Wait for `prod.sh status` healthy on **all** L0 nodes with finality
+   advancing, then run the genesis payout ceremony (§6) and stake the fresh L0
+   validators.
+3. Reset each L1 chain in the same window:
+   - ORDER: `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0
+     helper/prod/prod-order.sh reset --yes` (a coordinated reset must not
+     carry over or re-mint old BIG; there is no old L0 vault collateral left —
+     use `init-setup` against the fresh L0 after staking).
+   - SOCIAL: `SOCIAL_RESET_WITH_L0=true helper/prod/prod-social.sh reset --yes`.
+4. Read the new birth/bootstrap specs with `getBridgeBootstrapState` on each
+   chain and set `BRIDGE_BOOTSTRAP_STATES` identically on **every** node:
+   - L0: `ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>` (and any other L1);
+   - ORDER/SOCIAL: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
+   The coordinated cut starts every store empty, so there is no old bootstrap
+   to preserve. Never change a bootstrap on a running store: startup refuses it
+   with `bridge bootstrap preflight FAILED` (see §3a).
+5. Verify `getBridgeState` on every chain and run the bridge drill
+   (`RemoteBridgeDrillIT`) before opening the bridge.
 
 Do NOT do any of the following:
 
-- do NOT drop/recreate the `social` databases (on s2001 it shares `l0-pg`
-  with L0 — a container wipe there would be doubly wrong);
-- do NOT rotate `SOCIAL_CONSUMERIDSUFFIX` (abandons valid offsets; replays
-  the whole SOCIAL log for nothing);
-- do NOT leave L1 nodes stopped for longer than the SOCIAL Kafka topic
-  retention — their only block sources are the SOCIAL topics and the L0
-  requester, which cannot serve SOCIAL history.
+- do NOT drop/recreate another chain's database without its own explicit reset
+  (`prod-social.sh reset` / `prod-order.sh reset` with the coordinated
+  acknowledgement) — on s2001 `social` shares `l0-pg` with L0;
+- do NOT restart a kept L1 chain with an old `BRIDGE_BOOTSTRAP_STATES` after
+  re-cutting L0; every node must receive the new spec;
+- do NOT mix images: the light-client consensus rules are from genesis and a
+  mixed mesh forks.
 
 ---
 
@@ -149,17 +145,20 @@ Both chains run the decentralized bridge light client, which is **genesis-fixed*
    its spec fails closed (no mint, no anchor), and nodes with different specs do
    not handshake.
 
-Order of work after the cut: cut L0 and ORDER together, read L0's spec, start
-ORDER with `BRIDGE_BOOTSTRAP_STATES=L0=0:<L0 hash>:<L0 set>`, read ORDER's
-spec, then start L0 with
-`BRIDGE_BOOTSTRAP_STATES=ordermatch=0:<ORDER hash>:<ORDER set>`. Never change
-L0's stored `ordermatch` bootstrap on a running L0 that has accepted anchors:
-the old epoch-0 checkpoint remains in its snapshots, so the chain rejects
-later anchors and a freshly syncing node reaches a different verdict. An
-L1-only reset is refused by the ORDER/SOCIAL reset scripts for the same
-reason (2026-12-26 review); the coordinated cut sets `ORDER_RESET_WITH_L0=true`
-or `SOCIAL_RESET_WITH_L0=true` only after acknowledging that both chains are
-being re-cut together.
+Startup bootstrap guard (2026-12-26 review): every node refuses to start when
+the configured bootstrap for a source chain differs from the bootstrap its
+store was built from (`BridgeLightClientStore.assertStoredBootstrapMatches`,
+called by every `BeforeStartup`/`OrderMatchBeforeStartup` after the replay
+preflight). The check reads the persisted bootstrap marker, the stored current
+state, or the base of any full branch snapshot; the error names both the
+configured and stored epoch/checkpoint/validator set and says to reset L0 and
+L1 together. Keeping old and new source-L1 generations side by side for
+historical-anchor replay is **not implemented**; it is an approval-gated L0
+consensus change, and L1-only resets remain refused. A standalone L0 or L1
+reset is refused by the scripts; the coordinated cut sets
+`L0_RESET_WITH_L1=true`, `ORDER_RESET_WITH_L0=true` or
+`SOCIAL_RESET_WITH_L0=true` only after acknowledging that every chain is being
+re-cut together.
 Verify `getBridgeState` on both chains, then run the bridge drill (local
 harness: `RemoteBridgeDrillIT`, see
 `plan/verification/2026-12-25-bridge-review/README.md`) before opening the
@@ -209,35 +208,22 @@ once each seed has logged its first migration WARN and holds a duty guard row.
 
 ---
 
-## 4. Known loss: pre-reset pegged-in funds cannot return to L0
+## 4. Coordinated cut accounting (no old L0 vault collateral)
 
-**Peg-out runs on L0 against the L0 store** (`PegOutRetryService` — "the L0
-peg-out operator", `L0AnchorHandler.java:158-162`,
-`DispatcherController` `processPegOut`). `processPegOut`
-(`BridgeService.java:367-503`) needs, in order: the confirmed anchor carrying
-the burn, `findVault(chainId, burn.getVaultRef())`, and the still-locked
-backstop (`BridgeService.java:442-448`). After an L0 reset all three fail —
-vault unknown, 0 locked, old peg-in outpoint unspendable — so a burn of
-**pre-reset** wrapped tokens is retried forever and never releases.
+Every chain is re-cut from genesis in a coordinated cut, so old L0 vault
+collateral and old L1 wrapped balances are both gone. `prod-order.sh reset`
+therefore refuses `ORDER_RESET_KEEP_BIG=1` / `ORDER_RESET_CARRYOVER=1` under
+`ORDER_RESET_WITH_L0=true`: carrying over old BIG (or re-minting old locks)
+would create wrapped BIG with no matching L0 lock to burn against, which could
+never be released. The coordinated procedure uses `ORDER_RESET_KEEP_BIG=0`,
+stakes the fresh L0 validators, then funds the fresh L1 chain from fresh L0
+funds through `prod-order.sh init-setup` (or the normal peg-in flow).
 
-Direction asymmetry:
-
-- L0→L1 after reset: works automatically (new locks → new mints).
-- L1→L0 of pre-reset mints: impossible. Those balances persist on the kept
-  chain but are stranded (burnable, unreleasable).
-- L1→L0 of post-reset mints: works normally once anchors flow again.
-
-Migration for stranded holders (amounts recoverable, accounting link new):
-
-1. holder burns old-wrapped on SOCIAL;
-2. operator (or holder) locks equivalent fresh L0 funds to the vault —
-   if the same `GENESIS_CSV` re-minted the operator wallet, re-lock the same
-   sums;
-3. the watcher auto-mints new wrapped 1:1 to the beneficiary.
-
-Re-importing old vault/anchor records into the fresh L0 does NOT work: the
-release input references old-chain blocks that don't exist there
-(`BridgeService.java:453-476`).
+There is no bridge path for pre-reset wrapped balances to return to the fresh
+L0: `processPegOut` requires the old vault row, the old lock outpoint and the
+confirmed old anchor, none of which exist after an L0 re-cut. Holders must be
+made whole off-chain by the operator's chosen migration (fresh L0 funding and
+fresh peg-in) before the bridge is reopened.
 
 ---
 
@@ -301,12 +287,13 @@ and do NOT run payout against a chain whose genesis you have not verified —
 - [ ] L0 finality advancing (`getChainNumber` finalized length growing past 0).
 - [ ] Genesis ceremony (§6) complete: preflight clean, payout complete,
       verify exit 0, seeds destroyed.
-- [ ] `prod-social.sh status`: both L1 nodes still running, API + HTTPS up,
-      no restart loop.
+- [ ] `prod-order.sh status` and `prod-social.sh status`: all L1 nodes running
+      on the new coordinated genesis, API + HTTPS up, no restart loop.
 - [ ] L1 logs: `Peg-in polling failed` / `Anchor watcher failed` warnings
       stop after L0 is back; no `duplicate kafka consumerIdSuffix` errors.
 - [ ] L0 validators re-staked; L0 duties attesting.
 - [ ] Test peg-in on fresh L0 (small lock → wrapped mint on L1) before
       announcing the bridge back.
-- [ ] Stranded-supply decision recorded: accept (test funds) or migrate
-      per §4 with amounts reconciled against pre-reset vault records.
+- [ ] Coordinated-cut accounting recorded: old L1 balances were not carried
+      over (no old L0 collateral exists); holder migration was settled
+      off-chain per §4 before reopening the bridge.
