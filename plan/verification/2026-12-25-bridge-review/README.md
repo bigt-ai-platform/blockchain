@@ -549,3 +549,75 @@ multi-node drill was run from agent work.
   bound to the L1 genesis hash remains approval-gated and unimplemented; L1-only
   resets remain refused. `RemoteBridgeDrillIT` with the C2 attack must still be
   run on a deployed stack before the bridge opens.
+
+## Fifteenth pass (2026-12-26): latest review findings 1-7 addressed
+
+Baseline: `29708f3a9` plus the fifteenth-pass working tree (no production
+deployment, fresh-genesis cut or multi-node drill was run from agent work).
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** SOCIAL/L0 reset lost bridge config or dropped a fresh L0 spec | `prod-social.sh`, `prod-order.sh` and `prod.sh` capture and validate each live node's full configuration before `cmd_down` (API key, DB password, vault + per-chain/per-node custody keys, issuance pair, trusted L0 source, weak-subjectivity checkpoint, notifier, validator key/keystore staged to the host path). All three refuse a missing bridge vault configuration before any container, database or topic work. `BRIDGE_BOOTSTRAP_STATES` is forwarded by `start_one` whether or not a vault is configured (social and order moved out of the `bridge_env` conditional; social appends rather than overwriting the L1 genesis bootstrap env). `reset.md` now says never to run `down` first and lists the required exports per script. Fixture: `helper/prod/reset-guards-test.sh` (capture for all three, missing-vault refusal before `cmd_down` for all three, bootstrap forwarding without a vault for social/order). |
+| **2** unknown-chain anchors became `MissingCalculation` | `AnchorService.requireKnownBridgeSourceChain` rejects any chain absent from the genesis-fixed `getBridgeVaultScripts()` map with `BlockInvalidException` before branch-state replay, SPV and position checks; a known chain whose bootstrap is missing still defers. Tests: `L0AnchorUnknownChainTest` (unknown `Invalid`, known missing bootstrap `MissingCalculation`) plus the existing anchor suites. |
+| **3** supported ORDER reset failed on any unburned non-BIG lock | `snapshot_big` now applies the non-BIG refusal only when a carry-over will happen (`ORDER_RESET_KEEP_BIG=1` **and** `ORDER_RESET_CARRYOVER=1`); `ORDER_RESET_KEEP_BIG=0` succeeds. Also fixed the lock-list header redirect that wrote `outpoint,amount,token,status` to stdout and made the awk row count skip the first lock. Fixture: `reset-guards-test.sh` KEEP_BIG=0 with a non-BIG lock (header + row verified) and carry-over refusal/tokens-carried override. |
+| **4** documented legacy reset could not run | `prod-order-reset.sh reset` (including `--dry-run`) exits immediately with a retired message before snapshot/preflight/chain work; dead `ORDER_RESET_WITH_L0`/`DRY_RUN` code removed. `prod-order.sh` removed unreachable carry-over branches from `cmd_reset`, refuses `ORDER_RESET_KEEP_BIG=1` unconditionally, and help says legacy modes are retired. `reset-order.md` replaces the legacy procedure with retirement text and keeps `snapshot`/`carryover`/`verify` read-only diagnostics. Fixture covers immediate refusal and no snapshot directory. |
+| **5** required verification missing; SQL scan unproven | Added `BridgeBootstrapStartupDbTest` on real PostgreSQL (empty-prefix `pos_state` scan proves stored-current + missing config is refused and configured bootstrap passes). Full `mvn -B -Pcontract verify` passed against PostgreSQL 16.4 with `DB_NAME=layer0` (CI parity); counts below. |
+| **6** documentation claims | `reset.md` §3a now states the node checks only its configured value against persisted state and cannot see the live container; the scripts inherit/export the value. Approval status for the L0 startup check and C1 genesis change is recorded separately below instead of implied by a general instruction. |
+| **7** open owner actions | Phase 4 per-generation bootstrap replay remains unimplemented/approval-gated and L1-only resets remain refused. Deployed-stack `RemoteBridgeDrillIT` with the C2 attack remains an operator gate before opening the bridge. |
+
+### Verification (this pass)
+
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -q -Pcontract -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.4
+  (`DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 30:47 min. Counts from the surefire
+  and failsafe XML reports:
+  - bigt-ai-core: 555 tests, 0 failures, 0 errors, 8 skipped
+  - bigt-ai-servercore: 1370 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-bridge: 267 tests, 0 failures, 0 errors, 0 skipped
+    (`BridgeBootstrapStartupDbTest` 2/2; `AnchorServiceLightClientValidationTest`
+    2/2; `AnchorServiceBranchStateTest` 3/3)
+  - layer0-server: 360 tests, 0 failures, 0 errors, 11 skipped
+    (`L0AnchorUnknownChainTest` 2/2)
+  - l1-order-server: 246 tests, 0 failures, 0 errors, 8 skipped
+  - l1-payment-server: 4 tests, 0 failures, 0 errors, 0 skipped
+  - l1-social-server: 62 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-evm: 27 tests, 0 failures, 0 errors, 0 skipped
+  - l1-contract-server: 7 tests, 0 failures, 0 errors, 0 skipped
+  - **Total: 2898 tests, 0 failures, 0 errors, 27 skipped.**
+  - Note: a first invocation failed in `layer0-server` because the local
+    PostgreSQL had no `layer0` database (CI creates it via `POSTGRES_DB`);
+    after creating `layer0` the full reactor passed. No code change was made
+    for that setup.
+- `helper/prod/reset-guards-test.sh` -> **11 passed, 0 failed**.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  `prod-order-reset.sh` and `reset-guards-test.sh` -> OK;
+  `git diff --check` -> clean.
+- Mutation check: disabling `requireKnownBridgeSourceChain` makes
+  `L0AnchorUnknownChainTest#unknownChainAnchorIsInvalidNotADeferral` fail with
+  `expected: <Invalid> but was: <MissingCalculation>`; restoring the guard
+  makes the test pass.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained in
+  the working tree. The owner instruction for this session directed
+  implementing the plan and addressing every outstanding review finding; it
+  did not contain a separate item-specific approval line for this check, and
+  no production deployment or fresh-genesis cut was authorised or performed.
+- **C1 genesis-committed lock list (Phase 3):** implemented in the prior
+  thirteenth-pass commit and retained. The owner instruction likewise
+  directed addressing every finding but did not contain a separate
+  item-specific approval line; no fresh-genesis cut was run.
+- **Phase 4 (per-L1-generation bootstrap replay):** no approval recorded; not
+  implemented. L1-only resets remain refused in `prod-order.sh`,
+  `prod-social.sh`, `prod-order-reset.sh` and `reset-order.md`. Owner decision
+  needed if L1-only resets should ever be supported; otherwise the Phase 2
+  guards remain the supported path.
+- **Deployed-stack bridge drill (finding 7):** `RemoteBridgeDrillIT` with the
+  C2 attack has not been run on a deployed stack and remains required before
+  opening the bridge.

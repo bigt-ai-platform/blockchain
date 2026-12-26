@@ -630,3 +630,50 @@ agent work.
   resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with the C2
   attack is still required before the bridge opens; agent work did not run a
   deployment.
+
+### Review fixes (2026-12-26, fifteenth pass: closed findings 1-7)
+
+Baseline: `29708f3a9` plus the fifteenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+- **Finding 1 (reset config loss before `cmd_down`):** `prod.sh`,
+  `prod-order.sh` and `prod-social.sh` now capture and validate the full
+  per-node configuration from the live containers before `cmd_down`: API key,
+  DB password, bridge vault and per-chain/per-node custody keys, issuance
+  pair, trusted L0 source, weak-subjectivity checkpoint, notifier, validator
+  key and keystores staged to `/data`, plus the L1 genesis bootstrap. All
+  three refuse a missing bridge vault configuration before stopping
+  containers, dropping databases or purging topics. `BRIDGE_BOOTSTRAP_STATES`
+  is forwarded by `start_one` even when no vault is configured (social/order
+  moved out of the `bridge_env` conditional and appends to the L1 bootstrap
+  env rather than overwriting it). `reset.md` says not to run `down` first and
+  lists required exports. Fixture: `helper/prod/reset-guards-test.sh`.
+- **Finding 2 (unknown-chain deferral):** `AnchorService.requireKnownBridgeSourceChain`
+  rejects chains absent from the genesis-fixed `getBridgeVaultScripts()` map
+  as `BlockInvalidException`; only a known chain with a missing bootstrap
+  defers. Test: `L0AnchorUnknownChainTest` (unknown Invalid, known missing
+  MissingCalculation).
+- **Finding 3 (KEEP_BIG=0 non-BIG locks):** the carried non-BIG lock refusal
+  in `snapshot_big` applies only when `ORDER_RESET_KEEP_BIG=1` and
+  `ORDER_RESET_CARRYOVER=1`. Also fixed the bridge lock-list header redirect
+  that dropped `outpoint,amount,token,status`; fixture verifies the header and
+  first lock row.
+- **Finding 4 (dead legacy reset):** `prod-order-reset.sh reset` (including
+  `--dry-run`) exits immediately with a retired message; `prod-order.sh`
+  removed unreachable carry-over branches and refuses `ORDER_RESET_KEEP_BIG=1`
+  unconditionally; `reset-order.md` replaces the legacy procedure with
+  retirement text and read-only diagnostics.
+- **Finding 5 (verification):** added `BridgeBootstrapStartupDbTest` on real
+  PostgreSQL for the empty-prefix `pos_state` scan. Full
+  `mvn -B -Pcontract verify` passed with PostgreSQL 16.4 and `DB_NAME=layer0`:
+  2898 tests, 0 failures, 0 errors, 27 skipped; package builds, layer guard,
+  script syntax and `helper/prod/reset-guards-test.sh` (11 passed) also pass.
+- **Finding 6 (docs):** `reset.md` §3a states the node checks only its own
+  configured value against persisted state and cannot see the live container;
+  the verification README records separate status for the L0 startup check
+  and C1 genesis approval instead of treating a general instruction as
+  item-specific approval.
+- **Finding 7 (open owner actions):** Phase 4 per-generation bootstrap replay
+  remains approval-gated and unimplemented; L1-only resets remain refused.
+  `RemoteBridgeDrillIT` with the C2 attack still must pass on a deployed stack
+  before the bridge opens.

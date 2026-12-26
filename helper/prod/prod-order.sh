@@ -52,23 +52,27 @@
 # Usage:
 #   prod-order.sh up        rolling upgrade: pull everywhere, restart one host
 #                             at a time (index 0 last), verify API per host
-#   prod-order.sh reset     stop nodes, DROP the ordermatch databases (fresh genesis),
-#                           purge the ordermatch Kafka topics, then up (destructive — --yes).
-#                           By default the fresh genesis REPLAYS the pre-reset BIG
-#                           ledger (ORDER_RESET_CARRYOVER=1): every holder, including
-#                           later L1 transferees, keeps its exact balance, and the
-#                           bridge skips the L0 locks already in that snapshot.
-#                           ORDER_RESET_CARRYOVER=0 falls back to re-minting every
-#                           outstanding lock to its ORIGINAL depositor; KEEP_BIG=0 is
-#                           the old fixed peg-in. The ledger is snapshotted before the
-#                           drop and verified afterwards (big-report).
+#   prod-order.sh reset     coordinated fresh cut of L0 + ORDER: stop nodes,
+#                           capture the full per-node config from the live
+#                           containers, validate it, DROP the ordermatch
+#                           databases, purge the ordermatch Kafka topics, then up
+#                           (destructive — requires --yes, ORDER_RESET_WITH_L0=true,
+#                           ORDER_RESET_KEEP_BIG=0 and ORDER_PREVIOUS_L0_GENESIS or
+#                           a running live container that still has the old
+#                           BRIDGE_BOOTSTRAP_STATES). The fresh genesis carries
+#                           nothing over; fund it from the fresh L0 with
+#                           init-setup or peg-ins. Legacy carry-over reset modes
+#                           (ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1)
+#                           are retired: every current ORDER chain enables the
+#                           bridge light client from genesis, so old BIG has no
+#                           L0 vault collateral to burn against.
 #   prod-order.sh init-setup  peg NEW L0 BIG into the running chain (explicit top-up;
 #                           re-runnable, needs an active validator, a configured
 #                           bridge vault, and the L0 wallet)
 #   prod-order.sh big-snapshot  write the current unspent BIG ledger (address,sat),
 #                           the genesis carry-over CSV (address,pubkey,value) and the
 #                           bridge peg-in skip list, each with a sha256, under
-#                           ORDER_BIG_SNAPSHOT_DIR (read-only)
+#                           ORDER_BIG_SNAPSHOT_DIR (read-only diagnostic)
 #   prod-order.sh big-report [CSV]  compare the live BIG total with a snapshot
 #                           (default: the newest snapshot)
 #   prod-order.sh status    container state + API health per host
@@ -90,13 +94,12 @@
 #                           and password file without starting the node
 #   prod-order.sh nodes       list nodes as "idx host advertised api-port container image"
 #
-# Genesis funding: ORDER's genesis mints no BIG (only L0 does). A reset normally
-# replays the pre-reset ledger in genesis (ORDER_RESET_CARRYOVER=1), which keeps
-# every holder's exact balance — later L1 transferees included — and makes the
-# bridge skip the L0 locks already represented by it. ORDER_RESET_CARRYOVER=0 is
-# the older fallback: processPegInFromL0 re-mints every OUTSTANDING ordermatch
-# vault lock the wiped store no longer records, to its ORIGINAL depositor.
-# `init-setup` remains the explicit top-up. Neither stakes — run
+# Genesis funding: ORDER's genesis mints no BIG (only L0 does). A supported
+# reset is a coordinated fresh cut that carries nothing over; `init-setup`
+# (or fresh peg-ins from the fresh L0) funds the chain explicitly. Legacy
+# genesis carry-over / bridge re-mint modes are retired because the
+# light-client bridge is genesis-fixed on every current L1 chain. Neither
+# staking nor init-setup stakes the validators — run
 # `add-validator.sh register --chain order` afterwards. ORDER_GENESIS_CSV is
 # rejected (only L0 genesis mints the full supply).
 #
@@ -109,12 +112,10 @@
 #                             read from ORDER_VALIDATOR_ENV_DIR/ordermatch-*.env
 #   ORDER_VALIDATOR_ENV_DIR   default /home/jcui/keys/validators
 #   ORDER_INIT_WAIT_SEC=1800  L0-finality + L1-mint wait per beneficiary
-#   ORDER_RESET_KEEP_BIG=1    preserve BIG across reset (0 = old fixed peg-in)
-#   ORDER_RESET_CARRYOVER=1   replay the pre-reset ledger in genesis (exact
-#                             holders, including later transferees); 0 = bridge
-#                             re-mint to the original depositor
-#   ORDER_BIG_SNAPSHOT_DIR    where reset writes the pre-drop ledger snapshot,
-#                             genesis carry-over and peg-in skip list
+#   ORDER_RESET_KEEP_BIG=0    REQUIRED for the supported coordinated fresh cut
+#                             (1 = retired legacy carry-over, refused)
+#   ORDER_RESET_CARRYOVER     retired legacy flag (carry-over is refused)
+#   ORDER_BIG_SNAPSHOT_DIR    where the pre-drop audit snapshot is written
 #                             (default helper/prod/big-snapshots)
 #   ORDER_CARRYOVER_HOST_FILE / ORDER_PEG_IN_SKIP_HOST_FILE /
 #   ORDER_BRIDGE_LOCKS_HOST_FILE
@@ -131,23 +132,21 @@
 #                             (requires ORDER_RESET_KEEP_BIG=0; no collateral
 #                             preservation override exists)
 #   ORDER_RESET_TOKENS_CARRIED=true
-#                             set by a caller that also carries every non-BIG
-#                             token value (prod-order-reset.sh after snapshotting
-#                             tokens); otherwise non-BIG vault locks are refused
-#   ORDER_RESET_VERIFY_STRICT  fail the reset if the total/address stays below the
-#                             snapshot (default false: warn and print big-report)
+#                             legacy carry-over guard override; only relevant to
+#                             the standalone big-snapshot diagnostic
+#   ORDER_RESET_VERIFY_STRICT  legacy verification flag (no carry-over to verify)
 #   ALLOW_SKIP_BIG_SNAPSHOT   proceed even if the pre-drop ledger cannot be read
 #                             (default false: fail closed)
-#   ALLOW_CARRYOVER_UNSAFE    proceed when a BIG row has no base58 address (the
-#                             carry-over would drop it; default false: refuse)
+#   ALLOW_CARRYOVER_UNSAFE    legacy big-snapshot guard override (no effect on a
+#                             coordinated fresh cut)
 #   ALLOW_BIG_SNAPSHOT_DIVERGENCE
-#                             carry over node 0's ledger even when another node's
-#                             per-address digest differs (default false: refuse)
+#                             legacy big-snapshot guard override
 #
-# The carry-over CSV, skip list and bridge lock list are staged on every host
-# after the old containers stop and checksum-verified. The carry-over and the
-# lock list are part of the GENESIS HASH; the skip list is the producer-side
-# guard. Every node must mount the SAME files, and they must persist under
+# A coordinated fresh cut stages no carry-over/skip/lock-list files and removes
+# any stale ones after the old containers stop. The carry-over and the lock list
+# (when present from an old cut) are part of the GENESIS HASH; the skip list is
+# the producer-side guard. Every node must mount the SAME files, and they must
+# persist under
 # /data so a later restart/adopt does not change the genesis. The lock list
 # records each pre-reset L1 lock as carried or consumed; L1 consensus rejects
 # minting any listed lock and allows exactly one burn of a carried lock.
@@ -428,12 +427,10 @@ GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-${L0_GENESIS_VALIDATORS:-}}"
 # to 33000000000 when nothing is set (see the L1 genesis bootstrap block).
 L1_BOOTSTRAP_SAT="${L1_BOOTSTRAP_SAT:-}"
 ORDER_KAFKA_CHAINS="${ORDER_KAFKA_CHAINS:-ordermatch}"
-# ── reset init-setup: move the EXISTING L0 BIG into the fresh ORDER chain ──
-# ORDER genesis mints no BIG, so after a reset the chain has no BIG token at
-# all until something mints it. The existing L0 vault locks are re-minted by
-# the bridge (chainId ordermatch) once the fresh chain confirms blocks, so
-# reset only pegs NEW BIG for the validators when there is nothing to restore
-# (or when ORDER_RESET_KEEP_BIG=0). No staking: stake with
+# ── reset init-setup: fund a fresh ORDER chain from L0 ────────────────────
+# ORDER genesis mints no BIG, so after a coordinated fresh cut the chain has no
+# BIG token until something mints it. reset pegs NEW BIG from the fresh L0 for
+# the validators (when ORDER_INIT_PEGIN=1). No staking: stake with
 # add-validator.sh register.
 FUND_HELPER="${PROD_DIR}/prod-social-fund.sh"
 ORDER_INIT_PEGIN="${ORDER_INIT_PEGIN:-1}"        # 0 = skip the init-setup
@@ -443,17 +440,15 @@ ORDER_INIT_L0_URL="${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.o
 ORDER_INIT_PUBKEYS="${ORDER_INIT_PUBKEYS:-}"     # CSV override
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
 ORDER_INIT_WAIT_SEC="${ORDER_INIT_WAIT_SEC:-1800}"
-# ── BIG preservation across reset ─────────────────────────────────────────
-# A ledger-preserving reset replays the pre-reset BIG ledger into the fresh L1
-# genesis (ORDER_RESET_CARRYOVER=1, the default): every unspent holder keeps
-# the exact balance it held, including later L1 transferees. The bridge must
-# then SKIP the L0 locks already represented in that snapshot, or the same
-# collateral would be minted twice; reset writes that skip list and mounts it
-# into every node.
-#
-# ORDER_RESET_CARRYOVER=0 falls back to the older mechanism: the bridge
-# re-mints every outstanding lock to its ORIGINAL depositor (later L1 holders
-# are not preserved). ORDER_RESET_KEEP_BIG=0 is the old fixed peg-in.
+# ── BIG snapshot across reset ─────────────────────────────────────────────
+# Legacy genesis carry-over / bridge re-mint modes are retired while the
+# light-client bridge is enabled from genesis. A coordinated reset still writes
+# the pre-drop BIG snapshot (and big-snapshot can write the lock-list artifacts)
+# for audit/reporting, but ORDER_RESET_KEEP_BIG=0 is required and nothing is
+# carried into the fresh genesis. The carry-over and lock-list paths below are
+# exercised only by the standalone read-only `big-snapshot` diagnostic; its
+# non-BIG guard applies only when a carry-over would happen (KEEP_BIG=1 and
+# CARRYOVER=1).
 ORDER_CHAIN_ID="${ORDER_CHAIN_ID:-ordermatch}"
 ORDER_BIG_SNAPSHOT_DIR="${ORDER_BIG_SNAPSHOT_DIR:-${PROD_DIR}/big-snapshots}"
 ORDER_RESET_KEEP_BIG="${ORDER_RESET_KEEP_BIG:-1}"        # 0 = old fixed peg-in
@@ -492,7 +487,7 @@ ORDER_RESET_TOKENS_CARRIED="${ORDER_RESET_TOKENS_CARRIED:-false}"
 # genesis.
 ORDER_CARRYOVER_ENABLED="${ORDER_CARRYOVER_ENABLED:-false}"
 if [ -n "${ORDER_GENESIS_CSV:-}" ]; then
-    echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; use ORDER_RESET_CARRYOVER for an L1 ledger carry-over" >&2
+    echo "[prod-order] FAIL: ORDER_GENESIS_CSV is not supported — only L0 genesis mints BIG; a supported reset is a coordinated fresh cut (ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0) funded from the fresh L0 with init-setup" >&2
     exit 1
 fi
 
@@ -880,8 +875,9 @@ start_one() { # $1=host-index
     requester="${requester:-$pos_peers}"
     local pk="" csfx=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
-        pk="${PKEYS[$idx]}"
-    else
+        pk="${PKEYS[$idx]:-}"
+    fi
+    if [ -z "$pk" ]; then
         pk="${POS_VALIDATOR_KEY:-}"
     fi
     if [ "${#CSUFFIX[@]}" -gt 0 ]; then
@@ -1206,28 +1202,31 @@ start_one() { # $1=host-index
         bridge_env="-e BRIDGE_ACTIVE=true -e BRIDGE_VAULTPUBKEYHEX='${vault_pub}' -e ANCHOR_L0URL='${l0url}' -e ANCHOR_L0URLS='${ANCHOR_L0URLS}'"
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
+    # Finding 1 (2026-12-26 review): a bootstrap spec is a handshake fact and
+    # must be forwarded whether or not a vault is configured. Explicit env wins;
+    # otherwise reuse this container's live value, then a peer's live value.
+    local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
+    if [ -z "$bootstrap_states" ]; then
+        bootstrap_states="$(live_env_value "$host" "$cname" BRIDGE_BOOTSTRAP_STATES)" || true
+        [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
+    fi
+    if [ -z "$bootstrap_states" ]; then
+        local bs_pi bs_ph bs_pc bs_peer
+        for bs_pi in "${!HOSTS[@]}"; do
+            [ "$bs_pi" = "$idx" ] && continue
+            bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${CNAMES[$bs_pi]}"
+            bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
+            if [ -n "$bs_peer" ]; then
+                bootstrap_states="$bs_peer"
+                log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
+                break
+            fi
+        done
+    fi
+    if [ -n "$bootstrap_states" ]; then
+        bootstrap_env="${bootstrap_env} -e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
+    fi
     if [ -n "$bridge_env" ]; then
-        local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
-        if [ -z "$bootstrap_states" ]; then
-            bootstrap_states="$(live_env_value "$host" "$cname" BRIDGE_BOOTSTRAP_STATES)" || true
-            [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
-        fi
-        if [ -z "$bootstrap_states" ]; then
-            local bs_pi bs_ph bs_pc bs_peer
-            for bs_pi in "${!HOSTS[@]}"; do
-                [ "$bs_pi" = "$idx" ] && continue
-                bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${CNAMES[$bs_pi]}"
-                bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
-                if [ -n "$bs_peer" ]; then
-                    bootstrap_states="$bs_peer"
-                    log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
-                    break
-                fi
-            done
-        fi
-        if [ -n "$bootstrap_states" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
-        fi
         # The L1 PegInWatcher only mints when chainlength scheduling is active.
         # chainlength is already in the base args; a second --flag makes
         # Spring bind “true,true” and fail boolean conversion.
@@ -2095,8 +2094,8 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
                         op = order[i]
                         print op "," amount[op] "," token[op] "," status[op]
                     }
-                }' > "$locks_raw"
-    }
+                }'
+    } > "$locks_raw"
     if [ $? -ne 0 ]; then
         rm -f "$burn_file" "$prev_locks_file" "$locks_raw"
         echo "${host}: cannot build the genesis bridge lock list" >&2
@@ -2111,8 +2110,16 @@ snapshot_big() { # $1=node-index -> BIG_SNAPSHOT_*, BIG_CARRYOVER_FILE, BIG_SKIP
     # would be marked carried with no wrapped token to burn, so refuse unless
     # the caller (prod-order-reset.sh) also carries every non-BIG token value.
     non_big_carried="$(awk -F, 'NR > 1 && tolower($3) != "bc" && $4 == "carried" { n++ } END { print n + 0 }' "$locks")"
-    if [ "$non_big_carried" -gt 0 ] && [ "${ORDER_RESET_TOKENS_CARRIED:-false}" != "true" ]; then
-        echo "${host}: ${non_big_carried} non-BIG vault lock(s) are not carried by this BIG-only reset; their wrapped token value would be lost. Carry the non-BIG tokens too (prod-order-reset.sh sets ORDER_RESET_TOKENS_CARRIED=true after snapshotting them), or refuse the reset." >&2
+    # Finding 3 (2026-12-26 review): only a reset that actually replays the old
+    # ledger into genesis can strand a non-BIG lock. A fresh coordinated cut
+    # (ORDER_RESET_KEEP_BIG=0) carries nothing over, so the non-BIG guard must
+    # not block it before L0 is wiped. Standalone `big-snapshot` keeps the
+    # default KEEP_BIG=1/CARRYOVER=1 and therefore still fails closed.
+    if [ "$non_big_carried" -gt 0 ] \
+        && [ "${ORDER_RESET_KEEP_BIG:-1}" = "1" ] \
+        && [ "${ORDER_RESET_CARRYOVER:-1}" = "1" ] \
+        && [ "${ORDER_RESET_TOKENS_CARRIED:-false}" != "true" ]; then
+        echo "${host}: ${non_big_carried} non-BIG vault lock(s) are not carried by this BIG-only carry-over reset; their wrapped token value would be lost. Carry the non-BIG tokens too (prod-order-reset.sh sets ORDER_RESET_TOKENS_CARRIED=true after snapshotting them), or use ORDER_RESET_KEEP_BIG=0 for a fresh coordinated cut." >&2
         return 1
     fi
     {
@@ -2313,6 +2320,10 @@ capture_live_node_config() { # $1=node-index
         v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX)" || true
         [ -n "$v" ] && BRIDGE_ISSUANCE_PRIKEY="$v"
     fi
+    if [ -z "${BRIDGE_TRUSTED_L0_SOURCE:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_TRUSTEDL0SOURCE)" || true
+        [ -n "$v" ] && BRIDGE_TRUSTED_L0_SOURCE="$v"
+    fi
     # Preserve the embedded notifier across reset/down: after cmd_down there is
     # no live container left to inherit NOTIFY_ENABLED / NOTIFY_HMAC_KEY from.
     if [ -z "${NOTIFY_ENABLED:-}" ]; then
@@ -2432,7 +2443,7 @@ purge_kafka() {
 }
 
 cmd_reset() {
-    local yes=false reuse_locks=false carryover=false ref_digest pair di
+    local yes=false
     [ "${1:-}" = "--yes" ] && yes=true
     # C2/C3 guard (2026-12-26 review): the ORDER chain enables the
     # decentralized bridge light client from genesis. Resetting ORDER alone
@@ -2446,31 +2457,29 @@ cmd_reset() {
     fi
     log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
     # Coordinated reset: L0 is re-cut, so the old L0 vault collateral and lock
-    # records are gone. Carrying the old BIG ledger into the fresh ORDER
-    # genesis (or re-minting old locks) would create wrapped BIG without L0
-    # collateral: it could never be burned for release. There is no sound
-    # override: a coordinated cut must be a fresh chain (ORDER_RESET_KEEP_BIG=0).
+    # records are gone. Legacy carry-over of the old BIG ledger (or bridge
+    # re-mint of old locks) is retired: it would create wrapped BIG without L0
+    # collateral to burn against. Only a fresh chain (ORDER_RESET_KEEP_BIG=0)
+    # is supported; there is no disabled-bridge carve-out on this image.
     if [ "$ORDER_RESET_KEEP_BIG" = "1" ]; then
-        die "reset refused: ORDER_RESET_WITH_L0=true re-cuts L0 and destroys the old vault collateral, so preserving old BIG (ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1) would create unredeemable wrapped BIG with no L0 lock to burn against. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup)."
+        die "reset refused: legacy carry-over reset is retired — every current ORDER chain enables the bridge light client from genesis, so ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1 has no matching L0 vault collateral. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup)."
     fi
     # The flag alone is not proof: verify L0's live genesis really differs from
     # the L0 genesis the running ORDER mesh was using, then pass exactly the
     # live L0 spec to the fresh ORDER nodes. The previous hash comes from
     # ORDER_PREVIOUS_L0_GENESIS or the live container, never from
     # BRIDGE_BOOTSTRAP_STATES (which may already hold the new spec).
-    if [ "$ORDER_RESET_WITH_L0" = "true" ]; then
-        local old_l0_hash fresh_l0_spec
-        old_l0_hash="$(previous_l0_genesis_hash)" \
-            || die "reset refused: no previous L0 genesis hash is available. Record it from the running ORDER container or set ORDER_PREVIOUS_L0_GENESIS=<old L0 genesis hash> before resetting, so the re-cut can be verified."
-        fresh_l0_spec="$(l0_live_bootstrap_spec)" \
-            || die "reset refused: cannot read L0's current bootstrap from ${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}/getBridgeBootstrapState — bring the freshly re-cut L0 up before resetting ORDER"
-        if [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f1)" != "0" ] \
-            || [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f2 | tr 'A-F' 'a-f')" = "$(printf '%s' "$old_l0_hash" | tr 'A-F' 'a-f')" ]; then
-            die "reset refused: L0 still serves its pre-reset genesis ${old_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset ORDER with ORDER_RESET_WITH_L0=true"
-        fi
-        BRIDGE_BOOTSTRAP_STATES="L0=${fresh_l0_spec}"
-        log "reset: fresh L0 bootstrap for ORDER: L0=${fresh_l0_spec} (replaces previous L0 genesis ${old_l0_hash})"
+    local old_l0_hash fresh_l0_spec
+    old_l0_hash="$(previous_l0_genesis_hash)" \
+        || die "reset refused: no previous L0 genesis hash is available. Record it from the running ORDER container or set ORDER_PREVIOUS_L0_GENESIS=<old L0 genesis hash> before resetting, so the re-cut can be verified."
+    fresh_l0_spec="$(l0_live_bootstrap_spec)" \
+        || die "reset refused: cannot read L0's current bootstrap from ${ORDER_INIT_L0_URL:-${BRIDGE_L0_URL:-https://eu1.bigtangle.org}}/getBridgeBootstrapState — bring the freshly re-cut L0 up before resetting ORDER"
+    if [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f1)" != "0" ] \
+        || [ "$(printf '%s' "$fresh_l0_spec" | cut -d: -f2 | tr 'A-F' 'a-f')" = "$(printf '%s' "$old_l0_hash" | tr 'A-F' 'a-f')" ]; then
+        die "reset refused: L0 still serves its pre-reset genesis ${old_l0_hash} — re-cut L0 first (prod.sh reset with L0_RESET_WITH_L1=true), bring it up, then reset ORDER with ORDER_RESET_WITH_L0=true"
     fi
+    BRIDGE_BOOTSTRAP_STATES="L0=${fresh_l0_spec}"
+    log "reset: fresh L0 bootstrap for ORDER: L0=${fresh_l0_spec} (replaces previous L0 genesis ${old_l0_hash})"
     if [ "$yes" = false ]; then
         if [ ! -t 0 ]; then
             die "reset drops the ordermatch databases (fresh genesis; stake the validators afterwards) — pass --yes to confirm non-interactively"
@@ -2501,71 +2510,20 @@ cmd_reset() {
     fi
     [ -n "${GENESIS_VALIDATORS:-}" ] \
         || die "reset: GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
-    # Snapshot the BIG ledger BEFORE anything destructive: a reset that cannot
-    # prove what BIG existed must not silently destroy it.
+    # Snapshot the BIG ledger BEFORE anything destructive for the audit trail
+    # (big-report). A coordinated fresh cut never carries it into genesis.
     if ! snapshot_big 0; then
         [ "$ALLOW_SKIP_BIG_SNAPSHOT" = "true" ] \
             || die "cannot snapshot the BIG ledger — refusing reset (set ALLOW_SKIP_BIG_SNAPSHOT=true to accept the loss)"
         log "WARN reset: BIG snapshot failed; continuing because ALLOW_SKIP_BIG_SNAPSHOT=true"
     fi
-    # A carry-over makes one node's ledger the fresh genesis. Refuse to do that
-    # from a node that disagrees with its peers: a lagging/forked snapshot would
-    # either lose holders or mint a non-canonical supply. The fallback paths
-    # discard/re-derive the ledger, so they are not gated on this.
-    if [ "$ORDER_RESET_KEEP_BIG" = "1" ] && [ "$ORDER_RESET_CARRYOVER" = "1" ] \
-        && [ "${ALLOW_BIG_SNAPSHOT_DIVERGENCE:-false}" != "true" ]; then
-        ref_digest="$(big_ledger_digest 0)" || die "reset: cannot read the BIG ledger from ${ADVS[0]}"
-        for di in "${!HOSTS[@]}"; do
-            [ "$di" = 0 ] && continue
-            pair="$(big_ledger_digest "$di")" || die "reset: cannot read the BIG ledger from ${ADVS[$di]}"
-            if [ "$pair" != "$ref_digest" ]; then
-                die "reset: ${ADVS[$di]} BIG ledger differs from ${ADVS[0]} (${pair%% *} sat vs ${ref_digest%% *} sat) — refusing to carry over a non-canonical snapshot (set ALLOW_BIG_SNAPSHOT_DIVERGENCE=true to override, accepting ${ADVS[0]}'s ledger)"
-            fi
-        done
-    fi
-    # Preferred preservation: replay the exact ledger in genesis. This keeps
-    # later L1 transferees (not just the original L0 depositor), so the bridge
-    # must skip every lock already represented by the snapshot.
-    BIG_CARRYOVER_ACTIVE=false
-    if [ "$ORDER_RESET_KEEP_BIG" = "1" ] && [ "$ORDER_RESET_CARRYOVER" = "1" ] \
-        && [ "${BIG_SNAPSHOT_TOTAL:-0}" -gt 0 ] \
-        && [ -n "${BIG_CARRYOVER_FILE:-}" ] && [ -f "${BIG_CARRYOVER_FILE:-}" ] \
-        && [ -n "${BIG_SKIP_FILE:-}" ] && [ -f "${BIG_SKIP_FILE:-}" ]; then
-        if [ "${BIG_CARRYOVER_SAFE:-true}" != "true" ] && [ "$ALLOW_CARRYOVER_UNSAFE" != "true" ]; then
-            die "reset: the BIG ledger has unspent output(s) without a base58 address, so a genesis carry-over cannot encode them. Refusing to silently fall back to depositor re-mint (which loses later transferees). Set ALLOW_CARRYOVER_UNSAFE=true to accept the loss, or ORDER_RESET_CARRYOVER=0 for the old behaviour."
-        fi
-        carryover=true
-        BIG_CARRYOVER_ACTIVE=true
-        log "reset: genesis carry-over: ${BIG_SNAPSHOT_TOTAL} sat across ${BIG_CARRYOVER_ADDRS} holder address(es)"
-        log "       the bridge will skip ${BIG_SKIP_OUTPOINTS} already-minted L0 lock(s); no fixed peg-in"
-        if [ "${BIG_CARRYOVER_MAX:-0}" -lt 32000000000 ]; then
-            log "WARN reset: the largest carried-over balance is ${BIG_CARRYOVER_MAX} sat (< 32,000 BIG MIN_STAKE) — no holder can stake until funds move, so the fresh chain may not produce its first beacon"
-        fi
-    fi
-    # Fallback: the outstanding L0 vault locks are re-minted by the bridge after
-    # the wipe (to the original depositor). Only when carry-over is unavailable.
-    reuse_locks=false
-    if [ "$carryover" = false ] && [ "$ORDER_INIT_PEGIN" = "1" ] && [ "$ORDER_RESET_KEEP_BIG" = "1" ] \
-        && [ "${BIG_SNAPSHOT_TOTAL:-0}" -gt 0 ] && bridge_can_remint 0; then
-        reuse_locks=true
-        log "reset: ${BIG_SNAPSHOT_TOTAL} sat of BIG is backed by outstanding L0 vault locks the bridge re-mints after the wipe"
-        log "       skipping the fixed ${ORDER_INIT_BIG} BIG/validator peg-in (ORDER_RESET_KEEP_BIG=0 forces the old behaviour)"
-    fi
-    if [ "$carryover" = true ]; then
-        log "reset: init-setup skipped — genesis already carries the BIG ledger"
-    else
-        # Resolve and retain the complete per-node configuration and pull the
-        # image BEFORE removing anything: after cmd_down the live containers are
-        # gone and their API key, DB password, bridge keys, genesis bootstrap and
-        # validator keys can no longer be inherited.
-        capture_live_genesis_bootstrap
-        if [ "$reuse_locks" = true ]; then
-            init_setup_require_bootstrap
-        else
-            init_setup_preflight
-            init_setup_require_bootstrap
-        fi
-    fi
+    # Resolve and retain the complete per-node configuration and pull the
+    # image BEFORE removing anything: after cmd_down the live containers are
+    # gone and their API key, DB password, bridge keys, genesis bootstrap and
+    # validator keys can no longer be inherited.
+    capture_live_genesis_bootstrap
+    init_setup_preflight
+    init_setup_require_bootstrap
     local ri
     for ri in "${!HOSTS[@]}"; do
         capture_live_node_config "$ri"
@@ -2574,21 +2532,26 @@ cmd_reset() {
             die "refusing reset: ${ADVS[$ri]} has no resolvable validator key — it would come back as a non-validator. Staging a keystore or exporting POS_VALIDATOR_KEYS/POS_VALIDATOR_KEY first (or ALLOW_NO_VALIDATOR=true if intended)."
         fi
     done
+    # Finding 1 (2026-12-26 review): validate the captured configuration
+    # BEFORE cmd_down/drop, so an incomplete reset cannot fail only after the
+    # old chain is gone.
+    { [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] || [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; } \
+        || die "refusing reset: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M or BRIDGE_VAULT_PUBKEY). Export it or keep the live container running so reset can capture it; the ORDER light-client bridge cannot mint without it."
+    if [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] || [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
+        [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] && [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ] \
+            || die "refusing reset: bridge issuance pubkey and prikey must be set together"
+    fi
+    if [ -n "${BRIDGE_TRUSTED_L0_SOURCE:-}" ] \
+        && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "true" ] && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "false" ]; then
+        die "refusing reset: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
+    fi
     # Stop every node first so no connection holds the databases open.
     cmd_down
-    # Stage the genesis inputs only AFTER the old nodes are stopped: overwriting
-    # a carry-over file under a running node would change the genesis it
-    # recomputes, and the new chain must start from the exact same bytes on
-    # every host.
+    # Remove any stale carry-over/skip/lock-list files: a coordinated fresh cut
+    # carries nothing over and those paths are part of the old chain's identity.
     for ri in "${!HOSTS[@]}"; do
-        if [ "$carryover" = true ]; then
-            stage_public_file "$BIG_CARRYOVER_FILE" "${HOSTS[$ri]}" "$ORDER_CARRYOVER_HOST_FILE"
-            stage_public_file "$BIG_SKIP_FILE" "${HOSTS[$ri]}" "$ORDER_PEG_IN_SKIP_HOST_FILE"
-            stage_public_file "$BIG_BRIDGE_LOCKS_FILE" "${HOSTS[$ri]}" "$ORDER_BRIDGE_LOCKS_HOST_FILE"
-        else
-            remote "${HOSTS[$ri]}" "rm -f '${ORDER_CARRYOVER_HOST_FILE}' '${ORDER_PEG_IN_SKIP_HOST_FILE}' '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" \
-                || die "${HOSTS[$ri]}: could not remove stale genesis carry-over files — a later start would reuse them as this chain's genesis"
-        fi
+        remote "${HOSTS[$ri]}" "rm -f '${ORDER_CARRYOVER_HOST_FILE}' '${ORDER_PEG_IN_SKIP_HOST_FILE}' '${ORDER_BRIDGE_LOCKS_HOST_FILE}'" \
+            || die "${HOSTS[$ri]}: could not remove stale genesis carry-over files — a later start would reuse them as this chain's genesis"
     done
     for i in "${!HOSTS[@]}"; do
         reset_db "$i"
@@ -2596,39 +2559,13 @@ cmd_reset() {
     purge_kafka
     log "databases reset; redeploying with ${ORDER_IMAGE}:${IMAGE_TAG}"
     # A reset is the explicit fresh-chain bootstrap: finality and votes do not
-    # exist yet, and validators are staked afterwards. A carry-over changes the
-    # genesis on purpose, so the normal no-genesis-change guard is lifted.
+    # exist yet, and validators are staked afterwards.
     if [ -z "${ORDER_DUTY_MIGRATE_ARGS:-}" ]; then
         ORDER_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
     fi
-    if [ "$carryover" = true ]; then
-        ORDER_CARRYOVER_ENABLED=true
-        ALLOW_GENESIS_CHANGE=true ALLOW_FRESH_CHAIN=true cmd_up
-    else
-        ORDER_CARRYOVER_ENABLED=false
-        ALLOW_FRESH_CHAIN=true cmd_up
-    fi
-    if [ "$carryover" = true ]; then
-        log "reset: genesis carries ${BIG_SNAPSHOT_TOTAL} sat to ${BIG_CARRYOVER_ADDRS} address(es) — exact holder balances, including later transfers"
-        log "      Stake: add-validator.sh register --chain order --url https://${ADVS[0]} --validator <file> --api-key <SERVER_APIKEY>"
-        log "      Verify: $0 big-report ${BIG_SNAPSHOT_FILE}"
-        verify_big_after_reset "the genesis carry-over" || {
-            log "WARN reset: BIG is below the carry-over snapshot — re-check: $0 big-report"
-            [ "$ORDER_RESET_VERIFY_STRICT" = "true" ] && return 1
-        }
-    elif [ "$reuse_locks" = true ]; then
-        # The existing locks come back through the bridge, not a new peg-in.
-        if init_setup_ready; then
-            verify_big_after_reset || {
-                log "WARN reset: BIG is still below the snapshot — re-check once the bridge catches up: $0 big-report"
-                [ "$ORDER_RESET_VERIFY_STRICT" = "true" ] && return 1
-            }
-        else
-            log "reset: no active ORDER validator yet — the existing BIG re-mints once one stakes."
-            log "      Stake: add-validator.sh register --chain order --url https://${ADVS[0]} --validator <file> --api-key <SERVER_APIKEY>"
-            log "      Then verify: $0 big-report ${BIG_SNAPSHOT_FILE}"
-        fi
-    elif [ "$ORDER_INIT_PEGIN" = "1" ] && init_setup_ready; then
+    ORDER_CARRYOVER_ENABLED=false
+    ALLOW_FRESH_CHAIN=true cmd_up
+    if [ "$ORDER_INIT_PEGIN" = "1" ] && init_setup_ready; then
         init_setup_pegin
     elif [ "$ORDER_INIT_PEGIN" = "1" ]; then
         log "WARN reset: no active ORDER validator yet — the BIG peg-in cannot confirm."

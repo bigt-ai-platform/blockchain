@@ -44,10 +44,15 @@
 #   prod.sh status    per-host container + API + HTTPS state
 #   prod.sh logs [N]  tail node logs (default 50 lines)
 #   prod.sh down      stop + remove L0 containers (postgres/data kept)
-#   prod.sh reset --yes  FRESH GENESIS (one-way): drop every L0 database,
-#                     purge the L0 Kafka topics (resets consumer offsets),
-#                     refuse a stale staged genesis CSV, then redeploy the
-#                     same pinned image. Requires GENESIS_VALIDATORS.
+#   prod.sh reset --yes  FRESH GENESIS (coordinated L0+L1 cut; requires
+#                     L0_RESET_WITH_L1=true): capture and validate each live
+#                     node's full config (API key, vault/per-chain custody
+#                     keys, validator key/keystore, notifier, DB password)
+#                     BEFORE cmd_down, refuse a missing vault/API/validator
+#                     config, drop every L0 database, purge the L0 Kafka topics
+#                     (resets consumer offsets), refuse a stale staged genesis
+#                     CSV, then redeploy the same pinned image. Requires
+#                     GENESIS_VALIDATORS and a bridge vault configuration.
 #   prod.sh up-one IDX  restart ONE node (ensure pg/db, pull image, verify
 #                     API; secrets unset locally are reused from the live
 #                     container) — rolling-upgrade step used by upgrade.sh
@@ -250,6 +255,11 @@ BRIDGE_VAULT_PRIKEYS="${BRIDGE_VAULT_PRIKEYS:-}"
 BRIDGE_VAULT_M="${BRIDGE_VAULT_M:-}"
 BRIDGE_VAULT_OPERATOR_PRIKEYS="${BRIDGE_VAULT_OPERATOR_PRIKEYS:-}"
 BRIDGE_VAULT_OPERATOR_URLS="${BRIDGE_VAULT_OPERATOR_URLS:-}"
+# Per-node configuration captured from the live container before reset/down
+# (start_one can no longer inherit it once cmd_down has removed the containers).
+CAPTURED_PER_CHAIN_ENV=()
+CAPTURED_VAULTPRIKEYS=()
+CAPTURED_VAULTPRIKEY=()
 # ── embedded payment notifier ────────────────────────────────────────────
 # Runs inside the L0 server (no separate notifier process). It reads this
 # node's chain DB and serves /notify/* on the API port. Every node must use
@@ -899,8 +909,9 @@ start_one() { # $1=host-index
         log "${host} (${adv}): using the host-local keystore /data/${cname}-keystore.json"
     fi
     if [ "${#PKEYS[@]}" -gt 0 ]; then
-        pk="${PKEYS[$idx]}"
-    else
+        pk="${PKEYS[$idx]:-}"
+    fi
+    if [ -z "$pk" ]; then
         pk="${POS_VALIDATOR_KEY:-}"
     fi
     if [ -z "$keyfile" ] && [ -z "$pk" ]; then
@@ -956,6 +967,16 @@ start_one() { # $1=host-index
     if [ -z "$vault_pris" ] && [ -z "$vault_pri" ]; then
         vault_pri="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)" || true
         [ -n "$vault_pri" ] && log "${host} (${adv}): inherited bridge vault prikey from live container"
+    fi
+    if [ -z "$vault_pris" ] && [ -z "$vault_pri" ] \
+        && [ "${#CAPTURED_VAULTPRIKEYS[@]}" -gt 0 ] && [ -n "${CAPTURED_VAULTPRIKEYS[$idx]:-}" ]; then
+        vault_pris="${CAPTURED_VAULTPRIKEYS[$idx]}"
+        log "${host} (${adv}): using captured bridge vault prikey list"
+    fi
+    if [ -z "$vault_pris" ] && [ -z "$vault_pri" ] \
+        && [ "${#CAPTURED_VAULTPRIKEY[@]}" -gt 0 ] && [ -n "${CAPTURED_VAULTPRIKEY[$idx]:-}" ]; then
+        vault_pri="${CAPTURED_VAULTPRIKEY[$idx]}"
+        log "${host} (${adv}): using captured bridge vault prikey"
     fi
     if [ -n "$vault_pubs" ]; then
         if [ -z "$vault_m" ]; then
@@ -1381,6 +1402,117 @@ live_env_value() {
     return 0
 }
 
+# Preserve an inherited keystore bind mount source as the host-local path
+# start_one knows after the containers are removed.
+stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 = NOT preserved
+    [ -n "$2" ] || return 0
+    local src
+    src="$(printf '%s' "$2" | sed 's/^-v //; s/:.*//')"
+    [ -n "$src" ] || return 0
+    [ "$src" = "$3" ] && return 0
+    remote "$1" "test -s '$3' || cp -p '$src' '$3'" >/dev/null 2>&1 || return 1
+    log "$1: preserved inherited keystore source $src as $3"
+}
+
+# Retain everything start_one would otherwise inherit from a LIVE container.
+# reset removes every container first, so anything not captured here is lost:
+# the node would restart without its API key, DB password, bridge vault keys,
+# weak-subjectivity checkpoint, notifier or validator identity.
+capture_live_node_config() { # $1=node-index
+    local idx="$1"
+    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" v h m lines
+    if [ -z "${SERVER_APIKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
+        if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
+    fi
+    if [ "$DB_PASSWORD" = "test1234" ]; then
+        v="$(live_env_value "$host" "$cname" DB_PASSWORD)" || true
+        if [ -n "$v" ]; then DB_PASSWORD="$v"; log "${host} (${ADVS[$idx]}): captured DB_PASSWORD"; fi
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEYS="$v" && log "${host} (${ADVS[$idx]}): captured bridge vault pubkey list"
+    fi
+    if [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] && [ -z "${BRIDGE_VAULT_M:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTM)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_M="$v"
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ] && [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEY="$v" && log "${host} (${ADVS[$idx]}): captured bridge vault pubkey"
+    fi
+    if [ -z "${BRIDGE_VAULT_PRIKEYS:-}" ] && [ -z "${BRIDGE_VAULT_PRIKEY:-}" ] \
+        && [ "${#VAULT_OPERATOR_PRIKEYS[@]}" -eq 0 ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEXLIST)" || true
+        if [ -n "$v" ]; then
+            CAPTURED_VAULTPRIKEYS[$idx]="$v"
+            log "${host} (${ADVS[$idx]}): captured bridge vault prikey list"
+        fi
+        if [ -z "${CAPTURED_VAULTPRIKEYS[$idx]:-}" ]; then
+            v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPRIKEYHEX)" || true
+            if [ -n "$v" ]; then
+                CAPTURED_VAULTPRIKEY[$idx]="$v"
+                log "${host} (${ADVS[$idx]}): captured bridge vault prikey"
+            fi
+        fi
+    fi
+    if [ -z "${BRIDGE_VAULT_OPERATOR_URLS:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTOPERATORURLS)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_OPERATOR_URLS="$v"
+    fi
+    if [ -z "${POS_WEAKSUBJECTIVITYCHECKPOINT:-}" ]; then
+        v="$(live_env_value "$host" "$cname" POS_WEAKSUBJECTIVITYCHECKPOINT)" || true
+        [ -n "$v" ] && POS_WEAKSUBJECTIVITYCHECKPOINT="$v"
+    fi
+    if [ -z "${NOTIFY_ENABLED:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
+        [ -n "$v" ] && NOTIFY_ENABLED="$v"
+    fi
+    if [ -z "${NOTIFY_HMAC_KEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_HMAC_KEY)" || true
+        [ -n "$v" ] && NOTIFY_HMAC_KEY="$v"
+    fi
+    lines="$(remote "$host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $cname 2>/dev/null | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)=' || true" 2>/dev/null || true)"
+    [ -n "$lines" ] && CAPTURED_PER_CHAIN_ENV[$idx]="$lines"
+    if [ -z "${PKEYS[$idx]:-}" ] \
+        && { [ "${#KEYFILES[@]}" -eq 0 ] || [ -z "${KEYFILES[$idx]:-}" ]; } \
+        && [ -z "${POS_VALIDATOR_KEYFILE:-}" ]; then
+        v="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)" || true
+        if [ -n "$v" ]; then
+            if [ "${#PKEYS[@]}" -eq 0 ]; then
+                for h in "${HOSTS[@]}"; do PKEYS+=(""); done
+            fi
+            PKEYS[$idx]="$v"
+            log "${host} (${ADVS[$idx]}): captured POS_VALIDATOR_KEY"
+        fi
+    fi
+    m="$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.json" \
+        || die "${host}: cannot preserve the live keystore mount (${m}) — stage it to /data/${cname}-keystore.json before reset"
+    m="$(inherit_mount /validator-keystore.pass "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.pass" \
+        || die "${host}: cannot preserve the live keystore password mount (${m}) — stage it to /data/${cname}-keystore.pass before reset"
+}
+
+# True when any exported or captured vault configuration enables the bridge.
+has_bridge_vault_config() {
+    if [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] || [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        return 0
+    fi
+    if command -v compgen >/dev/null 2>&1 \
+        && compgen -e | grep -qE '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPUBKEYHEXLIST)$'; then
+        return 0
+    fi
+    local i
+    for i in "${!CAPTURED_PER_CHAIN_ENV[@]}"; do
+        if printf '%s\n' "${CAPTURED_PER_CHAIN_ENV[$i]}" \
+            | grep -qE '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPUBKEYHEXLIST)='; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Per-chain bridge vault custody: pass every BRIDGE_VAULTS_<CHAIN>_<FIELD>
 # variable through to the container, or preserve the live container's values on
 # a restart/upgrade when the operator did not supply them again. Values are
@@ -1394,12 +1526,20 @@ per_chain_vault_env_args() {
         done < <(compgen -e | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)$' | sort)
     fi
     if [ -z "$out" ]; then
-        live="$(remote "$host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $cname 2>/dev/null | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)='" || true)"
-        while IFS= read -r line; do
-            [ -n "$line" ] || continue
-            v=${line%%=*}
-            out="${out} -e ${v}='${line#*=}'"
-        done <<< "$live"
+        if [ "${#CAPTURED_PER_CHAIN_ENV[@]}" -gt 0 ] && [ -n "${CAPTURED_PER_CHAIN_ENV[$idx]:-}" ]; then
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                v=${line%%=*}
+                out="${out} -e ${v}='${line#*=}'"
+            done <<< "${CAPTURED_PER_CHAIN_ENV[$idx]}"
+        else
+            live="$(remote "$host" "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $cname 2>/dev/null | grep -E '^BRIDGE_VAULTS_[A-Za-z0-9]+_(VAULTPUBKEYHEX|VAULTPRIKEYHEX|VAULTPUBKEYHEXLIST|VAULTPRIKEYHEXLIST|VAULTM|VAULTOPERATORURLS)='" || true)"
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                v=${line%%=*}
+                out="${out} -e ${v}='${line#*=}'"
+            done <<< "$live"
+        fi
     fi
     local chain key_var keys key
     for chain in "${BRIDGE_VAULT_CHAIN_OPERATOR_CHAINS[@]}"; do
@@ -1538,6 +1678,39 @@ cmd_reset() {
             fi
         done
     fi
+    # Finding 1 (2026-12-26 review): capture and validate every per-node input
+    # BEFORE cmd_down removes the live containers. Otherwise cmd_up refuses on
+    # Mainnet for a missing API key or the fresh chain silently loses inherited
+    # vault/validator settings after the databases are already gone.
+    local kf kpf
+    for i in "${!HOSTS[@]}"; do
+        if [ "${#KEYFILES[@]}" -gt 0 ]; then kf="${KEYFILES[$i]:-}"; else kf="${POS_VALIDATOR_KEYFILE:-}"; fi
+        if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then kpf="${KEYPASSFILES[$i]:-}"; else kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+        if [ -n "$kf" ]; then
+            [ -n "$kpf" ] || die "reset refused: ${ADVS[$i]} has a validator keystore file without a password file"
+            [ -f "$kf" ] || die "reset refused: validator keystore file not found: ${kf}"
+            [ -f "$kpf" ] || die "reset refused: validator keystore password file not found: ${kpf}"
+        fi
+        capture_live_node_config "$i"
+    done
+    if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_APIKEY:-false}" != "true" ]; then
+        for i in "${!HOSTS[@]}"; do
+            node_has_apikey "$i" \
+                || die "reset refused: ${ADVS[$i]} has no API key from env or live container (Mainnet requires SERVER_APIKEY; set ALLOW_NO_APIKEY=true to explicitly accept the risk)"
+        done
+    fi
+    if [ "$POS_DUTY" = "true" ]; then
+        for i in "${!HOSTS[@]}"; do
+            if ! node_has_validator_key "$i"; then
+                if [ "$SERVER_NET" = "Mainnet" ] && [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ]; then
+                    die "reset refused: ${ADVS[$i]} has no resolvable validator key (keystore, POS_VALIDATOR_KEYS/KEY or live container) — it would come back as a non-validator. Staging/exporting it first, or set ALLOW_NO_VALIDATOR=true if intended."
+                fi
+                log "WARN reset: ${ADVS[$i]} has no validator key — node cannot propose/attest"
+            fi
+        done
+    fi
+    has_bridge_vault_config \
+        || die "reset refused: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M, BRIDGE_VAULT_PUBKEY or BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEX/LIST). Export it or keep the live containers running so reset can capture it; the L0 light-client bridge needs its vault keys after the cut."
     cmd_down
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}"

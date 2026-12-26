@@ -29,6 +29,12 @@ Per node (`prod.sh` `cmd_reset`):
   a fresh L0 store must start with no L1 bootstrap specs, then receive the new
   specs after the L1 chains are re-cut. A stale exported value would otherwise
   be pinned into the new store and refuse the real post-cut specs;
+- captures and validates every node's live configuration (`SERVER_APIKEY`,
+  `DB_PASSWORD`, vault custody keys including per-chain `BRIDGE_VAULTS_*` and
+  per-node operator private keys, validator key/keystore, weak-subjectivity
+  checkpoint, notifier) **before** `cmd_down` removes the containers. It
+  refuses the reset before dropping anything when a Mainnet API key, a
+  `POS_DUTY` validator key or any bridge vault configuration is missing;
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
@@ -92,8 +98,11 @@ L0 and every L1 chain are re-cut in one coordinated window. Order matters:
    Record each L1 chain's old L0 genesis hash for the reset guard
    (`ORDER_PREVIOUS_L0_GENESIS`, `SOCIAL_PREVIOUS_L0_GENESIS`), then clear the
    old exported value with `unset BRIDGE_BOOTSTRAP_STATES` (also remove it from
-   any env file you source). Stop all L0, ORDER and SOCIAL nodes so no stale
-   block or proof is served.
+   any env file you source). **Leave the running L0, ORDER and SOCIAL
+   containers in place** so each reset script can capture the full per-node
+   configuration from its live container before it calls `cmd_down`; do NOT run
+   `prod*.sh down` first (after `down` there is nothing to capture). If the
+   containers are already gone, export every required value listed below.
 2. Reset L0 (destructive — requires `--yes` and the coordinated
    acknowledgement, and refuses a set `BRIDGE_BOOTSTRAP_STATES`):
    `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`. L0 starts with no
@@ -123,6 +132,22 @@ L0 and every L1 chain are re-cut in one coordinated window. Order matters:
    §3a).
 5. Verify `getBridgeState` on every chain and run the bridge drill
    (`RemoteBridgeDrillIT`) before opening the bridge.
+
+### Required configuration for the coordinated cut (captured or exported)
+
+Each reset script reads anything left unset from the live container before
+`cmd_down`, then validates it before stopping containers or dropping databases.
+If a container is already gone, export the values yourself. A missing bridge
+vault configuration is a hard refusal in all three scripts.
+
+| Script | Must be available (exported or in the live container) |
+|---|---|
+| `prod.sh reset` | `IMAGE_TAG`, `L0_RESET_WITH_L1=true`, `GENESIS_VALIDATORS`, `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, bridge vault config (`BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, or per-chain `BRIDGE_VAULTS_<CHAIN>_*` including the per-node `..._VAULTPRIKEYHEXLIST`/`OPERATOR_PRIKEYS`), `DB_PASSWORD`, optional weak-subjectivity/notifier settings. `BRIDGE_BOOTSTRAP_STATES` must be **unset**. |
+| `prod-order.sh reset` | `IMAGE_TAG`, `ORDER_RESET_WITH_L0=true`, `ORDER_RESET_KEEP_BIG=0`, `ORDER_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS` (unless `ALLOW_NO_L1_BOOTSTRAP=true`), `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD`, optional notifier settings. |
+| `prod-social.sh reset` | `SOCIAL_RESET_WITH_L0=true`, `SOCIAL_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS`, `SERVER_APIKEY`, per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD`, optional notifier settings. |
+
+Export `BRIDGE_BOOTSTRAP_STATES` only with the **new** bootstrap specs after
+each chain is re-cut (§3 step 4); never carry the old value through a reset.
 
 Do NOT do any of the following:
 
@@ -167,7 +192,16 @@ Startup bootstrap guard (2026-12-26 review): every node refuses to start when
   store was built from,
 - the store holds light-client state for a source chain that has no configured
   bootstrap (missing or partly configured `BRIDGE_BOOTSTRAP_STATES`), or
-- a restarted node would drop the bootstrap the live container was using.
+- a stored source chain is dropped from the configured bootstrap map.
+
+The node checks only its own configured value against the persisted state; it
+cannot see the live container and does not check whether a live container had
+a value. The reset/restart scripts inherit `BRIDGE_BOOTSTRAP_STATES` from the
+live container (then a peer) when the operator does not export it, which keeps
+a rolling restart consistent; if the container was already removed with
+`down`, export the spec explicitly. Resets never inherit the old value: L0
+refuses a stale exported value and starts empty, while ORDER/SOCIAL fetch the
+fresh L0 spec directly.
 
 `BridgeLightClientStore.assertStoredBootstrapMatches` is called by every
 `BeforeStartup`/`OrderMatchBeforeStartup` after the replay preflight. The
@@ -176,9 +210,10 @@ stored history/journal/branch-snapshot key; the error names the affected
 source chain and says to add the missing spec or reset L0 and L1 together.
 `prod.sh`, `prod-order.sh` and `prod-social.sh` inherit
 `BRIDGE_BOOTSTRAP_STATES` from the live container (then a peer) when the
-operator does not export it, so a secretless restart keeps the value. Resets
-never inherit the old value: L0 refuses a stale exported value and starts
-empty, while ORDER/SOCIAL fetch the fresh L0 spec and pass exactly that.
+operator does not export it, so a secretless restart keeps the value; resets do
+not inherit the old value. All three reset scripts capture the rest of the
+per-node configuration from the live container before `cmd_down` (§3), and
+refuse to proceed when the bridge vault configuration is missing.
 Keeping old and new source-L1 generations side by side for
 historical-anchor replay is **not implemented**; it is an approval-gated L0
 consensus change, and L1-only resets remain refused. A standalone L0 or L1

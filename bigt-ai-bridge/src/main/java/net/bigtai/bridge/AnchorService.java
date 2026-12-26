@@ -932,6 +932,7 @@ public class AnchorService {
             validateAnchorInternal(anchor, store, null, true);
             return;
         }
+        requireKnownBridgeSourceChain(anchor);
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
                 net.bigtai.bridge.lightclient.BridgeLightClientStore.branchStates(
                         anchor.getChainId(), branchAnchor, networkParameters, store);
@@ -952,6 +953,7 @@ public class AnchorService {
         if (anchor.getChainId() == null || anchor.getChainId().isEmpty()) {
             throw new BlockInvalidException("Anchor chainId is null or empty");
         }
+        requireKnownBridgeSourceChain(anchor);
         // L0-side freeze: anchors from a disabled chain are handled at
         // SETTLEMENT time ({@code processPegOut}), not at anchor validation.
         // V1 (2026-12-17 review): the freeze list is node-local config; using it
@@ -1051,10 +1053,36 @@ public class AnchorService {
             validateNewAnchor(anchor, store);
             return;
         }
+        requireKnownBridgeSourceChain(anchor);
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states =
                 net.bigtai.bridge.lightclient.BridgeLightClientStore.branchStates(
                         anchor.getChainId(), branchAnchor, networkParameters, store);
         validateNewAnchorFromStates(anchor, states, store);
+    }
+
+    /**
+     * The genesis-fixed vault script map is the chain registry on L0. An
+     * anchor naming a chain that is not in it is deterministically invalid, not
+     * a missing-dependency deferral: only a KNOWN chain whose configured
+     * bootstrap is missing may defer (a missing bootstrap is local/readable
+     * state, never a verdict about an invented chain).
+     */
+    private void requireKnownBridgeSourceChain(LayerAnchor anchor)
+            throws BlockInvalidException {
+        if (anchor == null || anchor.getChainId() == null || anchor.getChainId().isEmpty()) {
+            throw new BlockInvalidException("Anchor chainId is null or empty");
+        }
+        if (networkParameters == null || !networkParameters.isBridgeLightClientEnabled()) {
+            return;
+        }
+        Map<String, String> vaults = networkParameters.getBridgeVaultScripts();
+        if (vaults == null || vaults.isEmpty()) {
+            return;
+        }
+        if (!vaults.containsKey(anchor.getChainId())) {
+            throw new BlockInvalidException(
+                    "Anchor names a chain with no genesis-fixed vault: " + anchor.getChainId());
+        }
     }
 
     private void validateNewAnchorFromStates(LayerAnchor anchor,

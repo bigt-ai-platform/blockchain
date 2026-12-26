@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
-# prod-order-reset.sh — reset the production L1 ORDER chain while carrying over
-# EVERY confirmed unspent output and EVERY token creation.
+# prod-order-reset.sh — legacy ORDER token-carryover snapshot/verify helper.
 #
-# What is preserved:
-#   1. BIG: delegated to `prod-order.sh reset --yes`, which snapshots the BIG
-#      ledger and replays it into the fresh ORDER genesis (ORDER_RESET_CARRYOVER=1).
-#   2. All non-BIG tokens: a pre-reset snapshot of the latest confirmed token
-#      creation block (full TokenInfo metadata + multisign set) and the exact
-#      confirmed/unspent outputs (tokenid, scriptBytes, amount) is written to
-#      ORDER_RESET_SNAPSHOT_DIR before anything is destroyed.
-#   3. After the reset chain has an active validator, OrderTokenCarryoverTool
-#      recreates each token as an index-0 TOKEN_CREATION block (parents before
-#      children) with exactly the old UTXO distribution as tx0 outputs, signed
-#      by the issuer tokenid key + one domain-authority key; it waits for each
-#      token to confirm so dependent domain tokens get the new block hash.
-#   4. Verification compares the exact non-BIG UTXO multiset (tokenid,
-#      scriptBytes, amount) before and after.
+# The legacy reset command is RETIRED. Every current ORDER chain enables the
+# decentralized bridge light client from genesis (OrderMatchL1Params and
+# OrderMatchL1TestParams both set bridgeLightClientEnabled=true), so the old
+# genesis BIG carry-over has no matching L0 vault collateral and its lock list
+# cannot be built. `reset` therefore refuses immediately for every chain; use
+# prod-order.sh reset with ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0 for
+# a coordinated fresh L0+ORDER cut (see helper/prod/reset-order.md).
+#
+# What the snapshot/verify helpers still do (legacy tooling only, not a reset):
+#   1. Snapshot the latest confirmed token creation block (full TokenInfo
+#      metadata + multisign set) and the exact confirmed/unspent outputs
+#      (tokenid, scriptBytes, amount) to ORDER_RESET_SNAPSHOT_DIR.
+#   2. After a fresh chain has an active validator, OrderTokenCarryoverTool can
+#      recreate each token as an index-0 TOKEN_CREATION block (parents before
+#      children) with the old UTXO distribution, signed by the issuer tokenid
+#      key + one domain-authority key.
+#   3. Verification compares the exact non-BIG UTXO multiset (tokenid,
+#      scriptBytes, amount) with the snapshot.
 #
 # Usage:
-#   helper/prod/prod-order-reset.sh reset --yes [--stake] [--dry-run]
 #   helper/prod/prod-order-reset.sh snapshot
 #   helper/prod/prod-order-reset.sh carryover [--snapshot-dir DIR]
 #   helper/prod/prod-order-reset.sh verify    [--snapshot-dir DIR]
+#   helper/prod/prod-order-reset.sh reset ... (always refuses; retired)
 #
-# Required env (same as prod-order.sh for the reset step):
+# Required env for the snapshot/preflight helpers:
 #   IMAGE_TAG                       pinned l1-order-server image tag
 #   SERVER_APIKEY                   node API key (or inherited from live containers)
 #   GENESIS_VALIDATORS              bootstrap validator list (or inherited live)
@@ -52,13 +55,10 @@
 #   SSH_USER, SSH_OPTS, JUMP_HOST ... same meanings as prod-order.sh.
 #
 # Safety:
-#   - `reset` requires --yes; snapshot + signer/domain/fee preflight run BEFORE
-#     the destructive `prod-order.sh reset`.
-#   - This script always carries the old BIG ledger over in genesis
-#     (ORDER_RESET_CARRYOVER=1). A coordinated L0 re-cut (ORDER_RESET_WITH_L0=true)
-#     removes the matching vault collateral, so the carried BIG would be
-#     unredeemable; this script refuses that combination unconditionally. Use
-#     prod-order.sh reset with ORDER_RESET_KEEP_BIG=0 for a coordinated cut.
+#   - `reset` is retired and always exits non-zero before snapshot, preflight,
+#     container, database or topic work. A carry-over reset cannot run on any
+#     current chain; use prod-order.sh reset with ORDER_RESET_WITH_L0=true
+#     ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut.
 #   - Snapshot directories are retained on any failure; `carryover` is
 #     idempotent and can be re-run after staking.
 set -euo pipefail
@@ -114,7 +114,6 @@ ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"
 ORDER_RESET_TOOL_CACHE="${ORDER_RESET_TOOL_CACHE:-/tmp/bigt-ai-order-reset-tool}"
 ALLOW_TOKEN_SNAPSHOT_DIVERGENCE="${ALLOW_TOKEN_SNAPSHOT_DIVERGENCE:-false}"
 ORDER_VALIDATOR_ENV_DIR="${ORDER_VALIDATOR_ENV_DIR:-/home/jcui/keys/validators}"
-ORDER_RESET_WITH_L0="${ORDER_RESET_WITH_L0:-false}"
 
 IFS=',' read -ra HOSTS <<< "$ORDER_HOSTS"
 IFS=',' read -ra ADVS <<< "$ORDER_ADVERTISED"
@@ -640,7 +639,6 @@ tok_count_from_file() {
 # ── commands ──────────────────────────────────────────────────────────────
 CMD="reset"
 YES=false
-DRY_RUN=false
 STAKE_OPT=false
 SNAP_DIR_ARG=""
 usage() {
@@ -651,7 +649,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         snapshot|reset|carryover|verify) CMD="$1" ;;
         --yes|-y) YES=true ;;
-        --dry-run) DRY_RUN=true ;;
+        --dry-run) ;;
         --stake) STAKE_OPT=true ;;
         --snapshot-dir)
             shift
@@ -680,54 +678,12 @@ cmd_preflight_only() {
 }
 
 cmd_reset() {
-    [ "$YES" = true ] || die "reset is destructive (drops the ordermatch databases and purges Kafka) — pass --yes to confirm"
-    # C2/C3 guard (2026-12-26 review): this script only resets ORDER. With the
-    # light-client bridge enabled from genesis an L1-only reset double-mints
-    # carried-over locks and strands L0 anchors. Refuse before snapshot,
-    # container, database or topic work.
-    if [ "$ORDER_RESET_WITH_L0" != "true" ]; then
-        die "reset refused: the ORDER light-client bridge is enabled from genesis. An L1-only reset double-mints carried-over locks and strands L0 anchors; reset L0 and ORDER together, update BRIDGE_BOOTSTRAP_STATES on every node, and set ORDER_RESET_WITH_L0=true to confirm."
-    fi
-    log "reset: ORDER_RESET_WITH_L0=true acknowledged — L0 must be re-cut together with this ORDER genesis"
-    # This script enforces ORDER_RESET_CARRYOVER=1 below. A coordinated L0
-    # re-cut destroys the old L0 vault collateral, so the carried BIG could
-    # never be burned for release. There is no sound override; refuse before
-    # snapshot/preflight touches anything.
-    die "reset refused: this script always carries over the old BIG ledger (ORDER_RESET_CARRYOVER=1), but ORDER_RESET_WITH_L0=true re-cuts L0 and removes the matching vault locks, so the carried BIG would be unredeemable. Use prod-order.sh reset with ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut."
-    if [ "$DRY_RUN" = true ]; then
-        # Still take a fresh snapshot + preflight so the dry run proves the
-        # carryover is viable without touching the chain.
-        cmd_snapshot
-        preflight_tokens "$SNAP_DIR"
-        log "dry-run: would run ${PROD_DIR}/prod-order.sh reset --yes with ORDER_RESET_CARRYOVER=1,"
-        log "         then stake (ORDER_RESET_STAKE_AFTER=${ORDER_RESET_STAKE_AFTER}), recreate $(tok_count_from_file "$SNAP_DIR") token(s), and verify"
-        return 0
-    fi
-
-    [ -n "$IMAGE_TAG" ] || die "IMAGE_TAG is unset — refusing to reset an unpinned image"
-    cmd_snapshot
-    preflight_tokens "$SNAP_DIR"
-
-    log "reset: invoking ${PROD_DIR}/prod-order.sh reset --yes (BIG genesis carryover enforced)"
-    ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 ORDER_RESET_WITH_L0="$ORDER_RESET_WITH_L0" \
-        ORDER_RESET_TOKENS_CARRIED=true \
-        "${PROD_DIR}/prod-order.sh" reset --yes
-
-    fetch_new_genesis
-    maybe_stake
-    wait_for_active_chain || return 1
-
-    local ntok nutxo
-    ntok="$(tok_count_from_file "$SNAP_DIR")"
-    nutxo="$(awk 'NF {n++} END {print n+0}' "$SNAP_DIR/token_utxos.tsv")"
-    if [ "$ntok" -gt 0 ] || [ "$nutxo" -gt 0 ]; then
-        run_token_tool carryover "$SNAP_DIR" "https://${ADVS[0]}"
-        verify_tokens "$SNAP_DIR" || return 1
-    else
-        log "reset: no non-BIG tokens to recreate"
-    fi
-    log "reset complete: BIG carried over by genesis, ${ntok} token creation(s) and ${nutxo} non-BIG UTXO(s) recreated"
-    log "snapshot retained at ${SNAP_DIR}"
+    # Finding 4 (2026-12-26 review): the legacy carry-over reset cannot run on
+    # any current chain. Every L1 parameter set enables the light-client bridge
+    # from genesis, so carried BIG has no L0 vault collateral and the old lock
+    # list cannot exist. Refuse before any snapshot/preflight/chain work,
+    # including --dry-run. No dead code path remains.
+    die "reset refused: the legacy BIG/token carry-over reset is retired — every current ORDER chain enables the decentralized bridge light client from genesis, so carried BIG would be unredeemable and the old lock list cannot exist. Use prod-order.sh reset with ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0 for a coordinated fresh L0+ORDER cut."
 }
 
 cmd_carryover() {

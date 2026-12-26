@@ -22,9 +22,13 @@
 #   prod-social.sh status    container state + API health per host
 #   prod-social.sh logs [N]  tail container logs (default 50 lines)
 #   prod-social.sh down      stop + remove containers (databases kept)
-#   prod-social.sh reset [--yes]  new genesis: stop every node, DROP each
-#                           node's SOCIAL database, purge the
-#                           bigtangle-{blocks,transactions,attestations}-SOCIAL
+#   prod-social.sh reset [--yes]  coordinated fresh L0+SOCIAL genesis
+#                           (requires SOCIAL_RESET_WITH_L0=true): capture and
+#                           validate each live node's full config (API key,
+#                           vault/issuance keys, validator key/keystore,
+#                           notifier) BEFORE cmd_down, refuse a missing bridge
+#                           vault config, DROP each node's SOCIAL database,
+#                           purge the bigtangle-{blocks,transactions,attestations}-SOCIAL
 #                           Kafka topics (never dai's social.v1), redeploy;
 #                           stake the validators afterwards
 #                           (genesis5.sh social stake)
@@ -684,8 +688,9 @@ start_one() { # $1=host-index
     fi
     local pk="" csfx="" req=""
     if [ "${#PKEYS[@]}" -gt 0 ]; then
-        pk="${PKEYS[$idx]}"
-    else
+        pk="${PKEYS[$idx]:-}"
+    fi
+    if [ -z "$pk" ]; then
         pk="${POS_VALIDATOR_KEY:-}"
     fi
     if [ "${#CSUFFIX[@]}" -gt 0 ]; then
@@ -800,6 +805,31 @@ start_one() { # $1=host-index
     fi
     local bridge_env=""
     local bootstrap_env=""
+    # Finding 1 (2026-12-26 review): bootstrap specs are handshake facts and
+    # must be forwarded even when no vault is configured, otherwise a node can
+    # lose the L0 spec it was configured with. Explicit env wins; otherwise
+    # reuse this container's live value, then a peer's live value.
+    local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
+    if [ -z "$bootstrap_states" ]; then
+        bootstrap_states="$(live_env_value "$host" "${CONTAINER}" BRIDGE_BOOTSTRAP_STATES)" || true
+        [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
+    fi
+    if [ -z "$bootstrap_states" ]; then
+        local bs_pi bs_ph bs_pc bs_peer
+        for bs_pi in "${!HOSTS[@]}"; do
+            [ "$bs_pi" = "$idx" ] && continue
+            bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${SCNames[$bs_pi]}"
+            bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
+            if [ -n "$bs_peer" ]; then
+                bootstrap_states="$bs_peer"
+                log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
+                break
+            fi
+        done
+    fi
+    if [ -n "$bootstrap_states" ]; then
+        bootstrap_env="-e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
+    fi
     # ── L1 genesis bootstrap: part of the GENESIS HASH ───────────────────
     # BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB/_SAT feed UtilGeneseBlock for a chain
     # that does not mint BIG in genesis, so the genesis block hash depends on
@@ -844,7 +874,7 @@ start_one() { # $1=host-index
                 fi
             done
         fi
-        bootstrap_env="-e BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
+        bootstrap_env="${bootstrap_env} -e BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB='${boot_pub}' -e BIGT_AI_GENESIS_L1_BOOTSTRAP_SAT='${boot_sat}'"
         log "${host} (${adv}): L1 genesis bootstrap output for ${#boot_pub} bytes of pubkey config"
     else
         log "WARN ${host} (${adv}): no L1 genesis bootstrap configured and no peer advertises one — if the mesh has one, this node will advertise a different genesis hash and every P2P handshake will fail (genesis hash mismatch)"
@@ -902,27 +932,6 @@ start_one() { # $1=host-index
         log "${host} (${adv}): bridge enabled (vault ${vault_pub:0:16}… → L0 ${l0url})"
     fi
     if [ -n "$bridge_env" ]; then
-        local bootstrap_states="${BRIDGE_BOOTSTRAP_STATES:-}"
-        if [ -z "$bootstrap_states" ]; then
-            bootstrap_states="$(live_env_value "$host" "${CONTAINER}" BRIDGE_BOOTSTRAP_STATES)" || true
-            [ -n "$bootstrap_states" ] && log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from live container"
-        fi
-        if [ -z "$bootstrap_states" ]; then
-            local bs_pi bs_ph bs_pc bs_peer
-            for bs_pi in "${!HOSTS[@]}"; do
-                [ "$bs_pi" = "$idx" ] && continue
-                bs_ph="${HOSTS[$bs_pi]}"; bs_pc="${SCNames[$bs_pi]}"
-                bs_peer="$(live_env_value "$bs_ph" "$bs_pc" BRIDGE_BOOTSTRAP_STATES)" || true
-                if [ -n "$bs_peer" ]; then
-                    bootstrap_states="$bs_peer"
-                    log "${host} (${adv}): inherited BRIDGE_BOOTSTRAP_STATES from ${bs_pc} on ${bs_ph}"
-                    break
-                fi
-            done
-        fi
-        if [ -n "$bootstrap_states" ]; then
-            bridge_env="${bridge_env} -e BRIDGE_BOOTSTRAP_STATES='${bootstrap_states}'"
-        fi
         if [ "$trusted_l0" = "true" ]; then
             bridge_env="${bridge_env} -e BRIDGE_TRUSTEDL0SOURCE=true"
             log "${host} (${adv}): trusted L0 source configured (BRIDGE_TRUSTEDL0SOURCE=true)"
@@ -1111,6 +1120,92 @@ live_env_value() {
     printf '%s\n' "$env" | sed -n "s/^$3=//p" | head -n 1
 }
 
+# Preserve an inherited keystore bind mount source as the host-local path
+# start_one knows after the containers are removed.
+stage_inherited_mount() { # $1=host $2="-v src:dst:mode" $3=host target path; 1 = NOT preserved
+    [ -n "$2" ] || return 0
+    local src
+    src="$(printf '%s' "$2" | sed 's/^-v //; s/:.*//')"
+    [ -n "$src" ] || return 0
+    [ "$src" = "$3" ] && return 0
+    remote "$1" "test -s '$3' || cp -p '$src' '$3'" >/dev/null 2>&1 || return 1
+    log "$1: preserved inherited keystore source $src as $3"
+}
+
+# True when this node has a validator key from any source start_one can replay.
+node_has_validator_key() { # $1=node-index
+    local idx="$1"
+    [ -n "${PKEYS[$idx]:-}" ] && return 0
+    [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ] && return 0
+    [ -n "${POS_VALIDATOR_KEYFILE:-}" ] && return 0
+    [ -n "${POS_VALIDATOR_KEY:-}" ] && return 0
+    remote "${HOSTS[$idx]}" "test -s /data/${SCNames[$idx]}-keystore.json && test -s /data/${SCNames[$idx]}-keystore.pass" >/dev/null 2>&1 && return 0
+    return 1
+}
+
+# Retain everything start_one would otherwise inherit from a LIVE container.
+# reset removes every container first, so anything not captured here is lost:
+# the node would restart with an empty API key, no bridge vault/issuance keys,
+# no notifier, or a different validator identity.
+capture_live_node_config() { # $1=node-index
+    local idx="$1"
+    local host="${HOSTS[$idx]}" cname="${SCNames[$idx]}" v h m
+    if [ -z "${SERVER_APIKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" SERVER_APIKEY)" || true
+        if [ -n "$v" ]; then SERVER_APIKEY="$v"; export SERVER_APIKEY; log "${host} (${ADVS[$idx]}): captured SERVER_APIKEY"; fi
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEXLIST)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEYS="$v" && log "${host} (${ADVS[$idx]}): captured bridge vault pubkey list"
+    fi
+    if [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] && [ -z "${BRIDGE_VAULT_M:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTM)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_M="$v"
+    fi
+    if [ -z "${BRIDGE_VAULT_PUBKEYS:-}" ] && [ -z "${BRIDGE_VAULT_PUBKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_VAULTPUBKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_VAULT_PUBKEY="$v" && log "${host} (${ADVS[$idx]}): captured bridge vault pubkey"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PUBKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPUBKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_ISSUANCE_PUBKEY="$v" && log "${host} (${ADVS[$idx]}): captured issuance pubkey"
+    fi
+    if [ -z "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_ISSUANCEPRIKEYHEX)" || true
+        [ -n "$v" ] && BRIDGE_ISSUANCE_PRIKEY="$v" && log "${host} (${ADVS[$idx]}): captured issuance prikey"
+    fi
+    if [ -z "${BRIDGE_TRUSTED_L0_SOURCE:-}" ]; then
+        v="$(live_env_value "$host" "$cname" BRIDGE_TRUSTEDL0SOURCE)" || true
+        [ -n "$v" ] && BRIDGE_TRUSTED_L0_SOURCE="$v" && log "${host} (${ADVS[$idx]}): captured BRIDGE_TRUSTEDL0SOURCE"
+    fi
+    if [ -z "${NOTIFY_ENABLED:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_ENABLED)" || true
+        [ -n "$v" ] && NOTIFY_ENABLED="$v"
+    fi
+    if [ -z "${NOTIFY_HMAC_KEY:-}" ]; then
+        v="$(live_env_value "$host" "$cname" NOTIFY_HMAC_KEY)" || true
+        [ -n "$v" ] && NOTIFY_HMAC_KEY="$v"
+    fi
+    if [ -z "${PKEYS[$idx]:-}" ] \
+        && { [ "${#KEYFILES[@]}" -eq 0 ] || [ -z "${KEYFILES[$idx]:-}" ]; } \
+        && [ -z "${POS_VALIDATOR_KEYFILE:-}" ]; then
+        v="$(live_env_value "$host" "$cname" POS_VALIDATOR_KEY)" || true
+        if [ -n "$v" ]; then
+            if [ "${#PKEYS[@]}" -eq 0 ]; then
+                for h in "${HOSTS[@]}"; do PKEYS+=(""); done
+            fi
+            PKEYS[$idx]="$v"
+            log "${host} (${ADVS[$idx]}): captured POS_VALIDATOR_KEY"
+        fi
+    fi
+    m="$(inherit_mount /validator-keystore.json "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.json" \
+        || die "${host}: cannot preserve the live keystore mount (${m}) — stage it to /data/${cname}-keystore.json before reset"
+    m="$(inherit_mount /validator-keystore.pass "$host" "$cname" 2>/dev/null || true)"
+    stage_inherited_mount "$host" "$m" "/data/${cname}-keystore.pass" \
+        || die "${host}: cannot preserve the live keystore password mount (${m}) — stage it to /data/${cname}-keystore.pass before reset"
+}
+
 # Preserve the L1 genesis bootstrap across a reset.
 # `reset` removes every container before it redeploys, so start_one can no
 # longer inherit the value from a live node (or from a peer). Capture it from
@@ -1282,6 +1377,34 @@ cmd_reset() {
     fi
     [ -n "${GENESIS_VALIDATORS:-}" ] \
         || die "reset: GENESIS_VALIDATORS is empty — a fresh SOCIAL chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
+    # Finding 1 (2026-12-26 review): capture and validate every per-node input
+    # BEFORE cmd_down removes the live containers. Otherwise the fresh chain
+    # comes up with no vault/issuance keys, an empty API key or no validator
+    # identity, and only fails after the databases are already dropped.
+    local ci kf kpf
+    for ci in "${!HOSTS[@]}"; do
+        if [ "${#KEYFILES[@]}" -gt 0 ]; then kf="${KEYFILES[$ci]:-}"; else kf="${POS_VALIDATOR_KEYFILE:-}"; fi
+        if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then kpf="${KEYPASSFILES[$ci]:-}"; else kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+        if [ -n "$kf" ]; then
+            [ -n "$kpf" ] || die "reset refused: ${ADVS[$ci]} has a validator keystore file without a password file"
+            [ -f "$kf" ] || die "reset refused: validator keystore file not found: ${kf}"
+            [ -f "$kpf" ] || die "reset refused: validator keystore password file not found: ${kpf}"
+        fi
+        capture_live_node_config "$ci"
+        if [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ] && ! node_has_validator_key "$ci"; then
+            die "reset refused: ${ADVS[$ci]} has no resolvable validator key (keystore, POS_VALIDATOR_KEYS/KEY or live container) — it would come back as a non-validator. Export the key/keystore, or set ALLOW_NO_VALIDATOR=true if intended."
+        fi
+    done
+    { [ -n "${BRIDGE_VAULT_PUBKEYS:-}" ] || [ -n "${BRIDGE_VAULT_PUBKEY:-}" ]; } \
+        || die "reset refused: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M or BRIDGE_VAULT_PUBKEY). Export it or keep the live container running so reset can capture it; a fresh SOCIAL chain with the genesis-fixed light-client bridge cannot start without it."
+    if [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] || [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ]; then
+        [ -n "${BRIDGE_ISSUANCE_PUBKEY:-}" ] && [ -n "${BRIDGE_ISSUANCE_PRIKEY:-}" ] \
+            || die "reset refused: bridge issuance pubkey and prikey must be set together"
+    fi
+    if [ -n "${BRIDGE_TRUSTED_L0_SOURCE:-}" ] \
+        && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "true" ] && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "false" ]; then
+        die "reset refused: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
+    fi
     capture_live_genesis_bootstrap
     cmd_down
     local i

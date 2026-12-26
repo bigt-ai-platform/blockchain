@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+# Stub-harness for the 2026-12-26 bridge reset-guard fixes (no docker/hosts).
+# Covers: F1 live-config capture, F3 KEEP_BIG=0 non-BIG lock fixture, F4 legacy
+# reset retirement. Run from the repo root or any directory.
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PROD="$ROOT/helper/prod"
+export TOPOLOGY_ENV="${TOPOLOGY_ENV:-$PROD/topology.env}"
+FAIL=0
+PASSED=0
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+pass() { PASSED=$((PASSED + 1)); echo "PASS $1"; }
+fail() { FAIL=1; echo "FAIL $1${2:+: $2}"; }
+
+# Load a prod script's function definitions without running its dispatch.
+load_funcs() { # $1=script $2=dest
+    local script="$1" dest="$2" end
+    end="$(grep -n '^case "${1:-}" in' "$script" | head -n 1 | cut -d: -f1)"
+    [ -n "$end" ] || { echo "cannot find dispatch in $script" >&2; return 1; }
+    sed -n "1,$((end - 1))p" "$script" > "$dest"
+}
+
+# ---- F3: snapshot_big KEEP_BIG=0 with a non-BIG lock ------------------------
+t_keep_big_zero() {
+    local wd out rc
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        remote() { return 1; }
+        log() { :; }
+        query_big_ledger() {
+            local sql; sql="$(cat)"
+            case "$sql" in
+                *"FROM outputs o"*) printf 'addrA,1000000\n' ;;
+                *"FROM vault"*) printf 'aaaa:0,500,mytok\n' ;;
+                *) : ;;
+            esac
+        }
+        ORDER_BIG_SNAPSHOT_DIR="$wd/snap"
+        ORDER_BIG_SNAPSHOT_DIR="$wd/snap" ORDER_RESET_KEEP_BIG=0 ORDER_RESET_CARRYOVER=1 \
+            ORDER_RESET_TOKENS_CARRIED=false
+        snapshot_big 0
+        printf 'rc=%s\nheader=%s\nrows=%s\n' "$?" \
+            "$(head -n 1 "$BIG_BRIDGE_LOCKS_FILE" 2>/dev/null)" \
+            "$(sed -n '2p' "$BIG_BRIDGE_LOCKS_FILE" 2>/dev/null)"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "0" ] \
+        && printf '%s\n' "$out" | grep -qx 'header=outpoint,amount,token,status' \
+        && printf '%s\n' "$out" | grep -qx 'rows=aaaa:0,500,mytok,carried'; then
+        pass "F3 KEEP_BIG=0 non-BIG lock snapshot succeeds"
+    else
+        fail "F3 KEEP_BIG=0 non-BIG lock snapshot succeeds" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+t_carryover_guard() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        remote() { return 1; }
+        log() { :; }
+        query_big_ledger() {
+            local sql; sql="$(cat)"
+            case "$sql" in
+                *"FROM outputs o"*) printf 'addrA,1000000\n' ;;
+                *"FROM vault"*) printf 'aaaa:0,500,mytok\n' ;;
+                *) : ;;
+            esac
+        }
+        ORDER_BIG_SNAPSHOT_DIR="$wd/snap"
+        ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 ORDER_RESET_TOKENS_CARRIED=false
+        snapshot_big 0 > "$wd/out1" 2>&1
+        echo "rc1=$?" >> "$wd/out1"
+        ORDER_RESET_KEEP_BIG=1 ORDER_RESET_CARRYOVER=1 ORDER_RESET_TOKENS_CARRIED=true
+        snapshot_big 0 > "$wd/out2" 2>&1
+        echo "rc2=$?" >> "$wd/out2"
+        cat "$wd/out1" "$wd/out2"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -q 'rc1=1' \
+        && printf '%s\n' "$out" | grep -q 'rc2=0'; then
+        pass "F3 carry-over still refuses non-BIG lock unless tokens carried"
+    else
+        fail "F3 carry-over still refuses non-BIG lock unless tokens carried" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- F4: legacy reset script is retired -------------------------------------
+t_legacy_retired() {
+    local wd out rc1 rc2
+    wd="$(mktemp -d)"
+    for mode in "--yes" "--yes --dry-run"; do
+        out="$(ORDER_RESET_SNAPSHOT_DIR="$wd/snap" ORDER_RESET_WITH_L0=true \
+            bash "$PROD/prod-order-reset.sh" reset $mode 2>&1)"
+        rc=$?
+        if [ "$rc" != "1" ] || ! printf '%s' "$out" | grep -q 'retired'; then
+            fail "F4 prod-order-reset.sh reset $mode refuses immediately" "rc=$rc out=$out"
+            rm -rf "$wd"; return
+        fi
+        if [ -d "$wd/snap" ]; then
+            fail "F4 prod-order-reset.sh reset $mode touches no snapshot" "snapshot dir created"
+            rm -rf "$wd"; return
+        fi
+    done
+    pass "F4 prod-order-reset.sh reset is retired before any work"
+    rm -rf "$wd"
+}
+
+# ---- F1: capture live container config before down --------------------------
+t_social_capture() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        live_env_value() {
+            case "$3" in
+                SERVER_APIKEY) printf 'api-secret' ;;
+                BRIDGE_VAULTPUBKEYHEXLIST) printf 'vpub1,vpub2' ;;
+                BRIDGE_VAULTM) printf '2' ;;
+                BRIDGE_ISSUANCEPUBKEYHEX) printf 'ipub' ;;
+                BRIDGE_ISSUANCEPRIKEYHEX) printf 'ipri' ;;
+                BRIDGE_TRUSTEDL0SOURCE) printf 'true' ;;
+                NOTIFY_ENABLED) printf 'true' ;;
+                NOTIFY_HMAC_KEY) printf 'notify-key' ;;
+                POS_VALIDATOR_KEY) printf 'val-hex-seed' ;;
+                *) : ;;
+            esac
+        }
+        inherit_mount() { :; }
+        capture_live_node_config 0
+        printf 'api=%s\nvpub=%s\nvm=%s\ni_pub=%s\ni_pri=%s\ntrusted=%s\nnotify=%s\nkey=%s\n' \
+            "${SERVER_APIKEY:-}" "${BRIDGE_VAULT_PUBKEYS:-}" "${BRIDGE_VAULT_M:-}" \
+            "${BRIDGE_ISSUANCE_PUBKEY:-}" "${BRIDGE_ISSUANCE_PRIKEY:-}" \
+            "${BRIDGE_TRUSTED_L0_SOURCE:-}" "${NOTIFY_ENABLED:-}" "${PKEYS[0]:-}"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -qx 'api=api-secret' \
+        && printf '%s\n' "$out" | grep -qx 'vpub=vpub1,vpub2' \
+        && printf '%s\n' "$out" | grep -qx 'vm=2' \
+        && printf '%s\n' "$out" | grep -qx 'i_pub=ipub' \
+        && printf '%s\n' "$out" | grep -qx 'i_pri=ipri' \
+        && printf '%s\n' "$out" | grep -qx 'trusted=true' \
+        && printf '%s\n' "$out" | grep -qx 'notify=true' \
+        && printf '%s\n' "$out" | grep -qx 'key=val-hex-seed'; then
+        pass "F1 SOCIAL capture preserves live bridge/API/validator config"
+    else
+        fail "F1 SOCIAL capture preserves live bridge/API/validator config" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_capture() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        live_env_value() {
+            case "$3" in
+                SERVER_APIKEY) printf 'api-secret' ;;
+                DB_PASSWORD) printf 'db-secret' ;;
+                BRIDGE_VAULTPUBKEYHEXLIST) printf 'vpub1,vpub2' ;;
+                BRIDGE_VAULTM) printf '2' ;;
+                BRIDGE_ISSUANCEPUBKEYHEX) printf 'ipub' ;;
+                BRIDGE_ISSUANCEPRIKEYHEX) printf 'ipri' ;;
+                BRIDGE_TRUSTEDL0SOURCE) printf 'true' ;;
+                NOTIFY_ENABLED) printf 'true' ;;
+                NOTIFY_HMAC_KEY) printf 'notify-key' ;;
+                POS_VALIDATOR_KEY) printf 'val-hex-seed' ;;
+                *) : ;;
+            esac
+        }
+        inherit_mount() { :; }
+        capture_live_node_config 0
+        printf 'api=%s\ndbpw=%s\nvpub=%s\nvm=%s\ni_pub=%s\ni_pri=%s\ntrusted=%s\nnotify=%s\nkey=%s\n' \
+            "${SERVER_APIKEY:-}" "${DB_PASSWORD:-}" "${BRIDGE_VAULT_PUBKEYS:-}" "${BRIDGE_VAULT_M:-}" \
+            "${BRIDGE_ISSUANCE_PUBKEY:-}" "${BRIDGE_ISSUANCE_PRIKEY:-}" \
+            "${BRIDGE_TRUSTED_L0_SOURCE:-}" "${NOTIFY_ENABLED:-}" "${PKEYS[0]:-}"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -qx 'api=api-secret' \
+        && printf '%s\n' "$out" | grep -qx 'dbpw=db-secret' \
+        && printf '%s\n' "$out" | grep -qx 'vpub=vpub1,vpub2' \
+        && printf '%s\n' "$out" | grep -qx 'vm=2' \
+        && printf '%s\n' "$out" | grep -qx 'i_pub=ipub' \
+        && printf '%s\n' "$out" | grep -qx 'i_pri=ipri' \
+        && printf '%s\n' "$out" | grep -qx 'trusted=true' \
+        && printf '%s\n' "$out" | grep -qx 'notify=true' \
+        && printf '%s\n' "$out" | grep -qx 'key=val-hex-seed'; then
+        pass "F1 ORDER capture preserves live bridge/API/DB/validator config"
+    else
+        fail "F1 ORDER capture preserves live bridge/API/DB/validator config" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+t_prod_capture() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        live_env_value() {
+            case "$3" in
+                SERVER_APIKEY) printf 'api-secret' ;;
+                DB_PASSWORD) printf 'db-secret' ;;
+                BRIDGE_VAULTPUBKEYHEXLIST) printf 'vpub1,vpub2' ;;
+                BRIDGE_VAULTM) printf '2' ;;
+                BRIDGE_VAULTPRIKEYHEXLIST) printf 'one-node-key' ;;
+                BRIDGE_VAULTOPERATORURLS) printf 'https://l0-a,https://l0-b' ;;
+                POS_WEAKSUBJECTIVITYCHECKPOINT) printf '4:abc' ;;
+                NOTIFY_ENABLED) printf 'true' ;;
+                NOTIFY_HMAC_KEY) printf 'notify-key' ;;
+                POS_VALIDATOR_KEY) printf 'val-hex-seed' ;;
+                *) : ;;
+            esac
+        }
+        inherit_mount() { :; }
+        remote() {
+            case "$*" in
+                *"docker inspect -f"*)
+                    printf 'BRIDGE_VAULTS_ORDERMATCH_VAULTPUBKEYHEXLIST=vpub-chain\n'
+                    printf 'BRIDGE_VAULTS_ORDERMATCH_VAULTPRIKEYHEXLIST=chain-node-key\n'
+                    ;;
+            esac
+            return 0
+        }
+        capture_live_node_config 0
+        has_bridge_vault_config && has=yes || has=no
+        printf 'api=%s\ndbpw=%s\nvpub=%s\nvm=%s\nvpri=%s\nopurls=%s\nwsc=%s\nnotify=%s\nkey=%s\ncapkey=%s\ntam=%s\nhas=%s\n' \
+            "${SERVER_APIKEY:-}" "${DB_PASSWORD:-}" "${BRIDGE_VAULT_PUBKEYS:-}" "${BRIDGE_VAULT_M:-}" \
+            "${CAPTURED_VAULTPRIKEYS[0]:-}" "${BRIDGE_VAULT_OPERATOR_URLS:-}" \
+            "${POS_WEAKSUBJECTIVITYCHECKPOINT:-}" "${NOTIFY_ENABLED:-}" "${PKEYS[0]:-}" \
+            "${CAPTURED_VAULTPRIKEYS[0]:-}" \
+            "$(printf '%s' "${CAPTURED_PER_CHAIN_ENV[0]:-}" | tr '\n' ';')" "$has"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    if printf '%s\n' "$out" | grep -qx 'api=api-secret' \
+        && printf '%s\n' "$out" | grep -qx 'dbpw=db-secret' \
+        && printf '%s\n' "$out" | grep -qx 'vpub=vpub1,vpub2' \
+        && printf '%s\n' "$out" | grep -qx 'vm=2' \
+        && printf '%s\n' "$out" | grep -qx 'vpri=one-node-key' \
+        && printf '%s\n' "$out" | grep -qx 'opurls=https://l0-a,https://l0-b' \
+        && printf '%s\n' "$out" | grep -qx 'wsc=4:abc' \
+        && printf '%s\n' "$out" | grep -qx 'notify=true' \
+        && printf '%s\n' "$out" | grep -qx 'key=val-hex-seed' \
+        && printf '%s\n' "$out" | grep -q '^tam=.*BRIDGE_VAULTS_ORDERMATCH_VAULTPUBKEYHEXLIST=vpub-chain' \
+        && printf '%s\n' "$out" | grep -qx 'has=yes'; then
+        pass "F1 L0 capture preserves live bridge/API/DB/validator/per-chain config"
+    else
+        fail "F1 L0 capture preserves live bridge/API/DB/validator/per-chain config" "$out"
+    fi
+    rm -rf "$wd"
+}
+
+t_social_missing_vault_refused() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        SOCIAL_RESET_WITH_L0=true
+        GENESIS_VALIDATORS="validator:1"
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        capture_live_node_config() { :; }
+        capture_live_genesis_bootstrap() { :; }
+        node_has_validator_key() { return 0; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo db >> "$wd/trace"; }
+        purge_kafka() { echo kafka >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) >"$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no bridge vault configuration' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F1 SOCIAL reset refuses missing vault before cmd_down"
+    else
+        fail "F1 SOCIAL reset refuses missing vault before cmd_down" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_social_bootstrap_without_vault() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        POS_VALIDATOR_KEY=valkey
+        L1_BOOTSTRAP_PUBKEYS=l1boot
+        L1_BOOTSTRAP_SAT=1
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_PUBKEY=''
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_db() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run" ;;
+            esac
+            return 0
+        }
+        start_one 0 > "$wd/log" 2>&1
+        echo "rc=$?" > "$wd/rc"
+    )
+    out="$(cat "$wd/rc" 2>/dev/null) $(grep -o "BRIDGE_BOOTSTRAP_STATES='[^']*'" "$wd/run" 2>/dev/null | head -1) $(grep -c "BIGT_AI_GENESIS_L1_BOOTSTRAP_PUB='" "$wd/run" 2>/dev/null)"
+    if [ "$out" = "rc=0 BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set' 1" ]; then
+        pass "F1 SOCIAL start_one forwards bootstrap spec without a vault"
+    else
+        fail "F1 SOCIAL start_one forwards bootstrap spec without a vault" "$out $(tail -3 "$wd/log" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_bootstrap_without_vault() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        POS_VALIDATOR_KEY=valkey
+        SERVER_APIKEY=api
+        BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+        BRIDGE_VAULT_PUBKEYS=''
+        BRIDGE_VAULT_PUBKEY=''
+        live_env_value() { :; }
+        inherit_mount() { :; }
+        ensure_db() { :; }
+        ensure_hazelcast_firewall() { :; }
+        ensure_peer_firewall() { :; }
+        ensure_caddy() { :; }
+        remote() {
+            case "$*" in
+                *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+                *"docker inspect"*) return 0 ;;
+                *"test -s"*) return 1 ;;
+                *) return 0 ;;
+            esac
+        }
+        start_one 0 > "$wd/log" 2>&1
+        echo "rc=$?" > "$wd/rc"
+    )
+    out="$(cat "$wd/rc" 2>/dev/null) $(grep -o "BRIDGE_BOOTSTRAP_STATES='[^']*'" "$wd/run" 2>/dev/null | head -1)"
+    if [ "$out" = "rc=0 BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'" ]; then
+        pass "F1 ORDER start_one forwards bootstrap spec without a vault"
+    else
+        fail "F1 ORDER start_one forwards bootstrap spec without a vault" "$out $(tail -3 "$wd/log" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_prod_missing_vault_refused() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        unset BRIDGE_BOOTSTRAP_STATES BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_M BRIDGE_VAULT_PUBKEY
+        capture_live_node_config() { :; }
+        remote() { return 1; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) >"$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no bridge vault configuration' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F1 L0 reset refuses missing vault before cmd_down"
+    else
+        fail "F1 L0 reset refuses missing vault before cmd_down" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_missing_vault_refused() {
+    local wd out
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        ORDER_RESET_WITH_L0=true
+        ORDER_RESET_KEEP_BIG=0
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        unset BRIDGE_BOOTSTRAP_STATES BRIDGE_VAULT_PUBKEYS BRIDGE_VAULT_M BRIDGE_VAULT_PUBKEY
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        require_apikey_gate() { :; }
+        snapshot_big() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        init_setup_preflight() { :; }
+        init_setup_require_bootstrap() { :; }
+        capture_live_node_config() { :; }
+        pull_image() { :; }
+        node_has_validator_key() { return 0; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        ( cmd_reset --yes ) >"$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    local rc; rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no bridge vault configuration' \
+        && [ ! -e "$wd/trace" ]; then
+        pass "F1 ORDER reset refuses missing vault before cmd_down"
+    else
+        fail "F1 ORDER reset refuses missing vault before cmd_down" "out=$out trace=$(cat "$wd/trace" 2>/dev/null)"
+    fi
+    rm -rf "$wd"
+}
+
+t_keep_big_zero
+t_carryover_guard
+t_legacy_retired
+t_social_capture
+t_order_capture
+t_prod_capture
+t_social_missing_vault_refused
+t_prod_missing_vault_refused
+t_order_missing_vault_refused
+t_social_bootstrap_without_vault
+t_order_bootstrap_without_vault
+
+echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
+exit "$FAIL"
