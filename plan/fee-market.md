@@ -383,6 +383,32 @@ payloads, fee-rate choice, failed or rejected transactions and real TPS. If the
 1 BIG floor dominates, the network collects roughly 8.64 million BIG per day at
 100 TPS regardless of small variations in payment size.
 
+### 5.11 Is 0.01 BIG a better floor?
+
+0.01 BIG is 10,000 smallest units, which is 10x the current 1000-unit floor and
+100x smaller than a 1 BIG floor. At 100 TPS it produces about 86,400 BIG/day
+(31,536,000 BIG/year) of gross fees.
+
+It is a better middle ground for usability than 1 BIG:
+
+- small payments pay 0.01 BIG instead of 1 BIG, so micro-payments and
+  stablecoin-only users need far less BIG or a smaller sponsor;
+- the spam floor is still 10x today's fee;
+- the weight curve starts charging above the floor much earlier. With
+  `feeRatePerKb = 10,000`, a 500-byte one-signature payment (weight 564) pays
+  the 0.01 BIG floor, while a 1 MB transaction pays about 10 BIG. With a 1 BIG
+  floor and the same rate, almost all transactions under roughly 100,000 weight
+  would still pay only 1 BIG, so large data would be under-priced relative to
+  the floor;
+- the fee pool is less extreme: 86,400 BIG/day versus 8,640,000 BIG/day at the
+  1 BIG floor.
+
+It is not automatically better for security. If 0.01 BIG is worth very little,
+it may not deter cheap storage spam; if BIG is expensive, 0.01 BIG may still be
+too high for micro-payments. The right choice is a fiat-denominated target,
+checked against the measured BIG market value and the Phase 0 cost model, then
+set with the weight rate together. Do not change the floor alone.
+
 ## 6. Storage protection
 
 Fees must price storage in addition to bytes in flight.
