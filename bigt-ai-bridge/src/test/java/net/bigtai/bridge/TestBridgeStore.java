@@ -145,6 +145,10 @@ public final class TestBridgeStore {
                             return null;
                         case "getAnchorByBlockHash":
                             return anchors.get(args[0]);
+                        case "saveAnchor":
+                            anchors.put(((AnchorRecord) args[0]).getBlockHash(),
+                                    (AnchorRecord) args[0]);
+                            return null;
                         case "upsertAnchor":
                             anchors.put(((AnchorRecord) args[0]).getBlockHash(), (AnchorRecord) args[0]);
                             return null;

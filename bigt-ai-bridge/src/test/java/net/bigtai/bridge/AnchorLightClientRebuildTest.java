@@ -2,6 +2,7 @@ package net.bigtai.bridge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -42,10 +43,12 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionInput;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.data.AnchorRecord;
+import net.bigtai.server.data.VaultRecord;
 import net.bigtai.server.service.BlockSaveService;
 import net.bigtai.server.service.CacheBlockPrototypeService;
 import net.bigtai.server.service.CacheBlockService;
@@ -335,6 +338,9 @@ class AnchorLightClientRebuildTest {
         burnTx.setDataClassName(BridgeBurnInfo.DATA_CLASS);
         burnTx.setData(new BridgeBurnInfo(chainId, VAULT_REF, recipient, 1000L, TOKEN_HEX)
                 .toBytes());
+        // A real burn destroys an input; L0's burn-inclusion check rejects a
+        // data-only transaction that could not have destroyed value.
+        burnTx.addInput(TransactionInput.fromScriptBytes(params, burnTx, new byte[0]));
         burnBlock.addTransaction(burnTx);
         burnBlock.invalidateTransactionHashes();
         Sha256Hash cp0 = cp0Block.getHash();
@@ -527,6 +533,152 @@ class AnchorLightClientRebuildTest {
             assertEquals(VAULT_REF, posted.getBurns().get(0).getVaultRef());
             assertTrue(lying.postedBodies.size() >= 1,
                     "every endpoint is attempted independently");
+        }
+    }
+
+    /**
+     * C2 acceptance (item 6 of the 2026-12-26 review): the rebuilt anchor that
+     * L0 accepts carries the burn exactly once, releases the L0 vault once and
+     * a repeat release is rejected. The hostile L1 self-anchor confirmed on L1
+     * (same burn conflict key) must not be accepted by L0 and must not replace
+     * the rebuilt anchor.
+     */
+    @Test
+    void rebuiltAnchorIsAcceptedByL0AndReleasesTheVaultExactlyOnce() throws Exception {
+        Scenario s = scenario();
+        LayerAnchor hostile = new LayerAnchor(s.chainId(), s.chainId() + ":96",
+                s.cp3Block().getHash(), 96, s.root3(), null,
+                MerkleProof.buildProofFor(List.of(s.cp3Block().getHash()),
+                        s.cp3Block().getHash()), null);
+        hostile.setCheckpointEpoch(3);
+        hostile.setCertificates(List.of(
+                cert(s.chainId(), 0, Sha256Hash.of("hostile-start-2".getBytes()), 3,
+                        s.cp3Block().getHash(), s.root3(), s.set(), s.validator())));
+        hostile.setBurns(List.of(s.burn()));
+        Block hostileBlock = Block.setBlock7(s.params(),
+                Sha256Hash.of("hostile-prev-2".getBytes()),
+                Sha256Hash.of("hostile-branch-2".getBytes()),
+                BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
+        Transaction hostileTx = new Transaction(s.params());
+        hostileTx.setDataClassName("LayerAnchor");
+        hostileTx.setData(hostile.toByteArray());
+        hostileBlock.addTransaction(hostileTx);
+        hostileBlock.invalidateTransactionHashes();
+        s.fake().blocks.put(hostileBlock.getHash(), hostileBlock);
+        s.fake().confirmed.add(hostileBlock.getHash());
+        StringBuilder summary = new StringBuilder("B|1\n");
+        for (String key : L1CrosstangleHandler.layerAnchorConflictKeys(hostile.toByteArray())) {
+            summary.append("W|")
+                    .append(Sha256Hash.of(key.getBytes(StandardCharsets.UTF_8)))
+                    .append('|').append(hostileBlock.getHash()).append('\n');
+        }
+        summary.append("A|").append(hostileBlock.getHash()).append('\n');
+        s.fake().pos.put(ReferenceVerdicts.OUTCOME_SERVICE + "\u0000sum|"
+                        + Utils.HEX.encode(hostile.getL1RewardHeadHash().getBytes()),
+                ReferenceVerdicts.frameSummary(summary.toString()));
+
+        Block posted;
+        LayerAnchor postedAnchor;
+        try (L0Endpoint endpoint = new L0Endpoint(honestState(s))) {
+            service(s, List.of(endpoint.base())).postAnchor(s.store());
+            assertEquals(1, endpoint.postedBodies.size());
+            posted = blockFrom(s.params(), endpoint.postedBodies.get(0));
+            postedAnchor = LayerAnchor.parseCanonical(
+                    posted.getTransactions().get(0).getData());
+            assertNotEquals(hostileBlock.getHash(), posted.getHash(),
+                    "the hostile L1 self-anchor must not be the anchor sent to L0");
+        }
+
+        // L0 validation: hostile anchor is invalid; the rebuilt anchor is
+        // accepted and saved as an anchor record.
+        TestBridgeStore l0Store = new TestBridgeStore();
+        l0Store.params = s.params();
+        AnchorService l0AnchorService = new AnchorService();
+        set(l0AnchorService, "networkParameters", s.params());
+        set(l0AnchorService, "anchorConfiguration", new AnchorConfiguration());
+        BridgeLightClientState boot = new BridgeLightClientState(s.chainId(), 0,
+                s.cp0Block().getHash(), Sha256Hash.ZERO_HASH, s.set());
+        List<BridgeLightClientState> branchStates = List.of(boot, honestState(s));
+        assertThrows(Exception.class, () -> l0AnchorService.validateAndSaveAnchor(
+                hostile, hostileBlock.getHash(), branchStates, l0Store.proxy()),
+                "C2: L0 must reject the hostile anchor that failed certificate validation");
+        l0AnchorService.validateAndSaveAnchor(postedAnchor, posted.getHash(), branchStates,
+                l0Store.proxy());
+        AnchorRecord record = l0Store.anchors.get(posted.getHash());
+        assertTrue(record != null, "L0 must save the rebuilt anchor record");
+        record.setConfirmed(true);
+
+        // The L0 vault for the burn's canonical vaultRef.
+        String[] vaultParts = VAULT_REF.split(":");
+        VaultRecord vault = new VaultRecord(s.chainId(),
+                Sha256Hash.of("c2-vault-source".getBytes()), 0,
+                Sha256Hash.wrap(vaultParts[0]), 1000L, TOKEN_HEX, "owner", false);
+        l0Store.vaults.add(vault);
+        l0Store.confirmedBlocks.add(Sha256Hash.wrap(vaultParts[0]));
+
+        // Release once.
+        byte[] vaultSeed = new byte[32];
+        vaultSeed[0] = 7;
+        PQKey vaultKey = PQKey.fromMLDSA(vaultSeed);
+        BridgeConfiguration bridgeConfig = new BridgeConfiguration();
+        bridgeConfig.setActive(true);
+        bridgeConfig.setVaultPubKeyHex(Utils.HEX.encode(vaultKey.getPublicKeyBytes()));
+        bridgeConfig.setVaultPriKeyHex(Utils.HEX.encode(vaultSeed));
+        bridgeConfig.setRequireFinality(false);
+        LocalReleaseSaver saver = new LocalReleaseSaver(l0Store);
+        BridgeService bridge = new BridgeService();
+        set(bridge, "bridgeConfiguration", bridgeConfig);
+        set(bridge, "networkParameters", s.params());
+        set(bridge, "anchorConfiguration", new AnchorConfiguration());
+        set(bridge, "blockSaveService", saver);
+        set(bridge, "cacheBlockPrototypeService", new LocalReleaseProto(s.params()));
+        bridge.processPegOut(record, l0Store.proxy());
+        assertEquals(1, saver.saved.size(),
+                "C2: the rebuilt anchor must release the burned vault once");
+        Block releaseBlock = saver.saved.get(0);
+        l0Store.confirmedBlocks.add(releaseBlock.getHash());
+        bridge.restoreVaultsForBlock(releaseBlock, l0Store.proxy());
+        assertTrue(l0Store.vaults.get(0).isSpent(),
+                "L0 must mark the vault spent when its release block confirms");
+
+        // Repeat release is rejected/eaten: no second release block is built.
+        bridge.processPegOut(record, l0Store.proxy());
+        assertEquals(1, saver.saved.size(),
+                "C2: a repeat release of the same burned vault must not create a second block");
+    }
+
+    private static final class LocalReleaseSaver extends BlockSaveService {
+        final List<Block> saved = new ArrayList<>();
+        final TestBridgeStore fake;
+
+        LocalReleaseSaver(TestBridgeStore fake) {
+            this.fake = fake;
+        }
+
+        @Override
+        public void saveBlockPermissive(Block block, BlockStoreInterface store) {
+            saved.add(block);
+            fake.blocks.put(block.getHash(), block);
+        }
+
+        @Override
+        public void broadcastBlock(Block block) {
+        }
+    }
+
+    private static final class LocalReleaseProto extends CacheBlockPrototypeService {
+        private final NetworkParameters params;
+
+        LocalReleaseProto(NetworkParameters params) {
+            this.params = params;
+        }
+
+        @Override
+        public Block getBlockPrototype(BlockStoreInterface store) {
+            return Block.setBlock7(params,
+                    Sha256Hash.of(("release-prev-" + System.nanoTime()).getBytes()),
+                    Sha256Hash.of(("release-branch-" + System.nanoTime()).getBytes()),
+                    BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
         }
     }
 
