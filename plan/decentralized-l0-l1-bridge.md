@@ -521,9 +521,12 @@ drill was run from agent work.
 
 ### Review fixes (2026-12-26, thirteenth pass: C1-C3)
 
-The review found three critical defects. Phase 1 (C2) and the Phase 2 reset
-script/doc guard are implemented; Phases 2 (L0 startup check), 3 (C1) and 4
-(C3) remain approval-gated and are **not** implemented.
+The review found three critical defects. Phase 1 (C2), the Phase 2
+script/doc guard plus L0/L1 startup bootstrap refusal, and Phase 3 (C1
+genesis-committed lock list) are implemented. Phase 4 (side-by-side
+per-L1-generation bootstraps bound to the L1 genesis hash for historical-anchor
+replay) remains the only approval-gated item and is **not** implemented;
+L1-only resets remain refused, so the coordinated cut is the supported path.
 
 - **C2 (implemented, L1 producer only):** on light-client chains `AnchorService`
   no longer saves a self-anchor on L1 (`saveBlockPermissive` is skipped) and no
@@ -535,8 +538,10 @@ script/doc guard are implemented; Phases 2 (L0 startup check), 3 (C1) and 4
   `VERIFIED`. Tests: `AnchorLightClientRebuildTest` (hostile confirmed L1
   self-anchor with the burn conflict key is not reposted; HTTP 200 plus drop
   rebuilds a fresh anchor carrying the burn; lying plus honest endpoint still
-  delivers) and updated `AnchorL0StateFailoverTest`. Reverting only
-  `AnchorService` makes these tests fail.
+  delivers; rebuilt anchor is accepted by L0 validation, releases the vault
+  exactly once and a repeat release is rejected) and updated
+  `AnchorL0StateFailoverTest`. Reverting only `AnchorService` makes these
+  tests fail.
 - **Phase 2 script/doc guard (implemented, no consensus change):**
   `prod-order.sh reset`, `prod-order-reset.sh reset` and `prod-social.sh reset`
   refuse an L1-only reset with a clear error before touching any container,
@@ -546,9 +551,26 @@ script/doc guard are implemented; Phases 2 (L0 startup check), 3 (C1) and 4
   `ORDER_RESET_WITH_L0=true` or `SOCIAL_RESET_WITH_L0=true`.
   `reset-order.md` and `reset.md` now state that L0's stored L1 bootstrap must
   never be changed on a running L0 and that both chains are reset together.
-- **Still pending explicit approval (no code or failing tests added):**
-  Phase 2 L0 startup refusal on a stored/bootstrap mismatch; Phase 3 C1
-  genesis-committed lock list (carried/consumed locks rejected by consensus,
-  carried locks burnable once); Phase 4 C3 per-L1-generation bootstraps bound
-  to the L1 genesis hash with old-generation replay. Until these land, L1-only
-  resets remain refused and C1/C3 are known open defects.
+- **C1 (implemented, L1 consensus and genesis):** `BridgeGenesisLock` plus
+  `BIGT_AI_GENESIS_L1_BRIDGE_LOCKS` commits the pre-reset L1 lock list
+  (`outpoint,amount,token,status` = `carried`/`consumed`) into the L1 genesis
+  hash and handshake digest. `L1CrosstangleHandler.validateIssuance` rejects
+  any mint of a listed lock (and `BridgeService` skips it in the producer);
+  `validateBurnAgainstIssuedLock` allows one burn of a `carried` lock for its
+  exact amount/token and rejects a `consumed` lock. Unlisted locks still mint
+  once from a valid proof. Tests: `BridgeGenesisLockGenesisTest` and
+  `C1GenesisLockConsensusTest`; malformed/duplicate lock files fail startup.
+- **C3 (startup guard implemented; per-generation replay pending approval):**
+  `BridgeLightClientStore.assertStoredBootstrapMatches` runs from every
+  `BeforeStartup`/`OrderMatchBeforeStartup`. A changed bootstrap on a store
+  with a persisted bootstrap marker, stored current state or full branch
+  snapshot is refused with `bridge bootstrap preflight FAILED` naming both
+  checkpoints; `loadSnapshotStates` also refuses to prepend a conflicting
+  bootstrap instead of creating two epoch-0 checkpoints. Tests:
+  `BridgeBootstrapStartupTest`. Keeping old and new source-L1 generations side
+  by side for historical-anchor replay is an approval-gated L0 consensus
+  change (Phase 4) and is not implemented; L1-only resets remain refused.
+- **Still pending explicit approval:** Phase 4 C3 per-L1-generation bootstraps
+  bound to the L1 genesis hash with old-generation replay. Until it lands,
+  L1-only resets remain refused and every reset is a coordinated L0+L1 fresh
+  cut.
