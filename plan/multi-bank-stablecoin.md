@@ -665,6 +665,90 @@ payout per burn. Audit tables are append-only.
 5. Daily or weekly signed attestation is published to the asset API and, when
    approved, anchored on `L1-order` through the attestation mechanism.
 
+### 10.6 Worked example: two banks, two companies, EUR
+
+Four independent issuers issue EUR stablecoins. They share a currency code but
+not issuer identity, token id, reserve account, keys or policy. The token ids
+below are illustrative; the real value is the issuer's token id.
+
+| Issuer | Legal role | Token / asset id | Reserve account | Mint and policy keys | Bank rail |
+|---|---|---|---|---|---|
+| Bank Atlas | Licensed bank | `ATL-EUR` / `asset-atlas-eur` | `RSV-ATLAS-EUR-1` at Bank Atlas | Atlas 2-of-3 | Bank Atlas virtual accounts |
+| Bank Borealis | Licensed bank | `BOR-EUR` / `asset-borealis-eur` | `RSV-BOREALIS-EUR-1` at Bank Borealis | Borealis 3-of-5 | Bank Borealis virtual accounts |
+| MeridianPay Ltd | Approved payment company | `MER-EUR` / `asset-meridian-eur` | `RSV-ATLAS-MERIDIAN-EUR-1` at Bank Atlas | Meridian 2-of-3 | Bank Atlas adapter under the Meridian program |
+| HeliosTrade GmbH | Approved company | `HEL-EUR` / `asset-helios-eur` | `RSV-BOREALIS-HELIOS-EUR-1` at Bank Borealis | Helios 2-of-3 | Bank Borealis adapter under the Helios program |
+
+MeridianPay and HeliosTrade can issue only if the pilot's licence analysis and
+issuer agreements permit them. A company cannot become an issuer just because
+it has a bank account. If they use Bank Atlas or Bank Borealis as reserve and
+payout bank, that bank must route each program to a separate reserve account.
+
+Customer Alice has one external bank account, shown only as a fictional
+reference `EXT-ALICE-4411`. Her raw IBAN stays in the bank vault. She has four
+separate on-chain EUR addresses:
+
+| Alice's address | Asset held there | Bound virtual account | Payout beneficiary |
+|---|---|---|---|
+| `addr_atlas` | `ATL-EUR` | `VA-ATLAS-ALICE-1` | `EXT-ALICE-4411` |
+| `addr_borealis` | `BOR-EUR` | `VA-BOREALIS-ALICE-1` | `EXT-ALICE-4411` |
+| `addr_meridian` | `MER-EUR` | `VA-ATLAS-MERIDIAN-ALICE-1` | `EXT-ALICE-4411` |
+| `addr_helios` | `HEL-EUR` | `VA-BOREALIS-HELIOS-ALICE-1` | `EXT-ALICE-4411` |
+
+Deposits:
+
+1. Alice sends 100 EUR from `EXT-ALICE-4411` to `VA-ATLAS-ALICE-1`. Bank Atlas
+   credits `RSV-ATLAS-EUR-1` and sends a signed credit event that resolves to
+   `addr_atlas`. Atlas signs the reissuance. After finality Alice sees
+   `100 ATL-EUR` at `addr_atlas`.
+2. Alice sends 100 EUR to `VA-ATLAS-MERIDIAN-ALICE-1`. Bank Atlas credits
+   `RSV-ATLAS-MERIDIAN-EUR-1` and identifies the Meridian program. Meridian
+   signs the reissuance. Alice sees `100 MER-EUR` at `addr_meridian`. Bank
+   Atlas cannot sign a Meridian mint.
+3. Alice sends 250 EUR to `VA-BOREALIS-ALICE-1`. Borealis signs the reissuance.
+   Alice sees `250 BOR-EUR` at `addr_borealis`.
+4. Alice sends 50 EUR to `VA-BOREALIS-HELIOS-ALICE-1`. Helios signs the
+   reissuance. Alice sees `50 HEL-EUR` at `addr_helios`.
+
+Redemption:
+
+1. Alice burns `40 ATL-EUR` from `addr_atlas`. After finality Bank Atlas pays
+   40 EUR from `RSV-ATLAS-EUR-1` to `EXT-ALICE-4411`, the beneficiary bound to
+   `addr_atlas`.
+2. Alice burns `100 MER-EUR` from `addr_meridian`. After finality Meridian
+   pays 100 EUR from `RSV-ATLAS-MERIDIAN-EUR-1` through the Bank Atlas rail to
+   `EXT-ALICE-4411`.
+3. If Alice transfers `10 ATL-EUR` to Bob's address `addr_bob_atlas`, Bob needs
+   his own binding `VA-ATLAS-BOB-1` to redeem. Alice's binding does not follow
+   the tokens.
+
+The reserve invariant is checked per issuer, not across all EUR tokens:
+
+```text
+ATL-EUR: supply 100 - 40 = 60;  RSV-ATLAS-EUR-1 = 60
+MER-EUR: supply 100 - 100 = 0;  RSV-ATLAS-MERIDIAN-EUR-1 = 0
+BOR-EUR: supply 250;             RSV-BOREALIS-EUR-1 = 250
+HEL-EUR: supply 50;              RSV-BOREALIS-HELIOS-EUR-1 = 50
+```
+
+Isolation:
+
+- If Bank Atlas pauses `ATL-EUR` or freezes `addr_atlas`, `MER-EUR`, `BOR-EUR`
+  and `HEL-EUR` are unaffected. Atlas cannot freeze another issuer's token.
+- If Meridian misses a reserve attestation, only new `MER-EUR` minting stops.
+  Other issuers continue. Meridian redemptions continue unless legally frozen.
+- Bank Atlas cannot use Meridian's reserve to pay an `ATL-EUR` redemption.
+  Each program has its own segregated account and reconciliation line.
+- A wallet shows four separate balances, for example after the redemptions
+  above: `60 ATL-EUR`, `0 MER-EUR`, `250 BOR-EUR` and `50 HEL-EUR`. It never
+  combines them into one `EUR` balance. Converting `ATL-EUR` to `BOR-EUR` is a
+  separate swap or FX product, not a transfer.
+
+On chain, Alice's address and token balances are visible. The bank account
+binding may be committed as an optional hash such as
+`H(addr_atlas || asset-atlas-eur || atlas || VA-ATLAS-ALICE-1 || nonce)`, but the
+real virtual account reference, beneficiary IBAN and KYC stay in the bank and
+issuer vault.
+
 ## 11. Chain changes by phase
 
 No change is made to L0. L0 keeps rejecting token creation and stablecoin
