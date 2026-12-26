@@ -108,6 +108,79 @@ and governance, and no issuer freeze key. A fiat-backed bank stablecoin and a
 crypto-collateralized stablecoin are different products with different risk
 and regulatory profiles. This plan is the regulated fiat-backed product.
 
+### 1.2 Options to reduce the centralization problem
+
+There is no way to make a 1:1 bank-backed EUR token fully trustless. The reserve
+is a bank balance, the issuer is a legal entity and fiat payout uses a bank
+rail. Those are trusted components by definition. The realistic choices are:
+
+**Option A: federated fiat-backed stablecoin with minimized discretion.**
+
+This is the best fit for banks and companies that need regulated EUR payments.
+It reduces centralization without pretending the fiat link is trustless:
+
+- Keep per-issuer keys, reserves and policies. Never add a platform-wide mint,
+  freeze or seizure key.
+- Enforce supply, mint cap and burn in consensus with an explicit redemption
+  block and signed reserve attestation. Do not let an off-chain admin mint at
+  will.
+- Make policy changes transparent and timelocked. Pause or freeze only under
+  published rules or a legal order, with an independent threshold where
+  possible. Do not keep a hidden operator override.
+- Give customers a direct legal redemption right, a bankruptcy-remote reserve
+  trust and portability to another issuer. Multiple independent attestors and
+  published statements reduce information asymmetry.
+- Use objective, published issuer onboarding rules with licence credentials and
+  appeal, rather than discretionary platform approval. Keep wallets and APIs
+  open source and allow multiple RPC, indexer and bank adapter providers.
+
+The result is still permissioned fiat. It is federated control among issuers,
+not trustless money.
+
+**Option B: on-chain collateralized stablecoin.**
+
+This is the actual decentralized route and should be a separate token product:
+
+- A user locks `BIG` or another approved crypto asset in an on-chain vault and
+  mints a stablecoin against it, for example with a minimum 150% collateral
+  ratio.
+- Mint and redeem are permissionless. Anyone can liquidate an
+  undercollateralized vault and receive a liquidation reward. No issuer can
+  freeze a balance.
+- Collateral prices come from a threshold of independent price feeds. Governance
+  is minimal and timelocked, or the core parameters are immutable.
+- Risks are overcollateralization cost, collateral volatility, oracle
+  manipulation, liquidation cascades, contract bugs and regulatory
+  classification. There is no direct fiat redemption unless someone builds a
+  separate off-ramp.
+- This is not a bank-issued EUR token. It is a crypto-collateralized asset that
+  happens to target a EUR price.
+
+**Option C: algorithmic or synthetic stablecoin.**
+
+Not recommended for this plan. It relies on reflexive incentives, has no
+reliable 1:1 reserve and has repeatedly failed in stress. Regulatory treatment
+is also hostile in many jurisdictions.
+
+**Option D: central bank money or tokenized central bank reserves.**
+
+If the bank partner can settle in central bank money or a wholesale CBDC, that
+removes commercial bank credit risk from the reserve. Settlement is still
+centralized by the central bank. It improves safety and finality, not
+decentralization.
+
+Recommendation: run two separate products if both goals matter:
+
+1. A regulated, federated multi-bank EUR stablecoin for fiat payments. Use
+   on-chain redeem, attestations, timelocked policy and independent attestors
+   to minimize discretion.
+2. A crypto-collateralized stablecoin on `L1-order` for permissionless use,
+   with independent oracles, overcollateralized vaults and no issuer freeze
+   key.
+
+Do not merge the two claims. A bank-issued, redeemable EUR token can be safe,
+plural and auditable, but it cannot be a fully decentralized stablecoin.
+
 ## 2. Current facts that shape the design
 
 The repository already has useful building blocks and some gaps:
