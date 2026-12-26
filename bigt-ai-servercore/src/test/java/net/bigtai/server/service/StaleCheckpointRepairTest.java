@@ -85,7 +85,7 @@ public class StaleCheckpointRepairTest {
             "finality is bound to a hash, not merely an epoch or chainlength");
         assertEquals(staleBoundary + ",true,true", new String(store.posState.get("casper/ckpt_2"),
             java.nio.charset.StandardCharsets.UTF_8));
-        assertSame(checkpoint, casper.getLastFinalizedCheckpoint(bs),
+        assertSame(checkpoint, casper.getLastFinalizedCheckpoint(),
             "the reorg guard must retain the recorded finalized anchor");
     }
 
@@ -117,7 +117,7 @@ public class StaleCheckpointRepairTest {
 
         assertFalse(target.finalized, "a confirmed target cannot bypass conflicting finalized history");
         assertEquals(staleBoundary, parent.getBlockHash());
-        assertSame(parent, casper.getLastFinalizedCheckpoint(bs));
+        assertSame(parent, casper.getLastFinalizedCheckpoint());
     }
 
     @Test
@@ -168,7 +168,9 @@ public class StaleCheckpointRepairTest {
         cp3.justified = true;
         cp3.finalized = true;
 
-        CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint(bs);
+        // The ledger retains the recorded anchor for display/startup, while the
+        // consensus accessor derives finality only from the confirmed ancestry.
+        CasperService.Checkpoint finalized = casper.getLastFinalizedCheckpoint();
         assertEquals(3L, finalized.getEpoch(),
             "a conflicting chain must not lower the recorded finality floor");
         assertEquals(orphan, finalized.getBlockHash());
@@ -180,7 +182,7 @@ public class StaleCheckpointRepairTest {
         // A derivable replacement still cannot change finalized history.
         store.useBranch("b", 2 * spe, 4 * spe);
         casper.repairStaleCheckpoints(bs);
-        CasperService.Checkpoint healed = casper.getLastFinalizedCheckpoint(bs);
+        CasperService.Checkpoint healed = casper.getLastFinalizedCheckpoint();
         assertEquals(3L, healed.getEpoch());
         assertEquals(orphan, healed.getBlockHash(),
             "finality cannot move to the replacement boundary");

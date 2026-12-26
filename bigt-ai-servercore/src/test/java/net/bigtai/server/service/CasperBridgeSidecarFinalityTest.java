@@ -84,16 +84,16 @@ class CasperBridgeSidecarFinalityTest {
         AttestationDataFactory factory = new AttestationDataFactory();
         net.bigtai.core.AttestationData vote = factory.vote(voter, targetEpoch,
                 sourceCheckpoint, target.getHash());
-        assertFalse(CasperService.bridgeSidecarCountsForFinality(vote, store),
+        assertFalse(CasperService.bridgeSidecarCountsForFinality(vote, store, params),
                 "a vote with no bridge sidecar must not count on a light-client chain");
 
         vote.setBridgeCheckpointSignature(voter.sign(digest).serialize());
-        assertTrue(CasperService.bridgeSidecarCountsForFinality(vote, store),
+        assertTrue(CasperService.bridgeSidecarCountsForFinality(vote, store, params),
                 "a valid bridge sidecar makes the vote countable");
 
         vote.setBridgeCheckpointSignature(voter.sign(Sha256Hash.of("wrong-digest".getBytes()))
                 .serialize());
-        assertFalse(CasperService.bridgeSidecarCountsForFinality(vote, store),
+        assertFalse(CasperService.bridgeSidecarCountsForFinality(vote, store, params),
                 "an invalid sidecar signature must not count");
 
         // F4: unreadable target data is a retryable deferral, not a permanent
@@ -103,10 +103,10 @@ class CasperBridgeSidecarFinalityTest {
         valid.setBridgeCheckpointSignature(voter.sign(digest).serialize());
         when(store.get(target.getHash())).thenReturn(null);
         assertThrows(net.bigtai.server.data.TransientCheckException.class,
-                () -> CasperService.bridgeSidecarCountsForFinality(valid, store),
+                () -> CasperService.bridgeSidecarCountsForFinality(valid, store, params),
                 "a vote whose target commitments are unreadable must defer");
         when(store.get(target.getHash())).thenReturn(target);
-        assertTrue(CasperService.bridgeSidecarCountsForFinality(valid, store),
+        assertTrue(CasperService.bridgeSidecarCountsForFinality(valid, store, params),
                 "once the target commitments arrive, the same vote counts");
     }
 
@@ -118,7 +118,7 @@ class CasperBridgeSidecarFinalityTest {
                 PQKey.createNewMLDSA(), 10L, Sha256Hash.of("src".getBytes()),
                 Sha256Hash.of("target".getBytes()));
         assertTrue(CasperService.bridgeSidecarCountsForFinality(vote,
-                mock(BlockStoreInterface.class)),
+                mock(BlockStoreInterface.class), params),
                 "non-light-client chains do not require the bridge sidecar");
     }
 

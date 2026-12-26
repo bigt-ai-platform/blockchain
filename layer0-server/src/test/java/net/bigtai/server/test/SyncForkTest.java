@@ -398,7 +398,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
         assertNotNull(casperService.getJustifiedCheckpoint(store), "local justified checkpoint must be live");
         assertEquals(shortHead.getHash(), casperService.getJustifiedCheckpoint(store).getBlockHash(),
                 "the justified checkpoint must be branch-local");
-        assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
+        assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint().getBlockHash(),
                 "finality must stay on the shared prefix");
 
         // The LONG branch (cl 9) arrives. Default pos.forkOrderLengthLead is
@@ -450,7 +450,7 @@ public class SyncForkTest extends AbstractIntegrationTest {
         // finalized anchor untouched.
         assertEquals(forkPoint, casperService.getJustifiedCheckpoint(store).getBlockHash(),
                 "the orphaned branch-local justified checkpoint must be demoted after the reorg");
-        assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
+        assertEquals(forkPoint, casperService.getLastFinalizedCheckpoint().getBlockHash(),
                 "finality must survive the demotion");
     }
 

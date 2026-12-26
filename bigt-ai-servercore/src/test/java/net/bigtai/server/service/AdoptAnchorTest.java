@@ -315,6 +315,8 @@ class AdoptAnchorTest {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) {
             switch (method.getName()) {
+                case "getParams":
+                    return params;
                 case "getMaxConfirmedReward":
                     return new TXReward(tip, true, false, Sha256Hash.ZERO_HASH,
                             Sha256Hash.ZERO_HASH, tipLength);

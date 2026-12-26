@@ -1,26 +1,30 @@
 package net.bigtai.server.service;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.lang.reflect.Proxy;
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.BridgeCheckpointDigest;
 import net.bigtai.core.BridgeSigningRecord;
+import net.bigtai.core.BridgeValidatorSetCommitment;
 import net.bigtai.core.MerkleProof;
 import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.params.NetworkParameters;
@@ -29,14 +33,13 @@ import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
- * Finding 4 (2026-12-25 bridge review): {@code SlashingService}
- * {@code contradictsFinalizedCheckpoint} compares the canonical boundary
- * block's reward validator-set hash with the bridge evidence. If a pruned node
- * no longer has the boundary block body, that check is silently skipped and the
- * proof is judged NOT slashable, while an archive node with the same proof
- * judges it slashable. This class constructs two minimal stores that differ
- * ONLY in whether {@code get(canonicalBoundary)} returns the block body and
- * compares the verdict for the same signed record.
+ * Finding 4 (2026-12-25 bridge review) and F1 (2026-12-26 review):
+ * {@code SlashingService.contradictsFinalizedCheckpoint} compares the canonical
+ * boundary block's reward validator-set hash with the bridge evidence. A pruned
+ * node no longer has the boundary block body, so the set hash must be
+ * reconstructed from durable reward rows; an archive node and a fullpruned node
+ * must reach the SAME verdict. Missing durable data defers, and a present body
+ * with no commitment is a deterministic invalid boundary (never a deferral).
  */
 class SlashingBoundaryBodyPruningTest {
 
@@ -73,26 +76,52 @@ class SlashingBoundaryBodyPruningTest {
     }
 
     private static final class Fixture {
-        final NetworkParameters params = new TestParams();
+        final NetworkParameters params;
         final PQKey key = PQKey.createNew();
         final Sha256Hash canonical;
         final Sha256Hash canonicalRoot;
+        final Sha256Hash canonicalSetHash;
         final Block canonicalBlock;
-        final BridgeSigningRecord record;
+        final BridgeSigningRecord matchingRecord;
+        final BridgeSigningRecord wrongSetHashRecord;
         final CasperService.ChainFinalityAnchor anchor;
         final Map<String, byte[]> pos = new HashMap<>();
+        final List<StakeRecord> active;
+        final Sha256Hash prevRewardHash;
 
         Fixture() {
+            this(true, true);
+        }
+
+        /**
+         * @param commitSetHash whether the canonical boundary body carries a
+         *        validator-set commitment (false models a deterministic invalid
+         *        boundary on a light-client chain)
+         * @param durableRows whether the durable txreward parent row exists
+         */
+        Fixture(boolean commitSetHash, boolean durableRows) {
             try {
+                TestParams p = new TestParams();
+                p.setBridgeLightClientEnabled(true);
+                params = p;
                 long slots = params.getSlotsPerEpoch();
+                PQKey validator = PQKey.createNew();
+                StakeRecord stake = new StakeRecord(validator.getPubKey(),
+                        BigInteger.valueOf(1_000L), validator.getPubKeyHash());
+                stake.setActivatedEpoch(0L);
+                active = List.of(stake);
+                canonicalSetHash = BridgeValidatorSetCommitment.hashStakeRecords(active);
+                prevRewardHash = durableRows
+                        ? Sha256Hash.of("prev-reward".getBytes()) : null;
                 canonicalBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH,
                         Sha256Hash.ZERO_HASH, BlockType.BLOCKTYPE_CROSSTANGLE.name(), 0, 0);
                 Transaction rewardTx = new Transaction(params);
                 rewardTx.setDataClassName("RewardInfo");
                 RewardInfo rewardInfo = new RewardInfo(Sha256Hash.ZERO_HASH,
                         new HashSet<>(), 1L * slots);
-                rewardInfo.setValidatorSetHash(
-                        Sha256Hash.of("canonical-validator-set".getBytes()));
+                if (commitSetHash) {
+                    rewardInfo.setValidatorSetHash(canonicalSetHash);
+                }
                 rewardTx.setData(rewardInfo.toByteArray());
                 canonicalBlock.addTransaction(rewardTx);
                 canonicalBlock.invalidateTransactionHashes();
@@ -100,9 +129,12 @@ class SlashingBoundaryBodyPruningTest {
                 canonicalRoot = MerkleProof.computeRoot(List.of(canonical));
                 pos.put("bridge_confirm\u0000cs2|" + Utils.HEX.encode(canonical.getBytes()),
                         cumulativeSnapshot(List.of()));
-                Sha256Hash claimedSet = Sha256Hash.of("claimed-validator-set".getBytes());
-                record = record(key, params.getChainId(), 0,
-                        Sha256Hash.of("prev".getBytes()), 1, canonical, claimedSet,
+                matchingRecord = record(key, params.getChainId(), 0,
+                        Sha256Hash.of("prev".getBytes()), 1, canonical, canonicalSetHash,
+                        canonicalRoot);
+                wrongSetHashRecord = record(key, params.getChainId(), 0,
+                        Sha256Hash.of("prev".getBytes()), 1, canonical,
+                        Sha256Hash.of("claimed-wrong-validator-set".getBytes()),
                         canonicalRoot);
                 anchor = new CasperService.ChainFinalityAnchor(1L, canonical, 1L * slots);
             } catch (Exception e) {
@@ -122,6 +154,12 @@ class SlashingBoundaryBodyPruningTest {
                         }
                         if ("getPosState".equals(name)) {
                             return pos.get(args[0] + "\u0000" + args[1]);
+                        }
+                        if ("getRewardPrevBlockHash".equals(name)) {
+                            return canonical.equals(args[0]) ? prevRewardHash : null;
+                        }
+                        if ("getActiveStakeDepositsOnAncestryAtPosition".equals(name)) {
+                            return active;
                         }
                         if ("getPosStateByServicePrefix".equals(name)) {
                             return new HashMap<String, byte[]>();
@@ -144,37 +182,46 @@ class SlashingBoundaryBodyPruningTest {
     }
 
     @Test
-    void archiveStoreWithBoundaryBodyJudgesValidatorSetMismatchSlashable() {
-        Fixture f = new Fixture();
-        boolean verdict = SlashingService.contradictsFinalizedCheckpoint(
-                f.record, f.anchor, f.store(f.canonicalBlock), f.params);
-        assertTrue(verdict,
-                "archive node with the boundary body sees the validator-set mismatch");
+    void archiveAndPrunedStoresAgreeOnWrongValidatorSetHash() {
+        Fixture f = new Fixture(true, true);
+        boolean archive = SlashingService.contradictsFinalizedCheckpoint(
+                f.wrongSetHashRecord, f.anchor, f.store(f.canonicalBlock), f.params);
+        assertTrue(archive, "archive node with the boundary body sees the validator-set mismatch");
+
+        boolean pruned = SlashingService.contradictsFinalizedCheckpoint(
+                f.wrongSetHashRecord, f.anchor, f.store(null), f.params);
+        assertTrue(pruned,
+                "F1: a pruned node reconstructs the canonical set hash from durable rows and "
+                        + "must not silently judge the same proof not slashable");
     }
 
-    @Disabled("Finding 4 (2026-12-25 bridge review): reproduced divergence. "
-            + "SlashingService.java:712-727 skips the validator-set check when "
-            + "store.get(canonicalBoundary) is null, so a pruned store returns false "
-            + "(not slashable) while an archive store returns true for the same proof. "
-            + "Disabled because production/consensus code is intentionally unchanged; "
-            + "enable once missing boundary bodies defer or are derived consistently.")
     @Test
-    void prunedStoreWithoutBoundaryBodyMustNotJudgeSameProofNotSlashable() {
-        Fixture f = new Fixture();
-        boolean archive = SlashingService.contradictsFinalizedCheckpoint(
-                f.record, f.anchor, f.store(f.canonicalBlock), f.params);
-        assertTrue(archive, "archive verdict for the fixture");
+    void archiveAndPrunedStoresAgreeThatMatchingSetHashIsNotSlashable() {
+        Fixture f = new Fixture(true, true);
+        assertFalse(SlashingService.contradictsFinalizedCheckpoint(
+                f.matchingRecord, f.anchor, f.store(f.canonicalBlock), f.params));
+        assertFalse(SlashingService.contradictsFinalizedCheckpoint(
+                f.matchingRecord, f.anchor, f.store(null), f.params));
+    }
 
-        boolean pruned;
-        try {
-            pruned = SlashingService.contradictsFinalizedCheckpoint(
-                    f.record, f.anchor, f.store(null), f.params);
-        } catch (TransientCheckException defer) {
-            // Acceptable fix: defer until the boundary body is available.
-            return;
-        }
-        assertTrue(pruned,
-                "a pruned node missing the boundary body must not silently judge the "
-                        + "same proof not slashable (archive=true)");
+    @Test
+    void prunedStoreWithoutDurableRowsDefersInsteadOfReturningNotSlashable() {
+        Fixture f = new Fixture(true, false);
+        assertThrows(TransientCheckException.class,
+                () -> SlashingService.contradictsFinalizedCheckpoint(
+                        f.wrongSetHashRecord, f.anchor, f.store(null), f.params),
+                "missing durable chain data must defer, never return not-conflicting");
+    }
+
+    @Test
+    void presentBodyWithoutCommitmentIsDeterministicNotDeferrable() {
+        // F5: on a light-client chain a present body with no committed hash is
+        // a deterministic invalid boundary; without durable rows it must not
+        // throw TransientCheckException and pin the slashing block forever.
+        Fixture f = new Fixture(false, false);
+        boolean verdict = SlashingService.contradictsFinalizedCheckpoint(
+                f.matchingRecord, f.anchor, f.store(f.canonicalBlock), f.params);
+        assertFalse(verdict,
+                "a boundary with no commitment cannot be contradicted; the verdict is deterministic");
     }
 }

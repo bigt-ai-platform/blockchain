@@ -313,7 +313,9 @@ public class CasperService {
         try {
             BlockStoreInterface store = storeService.getStore();
             try {
-                Checkpoint fin = getLastFinalizedCheckpoint(store);
+                // Startup/display accessor: refresh the seed from the restored
+                // finalized checkpoint ledger, not a consensus verdict.
+                Checkpoint fin = getLastFinalizedCheckpoint();
                 if (fin != null && fin.blockHash != null && fin.epoch > 0) {
                     persistFinalizedSelectionSeed(fin, store);
                 }
@@ -1164,12 +1166,84 @@ public class CasperService {
     }
 
     /**
-        * The highest recorded FINALIZED checkpoint, including an off-chain anchor.
-        * A conflicting confirmed chain must not silently lower the finality floor.
-        * Callers must resolve the conflict without replacing the finalized hash.
+     * The finalized checkpoint derived from the canonical confirmed reward
+     * ancestry of this node's chain. Never the per-process checkpoint map: a
+     * stale or off-chain map entry must not change a consensus verdict on one
+     * node only. An unreadable ancestry throws {@link TransientCheckException}
+     * so the caller defers instead of guessing.
+     *
+     * <p>When the ancestry has not finalized an epoch yet the genesis root is
+     * returned as the shared finality floor (epoch 0), matching the bootstrap
+     * checkpoint ledger. When no confirmed reward exists yet there is no
+     * canonical ancestry to anchor on, so {@code null} is returned.</p>
      */
     public Checkpoint getLastFinalizedCheckpoint(BlockStoreInterface store) {
-        return getLastFinalizedCheckpoint();
+        if (store == null) {
+            throw new TransientCheckException(
+                    "finalized checkpoint requires a chain store");
+        }
+        NetworkParameters params = networkParameters;
+        if (params == null || params.getSlotsPerEpoch() <= 0) {
+            try {
+                params = store.getParams();
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new TransientCheckException(
+                        "finalized checkpoint chain parameters are unavailable", e);
+            }
+        }
+        long slotsPerEpoch = params == null ? 0L : params.getSlotsPerEpoch();
+        if (slotsPerEpoch <= 0) {
+            throw new TransientCheckException(
+                    "finalized checkpoint requires valid chain parameters");
+        }
+        TXReward tip;
+        try {
+            tip = store.getMaxConfirmedReward();
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "confirmed reward tip is unreadable for the finalized checkpoint", e);
+        }
+        if (tip == null || tip.getBlockHash() == null) {
+            // No confirmed reward yet: there is no canonical ancestry to anchor
+            // on and no finality claim to make.
+            return null;
+        }
+        ChainFinalityAnchor anchor = finalizedAnchorOnAncestry(tip.getBlockHash(),
+                tip.getChainLength(), store, slotsPerEpoch);
+        if (anchor != null && anchor.blockHash() != null) {
+            return new Checkpoint(anchor.blockHash(), anchor.epoch());
+        }
+        return genesisCheckpoint(store, params);
+    }
+
+    /** Shared genesis floor for chain-derived finality when no epoch is finalized yet. */
+    static Checkpoint genesisCheckpoint(BlockStoreInterface store, NetworkParameters networkParameters) {
+        java.util.List<byte[]> storedGenesis = null;
+        try {
+            if (store != null) {
+                storedGenesis = store.blocksFromChainLength(0, 0);
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (UnsupportedOperationException unsupportedFixture) {
+            storedGenesis = null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "chain genesis identity is not readable", e);
+        }
+        if (networkParameters == null) {
+            throw new TransientCheckException(
+                    "chain parameters are unavailable for the genesis finality floor");
+        }
+        Sha256Hash genesis = SyncBlockService.genesisIdentity(networkParameters, storedGenesis);
+        Checkpoint cp = new Checkpoint(genesis, 0L);
+        cp.justified = true;
+        cp.finalized = true;
+        return cp;
     }
 
     /**
@@ -1255,7 +1329,10 @@ public class CasperService {
         } catch (Exception e) {
             return false;
         }
-        Checkpoint best = getLastFinalizedCheckpoint(store);
+        // Bootstrap ledger check: an anchor already recorded (locally or by a
+        // previous adoption) is not re-adopted. Consensus queries derive
+        // finality from the chain; this method maintains the recorded ledger.
+        Checkpoint best = getLastFinalizedCheckpoint();
         if (best != null && best.epoch >= epoch) {
             return false;
         }
@@ -1576,10 +1653,17 @@ public class CasperService {
                     params.getChainId(), att.getSourceEpoch(),
                     att.getSourceCheckpoint(), att.getTargetEpoch(), att.getTargetCheckpoint(),
                     validatorSetHash, root);
-            boolean valid = net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
-                    net.bigtai.core.PQKey.fromPublicOnly(att.getValidatorPubkey())
-                            .getPublicKeyBytes(),
-                    sidecar, digest);
+            boolean valid;
+            try {
+                valid = net.bigtai.crypto.pq.PQScriptUtils.verifyPQ(
+                        net.bigtai.core.PQKey.fromPublicOnly(att.getValidatorPubkey())
+                                .getPublicKeyBytes(),
+                        sidecar, digest);
+            } catch (Exception malformedSignature) {
+                // Readable commitments plus a malformed/forged signature is a
+                // deterministic INVALID verdict, never an indefinite deferral.
+                return SidecarVerdict.INVALID;
+            }
             return valid ? SidecarVerdict.VALID : SidecarVerdict.INVALID;
         } catch (Exception e) {
             log.debug("Bridge sidecar verification unavailable for slot {}: {}",
@@ -1589,19 +1673,88 @@ public class CasperService {
     }
 
     /**
+     * Cheap, store-free structural check for a bridge checkpoint sidecar.
+     * Runs before any attestation intake work so a malformed or absent required
+     * sidecar is rejected without reads, while an unavailable target stays
+     * eligible to be stored for a later fold.
+     */
+    private static boolean bridgeSidecarStructureValid(AttestationData att,
+            NetworkParameters params) {
+        if (att == null) {
+            return false;
+        }
+        boolean required = params != null && params.isBridgeLightClientEnabled();
+        byte[] sidecar = att.getBridgeCheckpointSignature();
+        if (sidecar == null || sidecar.length == 0) {
+            return !required;
+        }
+        if (params == null || att.getValidatorPubkey() == null
+                || att.getSourceCheckpoint() == null || att.getTargetCheckpoint() == null
+                || att.getTargetEpoch() <= att.getSourceEpoch()) {
+            return false;
+        }
+        try {
+            return BridgeLightClientCommitments.checkpointChainlength(
+                    att.getTargetEpoch(), params.getSlotsPerEpoch()) > 0;
+        } catch (Exception malformedEpoch) {
+            return false;
+        }
+    }
+
+    private static NetworkParameters finalityParams(BlockStoreInterface store,
+            NetworkParameters params) {
+        if (params != null) {
+            return params;
+        }
+        if (store == null) {
+            return attestationPolicy;
+        }
+        try {
+            NetworkParameters resolved = store.getParams();
+            if (resolved != null) {
+                return resolved;
+            }
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (UnsupportedOperationException legacyFixture) {
+            // Minimal test/fixture stores predate chain parameters; the
+            // process-local policy remains their compatibility source only.
+        } catch (Exception unreadable) {
+            return null;
+        }
+        return attestationPolicy;
+    }
+
+    /** Instance view used by callers/tests: counts under THIS service's chain. */
+    boolean bridgeSidecarCountsForFinalityOnChain(AttestationData att,
+            BlockStoreInterface store) {
+        return bridgeSidecarCountsForFinality(att, store, networkParameters);
+    }
+
+    /**
      * H1: true when this vote's bridge sidecar is valid enough to COUNT toward
-     * finality. Non-light-client chains keep the legacy behaviour (sidecar not
+     * finality. The chain policy is passed explicitly (or resolved from this
+     * store), never from a process-wide static: two contexts/chains sharing a
+     * JVM must not overwrite each other's requirement. An absent policy fails
+     * closed (the vote does not count).
+     *
+     * <p>Non-light-client chains keep the legacy behaviour (sidecar not
      * required). On a light-client chain a missing, malformed or unverifiable
      * sidecar is excluded, so no vote lacking a certificate-ready sidecar can
-     * justify or finalize a checkpoint.
+     * justify or finalize a checkpoint.</p>
      */
     static boolean bridgeSidecarCountsForFinality(AttestationData att,
-            BlockStoreInterface store) {
-        NetworkParameters params = attestationPolicy;
-        if (params == null || !params.isBridgeLightClientEnabled()) {
+            BlockStoreInterface store, NetworkParameters params) {
+        NetworkParameters policy = finalityParams(store, params);
+        if (policy == null) {
+            // Fail closed: without chain parameters we cannot establish that
+            // the sidecar is optional, so an unverifiable vote must not count.
+            return false;
+        }
+        if (!policy.isBridgeLightClientEnabled()) {
             return true;
         }
-        SidecarVerdict verdict = bridgeSidecarVerdict(att, store, params);
+        SidecarVerdict verdict = bridgeSidecarVerdict(att, store, policy);
         if (verdict == SidecarVerdict.UNAVAILABLE) {
             // F4: node-local missing data is not a vote verdict. Silently
             // excluding the vote made this node compute a smaller finality
@@ -1614,23 +1767,31 @@ public class CasperService {
         return verdict == SidecarVerdict.VALID;
     }
 
+    /** Compatibility overload: resolves chain policy from the store, never a static. */
+    static boolean bridgeSidecarCountsForFinality(AttestationData att,
+            BlockStoreInterface store) {
+        return bridgeSidecarCountsForFinality(att, store, null);
+    }
+
     /**
-     * H1: verifies the bridge checkpoint sidecar before a gossiped vote is
-     * persisted. On a light-client chain only a VALID sidecar is accepted, so a
-     * missing signature or unreadable target commitment cannot become a
-     * finality-counted vote. Non-light-client chains keep the legacy
-     * "sidecar optional, reject only a demonstrably invalid one" behaviour.
+     * H1 intake check: verifies the bridge checkpoint sidecar before a gossiped
+     * vote is persisted. A deterministically invalid sidecar is rejected; an
+     * UNAVAILABLE one (unknown or lagging target data) is stored for a later
+     * fold instead of throwing before the vote can be retained or counted once
+     * the target arrives. Fold-time verification keeps the transient deferral
+     * only for a proven canonical boundary whose durable data is unreadable.
      */
     private boolean verifyBridgeCheckpointSidecar(AttestationData att, BlockStoreInterface store) {
+        if (!bridgeSidecarStructureValid(att, networkParameters)) {
+            return false;
+        }
         SidecarVerdict verdict = bridgeSidecarVerdict(att, store, networkParameters);
         boolean required = networkParameters != null
                 && networkParameters.isBridgeLightClientEnabled();
-        if (verdict == SidecarVerdict.UNAVAILABLE && required) {
-            // F4: an unreadable target commitment is a retryable deferral, not
-            // a provably invalid sidecar. Only INVALID is permanently skipped.
-            throw new TransientCheckException(
-                    "bridge checkpoint sidecar cannot be verified yet for slot "
-                            + (att != null ? att.getSlot() : -1L));
+        if (verdict == SidecarVerdict.UNAVAILABLE) {
+            // Store for later fold: the fold gates on canonical boundaries and
+            // defers only for canonical data that is unreadable.
+            return true;
         }
         return required ? verdict == SidecarVerdict.VALID
                 : verdict != SidecarVerdict.INVALID;
@@ -1712,14 +1873,12 @@ public class CasperService {
             log.warn("Rejecting unauthenticated attestation from pubkey={} slot={}", vkey, att.getSlot());
             return false;
         }
-        // H1: the bridge checkpoint sidecar is outside the consensus vote
-        // signature by design, so verify it independently when its target
-        // commitments are readable. A padded sidecar is already rejected by
-        // AttestationData.withinByteBounds; a forged one is rejected here and
-        // therefore cannot crowd out the validator's honest copy in the
-        // per-slot persistence.
-        if (!verifyBridgeCheckpointSidecar(att, store)) {
-            log.warn("Rejecting attestation with invalid bridge sidecar from pubkey={} slot={}",
+        // Cheap sidecar structure FIRST (no store read, no PQ verify): a
+        // missing required or malformed sidecar is rejected here; target
+        // availability is checked later so an unknown/lagging target and a
+        // conflicting vote can still be retained and become slashing evidence.
+        if (!bridgeSidecarStructureValid(att, networkParameters)) {
+            log.warn("Rejecting attestation with invalid bridge sidecar structure from pubkey={} slot={}",
                     vkey, att.getSlot());
             return false;
         }
@@ -1792,6 +1951,16 @@ public class CasperService {
         if (att.getTargetEpoch() < justifiedEpochFloor) {
             log.warn("Rejecting below-justified attestation from pubkey={} slot={} target={} (justified epoch {})",
                     vkey, att.getSlot(), att.getTargetEpoch(), justifiedEpochFloor);
+            return false;
+        }
+
+        // H1 intake verification: proof that a sidecar verifies over a known
+        // canonical target may be absent on a lagging node. INVALID is rejected
+        // deterministically; UNAVAILABLE is stored and counted later by the
+        // fold once the canonical target data is readable.
+        if (!verifyBridgeCheckpointSidecar(att, store)) {
+            log.warn("Rejecting attestation with invalid bridge sidecar from pubkey={} slot={}",
+                    vkey, att.getSlot());
             return false;
         }
 
@@ -2078,7 +2247,9 @@ public class CasperService {
      */
     void persistEpochVotes(String vkey, long currentChainEpoch, BlockStoreInterface store) {
         try {
-            Checkpoint fin = getLastFinalizedCheckpoint(store);
+            // Node-local persistence pruning, not a consensus verdict: use the
+            // ledger accessor so persisting votes never adds an extra chain read.
+            Checkpoint fin = getLastFinalizedCheckpoint();
             long floor = fin != null ? fin.epoch - 1 : 0;
             long ceiling = currentChainEpoch + FAR_FUTURE_TARGET_SLACK_EPOCHS;
             ConcurrentHashMap<Long, Sha256Hash> tgts = epochVoteTargets.get(vkey);
@@ -2996,25 +3167,42 @@ public class CasperService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finality tip chainlength is unavailable for " + tip.getHash());
         }
+        return finalizedAnchorOnAncestry(tip.getHash(), tipChainlength, store, slotsPerEpoch);
+    }
+
+    /**
+     * Body-free variant for a canonical confirmed tip identified by hash and
+     * reward position. Unreadable or incomplete ancestry throws.
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestry(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch) {
+        if (tipHash == null || store == null || slotsPerEpoch <= 0) {
+            return null;
+        }
+        if (tipChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finality tip chainlength is unavailable for " + tipHash);
+        }
         long epoch = tipChainlength / slotsPerEpoch;
         if (epoch < 1) {
             return null;
         }
-        AncestryFinality fin = finalityOnAncestry(tip, store, slotsPerEpoch, epoch);
+        AncestryFinality fin = finalityOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
+                epoch);
         if (!fin.complete) {
             throw new net.bigtai.server.data.TransientCheckException(
-                    "finality ancestry is incomplete for " + tip.getHash());
+                    "finality ancestry is incomplete for " + tipHash);
         }
         long finalizedEpoch = fin.highestFinalizedEpoch;
         if (finalizedEpoch < 1) {
             return null;
         }
-        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tip.getHash(), tipChainlength,
+        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
                 slotsPerEpoch, store);
         if (anchor == null) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "finalized boundary is unavailable at epoch " + finalizedEpoch
-                            + " for " + tip.getHash());
+                            + " for " + tipHash);
         }
         long anchorChainlength = rewardChainlengthOf(anchor, store);
         if (anchorChainlength < 0) {
@@ -4197,7 +4385,8 @@ public class CasperService {
         }
         long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
         VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
-                included, boundaryBeacon.getHash(), slotsPerEpoch, store);
+                included, boundaryBeacon.getHash(), slotsPerEpoch, store, null, 0L,
+                networkParameters);
         Set<Long> justifiedEpochs = fold.justified;
         BigInteger voted = BigInteger.ZERO;
         BigInteger link = BigInteger.ZERO;
@@ -4435,7 +4624,7 @@ public class CasperService {
             Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
             long slotsPerEpoch, BlockStoreInterface store) {
         return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
-                slotsPerEpoch, store, null);
+                slotsPerEpoch, store, null, 0L, null);
     }
 
     static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
@@ -4443,13 +4632,22 @@ public class CasperService {
             long slotsPerEpoch, BlockStoreInterface store,
             Map<Long, Set<String>> extraExcluded) {
         return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
-                slotsPerEpoch, store, extraExcluded, 0L);
+                slotsPerEpoch, store, extraExcluded, 0L, null);
     }
 
     static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
             Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
             long slotsPerEpoch, BlockStoreInterface store,
             Map<Long, Set<String>> extraExcluded, long requiredChosenEpoch) {
+        return voteFoldOnAncestry(tipHash, tipChainlength, included, inclusionTipHash,
+                slotsPerEpoch, store, extraExcluded, requiredChosenEpoch, null);
+    }
+
+    static VoteFoldResult voteFoldOnAncestry(Sha256Hash tipHash, long tipChainlength,
+            Map<String, AttestationData> included, Sha256Hash inclusionTipHash,
+            long slotsPerEpoch, BlockStoreInterface store,
+            Map<Long, Set<String>> extraExcluded, long requiredChosenEpoch,
+            NetworkParameters params) {
         if (tipHash == null || store == null || slotsPerEpoch <= 0) {
             return VoteFoldResult.genesisOnly();
         }
@@ -4459,7 +4657,8 @@ public class CasperService {
             // state/cache key; compute it without writing frozen seed rows.
             return chainJustificationFold(tipHash, tipChainlength,
                     inclusionTipHash == null ? tipHash : inclusionTipHash,
-                    included, slotsPerEpoch, store, extras, false, requiredChosenEpoch);
+                    included, slotsPerEpoch, store, extras, false, requiredChosenEpoch,
+                    params);
         }
         JustifiedCacheKey key = new JustifiedCacheKey(store, tipHash, tipChainlength, slotsPerEpoch,
                 inclusionTipHash == null ? tipHash : inclusionTipHash, voteSetDigest(included),
@@ -4470,7 +4669,7 @@ public class CasperService {
         }
         VoteFoldResult result = chainJustificationFold(tipHash, tipChainlength,
                 inclusionTipHash == null ? tipHash : inclusionTipHash,
-                included, slotsPerEpoch, store, null, true, requiredChosenEpoch);
+                included, slotsPerEpoch, store, null, true, requiredChosenEpoch, params);
         if (JUSTIFIED_CACHE.size() >= JUSTIFIED_CACHE_MAX) {
             JUSTIFIED_CACHE.clear();
         }
@@ -4851,6 +5050,14 @@ public class CasperService {
             Sha256Hash branchTip, long branchChainlength, long slotsPerEpoch,
             BlockStoreInterface store, Map<Long, Set<String>> extraExcluded,
             Map<Long, Sha256Hash> sharedBoundaries) {
+        return foldVotes(included, seedJustified, branchTip, branchChainlength, slotsPerEpoch,
+                store, extraExcluded, sharedBoundaries, null);
+    }
+
+    static VoteFoldResult foldVotes(IncludedVotes included, Set<Long> seedJustified,
+            Sha256Hash branchTip, long branchChainlength, long slotsPerEpoch,
+            BlockStoreInterface store, Map<Long, Set<String>> extraExcluded,
+            Map<Long, Sha256Hash> sharedBoundaries, NetworkParameters params) {
         Set<Long> justified = new HashSet<>(seedJustified == null ? Set.of(0L) : seedJustified);
         justified.add(0L);
         Map<Long, Map<String, AttestationData>> chosenByEpoch = new java.util.LinkedHashMap<>();
@@ -4922,7 +5129,7 @@ public class CasperService {
             // only a vote whose source/target are this branch's canonical
             // boundaries may consult the bridge sidecar, so missing target
             // data can defer only for a genuinely canonical boundary.
-            if (!bridgeSidecarCountsForFinality(att, store)) {
+            if (!bridgeSidecarCountsForFinality(att, store, params)) {
                 continue;
             }
             StakeWeights weights = weightsByEpoch.get(targetEpoch);
@@ -5116,13 +5323,14 @@ public class CasperService {
             Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
             long slotsPerEpoch, BlockStoreInterface store) {
         return chainJustificationFold(tipHash, tipChainlength, inclusionTipHash, included,
-                slotsPerEpoch, store, null, true, 0L);
+                slotsPerEpoch, store, null, true, 0L, null);
     }
 
     private static VoteFoldResult chainJustificationFold(Sha256Hash tipHash, long tipChainlength,
             Sha256Hash inclusionTipHash, Map<String, AttestationData> included,
             long slotsPerEpoch, BlockStoreInterface store,
-            Map<Long, Set<String>> extraExcluded, boolean persistSeeds, long requiredChosenEpoch) {
+            Map<Long, Set<String>> extraExcluded, boolean persistSeeds, long requiredChosenEpoch,
+            NetworkParameters params) {
         Set<Long> genesis = new HashSet<>();
         genesis.add(0L);
         if (tipHash == null || store == null || slotsPerEpoch <= 0 || tipChainlength <= 0) {
@@ -5152,7 +5360,7 @@ public class CasperService {
             boundaries.putIfAbsent(entry.getKey(), entry.getValue());
         }
         VoteFoldResult fold = foldVotes(scan.votes, seedJustified, tipHash, tipChainlength,
-                slotsPerEpoch, store, extraExcluded, boundaries);
+                slotsPerEpoch, store, extraExcluded, boundaries, params);
         Set<Long> justified = fold.justified;
         if (persistSeeds) {
             for (long epoch = Math.max(1L, firstEpoch); epoch <= Math.min(frozenEpoch, lastEpoch); epoch++) {
@@ -7805,7 +8013,7 @@ public class CasperService {
             inclusionChainlength = targetChainlength;
         }
         VoteFoldResult fold = voteFoldOnAncestry(inclusionTip, inclusionChainlength, votes,
-                inclusionTip, slotsPerEpoch, store, null, target.epoch);
+                inclusionTip, slotsPerEpoch, store, null, target.epoch, networkParameters);
         BigInteger voted = BigInteger.ZERO;
         for (Map.Entry<String, AttestationData> entry : fold.chosen(target.epoch).entrySet()) {
             AttestationData att = entry.getValue();

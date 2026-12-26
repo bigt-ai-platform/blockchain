@@ -15,11 +15,16 @@ import net.bigtai.server.service.base.handler.VaultSpendPolicy;
 /**
  * C2 (2026-12-25 review): a genesis-fixed vault output may only be spent by a
  * CROSSTANGLE transaction carrying a structurally valid {@link VaultReleaseInfo}
- * that matches the spent outpoint and the chain owning the vault script. The
- * layer-0 CROSSTANGLE handler then validates the full burn/anchor binding; this
- * policy is the chain-agnostic servercore guard that rejects a vault spend in
- * any other block type or shape (for example an ordinary TRANSFER that tries to
- * move collateral).
+ * that matches the spent outpoint and the chain owning the vault script.
+ *
+ * <p>F4 (2026-12-26 review): the full burn/anchor binding exists only on the
+ * layer-0 release chain ({@code NetworkParameters.isBridgeVaultReleaseChain}),
+ * where {@code L0AnchorHandler} then validates the confirmed matching burn.
+ * On any other chain there is no burn-anchor state to bind a release to, so a
+ * vault-script spend is deterministically rejected here instead of accepted on
+ * a fabricated {@code VaultReleaseInfo}. This keeps the chain-agnostic
+ * servercore hook pattern: the policy decides by genesis-fixed parameters,
+ * never by local state.</p>
  */
 public final class BridgeVaultSpendPolicy implements VaultSpendPolicy {
 
@@ -49,6 +54,11 @@ public final class BridgeVaultSpendPolicy implements VaultSpendPolicy {
     public boolean allowsVaultSpend(Block block, Transaction tx, TransactionInput input,
             UTXO spentOutput, NetworkParameters params) {
         if (block == null || tx == null || input == null || spentOutput == null || params == null) {
+            return false;
+        }
+        // F4: only the release chain has the confirmed burn-anchor state that
+        // makes a burn-bound vault spend valid; every other chain rejects it.
+        if (!params.isBridgeVaultReleaseChain()) {
             return false;
         }
         if (block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE) {

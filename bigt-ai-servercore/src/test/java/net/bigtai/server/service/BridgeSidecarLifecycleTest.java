@@ -66,6 +66,13 @@ class BridgeSidecarLifecycleTest {
         return block;
     }
 
+    private static void saveActivation(BranchTestStore store, Sha256Hash stakeHash,
+            Sha256Hash confirmingBeacon, long activationEpoch) throws Exception {
+        store.proxy().savePosState(StakeService.STAKE_ACTIVATION_SERVICE,
+                stakeHash + ":" + confirmingBeacon,
+                Long.toString(activationEpoch).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private static boolean containsPubkey(List<StakeRecord> records, byte[] pubkey) {
         return records.stream().anyMatch(row -> row != null
                 && Arrays.equals(row.getPubkey(), pubkey));
@@ -74,6 +81,9 @@ class BridgeSidecarLifecycleTest {
     @Test
     void bridgeEvidenceAppliesOnceRemovesValidatorAndReorgRestoresIt() throws Exception {
         NetworkParameters params = new TestParams();
+        // F5 (2026-12-26 review): bridge-sidecar slashing applies only on a
+        // light-client chain.
+        params.setBridgeLightClientEnabled(true);
         long slots = params.getSlotsPerEpoch();
         BranchTestStore store = new BranchTestStore(params);
         Block genesis = UtilGeneseBlock.createGenesis(params);
@@ -87,6 +97,10 @@ class BridgeSidecarLifecycleTest {
                 firstChainlength, List.of(stake.getHash()));
         store.putBlock(firstBeacon, firstChainlength, true);
         BranchFactTestSupport.recordConfirmed(firstBeacon, List.of(stake), store.proxy());
+        // The fixture applies the activation immediately; without the durable
+        // branch activation fact the fold replays the seed lookahead waite (epoch 9),
+        // after the evidence epoch.
+        saveActivation(store, stake.getHash(), firstBeacon.getHash(), 0L);
         StakeRecord live = new StakeRecord(validator.getPubKey(), StakeService.MIN_STAKE,
                 validator.getPubKeyHash());
         live.setBlockHash(stake.getHash());
@@ -98,9 +112,11 @@ class BridgeSidecarLifecycleTest {
         Sha256Hash prev = Sha256Hash.of("bridge-prev".getBytes());
         Sha256Hash set = Sha256Hash.of("bridge-set".getBytes());
         Sha256Hash root = Sha256Hash.of("bridge-root".getBytes());
-        BridgeSigningRecord a = record(validator, params.getChainId(), 0, prev, 1,
+        // The stake is confirmed at the first beacon (epoch 4) and activates at
+        // epoch 5, so the offence target epoch is the confirming epoch 5.
+        BridgeSigningRecord a = record(validator, params.getChainId(), 4, prev, 5,
                 Sha256Hash.of("bridge-cp-a".getBytes()), set, root);
-        BridgeSigningRecord b = record(validator, params.getChainId(), 0, prev, 1,
+        BridgeSigningRecord b = record(validator, params.getChainId(), 4, prev, 5,
                 Sha256Hash.of("bridge-cp-b".getBytes()), set, root);
         Block slashing = slashingBlock(params, firstBeacon, a, b);
         store.putBlock(slashing, firstChainlength, true);

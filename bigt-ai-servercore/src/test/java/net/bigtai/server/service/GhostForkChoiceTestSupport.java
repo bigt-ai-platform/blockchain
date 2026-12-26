@@ -39,7 +39,8 @@ import net.bigtai.store.BlockStoreInterface;
  */
 final class GhostForkChoiceTestSupport {
 
-    final NetworkParameters params = TestParams.get();
+    final NetworkParameters params;
+    final Map<String, byte[]> pos = new HashMap<>();
     final Map<Sha256Hash, Block> blocks = new HashMap<>();
     final Map<Sha256Hash, List<StakeRecord>> stakeByTip = new HashMap<>();
     final Block genesis;
@@ -60,6 +61,11 @@ final class GhostForkChoiceTestSupport {
     }
 
     GhostForkChoiceTestSupport() {
+        this(TestParams.get());
+    }
+
+    GhostForkChoiceTestSupport(NetworkParameters params) {
+        this.params = params;
         genesis = UtilGeneseBlock.createGenesis(params);
         blocks.put(genesis.getHash(), genesis);
         shared = beacon(genesis, 1, 1);
@@ -157,6 +163,25 @@ final class GhostForkChoiceTestSupport {
         return new FakeStore().proxy();
     }
 
+    /**
+     * Seeds the durable ancestry checkpoint snapshot at {@code tip} so
+     * chain-derived finality sees {@code highestFinalizedEpoch} without
+     * replaying real embedded votes.
+     */
+    void markFinalizedAt(Block tip, long highestFinalizedEpoch) {
+        long cl = 0L;
+        try {
+            cl = new RewardInfo().parseChecked(
+                    tip.getTransactions().get(0).getData()).getChainlength();
+        } catch (Exception ignored) {
+            cl = tip.getHeight();
+        }
+        String key = "ancckpt/fold_" + net.bigtai.core.Utils.HEX.encode(tip.getHash().getBytes());
+        pos.put(key, ("V|1\nH|" + tip.getHash() + "|" + cl + "|" + highestFinalizedEpoch
+                + "|" + highestFinalizedEpoch + "|1\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private Block beacon(Block parent, long chainlength, int discriminator) {
         Block b = Block.createBlock(params, parent, parent);
         b.setBlockType(BlockType.BLOCKTYPE_BEACON);
@@ -223,6 +248,14 @@ final class GhostForkChoiceTestSupport {
                     return records != null ? new ArrayList<>(records) : new ArrayList<StakeRecord>();
                 }
                 case "getMaxConfirmedReward":
+                    return null;
+                case "getPosState":
+                    return pos.get(arguments[0] + "/" + arguments[1]);
+                case "savePosState":
+                    pos.put(arguments[0] + "/" + arguments[1], (byte[]) arguments[2]);
+                    return null;
+                case "deletePosState":
+                    pos.remove(arguments[0] + "/" + arguments[1]);
                     return null;
                 case "toString":
                     return "GhostForkChoiceFakeStore";

@@ -905,7 +905,7 @@ public final class SettlementReferences {
     }
 
     /** One reward-chain step, read from the block header or its durable txreward row. */
-    private record RewardStep(long chainlength, Sha256Hash prevRewardHash, boolean terminal) {
+    public record RewardStep(long chainlength, Sha256Hash prevRewardHash, boolean terminal) {
     }
 
     /**
@@ -914,7 +914,7 @@ public final class SettlementReferences {
      * using it here prevents a {@code fullpruned} node from deferring forever on
      * a boundary it has deliberately pruned.
      */
-    private static RewardStep rewardStep(Sha256Hash cursor, BlockStoreInterface store)
+    public static RewardStep rewardStep(Sha256Hash cursor, BlockStoreInterface store)
             throws BlockStoreException {
         Block beacon = store.get(cursor);
         if (beacon != null) {

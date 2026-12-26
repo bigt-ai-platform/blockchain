@@ -48,17 +48,22 @@ Two predicates, both pure functions of the records and branch facts:
 1. **Conflicting bridge digests.** Two records signed by the same
    `signerPubkey` on the same `chainId` where the recomputed digests are
    byte-wise different and `epoch` is the same, and at least one of
-   `checkpoint`, `confirmedBlocksRoot`, `nextValidatorSetHash`, `previousEpoch`
-   or `previousCheckpoint` differs. Equivalently: a validator may sign at most
-   ONE bridge digest per target epoch on a chain. Different `chainId` (L0 vs an
-   L1) is never a conflict, because the digest is chain-bound and a validator
-   key may legitimately validate two chains.
-2. **Contradiction with a finalized checkpoint.** One record whose `epoch` is
-   at or below the branch's finalized checkpoint epoch and whose `checkpoint`
-   (or `confirmedBlocksRoot`) does not equal the canonical finalized checkpoint
-   at that epoch (a chain fact derived from branch facts, never from a local
-   `confirmed` flag). Both the committed `validatorSetHash` and the recomputed
-   root must match the finalized boundary.
+   `checkpoint`, `confirmedBlocksRoot` or `nextValidatorSetHash` (the TARGET
+   commitment) differs. Equivalently: a validator may sign at most ONE target
+   commitment per target epoch on a chain. Source-only differences
+   (`previousEpoch`, `previousCheckpoint`) are NOT a conflict (see "Not
+   slashable" below). Different `chainId` (L0 vs an L1) is never a conflict,
+   because the digest is chain-bound and a validator key may legitimately
+   validate two chains.
+2. **Self-contradiction with a finalized checkpoint.** One record whose
+   `epoch` is at or below the branch's finalized checkpoint epoch, evaluated at
+   the SLASHING block's own chain position (its chain/reward parent, never the
+   later confirming beacon), is slashable when it names the canonical finalized
+   boundary at that epoch but commits a different `confirmedBlocksRoot` or
+   `validatorSetHash` (a chain fact derived from branch facts, never from a
+   local `confirmed` flag). A single record naming a DIFFERENT checkpoint at a
+   finalized epoch is NOT slashable: that is an honest losing-fork vote signed
+   before the epoch finalized. Two conflicting signed records are predicate 1.
 
 Not slashable:
 
@@ -71,7 +76,11 @@ Not slashable:
 - an honest source-checkpoint regression after a reorg for the same target
   epoch when the target checkpoint and root are unchanged. The signing guard
   (below) prevents this in normal operation; only a differing target commitment
-  at the same target epoch is slashable.
+  at the same target epoch is slashable. (F3, 2026-12-26 review: the predicate
+  now compares ONLY the target fields, so this holds even for a validator
+  restored from a snapshot or moved to an HA peer without its local guard row.)
+- a structurally inconsistent record that does not advance its epoch
+  (`previousEpoch >= epoch`); it is rejected as evidence.
 
 ## Evidence format
 
@@ -97,12 +106,13 @@ schema change) with a third evidence shape:
 }
 ```
 
-For predicate 2 the transaction carries `"bridgeSigning1"` plus
-`"finalizedEpoch"` (the validator supplies the branch-finalized epoch it claims;
-the verifier reads the canonical checkpoint from branch facts). The source
-chain is the chain the slashing block is on; evidence naming another `chainId`
-is rejected. Proofs are capped by the existing per-transaction byte ceiling and
-sidecar signature length bound.
+For predicate 2 the transaction carries `"bridgeSigning1"` (any
+`"finalizedEpoch"` field is ignored: the verifier derives the finalized anchor
+from the SLASHING block's own chain ancestry, so admission, sweep, confirmation
+and application reach the same verdict). The source chain is the chain the
+slashing block is on; evidence naming another `chainId` is rejected. Proofs are
+capped by the existing per-transaction byte ceiling and sidecar signature length
+bound.
 
 The verifier recomputes the digest from the fields (never trusts a digest
 field in the JSON), checks `PQScriptUtils.verifyPQ(signer, signature, digest)`
@@ -114,10 +124,11 @@ The change is an additional deterministic `SlashingProof` arm, implemented in
 the same places that already validate slashable attestation pairs:
 
 - `SlashingService`: add `isSlashableBridgeSidecar(record1, record2, store, params)`
-  and `contradictsFinalizedCheckpoint(record, finalizedEpoch, store, params)`.
+  and `contradictsFinalizedCheckpoint(record, chainFinalityAnchor, store, params)`,
+  with the anchor derived from the SLASHING block's own chain position.
 - `StakeService` / `ServiceBaseCheck`: parse the new fields, resolve the signer
   key from the evidence, require it to have been in the active validator set at
-  the record's `previousEpoch` (a chain fact, using the shared capped active
+  the record's target `epoch` (a chain fact, using the shared capped active
   set), and route it through the existing slash-outcome recording path
   (`recordSlashOutcome`, `applyRecordedSlashOutcome`) so confirmation/reorg
   behaviour is identical to an attestation double vote.

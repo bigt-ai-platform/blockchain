@@ -74,7 +74,10 @@ class L1SelfAnchorBranchCheckpointTest {
                                 return false;
                             }
                             if (rt == long.class) {
-                                return 0L;
+                                // A missing durable txreward row reports -1; the
+                                // reward step then defers instead of reading it
+                                // as a genesis (chainlength 0) row.
+                                return -1L;
                             }
                             if (rt == int.class) {
                                 return 0;

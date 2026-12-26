@@ -106,7 +106,10 @@ public final class BridgeSigningRecord {
         if (chainId == null || chainId.isBlank()) {
             return false;
         }
-        if (previousEpoch < 0 || epoch <= 0) {
+        // F3 (2026-12-26 review): a bridge signing record is a transition
+        // previousEpoch -> epoch; a record that does not advance the epoch is
+        // structurally inconsistent and is never slashing evidence.
+        if (previousEpoch < 0 || epoch <= 0 || previousEpoch >= epoch) {
             return false;
         }
         if (previousCheckpointHash() == null || checkpointHash() == null

@@ -14,8 +14,10 @@ import org.springframework.stereotype.Service;
 import net.bigtai.core.AttestationData;
 import net.bigtai.core.Block;
 import net.bigtai.core.BridgeSigningRecord;
+import net.bigtai.core.BridgeValidatorSetCommitment;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
@@ -567,14 +569,28 @@ public class SlashingService {
 
     /**
      * F5 predicate 1: two valid bridge checkpoint records by the same signer
-     * for the same source chain and target epoch commit to different digests.
-     * The digest is recomputed from the evidence fields and each signature is
-     * verified; a malformed, wrong-key or non-verifying record is not
-     * evidence. Different chains are never a conflict.
+     * for the same source chain and target epoch commit to different TARGET
+     * commitments. The digest is recomputed from the evidence fields and each
+     * signature is verified; a malformed, wrong-key or non-verifying record is
+     * not evidence. Different chains are never a conflict.
+     *
+     * <p>F3 (2026-12-26 review): only a differing target commitment
+     * ({@code checkpoint}, {@code confirmedBlocksRoot} or
+     * {@code validatorSetHash}) is a conflict, matching the sidecar design's
+     * "source-checkpoint regression after a reorg is not slashable" rule. A
+     * record whose source fields differ but whose target commitment is
+     * identical is an honest re-announcement, not equivocation, and is never
+     * slashing evidence.</p>
      */
     public static boolean isSlashableBridgeSidecar(BridgeSigningRecord record1,
             BridgeSigningRecord record2, BlockStoreInterface store, NetworkParameters params) {
         if (record1 == null || record2 == null) {
+            return false;
+        }
+        // F5 (2026-12-26 review): bridge sidecar commitments only exist on a
+        // bridge light-client chain. On any other chain the evidence is
+        // deterministically not applicable (never a transient deferral).
+        if (params != null && !params.isBridgeLightClientEnabled()) {
             return false;
         }
         if (!record1.structurallyValid() || !record2.structurallyValid()) {
@@ -605,10 +621,10 @@ public class SlashingService {
                 || java.util.Arrays.equals(digest1.getBytes(), digest2.getBytes())) {
             return false;
         }
-        return record1.getPreviousEpoch() != record2.getPreviousEpoch()
-                || !java.util.Objects.equals(record1.previousCheckpointHash(),
-                        record2.previousCheckpointHash())
-                || !java.util.Objects.equals(record1.checkpointHash(),
+        // F3: only the TARGET commitment differing is a conflict. A source-only
+        // difference (previousEpoch / previousCheckpoint) leaves the target
+        // unchanged and is not slashable.
+        return !java.util.Objects.equals(record1.checkpointHash(),
                         record2.checkpointHash())
                 || !java.util.Objects.equals(record1.validatorSetHashValue(),
                         record2.validatorSetHashValue())
@@ -643,6 +659,61 @@ public class SlashingService {
         return finalizedAnchorForBranch(store.get(tip.getBlockHash()), store, params);
     }
 
+    /**
+     * Minimum branch position at which a SLASHING block is adjudicated: its own
+     * chain parent. Never the later confirming beacon's reward parent — the
+     * same block must receive one verdict standalone, in the sweep, during
+     * reference validation, and when applied/confirmed.
+     *
+     * <p>Missing parent chain data is a deferral ({@link TransientCheckException}),
+     * not a verdict.</p>
+     */
+    public static Block slashingBlockBranchParent(Block slashingBlock, BlockStoreInterface store) {
+        if (slashingBlock == null || store == null) {
+            return null;
+        }
+        Sha256Hash parent = slashingBlock.getPrevBlockHash();
+        if (parent == null) {
+            return null;
+        }
+        try {
+            Block block = store.get(parent);
+            if (block == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing block parent is unavailable at " + parent);
+            }
+            return block;
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slashing block parent is unreadable at " + parent, e);
+        }
+    }
+
+    /** Branch anchor hash for a SLASHING block's own chain position. */
+    public static Sha256Hash slashingBlockBranchAnchor(Block slashingBlock, BlockStoreInterface store) {
+        Block parent = slashingBlockBranchParent(slashingBlock, store);
+        return parent == null ? null : parent.getHash();
+    }
+
+    /**
+     * Finalized anchor from the SLASHING block's own chain position. Admission,
+     * sweep, confirmation re-validation and application must all call this
+     * function so no caller-supplied later anchor can change predicate 2.
+     */
+    public static CasperService.ChainFinalityAnchor finalizedAnchorForSlashingBlock(
+            Block slashingBlock, BlockStoreInterface store, NetworkParameters params) {
+        if (slashingBlock == null || store == null || params == null) {
+            return null;
+        }
+        Block parent = slashingBlockBranchParent(slashingBlock, store);
+        if (parent == null) {
+            return null;
+        }
+        return finalizedAnchorForBranch(parent, store, params);
+    }
+
     /** Map/JSON overload of {@link #contradictsFinalizedCheckpoint(BridgeSigningRecord, CasperService.ChainFinalityAnchor, BlockStoreInterface, NetworkParameters)}. */
     public static boolean contradictsFinalizedCheckpoint(Object record,
             CasperService.ChainFinalityAnchor finalizedAnchor, BlockStoreInterface store,
@@ -656,14 +727,16 @@ public class SlashingService {
      * finalized epoch. A record for a competing checkpoint at that epoch is an
      * honest losing-fork vote when it was signed before finality, so a single
      * record whose checkpoint differs from the canonical finalized boundary is
-     * NOT slashable. Only a record that names the exact canonical finalized
+     * NOT slashable. Only a record that names the EXACT canonical finalized
      * boundary but commits a different deterministic confirmed-blocks root or
      * validator-set hash is self-contradictory evidence. Conflicting
      * checkpoints are caught by predicate 1 (two signed records).
      *
-     * <p>The finalized anchor is derived from the branch being validated; the
-     * evidence's {@code finalizedEpoch} field is ignored. Missing branch data
-     * throws {@link net.bigtai.server.data.TransientCheckException} so the
+     * <p>The finalized anchor must be derived from the SLASHING block's own
+     * chain position ({@link #finalizedAnchorForSlashingBlock}); the evidence
+     * is only slashable when its target epoch is finalized on that position.
+     * The evidence's {@code finalizedEpoch} field is ignored. Missing branch
+     * data throws {@link net.bigtai.server.data.TransientCheckException} so the
      * caller defers instead of marking the block permanently invalid.</p>
      */
     public static boolean contradictsFinalizedCheckpoint(BridgeSigningRecord record,
@@ -671,6 +744,13 @@ public class SlashingService {
             NetworkParameters params) {
         if (record == null || store == null || params == null || finalizedAnchor == null
                 || finalizedAnchor.epoch() <= 0 || finalizedAnchor.blockHash() == null) {
+            return false;
+        }
+        // F5 (2026-12-26 review): a non-light-client chain commits no bridge
+        // validator-set hash at its epoch boundaries, so bridge-sidecar
+        // evidence is deterministically not applicable there instead of
+        // deferring forever on the missing commitment.
+        if (!params.isBridgeLightClientEnabled()) {
             return false;
         }
         if (!record.structurallyValid() || !record.verifySignature()) {
@@ -711,17 +791,40 @@ public class SlashingService {
                 }
             }
             Block canonicalBlock = store.get(canonicalBoundary);
-            if (canonicalBlock != null && canonicalBlock.getTransactions() != null
+            boolean bodyPresent = canonicalBlock != null
+                    && canonicalBlock.getTransactions() != null
                     && !canonicalBlock.getTransactions().isEmpty()
-                    && canonicalBlock.getTransactions().get(0).getData() != null) {
+                    && canonicalBlock.getTransactions().get(0) != null
+                    && canonicalBlock.getTransactions().get(0).getData() != null;
+            Sha256Hash canonicalSetHash = null;
+            if (bodyPresent) {
                 RewardInfo rewardInfo = new RewardInfo().parseChecked(
                         canonicalBlock.getTransactions().get(0).getData());
-                if (rewardInfo == null || rewardInfo.getValidatorSetHash() == null) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "canonical validator-set commitment is unavailable at epoch "
-                                    + record.getEpoch());
+                canonicalSetHash = rewardInfo == null ? null
+                        : rewardInfo.getValidatorSetHash();
+                if (canonicalSetHash != null
+                        && !canonicalSetHash.equals(record.validatorSetHashValue())) {
+                    return true;
                 }
-                if (!rewardInfo.getValidatorSetHash().equals(record.validatorSetHashValue())) {
+            }
+            if (canonicalSetHash == null) {
+                // F1 (2026-12-26 review): a pruned boundary body must NOT be
+                // treated as "not conflicting". Reconstruct the canonical set
+                // hash from durable reward rows so archive and fullpruned stores
+                // reach the same verdict. A body that exists without a
+                // commitment is a deterministic invalid boundary; only genuinely
+                // missing durable chain data defers.
+                Sha256Hash expected = durableValidatorSetHashAt(store, canonicalBoundary,
+                        record.getEpoch(), chainlength);
+                if (expected == null) {
+                    if (!bodyPresent) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "canonical validator-set commitment is unavailable at epoch "
+                                        + record.getEpoch());
+                    }
+                    return false;
+                }
+                if (!expected.equals(record.validatorSetHashValue())) {
                     return true;
                 }
             }
@@ -732,6 +835,51 @@ public class SlashingService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "canonical finalized boundary facts are unreadable at epoch "
                             + record.getEpoch(), unavailable);
+        }
+    }
+
+    /**
+     * F1 (2026-12-26 review): the canonical bridge validator-set hash at a
+     * boundary derived from DURABLE chain facts (the txreward parent row plus
+     * the stake ancestry), or {@code null} when no valid commitment exists.
+     * Unreadable durable rows throw {@link TransientCheckException} so callers
+     * defer instead of treating a missing body as "not conflicting".
+     */
+    private static Sha256Hash durableValidatorSetHashAt(BlockStoreInterface store,
+            Sha256Hash canonicalBoundary, long epoch, long chainlength) {
+        if (store == null || canonicalBoundary == null || chainlength <= 0) {
+            return null;
+        }
+        Sha256Hash prevRewardHash;
+        try {
+            prevRewardHash = store.getRewardPrevBlockHash(canonicalBoundary);
+        } catch (net.bigtai.server.data.TransientCheckException transientRead) {
+            throw transientRead;
+        } catch (Exception unreadable) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "durable reward parent is unreadable at epoch " + epoch, unreadable);
+        }
+        if (prevRewardHash == null || Sha256Hash.ZERO_HASH.equals(prevRewardHash)) {
+            return null;
+        }
+        java.util.List<StakeRecord> active;
+        try {
+            active = BridgeLightClientCommitments.activeValidatorsForBoundary(
+                    store, epoch, prevRewardHash, chainlength);
+        } catch (net.bigtai.server.data.TransientCheckException transientRead) {
+            throw transientRead;
+        } catch (Exception unreadable) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "durable validator set is unreadable at epoch " + epoch, unreadable);
+        }
+        if (active == null || active.isEmpty()) {
+            return null;
+        }
+        try {
+            return BridgeValidatorSetCommitment.hashStakeRecords(active);
+        } catch (IllegalArgumentException overLimit) {
+            // An over-limit set has no valid bridge commitment: deterministic.
+            return null;
         }
     }
 

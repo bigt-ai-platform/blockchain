@@ -332,6 +332,11 @@ final class BranchTestStore implements InvocationHandler {
             }
             case "getTransactionOutput":
                 return null;
+            case "updateTransactionOutputSpent":
+            case "addUnspentTransactionOutput":
+            case "updateTransactionOutputValue":
+            case "deleteTransactionOutput":
+                return null;
             case "updateStakeSlashing": {
                 StakeRecord r = deposits.get(hex((byte[]) args[0]));
                 if (r != null) {

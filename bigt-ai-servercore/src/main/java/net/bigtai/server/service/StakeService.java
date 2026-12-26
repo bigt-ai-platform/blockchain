@@ -3712,7 +3712,16 @@ public class StakeService {
                     return false;
                 }
                 pubkey = record.signerPubkeyBytes();
-                long offenceEpoch = Math.max(0L, record.getPreviousEpoch());
+                // Same own-position anchor as applySlashing for bridge evidence.
+                evidenceAnchor = SlashingService.slashingBlockBranchAnchor(slashingBlock, store);
+                if (evidenceAnchor == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "slashing block branch anchor is unavailable for "
+                                    + slashingBlock.getHashAsString());
+                }
+                // F3 (2026-12-26 review): the deterministic TARGET epoch is the
+                // offence position; the record-supplied source epoch is not.
+                long offenceEpoch = Math.max(0L, record.getEpoch());
                 offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
                 offencePositionForGenerationCheck = offenceEpoch * slotsPerEpoch;
             } else if (Boolean.TRUE.equals(data.get("proposal"))) {
@@ -3825,7 +3834,16 @@ public class StakeService {
                     return false;
                 }
                 pubkey = record.signerPubkeyBytes();
-                long offenceEpoch = Math.max(0L, record.getPreviousEpoch());
+                // Same own-position anchor as applySlashing for bridge evidence.
+                branchAnchor = SlashingService.slashingBlockBranchAnchor(slashingBlock, store);
+                if (branchAnchor == null) {
+                    throw new net.bigtai.server.data.TransientCheckException(
+                            "slashing block branch anchor is unavailable for "
+                                    + slashingBlock.getHashAsString());
+                }
+                // F3 (2026-12-26 review): the deterministic TARGET epoch is the
+                // offence position; the record-supplied source epoch is not.
+                long offenceEpoch = Math.max(0L, record.getEpoch());
                 offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
             } else if (Boolean.TRUE.equals(data.get("proposal"))) {
                 Block b1 = parseEvidenceBeacon(data.get("beacon1"), params);
@@ -5587,14 +5605,34 @@ public class StakeService {
             }
         }
         if (data.get("bridgeSigning1") != null) {
+            // 2026-12-26 review: a block that reaches application must pass the
+            // SAME bridge re-validation it passed on admission. A mismatch is
+            // an invariant breach, never a silent no-outcome return.
+            if (networkParameters == null
+                    || !networkParameters.isBridgeLightClientEnabled()) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bridge sidecar slashing evidence is not applicable on a non-light-client chain for "
+                                + block.getHashAsString());
+            }
             // F5: bridge sidecar conflict or finalized-checkpoint
             // contradiction. The digest and both ML-DSA signatures are
             // re-verified here; the validator must be active at the record's
-            // previous epoch and the offence must not predate its generation.
+            // target epoch and the offence must not predate its generation.
             net.bigtai.core.BridgeSigningRecord record1 =
                     SlashingService.parseBridgeSigningRecord(data.get("bridgeSigning1"));
             if (record1 == null) {
-                return;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bridge sidecar evidence is malformed at application for "
+                                + block.getHashAsString());
+            }
+            // Every bridge-evidence branch check uses the SLASHING block's own
+            // chain position: the same anchor admission, sweep, confirmation
+            // validation and application evaluate, never the later beacon.
+            Sha256Hash evidenceAnchor = SlashingService.slashingBlockBranchAnchor(block, store);
+            if (evidenceAnchor == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "slashing block branch anchor is unavailable for "
+                                + block.getHashAsString());
             }
             boolean slashable;
             if (data.get("bridgeSigning2") != null) {
@@ -5603,28 +5641,28 @@ public class StakeService {
                 slashable = SlashingService.isSlashableBridgeSidecar(record1, record2,
                         store, networkParameters);
             } else {
-                Sha256Hash evidenceBranchAnchor = confirmingAnchor != null
-                        ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
-                Block branchTip = evidenceBranchAnchor == null ? null
-                        : store.get(evidenceBranchAnchor);
                 net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
-                        SlashingService.finalizedAnchorForBranch(branchTip, store,
+                        SlashingService.finalizedAnchorForSlashingBlock(block, store,
                                 networkParameters);
                 slashable = SlashingService.contradictsFinalizedCheckpoint(record1,
                         branchFinality, store, networkParameters);
             }
             if (!slashable) {
-                return; // forged / non-conflicting bridge evidence — ignore
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bridge sidecar evidence no longer validates at the block's own "
+                                + "branch position for " + block.getHashAsString());
             }
             byte[] pubkey = record1.signerPubkeyBytes();
             if (pubkey == null || pubkey.length == 0) {
-                return;
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "bridge sidecar evidence has no signer at application for "
+                                + block.getHashAsString());
             }
             long slotsPerEpoch = Math.max(1L, networkParameters.getSlotsPerEpoch());
-            long offenceEpoch = Math.max(0L, record1.getPreviousEpoch());
+            // F3 (2026-12-26 review): deterministic TARGET epoch, not the
+            // record-supplied source epoch.
+            long offenceEpoch = Math.max(0L, record1.getEpoch());
             long offencePositionBound = Math.max(0L, offenceEpoch * slotsPerEpoch - 1L);
-            Sha256Hash evidenceAnchor = confirmingAnchor != null
-                    ? branchAnchorBefore(confirmingAnchor, store) : block.getPrevBlockHash();
             AncestryFold.BranchGeneration branchGen = branchGenerationAtOffence(pubkey,
                     offencePositionBound, evidenceAnchor, store);
             boolean branchHasHistory = branchHasLifecycleEvents(store, evidenceAnchor);

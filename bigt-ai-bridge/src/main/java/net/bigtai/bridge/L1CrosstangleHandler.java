@@ -903,8 +903,10 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
 
     /**
      * Walks the branch's own reward ancestry from its anchor down to
-     * {@code chainlength}. A missing block/header or an ancestry that stops
-     * before the target defers; a block found at a different hash is the
+     * {@code chainlength}. The step is read from the block header when present
+     * and from the durable {@code txreward} row otherwise, so a fullpruned node
+     * does not defer forever on a boundary it deliberately pruned. A missing
+     * durable row defers; a chainlength that does not reach the target is the
      * caller's proven mismatch.
      */
     private Sha256Hash rewardHashAtChainlengthOnBranch(long chainlength,
@@ -916,49 +918,34 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         Sha256Hash cursor = branchAnchor;
         java.util.Set<Sha256Hash> visited = new java.util.HashSet<>();
         while (cursor != null && !Sha256Hash.ZERO_HASH.equals(cursor) && visited.add(cursor)) {
-            Block block;
+            // F2 (2026-12-26 review): durable reward step (block header or
+            // txreward row), so archive and fullpruned stores agree.
+            net.bigtai.server.service.base.SettlementReferences.RewardStep step;
             try {
-                block = store.get(cursor);
-            } catch (BlockStoreException e) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry block unreadable at epoch " + epoch + ": "
-                                + e.getMessage());
-            }
-            if (block == null) {
+                step = net.bigtai.server.service.base.SettlementReferences
+                        .rewardStep(cursor, store);
+            } catch (VerificationException.MissingDependencyException missing) {
                 throw new VerificationException.MissingDependencyException(
                         "reward ancestry block unavailable at epoch " + epoch + ": " + cursor);
+            } catch (BlockStoreException unreadable) {
+                throw new VerificationException.MissingDependencyException(
+                        "reward ancestry block unreadable at epoch " + epoch + ": "
+                                + unreadable.getMessage());
             }
-            if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+            if (step.terminal()) {
                 throw new BlockInvalidException(
                         "reward ancestry ends at genesis before checkpoint epoch " + epoch);
             }
-            if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry header unavailable at epoch " + epoch + ": " + cursor);
-            }
-            net.bigtai.core.RewardInfo info;
-            try {
-                info = new net.bigtai.core.RewardInfo()
-                        .parseChecked(block.getTransactions().get(0).getData());
-            } catch (Exception e) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry header unreadable at epoch " + epoch + ": "
-                                + e.getMessage());
-            }
-            if (info == null) {
-                throw new VerificationException.MissingDependencyException(
-                        "reward ancestry header unavailable at epoch " + epoch + ": " + cursor);
-            }
-            if (info.getChainlength() == chainlength) {
+            if (step.chainlength() == chainlength) {
                 return cursor;
             }
-            if (info.getChainlength() < chainlength) {
+            if (step.chainlength() < chainlength) {
                 throw new BlockInvalidException(
-                        "reward ancestry at chainlength " + info.getChainlength()
+                        "reward ancestry at chainlength " + step.chainlength()
                                 + " does not reach checkpoint epoch " + epoch
                                 + " (chainlength " + chainlength + ")");
             }
-            cursor = info.getPrevRewardHash();
+            cursor = step.prevRewardHash();
         }
         throw new VerificationException.MissingDependencyException(
                 "reward ancestry is incomplete before checkpoint epoch " + epoch);
@@ -969,6 +956,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         long slots = networkParameters.getSlotsPerEpoch();
         long chainlength = Math.multiplyExact(epoch, slots);
         java.util.List<net.bigtai.core.StakeRecord> active;
+        net.bigtai.core.RewardInfo committedInfo = null;
         if (epoch == 0) {
             active = net.bigtai.bridge.lightclient.BridgeProofService
                     .genesisActiveValidators(store, networkParameters);
@@ -981,19 +969,78 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 }
             }
         } else {
-            Block boundary = store.get(checkpointHash);
-            if (boundary == null) {
+            Block boundary;
+            try {
+                boundary = store.get(checkpointHash);
+            } catch (BlockStoreException e) {
                 throw new VerificationException.MissingDependencyException(
-                        "checkpoint block unavailable at epoch " + epoch + ": " + checkpointHash);
+                        "checkpoint block unreadable at epoch " + epoch + ": " + e.getMessage());
             }
-            net.bigtai.core.RewardInfo info = new net.bigtai.core.RewardInfo()
-                    .parseChecked(boundary.getTransactions().get(0).getData());
-            if (info == null || info.getPrevRewardHash() == null) {
-                throw new BlockInvalidException(
-                        "checkpoint header is unreadable at epoch " + epoch);
+            Sha256Hash prevRewardHash;
+            if (boundary != null) {
+                if (boundary.getTransactions() == null || boundary.getTransactions().isEmpty()
+                        || boundary.getTransactions().get(0) == null
+                        || boundary.getTransactions().get(0).getData() == null) {
+                    throw new BlockInvalidException(
+                            "checkpoint header is unreadable at epoch " + epoch);
+                }
+                net.bigtai.core.RewardInfo info;
+                try {
+                    info = new net.bigtai.core.RewardInfo()
+                            .parseChecked(boundary.getTransactions().get(0).getData());
+                } catch (Exception unreadableHeader) {
+                    throw new BlockInvalidException(
+                            "checkpoint header is unreadable at epoch " + epoch,
+                            unreadableHeader);
+                }
+                if (info == null || info.getPrevRewardHash() == null) {
+                    throw new BlockInvalidException(
+                            "checkpoint header is unreadable at epoch " + epoch);
+                }
+                committedInfo = info;
+                prevRewardHash = info.getPrevRewardHash();
+            } else {
+                // F2 (2026-12-26 review): the checkpoint body was pruned.
+                // Reconstruct the reward parent from the durable txreward row so
+                // archive and fullpruned stores reach the same verdict. Missing
+                // durable rows defer.
+                try {
+                    long storedLength = store.getRewardChainLength(checkpointHash);
+                    if (storedLength < 0) {
+                        throw new VerificationException.MissingDependencyException(
+                                "checkpoint reward row unavailable at epoch " + epoch
+                                        + ": " + checkpointHash);
+                    }
+                    if (storedLength != chainlength) {
+                        throw new BlockInvalidException(
+                                "checkpoint reward row at epoch " + epoch
+                                        + " is at chainlength " + storedLength
+                                        + ", not " + chainlength);
+                    }
+                    prevRewardHash = store.getRewardPrevBlockHash(checkpointHash);
+                } catch (BlockStoreException e) {
+                    throw new VerificationException.MissingDependencyException(
+                            "checkpoint reward row unreadable at epoch " + epoch + ": "
+                                    + e.getMessage());
+                }
+                if (prevRewardHash == null) {
+                    throw new VerificationException.MissingDependencyException(
+                            "checkpoint reward link unavailable at epoch " + epoch + ": "
+                                    + checkpointHash);
+                }
             }
-            active = BridgeLightClientCommitments.activeValidatorsForBoundary(
-                    store, epoch, info.getPrevRewardHash(), chainlength);
+            try {
+                active = BridgeLightClientCommitments.activeValidatorsForBoundary(
+                        store, epoch, prevRewardHash, chainlength);
+            } catch (BlockStoreException e) {
+                throw new VerificationException.MissingDependencyException(
+                        "checkpoint validator set unreadable at epoch " + epoch + ": "
+                                + e.getMessage());
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                throw new VerificationException.MissingDependencyException(
+                        "checkpoint validator set unavailable at epoch " + epoch + ": "
+                                + e.getMessage());
+            }
         }
         if (active == null || active.isEmpty()) {
             throw new BlockInvalidException(
@@ -1007,18 +1054,41 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         }
         net.bigtai.bridge.lightclient.ValidatorSetSnapshot snapshot =
                 net.bigtai.bridge.lightclient.ValidatorSetSnapshot.fromStakeRecords(active);
-        if (epoch > 0) {
-            Block boundary = store.get(checkpointHash);
-            net.bigtai.core.RewardInfo info = new net.bigtai.core.RewardInfo()
-                    .parseChecked(boundary.getTransactions().get(0).getData());
-            if (info != null && info.getValidatorSetHash() != null
-                    && !info.getValidatorSetHash().equals(snapshot.getHash())) {
-                throw new BlockInvalidException(
-                        "checkpoint validator set does not match its committed hash at epoch "
-                                + epoch);
-            }
+        if (committedInfo != null && committedInfo.getValidatorSetHash() != null
+                && !committedInfo.getValidatorSetHash().equals(snapshot.getHash())) {
+            throw new BlockInvalidException(
+                    "checkpoint validator set does not match its committed hash at epoch "
+                            + epoch);
         }
         return snapshot;
+    }
+
+    /**
+     * F4 (2026-12-26 review): true when {@code prevOut} pays any genesis-fixed
+     * bridge vault script. Pure function of the genesis-fixed script map.
+     */
+    private boolean isGenesisVaultScript(UTXO prevOut) {
+        if (prevOut == null || networkParameters == null
+                || networkParameters.getBridgeVaultScripts() == null) {
+            return false;
+        }
+        String scriptHex;
+        if (prevOut.getScript() != null) {
+            scriptHex = Utils.HEX.encode(prevOut.getScript().getProgram());
+        } else {
+            scriptHex = prevOut.getScriptHex();
+        }
+        if (scriptHex == null) {
+            return false;
+        }
+        String normalized = scriptHex.trim().toLowerCase(java.util.Locale.ROOT);
+        for (String vault : networkParameters.getBridgeVaultScripts().values()) {
+            if (vault != null
+                    && normalized.equals(vault.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void validateAnchorBurnShape(LayerAnchor.AnchorBurn burn) throws BlockInvalidException {
@@ -1659,6 +1729,17 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             }
             if (prevOut.getScript() == null || in.getScriptSig() == null) {
                 throw new BlockInvalidException("L1 CROSSTANGLE input has no script or scriptSig");
+            }
+            // F4 (2026-12-26 review): an L1 chain holds no genesis bridge vault
+            // collateral and has no confirmed burn-anchor state to bind a vault
+            // release to. A vault-script output (with or without a fabricated
+            // VaultReleaseInfo) is deterministically rejected on every L1 block
+            // type by the vault-spend policy; this is the same rule inside the
+            // CROSSTANGLE handler for direct validation.
+            if (isGenesisVaultScript(prevOut)) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE cannot spend a genesis bridge vault output: "
+                                + in.getOutpoint());
             }
             // Ownership proof: only the UTXO's owner can produce a valid scriptSig.
             in.getScriptSig().correctlySpends(tx, j, prevOut.getScript(),

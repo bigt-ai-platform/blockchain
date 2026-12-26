@@ -247,29 +247,29 @@ public final class BridgeLightClientCommitments {
             return;
         }
         try {
-            Sha256Hash parent = null;
-            long chainlength = -1L;
-            if (beacon.getTransactions() != null && !beacon.getTransactions().isEmpty()
-                    && beacon.getTransactions().get(0) != null
-                    && beacon.getTransactions().get(0).getData() != null) {
-                try {
-                    RewardInfo ri = new RewardInfo().parseChecked(
-                            beacon.getTransactions().get(0).getData());
-                    parent = ri == null ? null : ri.getPrevRewardHash();
-                    chainlength = ri == null ? -1L : ri.getChainlength();
-                } catch (Exception ignored) {
-                    parent = null;
-                }
+            // F6 (2026-12-26 review): the delta is part of confirmation, not a
+            // best-effort cache. A beacon whose reward header or delta row cannot
+            // be recorded must NOT be accepted as confirmed without it.
+            if (beacon.getTransactions() == null || beacon.getTransactions().isEmpty()
+                    || beacon.getTransactions().get(0) == null
+                    || beacon.getTransactions().get(0).getData() == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "confirmed-reference delta needs the beacon reward header for "
+                                + beacon.getHash());
             }
+            RewardInfo ri = new RewardInfo().parseChecked(
+                    beacon.getTransactions().get(0).getData());
+            if (ri == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "confirmed-reference delta beacon reward header is unreadable for "
+                                + beacon.getHash());
+            }
+            Sha256Hash parent = ri.getPrevRewardHash();
+            long chainlength = ri.getChainlength();
             if (parent == null || parent.equals(Sha256Hash.ZERO_HASH)) {
                 parent = NO_PARENT;
             } else {
-                Sha256Hash genesis = null;
-                try {
-                    genesis = genesisCheckpointHash(store, params);
-                } catch (Exception ignored) {
-                    genesis = null;
-                }
+                Sha256Hash genesis = genesisCheckpointHash(store, params);
                 if (genesis != null && genesis.equals(parent)) {
                     parent = NO_PARENT;
                 }
@@ -300,10 +300,12 @@ public final class BridgeLightClientCommitments {
             }
         } catch (UnsupportedOperationException ignored) {
             // minimal fixture store: body fallback remains
+        } catch (net.bigtai.server.data.TransientCheckException transientFailure) {
+            throw transientFailure;
         } catch (Exception e) {
-            org.slf4j.LoggerFactory.getLogger(BridgeLightClientCommitments.class)
-                    .debug("confirmed-reference delta not recorded for {}: {}",
-                            beacon.getHash(), e.getMessage());
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "confirmed-reference delta could not be recorded for " + beacon.getHash(),
+                    e);
         }
     }
 
@@ -354,6 +356,18 @@ public final class BridgeLightClientCommitments {
             }
             ConfirmDelta delta = readConfirmDelta(store, cursor);
             if (delta == null) {
+                // F6 (2026-12-26 review): rebuild from the durable per-beacon
+                // reference outcome summary (pos_state, never pruned) and walk
+                // the durable reward-parent chain before falling back to a
+                // body walk that fails on a pruned node.
+                try {
+                    if (addDurableAcceptedReferences(store, cursor, sorted,
+                            new java.util.HashSet<>())) {
+                        return sorted;
+                    }
+                } catch (BlockStoreException incomplete) {
+                    return null;
+                }
                 // Missing delta (for example a beacon confirmed before this
                 // row existed, or a reorg/prune). Fall back to the full
                 // deterministic reward-ancestry walk; if that is unavailable
@@ -513,6 +527,13 @@ public final class BridgeLightClientCommitments {
                 }
                 ConfirmDelta delta = readConfirmDelta(store, cursor);
                 if (delta == null) {
+                    // F6 (2026-12-26 review): durable rebuild from the per-beacon
+                    // reference outcome summary (pos_state, never pruned) so a
+                    // pruned node derives the same root as an archive node.
+                    if (addDurableAcceptedReferences(store, cursor, sorted,
+                            new java.util.HashSet<>())) {
+                        break;
+                    }
                     // Legacy beacon without a recorded delta: fall back to the
                     // deterministic reward-ancestry walk from here.
                     java.util.Set<Sha256Hash> confirmed =
@@ -556,6 +577,146 @@ public final class BridgeLightClientCommitments {
         Sha256Hash root = MerkleProof.computeRoot(hashes);
         ROOT_CACHE.put(cacheKey, root);
         return root;
+    }
+
+    /**
+     * F6 (2026-12-26 review): durable accepted references for a beacon, read
+     * from its branch outcome summary (pos_state, never pruned). Returns
+     * {@code null} when no summary exists at that position; a malformed or
+     * unreadable summary defers through {@code TransientCheckException}.
+     */
+    private static List<Sha256Hash> durableAcceptedReferences(BlockStoreInterface store,
+            Sha256Hash beacon) {
+        if (store == null || beacon == null) {
+            return null;
+        }
+        try {
+            return net.bigtai.server.service.base.ReferenceVerdicts
+                    .acceptedReferencesAt(store, beacon);
+        } catch (UnsupportedOperationException unsupported) {
+            return null;
+        }
+    }
+
+    /**
+     * F6 (2026-12-26 review): rebuild the references of a missing delta from
+     * durable per-beacon summaries, following the durable reward parent links
+     * (which survive body pruning) back to a snapshot, the genesis block or a
+     * pre-upgrade beacon. Returns {@code false} when the remaining ancestry
+     * cannot be reconstructed without the block bodies.
+     */
+    private static boolean addDurableAcceptedReferences(BlockStoreInterface store,
+            Sha256Hash cursor, java.util.Set<Sha256Hash> sorted,
+            java.util.Set<Sha256Hash> visited) throws BlockStoreException {
+        Sha256Hash current = cursor;
+        while (current != null && !Sha256Hash.ZERO_HASH.equals(current)
+                && visited.add(current)) {
+            List<Sha256Hash> snapshot = readCumulativeSnapshot(store, current);
+            if (snapshot != null) {
+                for (Sha256Hash hash : snapshot) {
+                    if (hash != null) {
+                        sorted.add(hash);
+                    }
+                }
+                return true;
+            }
+            List<Sha256Hash> durable = durableAcceptedReferences(store, current);
+            if (durable == null) {
+                // No durable summary at this position (a beacon confirmed before
+                // branches recorded summaries): the remaining ancestry is a
+                // legacy body walk from here.
+                try {
+                    java.util.Set<Sha256Hash> full =
+                            net.bigtai.server.service.base.SettlementReferences
+                                    .confirmedBlocksOnAncestry(current, store, Integer.MAX_VALUE);
+                    if (full == null) {
+                        return false;
+                    }
+                    for (Sha256Hash hash : full) {
+                        if (hash != null) {
+                            sorted.add(hash);
+                        }
+                    }
+                    return true;
+                } catch (net.bigtai.exception.VerificationException
+                        .MissingDependencyException missing) {
+                    throw new BlockStoreException(
+                            "confirmed-reference ancestry is incomplete at " + current, missing);
+                } catch (BlockStoreException unavailable) {
+                    throw unavailable;
+                } catch (Exception unavailable) {
+                    return false;
+                }
+            }
+            for (Sha256Hash hash : durable) {
+                if (hash != null) {
+                    sorted.add(hash);
+                }
+            }
+            Sha256Hash parent = rewardParentOf(store, current);
+            if (parent == null) {
+                long chainlength = -1L;
+                try {
+                    chainlength = store.getRewardChainLength(current);
+                } catch (UnsupportedOperationException ignored) {
+                    // fixture store: no chainlength index
+                } catch (Exception unreadable) {
+                    return false;
+                }
+                // A non-genesis beacon whose parent link is unknown leaves the
+                // tail of the ancestry unreconstructed: report incomplete
+                // instead of persisting a partial snapshot/root.
+                return chainlength <= 0L;
+            }
+            if (parent.equals(current)) {
+                return true;
+            }
+            current = parent;
+        }
+        return true;
+    }
+
+    /**
+     * F6: the durable reward parent of a beacon. The txreward row survives
+     * pruning; when it is absent (fixture or pre-reward store) fall back to the
+     * block body's RewardInfo, which is still available on an archive node.
+     */
+    private static Sha256Hash rewardParentOf(BlockStoreInterface store, Sha256Hash beacon) {
+        if (store == null || beacon == null) {
+            return null;
+        }
+        try {
+            Sha256Hash durable = store.getRewardPrevBlockHash(beacon);
+            if (durable != null) {
+                return Sha256Hash.ZERO_HASH.equals(durable) ? null : durable;
+            }
+        } catch (UnsupportedOperationException ignored) {
+            // fixture store: try the block body
+        } catch (net.bigtai.server.data.TransientCheckException unreadable) {
+            throw unreadable;
+        } catch (Exception ignored) {
+            // fall through to the block body
+        }
+        try {
+            Block body = store.get(beacon);
+            if (body == null || body.getBlockType() == BlockType.BLOCKTYPE_INITIAL
+                    || body.getTransactions() == null || body.getTransactions().isEmpty()
+                    || body.getTransactions().get(0) == null
+                    || body.getTransactions().get(0).getData() == null) {
+                return null;
+            }
+            RewardInfo rewardInfo = new RewardInfo().parseChecked(
+                    body.getTransactions().get(0).getData());
+            if (rewardInfo == null) {
+                return null;
+            }
+            Sha256Hash previous = rewardInfo.getPrevRewardHash();
+            return previous == null || Sha256Hash.ZERO_HASH.equals(previous) ? null : previous;
+        } catch (UnsupportedOperationException ignored) {
+            return null;
+        } catch (Exception unreadable) {
+            return null;
+        }
     }
 
     private static String rootCacheKey(BlockStoreInterface store, Sha256Hash boundaryHash) {

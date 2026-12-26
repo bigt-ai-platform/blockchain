@@ -977,6 +977,38 @@ public final class ReferenceVerdicts {
     }
 
     /**
+     * F6 (2026-12-26 review): the cumulative accepted-reference set recorded at
+     * {@code beacon}'s branch position, or {@code null} when no framed summary
+     * is stored there. This is a durable (pos_state) chain fact, never pruned
+     * with the block bytes, and it is the exact sum of the beacon's
+     * confirmed-reference deltas. Used to rebuild a missing delta on a pruned
+     * node instead of deferring forever.
+     */
+    public static List<Sha256Hash> acceptedReferencesAt(BlockStoreInterface store,
+            Sha256Hash beacon) {
+        if (store == null || beacon == null) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = store.getPosState(OUTCOME_SERVICE, summaryKey(beacon));
+        } catch (UnsupportedOperationException unsupported) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "reference branch summary is unreadable at " + beacon, e);
+        }
+        if (raw == null) {
+            return null;
+        }
+        Set<Sha256Hash> accepted = new LinkedHashSet<>();
+        parseSummary(new String(raw, java.nio.charset.StandardCharsets.UTF_8),
+                new HashMap<>(), accepted, new LinkedHashSet<>(), new HashMap<>(),
+                new LinkedHashSet<>());
+        return new ArrayList<>(accepted);
+    }
+
+    /**
      * Frame a summary body ({@code B|1\n} plus entry lines) with a terminal
      * sentinel and a checksum over every byte of the body. A line-boundary
      * truncation can never look like a complete summary because the terminal

@@ -123,6 +123,12 @@ public class Layer0Params extends MainNetParams {
         return true;
     }
 
+    /** F4: L0 is the chain that holds the vaults and validates burn-bound releases. */
+    @Override
+    public boolean isBridgeVaultReleaseChain() {
+        return true;
+    }
+
     /**
      * Minimal settlement set: genesis, payments, consensus, cross-chain
      * anchors and PoS lifecycle. Application payload types (USERDATA, FILE,

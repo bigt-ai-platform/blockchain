@@ -36,7 +36,14 @@ import net.bigtai.store.BlockStoreInterface;
  */
 class BridgeSidecarSlashingTest {
 
-    private final NetworkParameters params = new TestParams();
+    private final NetworkParameters params = lightClientParams();
+
+    /** F5: bridge sidecar slashing only applies on a light-client chain. */
+    private static NetworkParameters lightClientParams() {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        return params;
+    }
 
     private BridgeSigningRecord record(PQKey key, String chainId, long previousEpoch,
             Sha256Hash previousCheckpoint, long epoch, Sha256Hash checkpoint,
@@ -68,6 +75,86 @@ class BridgeSidecarSlashingTest {
                 Sha256Hash.of("cp-b".getBytes()), set, root);
         assertTrue(SlashingService.isSlashableBridgeSidecar(a, b, null, params));
         assertTrue(SlashingService.isSlashableBridgeSidecar(b, a, null, params));
+    }
+
+    @Test
+    void sourceOnlyDifferenceWithIdenticalTargetCommitmentIsNotSlashable() {
+        // F3 (2026-12-26 review): an honest source-checkpoint regression after a
+        // reorg re-signs the same target commitment. A validator restored from a
+        // snapshot (no local duty guard row) may produce such a pair; it must
+        // never be slashed.
+        PQKey key = PQKey.createNew();
+        Sha256Hash set = Sha256Hash.of("set".getBytes());
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+        Sha256Hash cp = Sha256Hash.of("cp".getBytes());
+        BridgeSigningRecord a = record(key, params.getChainId(), 0,
+                Sha256Hash.of("source-a".getBytes()), 2, cp, set, root);
+        BridgeSigningRecord b = record(key, params.getChainId(), 1,
+                Sha256Hash.of("source-b".getBytes()), 2, cp, set, root);
+        assertTrue(a.structurallyValid() && b.structurallyValid());
+        assertFalse(java.util.Arrays.equals(a.getSignature().getBytes(), b.getSignature().getBytes()));
+        assertFalse(SlashingService.isSlashableBridgeSidecar(a, b, null, params),
+                "a source-only regression with the same target commitment is not slashable");
+    }
+
+    @Test
+    void anyTargetCommitmentDifferenceAtTheSameEpochIsSlashable() {
+        PQKey key = PQKey.createNew();
+        Sha256Hash prev = Sha256Hash.of("prev".getBytes());
+        Sha256Hash set = Sha256Hash.of("set".getBytes());
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+        Sha256Hash cp = Sha256Hash.of("cp".getBytes());
+        BridgeSigningRecord base = record(key, params.getChainId(), 1, prev, 2, cp, set, root);
+        assertTrue(SlashingService.isSlashableBridgeSidecar(base,
+                record(key, params.getChainId(), 1, prev, 2,
+                        Sha256Hash.of("other-cp".getBytes()), set, root), null, params),
+                "a differing target checkpoint must be slashable");
+        assertTrue(SlashingService.isSlashableBridgeSidecar(base,
+                record(key, params.getChainId(), 1, prev, 2,
+                        cp, Sha256Hash.of("other-set".getBytes()), root), null, params),
+                "a differing validator-set hash must be slashable");
+        assertTrue(SlashingService.isSlashableBridgeSidecar(base,
+                record(key, params.getChainId(), 1, prev, 2,
+                        cp, set, Sha256Hash.of("other-root".getBytes())), null, params),
+                "a differing confirmed-blocks root must be slashable");
+    }
+
+    @Test
+    void nonAdvancingEpochRecordIsStructurallyInvalidAndNeverEvidence() {
+        PQKey key = PQKey.createNew();
+        Sha256Hash prev = Sha256Hash.of("prev".getBytes());
+        Sha256Hash set = Sha256Hash.of("set".getBytes());
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+        BridgeSigningRecord same = record(key, params.getChainId(), 2, prev, 2,
+                Sha256Hash.of("cp-a".getBytes()), set, root);
+        BridgeSigningRecord backwards = record(key, params.getChainId(), 3, prev, 2,
+                Sha256Hash.of("cp-b".getBytes()), set, root);
+        assertFalse(same.structurallyValid(), "previousEpoch == epoch is invalid");
+        assertFalse(backwards.structurallyValid(), "previousEpoch > epoch is invalid");
+        assertFalse(SlashingService.isSlashableBridgeSidecar(same, backwards, null, params));
+        assertFalse(SlashingService.contradictsFinalizedCheckpoint(same, null, null, params));
+    }
+
+    @Test
+    void nonLightClientChainBridgeEvidenceIsDeterministicallyNotApplicable() {
+        // F5 (2026-12-26 review): a disabled chain may legitimately carry no
+        // validator-set commitment at a boundary; bridge evidence there is a
+        // deterministic negative verdict, never a transient deferral.
+        TestParams disabled = new TestParams();
+        PQKey key = PQKey.createNew();
+        Sha256Hash prev = Sha256Hash.of("prev".getBytes());
+        Sha256Hash set = Sha256Hash.of("set".getBytes());
+        Sha256Hash root = Sha256Hash.of("root".getBytes());
+        BridgeSigningRecord a = record(key, disabled.getChainId(), 0, prev, 1,
+                Sha256Hash.of("cp-a".getBytes()), set, root);
+        BridgeSigningRecord b = record(key, disabled.getChainId(), 0, prev, 1,
+                Sha256Hash.of("cp-b".getBytes()), set, root);
+        assertFalse(SlashingService.isSlashableBridgeSidecar(a, b, null, disabled),
+                "a non-light-client chain has no bridge-sidecar slashing rule");
+        CasperService.ChainFinalityAnchor fin =
+                new CasperService.ChainFinalityAnchor(1L, a.checkpointHash(), 1L);
+        assertFalse(SlashingService.contradictsFinalizedCheckpoint(a, fin, null, disabled),
+                "a non-light-client chain is deterministically not applicable");
     }
 
     @Test

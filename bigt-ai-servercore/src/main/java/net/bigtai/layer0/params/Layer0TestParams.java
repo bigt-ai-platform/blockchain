@@ -60,6 +60,12 @@ public class Layer0TestParams extends TestParams {
                 "SOCIAL", distinctVaultScript("SOCIAL")));
     }
 
+    /** F4: the L0 test chain also holds the vaults and validates burn-bound releases. */
+    @Override
+    public boolean isBridgeVaultReleaseChain() {
+        return true;
+    }
+
     /** P2PKH output script of the harness vault key, hex. */
     public static String harnessVaultScript() {
         String seed = System.getProperty(TEST_VAULT_SEED_PROPERTY, TEST_VAULT_SEED_DEFAULT);

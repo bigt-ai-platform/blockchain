@@ -163,6 +163,25 @@ class BridgeCumulativeSnapshotIntegrityTest {
         }
     }
 
+    private static void plantDurableSummaries(Chain chain) {
+        StringBuilder cumulative = new StringBuilder("B|1\n");
+        for (int i = 1; i <= BEACONS; i++) {
+            cumulative.append("A|").append(chain.refAt(i)).append('\n');
+            // one durable summary per beacon (cumulative through that beacon)
+            chain.pos.put("refout\u0000sum|"
+                            + Utils.HEX.encode(chain.hashAt(i).getBytes()),
+                    net.bigtai.server.service.base.ReferenceVerdicts
+                            .frameSummary(cumulative.toString()));
+        }
+    }
+
+    private static void clearRootCache() throws Exception {
+        java.lang.reflect.Field cache = BridgeLightClientCommitments.class
+                .getDeclaredField("ROOT_CACHE");
+        cache.setAccessible(true);
+        ((Map<?, ?>) cache.get(null)).clear();
+    }
+
     private static void recordDeltas(Chain chain, BlockStoreInterface store, int from, int to)
             throws Exception {
         for (int i = from; i <= to; i++) {
@@ -250,6 +269,29 @@ class BridgeCumulativeSnapshotIntegrityTest {
                 BridgeLightClientCommitments.confirmedRootForBoundary(store,
                         chain.hashAt(BEACONS), BEACONS),
                 "C3: a legacy partial snapshot must be ignored and the exact deltas used");
+    }
+
+    @Test
+    void prunedStoreRebuildsMissingDeltaFromDurableOutcomeSummary() throws Exception {
+        // F6 (2026-12-26 review): a pruned node has no beacon bodies and no
+        // delta rows, but the durable per-beacon reference outcome summaries
+        // (pos_state) remain. It must derive the same confirmed root as an
+        // archive node walking the bodies.
+        Chain chain = new Chain(true);
+        plantDurableSummaries(chain);
+        BlockStoreInterface store = chain.store();
+        clearRootCache();
+        Sha256Hash archiveRoot = BridgeLightClientCommitments.confirmedRootForBoundary(
+                store, chain.hashAt(BEACONS), BEACONS);
+        assertEquals(expectedRoot(chain), archiveRoot, "archive body walk root");
+
+        // Drop every beacon body: only durable rows (txreward, summaries) remain.
+        chain.blocks.keySet().removeIf(h -> !h.equals(chain.genesisHash));
+        clearRootCache();
+        Sha256Hash prunedRoot = BridgeLightClientCommitments.confirmedRootForBoundary(
+                store, chain.hashAt(BEACONS), BEACONS);
+        assertEquals(archiveRoot, prunedRoot,
+                "a pruned node with durable rows derives the same confirmed root");
     }
 
     private static List<Sha256Hash> decodeSnapshot(byte[] raw) throws Exception {

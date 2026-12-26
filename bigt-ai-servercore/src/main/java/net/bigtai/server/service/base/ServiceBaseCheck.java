@@ -1298,6 +1298,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			@SuppressWarnings("unchecked")
 			Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
 			if (data.get("bridgeSigning1") != null) {
+				// F5 (2026-12-26 review): bridge sidecar commitments only exist
+				// on a light-client chain. On any other chain the evidence is
+				// deterministically invalid, never an indefinite deferral on a
+				// legitimately absent validator-set commitment.
+				if (networkParameters == null
+						|| !networkParameters.isBridgeLightClientEnabled()) {
+					throw new BlockInvalidException(
+							"SLASHING bridge sidecar proof is not applicable on a non-light-client chain");
+				}
 				net.bigtai.core.BridgeSigningRecord record1 =
 						net.bigtai.server.service.SlashingService
 								.parseBridgeSigningRecord(data.get("bridgeSigning1"));
@@ -1322,15 +1331,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					if (store == null) {
 						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
 					}
-					Sha256Hash slashAnchor = referenceSlashAnchor != null
-							? referenceSlashAnchor : block.getPrevBlockHash();
-					Block branchTip = store.get(slashAnchor);
-					if (branchTip == null) {
-						return SolidityState.fromPrevReward(block.getPrevBlockHash(), true);
-					}
+					// 2026-12-26 review: predicate 2 is evaluated at the
+					// SLASHING block's own chain position. The confirming
+					// beacon's later reward parent must never turn a block that
+					// was invalid standalone into a valid slash (or vice versa).
 					net.bigtai.server.service.CasperService.ChainFinalityAnchor branchFinality =
-							net.bigtai.server.service.SlashingService.finalizedAnchorForBranch(
-									branchTip, store, networkParameters);
+							net.bigtai.server.service.SlashingService.finalizedAnchorForSlashingBlock(
+									block, store, networkParameters);
 					if (!net.bigtai.server.service.SlashingService
 							.contradictsFinalizedCheckpoint(record1, branchFinality,
 									store, networkParameters)) {
@@ -1340,16 +1347,19 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					}
 				}
 				if (store != null) {
-					long offenceTarget = record1.getPreviousEpoch();
-					if (offenceTarget < 0) {
+					// F3 (2026-12-26 review): the offence epoch is the record's
+					// TARGET epoch, a deterministic chain position, not the
+					// record-supplied source epoch a signer could pick.
+					long offenceTarget = record1.getEpoch();
+					if (offenceTarget <= 0) {
 						throw new BlockInvalidException(
-								"SLASHING bridge proof has no previous epoch");
+								"SLASHING bridge proof has no target epoch");
 					}
 					try {
-						Sha256Hash slashAnchor = referenceSlashAnchor;
-						if (slashAnchor == null) {
-							slashAnchor = block.getPrevBlockHash();
-						}
+						// Same fixed own-position anchor as predicate 2 above.
+						Sha256Hash slashAnchor =
+								net.bigtai.server.service.SlashingService
+										.slashingBlockBranchAnchor(block, store);
 						if (!slashAppliesToActiveValidator(store, slashAnchor,
 								record1.signerPubkeyBytes(), offenceTarget)) {
 							throw new BlockInvalidException(

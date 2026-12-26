@@ -40,6 +40,23 @@ class BridgeVaultSpendPolicyTest {
     }
 
     @Test
+    void aNonReleaseChainRejectsEvenAStructurallyValidRelease() throws Exception {
+        // F4 (2026-12-26 review): an L1 chain has no confirmed burn-anchor state,
+        // so a vault-script spend with a fabricated VaultReleaseInfo is rejected
+        // deterministically instead of being accepted on the structural shape.
+        TestParams l1 = new TestParams();
+        l1.setBridgeVaultScripts(Map.of("L1", VAULT_SCRIPT));
+        Sha256Hash vaultBlock = Sha256Hash.of("vault-block-l1".getBytes());
+        USetup setup = setup(l1, BlockType.BLOCKTYPE_CROSSTANGLE, vaultBlock,
+                new VaultReleaseInfo("L1", Sha256Hash.of("anchor".getBytes()).toString(),
+                        vaultBlock + ":0", "recipient", 1000L, "bc"));
+        assertTrue(policy().isVaultOutput(setup.utxo(), l1));
+        assertFalse(policy().allowsVaultSpend(setup.block(), setup.tx(), setup.input(),
+                setup.utxo(), l1),
+                "a non-release chain must reject a vault-script spend outright");
+    }
+
+    @Test
     void aVaultSpendInATransferBlockIsRejected() throws Exception {
         TestParams params = params();
         Sha256Hash vaultBlock = Sha256Hash.of("vault-block-transfer".getBytes());
@@ -79,7 +96,12 @@ class BridgeVaultSpendPolicyTest {
     }
 
     private static TestParams params() {
-        TestParams params = new TestParams();
+        TestParams params = new TestParams() {
+            @Override
+            public boolean isBridgeVaultReleaseChain() {
+                return true;
+            }
+        };
         params.setBridgeVaultScripts(Map.of("L1", VAULT_SCRIPT, "other-chain", OTHER_SCRIPT));
         return params;
     }

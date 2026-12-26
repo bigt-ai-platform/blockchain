@@ -431,6 +431,17 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * F4 (2026-12-26 review): true on the layer-0 settlement chain that holds
+	 * the genesis-fixed bridge vaults and performs the burn-bound vault release
+	 * (Layer0Params / Layer0TestParams). Every L1 chain rejects vault-script
+	 * spends outright, because it has no confirmed burn-anchor state to bind a
+	 * release to. Genesis-fixed; every node of a chain runs the same value.
+	 */
+	public boolean isBridgeVaultReleaseChain() {
+		return false;
+	}
+
+	/**
 	 * Bridge vault scripts per L1 chain id, FIXED AT GENESIS (2026-12-19
 	 * review, item 2). A CROSSTANGLE block is fee-exempt as a protocol message
 	 * only when it pays or spends one of these scripts; the exemption is a pure
@@ -1065,6 +1076,7 @@ public abstract class NetworkParameters {
 		out.append("};");
 		out.append(canonicalPart("anchorChainSignersRequired", getAnchorChainSignersRequired()));
 		out.append(canonicalPart("anchorSignersGenesisFixed", anchorSignersGenesisFixed()));
+		out.append(canonicalPart("bridgeVaultReleaseChain", isBridgeVaultReleaseChain()));
 		out.append("bridgeVaultScripts={");
 		java.util.TreeMap<String, String> vaults = new java.util.TreeMap<>();
 		java.util.Map<String, String> vaultMap = getBridgeVaultScripts();
@@ -1195,8 +1207,9 @@ public abstract class NetworkParameters {
 				+ "singleProposer,singleProposerRotationSlots)", canonicalSlotSchedule());
 		groups.put("fees-and-fork-choice(defaultFee,forkOrderLengthLead)", canonicalFeesAndForkChoice());
 		groups.put("genesis-fixed(anchorChainPubKeys,anchorChainSignersRequired,"
-				+ "anchorSignersGenesisFixed,bridgeVaultScripts,bridgeVaultMinAmount,"
-				+ "issuanceChainPubKeys,issuanceChainSignersRequired)", canonicalGenesisFixed());
+				+ "anchorSignersGenesisFixed,bridgeVaultReleaseChain,bridgeVaultScripts,"
+				+ "bridgeVaultMinAmount,issuanceChainPubKeys,issuanceChainSignersRequired)",
+				canonicalGenesisFixed());
 		groups.put("bridge-bootstrap(bridgeBootstrapStates)",
 				canonicalBridgeBootstrapStates());
 		groups.put("rule-activation-and-block-rules(hardeningChainlength,moneyFormatChainlength,"

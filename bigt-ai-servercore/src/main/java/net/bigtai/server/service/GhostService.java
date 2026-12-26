@@ -187,12 +187,10 @@ public class GhostService {
     private net.bigtai.server.service.CasperService casperService;
 
     /**
-     * Static confirmation-gate path (no Spring-managed node state): derive the
-     * finalized anchor from the current tip's own ancestry instead of the
-     * node-local in-memory checkpoint table. Set only on the throwaway
-     * GhostService built by {@link #decideSiblingPreference}.
+     * FC-N8 / 2026-12-26 review: the fork-choice finality anchor is ALWAYS
+     * chain-derived. A node-local in-memory finalized checkpoint must never
+     * change an adoption or tie-break verdict on one node only.
      */
-    private boolean chainDerivedFinalityOnly;
 
     // @Lazy breaks the GhostService <-> SlotService cycle (SlotService uses
     // GhostService for fork choice; the proposer boost reads the slot/proposer).
@@ -1046,7 +1044,6 @@ public class GhostService {
             NetworkParameters params) {
         GhostService ghost = new GhostService();
         ghost.networkParameters = params;
-        ghost.chainDerivedFinalityOnly = true;
         return ghost.decideAdoptBranch(store, currentTip, candidateTip, totalValidators);
     }
 
@@ -1402,51 +1399,30 @@ public class GhostService {
      */
     private boolean descendsFromFinalizedAnchor(BlockStoreInterface store, Sha256Hash currentTip,
             Sha256Hash candidateTip) {
-        if (chainDerivedFinalityOnly) {
-            if (candidateTip == null || currentTip == null || store == null
-                    || networkParameters == null) {
-                return true;
-            }
-            try {
-                Block current = store.get(currentTip);
-                if (current == null) {
-                    throw new net.bigtai.server.data.TransientCheckException(
-                            "fork-choice finality tip is unavailable at " + currentTip);
-                }
-                net.bigtai.server.service.CasperService.ChainFinalityAnchor anchor =
-                        net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
-                                current, store, networkParameters.getSlotsPerEpoch());
-                if (anchor == null || anchor.blockHash() == null) {
-                    return true;
-                }
-                return net.bigtai.server.service.CasperService.descendsFrom(candidateTip,
-                        anchor.blockHash(), store);
-            } catch (net.bigtai.server.data.TransientCheckException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "chain-derived finalized-anchor descent check failed for "
-                                + candidateTip, e);
-            }
-        }
-        net.bigtai.server.service.CasperService casper = casperService;
-        if (casper == null || candidateTip == null || store == null) {
+        if (candidateTip == null || currentTip == null || store == null
+                || networkParameters == null) {
             return true;
         }
         try {
-            net.bigtai.server.service.CasperService.Checkpoint fin = casper.getLastFinalizedCheckpoint(store);
-            if (fin == null || fin.blockHash == null || store.get(fin.blockHash) == null) {
+            Block current = store.get(currentTip);
+            if (current == null) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "fork-choice finality tip is unavailable at " + currentTip);
+            }
+            net.bigtai.server.service.CasperService.ChainFinalityAnchor anchor =
+                    net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+                            current, store, networkParameters.getSlotsPerEpoch());
+            if (anchor == null || anchor.blockHash() == null) {
                 return true;
             }
-            return casper.descendsFrom(candidateTip, fin.blockHash, store);
+            return net.bigtai.server.service.CasperService.descendsFrom(candidateTip,
+                    anchor.blockHash(), store);
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
-            // H1 (2026-12-09 review): a failed descent read is not "descends".
-            // Returning true let a hybrid vote win adopt a branch finality could
-            // contradict.
             throw new net.bigtai.server.data.TransientCheckException(
-                    "finalized-anchor descent check failed for " + candidateTip, e);
+                    "chain-derived finalized-anchor descent check failed for "
+                            + candidateTip, e);
         }
     }
 
@@ -1832,7 +1808,24 @@ public class GhostService {
             if (anchor == null || anchor.blockHash == null
                     || !(fp.split.equals(anchor.blockHash)
                             || casper.descendsFrom(fp.split, anchor.blockHash, store))) {
-                anchor = casper.getLastFinalizedCheckpoint(store);
+                anchor = null;
+                if (networkParameters != null) {
+                    Block currentBlock = store.get(currentTip);
+                    if (currentBlock == null) {
+                        throw new net.bigtai.server.data.TransientCheckException(
+                                "fork-order finality tip is unavailable at " + currentTip);
+                    }
+                    net.bigtai.server.service.CasperService.ChainFinalityAnchor chainAnchor =
+                            net.bigtai.server.service.CasperService.finalizedAnchorOnAncestry(
+                                    currentBlock, store, networkParameters.getSlotsPerEpoch());
+                    if (chainAnchor != null && chainAnchor.blockHash() != null) {
+                        anchor = new net.bigtai.server.service.CasperService.Checkpoint(
+                                chainAnchor.blockHash(), chainAnchor.epoch());
+                    } else {
+                        anchor = net.bigtai.server.service.CasperService
+                                .genesisCheckpoint(store, networkParameters);
+                    }
+                }
             }
             if (anchor == null || anchor.blockHash == null) {
                 return null;

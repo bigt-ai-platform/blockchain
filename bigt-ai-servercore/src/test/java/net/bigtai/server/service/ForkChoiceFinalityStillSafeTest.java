@@ -49,6 +49,9 @@ class ForkChoiceFinalityStillSafeTest {
 
     @Test
     void aHybridMajorityCannotOverturnFinality() throws Exception {
+        net.bigtai.params.TestParams params = new net.bigtai.params.TestParams();
+        params.setSlotsPerEpoch(1L);
+        support = new GhostForkChoiceTestSupport(params);
         PQKey keyA = PQKey.createNew();
         PQKey keyB = PQKey.createNew();
         PQKey keyC = PQKey.createNew();
@@ -65,13 +68,54 @@ class ForkChoiceFinalityStillSafeTest {
         support.embedVote(support.candidateVoteHolder(), keyB, support.candidateMid.getHash(), 11);
         support.embedVote(support.currentVoteHolder(), keyC, support.current.getHash(), 12);
 
-        // Finality is on the CURRENT branch; the candidate is its sibling.
+        // Chain-derived finality on the CURRENT branch finalized epoch 2
+        // (the current-only sibling at chainlength 2); the candidate does not
+        // descend from it. No in-memory checkpoint is involved.
+        support.markFinalizedAt(support.current, 2L);
         GhostService ghost = support.ghost(
-                GhostForkChoiceTestSupport.casperFinalizedAt(support.current.getHash()));
+                GhostForkChoiceTestSupport.casperFinalizedAt(support.genesis.getHash()));
 
         assertFalse(ghost.shouldAdoptBranch(support.store(), support.current.getHash(),
                         support.candidate.getHash(), 3),
                 "a branch finality would contradict must never be adopted, whatever its votes weigh");
+    }
+
+    /**
+     * 2026-12-26 review: the production bean must ignore a stale/off-chain
+     * in-memory finalized checkpoint. The old map path vetoed the majority
+     * candidate here; the chain-derived path sees no finalized epoch and follows
+     * the votes, exactly like a fresh node.
+     */
+    @Test
+    void productionGhostIgnoresStaleInMemoryFinalizedCheckpoint() throws Exception {
+        PQKey keyA = PQKey.createNew();
+        PQKey keyB = PQKey.createNew();
+        PQKey keyC = PQKey.createNew();
+        List<StakeRecord> active = List.of(
+                GhostForkChoiceTestSupport.stake(keyA, 100),
+                GhostForkChoiceTestSupport.stake(keyB, 100),
+                GhostForkChoiceTestSupport.stake(keyC, 1));
+        support.stakeAt(support.current, active);
+        support.stakeAt(support.candidate, active);
+        support.embedVote(support.candidateVoteHolder(), keyA, support.candidateMid.getHash(), 10);
+        support.embedVote(support.candidateVoteHolder(), keyB, support.candidateMid.getHash(), 11);
+        support.embedVote(support.currentVoteHolder(), keyC, support.current.getHash(), 12);
+
+        // A stale in-memory map names the CURRENT tip as finalized; that used to
+        // forbid the candidate on this node only.
+        GhostService staleNode = support.ghost(
+                GhostForkChoiceTestSupport.casperFinalizedAt(support.current.getHash()));
+        GhostService freshNode = support.ghost(null);
+
+        assertTrue(staleNode.shouldAdoptBranch(support.store(), support.current.getHash(),
+                        support.candidate.getHash(), 3),
+                "a stale map finalized checkpoint must not veto the majority candidate");
+        assertEquals(
+                freshNode.shouldAdoptBranch(support.store(), support.current.getHash(),
+                        support.candidate.getHash(), 3),
+                staleNode.shouldAdoptBranch(support.store(), support.current.getHash(),
+                        support.candidate.getHash(), 3),
+                "stale-map node and fresh node must reach the same fork-choice verdict");
     }
 
     /**
