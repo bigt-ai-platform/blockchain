@@ -49,6 +49,10 @@ public class BeforeStartup {
 			// the current parser or transaction-size rule rejects on replay.
 			net.bigtai.server.service.ConsensusHistoryPreflight
 					.assertReplayCompatible(store, networkParameters);
+			// C3 (2026-12-26 review): refuse to start with a changed bridge
+			// bootstrap on a store that already holds light-client state.
+			net.bigtai.bridge.lightclient.BridgeLightClientStore
+					.assertStoredBootstrapMatches(store, networkParameters);
 		} finally {
 			store.close();
 		}

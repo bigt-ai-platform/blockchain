@@ -1189,10 +1189,26 @@ public final class BridgeLightClientStore {
             }
             BridgeLightClientState boot = bootstrap(params, sourceChainId);
             if (boot != null) {
-                if (out.isEmpty()
-                        || out.get(0).getEpoch() != boot.getEpoch()
-                        || !out.get(0).getCheckpointHash().equals(boot.getCheckpointHash())) {
+                if (out.isEmpty()) {
                     out.add(0, boot);
+                } else {
+                    BridgeLightClientState first = out.get(0);
+                    if (first.getEpoch() == boot.getEpoch()) {
+                        if (!sameBootstrap(first, boot)) {
+                            throw new BridgeLightClientException(
+                                    "stored branch snapshot bootstrap "
+                                            + describeBootstrap(first)
+                                            + " conflicts with configured bootstrap "
+                                            + describeBootstrap(boot));
+                        }
+                    } else if (first.getEpoch() < boot.getEpoch()) {
+                        throw new BridgeLightClientException(
+                                "stored branch snapshot starts before configured bootstrap: "
+                                        + describeBootstrap(first) + " vs "
+                                        + describeBootstrap(boot));
+                    } else {
+                        out.add(0, boot);
+                    }
                 }
             }
             List<BridgeLightClientState> result =
@@ -1361,6 +1377,153 @@ public final class BridgeLightClientStore {
         List<BridgeLightClientState> states = new ArrayList<>();
         states.add(boot);
         return states;
+    }
+
+    /**
+     * C3 (2026-12-26 review): startup refusal for a changed bootstrap on a
+     * non-empty store. A branch snapshot or stored current state proves which
+     * bootstrap the chain was built from; starting with a different bootstrap
+     * on that store creates two conflicting checkpoints at the bootstrap epoch
+     * and forks every node that only has the new configuration. Refuse with a
+     * clear error instead; changing the bootstrap requires a coordinated
+     * L0+L1 reset that starts both stores empty.
+     */
+    public static void assertStoredBootstrapMatches(BlockStoreInterface store,
+            NetworkParameters params) throws BlockStoreException {
+        if (store == null || params == null || !params.isBridgeLightClientEnabled()) {
+            return;
+        }
+        java.util.Map<String, String> specs = params.getBridgeBootstrapStates();
+        if (specs == null || specs.isEmpty()) {
+            return;
+        }
+        for (String sourceChainId : new java.util.TreeSet<>(specs.keySet())) {
+            BridgeLightClientState boot;
+            try {
+                boot = bootstrap(params, sourceChainId);
+            } catch (BridgeLightClientException e) {
+                throw new BlockStoreException("bridge bootstrap preflight FAILED for "
+                        + sourceChainId + ": " + e.getMessage(), e);
+            }
+            if (boot == null) {
+                continue;
+            }
+            String mismatch = storedBootstrapMismatch(sourceChainId, boot, store);
+            if (mismatch != null) {
+                throw new BlockStoreException("bridge bootstrap preflight FAILED for "
+                        + sourceChainId + ": configured bootstrap "
+                        + describeBootstrap(boot) + " conflicts with stored " + mismatch
+                        + ". Changing the bootstrap of a running chain creates conflicting "
+                        + "light-client checkpoints and forks existing nodes. Reset L0 and "
+                        + "L1 together with fresh genesis instead.");
+            }
+            rememberBootstrap(sourceChainId, boot, store);
+        }
+    }
+
+    private static String bootstrapKey(String sourceChainId) {
+        return "bootstrap:" + sourceChainId;
+    }
+
+    private static String storedBootstrapMismatch(String sourceChainId,
+            BridgeLightClientState configured, BlockStoreInterface store)
+            throws BlockStoreException {
+        byte[] marker = store.getPosState(SERVICE, bootstrapKey(sourceChainId));
+        if (marker != null && marker.length > 0) {
+            try {
+                BridgeLightClientState stored = decode(marker);
+                return sameBootstrap(stored, configured) ? null
+                        : describeBootstrap(stored);
+            } catch (Exception malformed) {
+                return "<unreadable stored bootstrap marker>";
+            }
+        }
+        byte[] currentRaw = store.getPosState(SERVICE, currentKey(sourceChainId));
+        if (currentRaw != null && currentRaw.length > 0) {
+            try {
+                BridgeLightClientState current = decode(currentRaw);
+                if (current != null && current.getEpoch() == configured.getEpoch()
+                        && !sameBootstrap(current, configured)) {
+                    return describeBootstrap(current);
+                }
+                if (current != null && current.getEpoch() < configured.getEpoch()) {
+                    return "state at epoch " + current.getEpoch() + ":"
+                            + current.getCheckpointHash();
+                }
+            } catch (Exception ignoredMalformedCurrent) {
+                // malformed local state is not a clean preflight pass
+                return "<unreadable stored current state>";
+            }
+        }
+        for (String prefix : new String[] {
+                "branch_a:" + sourceChainId + ":", "branch_i:" + sourceChainId + ":" }) {
+            java.util.Map<String, byte[]> rows =
+                    store.getPosStateByServicePrefix(SERVICE, prefix);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            for (byte[] raw : rows.values()) {
+                if (raw == null || raw.length == 0) {
+                    continue;
+                }
+                SnapshotRecord record;
+                try {
+                    record = decodeSnapshotRecord(raw);
+                } catch (Exception ignoredMalformedSnapshot) {
+                    continue;
+                }
+                if (!record.full && !record.legacyFull) {
+                    continue;
+                }
+                if (record.states == null || record.states.isEmpty()) {
+                    continue;
+                }
+                BridgeLightClientState stored = record.states.get(0);
+                if (!sameBootstrap(stored, configured)) {
+                    return describeBootstrap(stored);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void rememberBootstrap(String sourceChainId,
+            BridgeLightClientState boot, BlockStoreInterface store) {
+        try {
+            BlockStoreInterface writable =
+                    net.bigtai.server.service.base.ReferenceVerdicts.writableStore(store);
+            if (writable == null) {
+                writable = store;
+            }
+            writable.savePosState(SERVICE, bootstrapKey(sourceChainId), encode(boot));
+        } catch (Exception ignoredWrite) {
+            // The marker is a speed-up and a future mismatch proof; the
+            // startup scan above already enforced the stored/bootstrap match.
+        }
+    }
+
+    private static boolean sameBootstrap(BridgeLightClientState stored,
+            BridgeLightClientState configured) {
+        if (stored == null || configured == null) {
+            return false;
+        }
+        return stored.getEpoch() == configured.getEpoch()
+                && java.util.Objects.equals(stored.getCheckpointHash(),
+                        configured.getCheckpointHash())
+                && stored.getValidatorSet() != null
+                && configured.getValidatorSet() != null
+                && stored.getValidatorSet().getHash()
+                        .equals(configured.getValidatorSet().getHash());
+    }
+
+    private static String describeBootstrap(BridgeLightClientState state) {
+        if (state == null) {
+            return "<null>";
+        }
+        return "epoch " + state.getEpoch() + " checkpoint "
+                + state.getCheckpointHash() + " validator-set "
+                + (state.getValidatorSet() == null ? "<null>"
+                        : state.getValidatorSet().getHash());
     }
 
     /**
