@@ -26,6 +26,34 @@ This is not a plan to make fees a token sale or to change BIG's monetary policy.
 Fees remain denominated in BIG and are paid through the native BIG
 input-minus-output surplus unless a future approved design changes that.
 
+## 1.1 Review outcome: simpler and fairer v1
+
+The first draft was too complicated for a first change. It exposed seven
+weight terms, ten chain parameters, a dynamic base fee, storage rent, package
+CPFP, replacement-by-fee and EVM gas mapping all at once. That is hard for
+validators to audit, hard for wallets to predict and likely to produce
+parameter disputes or consensus bugs.
+
+This revision makes v1 deliberately small:
+
+- One billable-weight formula with four inputs: canonical bytes, persistent
+  data bytes, signature operations and deterministic execution units.
+- Two user-facing numbers: a minimum fee floor (`minFeeFloor`, usually the
+  current 1000 BIG) and a fee rate per 1000 weight (`feeRatePerKb`). All other
+  weights are fixed constants of the fee policy version.
+- Fees are still paid as the BIG surplus of the transaction. Overpayment is
+  returned as normal BIG change.
+- No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
+  and no fee-asset change in v1.
+- Small ordinary payments pay the same floor as today. Large data, heavy
+  signature use and expensive execution pay proportionally more.
+- Fees go to the shared validator reward pool, not to a hidden operator.
+- The wallet computes the fee automatically. Users see one network fee and
+  one total; they do not choose weight terms, sigops or storage parameters.
+
+The concrete rules are in section 5. The more complex features remain listed
+later as separate future work, not hidden parts of the first rollout.
+
 ## 2. Current fee system and resource limits
 
 The current tree has a mix of simple native fees and an unfinished Ethereum-like
@@ -55,8 +83,8 @@ Existing review notes already identify related risks:
   path.
 - `FeeService` is disconnected from consensus and should not be treated as a
   working EIP-1559 implementation.
-- The mempool has a count cap and FIFO queues but no fee-rate ordering,
-  fee-based eviction, or package-aware ancestor selection.
+- The mempool has a count cap and FIFO queues but no fee-rate ordering or
+  fee-based eviction.
 
 ## 3. Threat model and what must be protected
 
@@ -102,182 +130,175 @@ working.
 
 ## 5. Recommended model
 
-### 5.1 Resource weight
+### 5.1 Simple billable weight
 
-Define one deterministic integer weight for every transaction. Do not use
-wall-clock timing, node load or database latency in consensus. Use only fields
-that every node derives identically from the transaction and chain state.
+Use one deterministic integer weight. Every node computes it from the
+canonical transaction and chain state. Do not use wall-clock timing, node load
+or database latency in consensus.
 
 ```text
-weight(tx) =
-    W_BASE
-  + W_BYTE  * canonicalSerializedBytes(tx)
-  + W_DATA  * dataPayloadBytes(tx)
-  + W_IO    * (inputCount + outputCount)
-  + W_SIGOP * sigOpCount(tx)
-  + W_STATE * persistentStateBytes(tx)
-  + W_EXEC  * deterministicExecutionUnits(tx)
+weight(tx) = canonicalTxBytes
+           + persistentPayloadBytes
+           + 64 * sigOps
+           + executionUnits
 ```
 
-All constants are non-negative integers defined in the chain fee schedule. The
-serialization used for weight must be the canonical transaction encoding, not
-the cached mutation-size field.
+Definitions:
 
-Initial weight terms:
+- **canonicalTxBytes** is the transaction's canonical serialized byte length.
+  It already prices inputs, outputs, signatures and ordinary memo bytes.
+- **persistentPayloadBytes** is the bytes of data that will be stored beyond
+  the transaction's immediate UTXO effect: `USERDATA`, `FILE`, token metadata,
+  order or contract payload, user data, notes and similar rows. It is counted
+  a second time so persistent storage costs more than transient bytes. The
+  exact classification is a fixed table in the fee policy version.
+- **64 * sigOps** is a fixed signature-verification allowance. It is a
+  protocol constant in v1, not a per-node setting. PQ signatures are large and
+  expensive, and this makes many-signature transactions pay more even when
+  their script bytes are small.
+- **executionUnits** is deterministic native work where a safe counter exists,
+  such as matched order work, and EVM gas mapped by a fixed scale in the EVM
+  alignment phase. If no safe counter exists, use a fixed class weight and a
+  hard cap. Never estimate by wall-clock timing.
 
-- `W_BASE`: fixed per-transaction overhead, prevents zero-weight dust.
-- `W_BYTE`: covers block storage, P2P relay and block propagation.
-- `W_DATA`: covers arbitrary `data`, memo, user-data, file, token metadata and
-  contract payload bytes. Payload bytes get a larger weight than ordinary
-  serialized bytes because they are stored and indexed.
-- `W_IO`: covers UTXO lookup, input scripts, output inserts and index writes.
-- `W_SIGOP`: covers script signature verification. PQ signatures are much
-  larger and more expensive than small hashes, so signature operations need
-  meaningful weight.
-- `W_STATE`: covers persistent rows created or updated, not just transaction
-  bytes: UTXO entries, token rows, order rows, userdata rows, anchor or vault
-  rows, stake rows, contract receipts and EVM code or storage. This is the key
-  storage-protection term.
-- `W_EXEC`: covers deterministic native execution where a bounded unit exists,
-  such as matched order work or EVM gas. If no safe deterministic unit exists,
-  use a conservative class weight and a hard cap rather than timing.
-
-The actual constants must be calibrated from measurements in Phase 0. They are
-chain parameters, not node properties.
+This is deliberately simpler than the first draft. There are no separate
+`W_IO`, `W_BASE`, `W_HEADER` or per-field parameters. Input/output count is
+covered by canonical bytes, persistent storage gets one clear surcharge,
+signatures get one fixed constant and execution gets one deterministic term.
 
 ### 5.2 Fee formula
 
-Fee is still the BIG surplus of a transaction:
+Fee is still the BIG surplus of the transaction:
 
 ```text
 rawBigSurplus = sum(BIG inputs) - sum(BIG outputs)
 nonFeeBigBurn = declared order/contract escrow + bridge burn
 feeSurplus = max(0, rawBigSurplus - nonFeeBigBurn)
 
-weightFee = ceil(weight(tx) * minFeeRate / WEIGHT_UNIT)
+weightFee = ceil(weight(tx) * feeRatePerKb / 1000)
 requiredFee = max(minFeeFloor, weightFee)
 ```
 
-`minFeeRate` is in BIG minor units per `WEIGHT_UNIT` weight. `minFeeFloor` can
-retain the existing `defaultFee` value for small ordinary payments, but it is
-not the only fee. A transaction above the weight threshold must pay the larger
+`minFeeFloor` is normally the current `defaultFee` of 1000 BIG. `feeRatePerKb`
+is the only market rate parameter in v1, in BIG minor units per 1000 weight.
+A small ordinary payment whose weight fee is below the floor pays the floor.
+A large data, many-signature or execution-heavy transaction pays the larger
 weight fee.
 
 Rules:
 
-- Fee is paid in BIG, as a surplus of BIG inputs over outputs. A token transfer
-  with no BIG input cannot pay the fee and must include a BIG fee input.
+- Fee is paid in BIG as the surplus of BIG inputs over outputs. A token
+  transfer with no BIG input cannot pay the fee and must include a BIG fee
+  input or use an approved fee sponsor.
 - Escrow and bridge burns are never counted as fee revenue. Preserve the
   existing `declaredBigEscrow` and `BridgeBurnFeePolicy` separation.
-- All arithmetic uses `BigInteger` until the final bounded value. Check for
-  overflow and reject a weight or fee overflow before accepting a block.
-- A transaction cannot pay less than its required fee by splitting into
-  several inputs or by attaching a fee in a separate transaction. Each
-  non-exempt transaction pays its own fee; one payer cannot cover a batch.
-- On a `defaultFee = 0` fee-free chain, the schedule is explicitly disabled and
-  transactions are zero-fee as today, for example `L1-SOCIAL`. Do not
-  accidentally apply a paid-chain floor to a fee-free chain.
+- All arithmetic uses `BigInteger` until the final bounded value. Reject a
+  weight or fee overflow before accepting a block.
+- Every non-exempt transaction pays its own fee. One payer cannot cover a
+  whole batch, and splitting a payment into several inputs does not avoid the
+  fee.
+- On a `defaultFee = 0` chain, the schedule is explicitly disabled and
+  transactions remain zero-fee, for example `L1-SOCIAL`.
+- There is no base fee, burn, rent or tip in v1. The fee is predictable from
+  the transaction and the two chain numbers.
 
-### 5.3 Block and transaction resource ceilings
+### 5.3 Simple resource ceilings
 
-Fees do not replace hard ceilings. Without ceilings, a very cheap fee rate can
-still consume unbounded disk and CPU.
-
-Add consensus chain parameters for:
+Fees do not replace hard limits. Keep the existing consensus caps and add only
+the limits needed to stop cheap large-payload abuse:
 
 ```text
 maxTxBytes
-maxTxWeight
-maxTxDataBytes
+maxTxPersistentBytes
 maxBlockBytes
+maxBlockPersistentBytes
 maxBlockWeight
-maxBlockDataBytes
-maxStateBytesPerBlock
-maxBlockSigOps
-maxExecutedSigOps
 ```
 
-Use the existing 20 MiB block limit as a safety ceiling only after confirming
-the expected validator hardware. The public network's current batch policy
-(250 transactions and 2 MiB) is much smaller and is partly node-configurable.
-The long-term consensus ceiling should be aligned with the smallest supported
-validator, not set to the largest test configuration.
+Keep the existing `MAX_BLOCK_SIGOPS` and `MAX_EXECUTED_SIGOPS` checks. The public
+network's current batch policy (250 transactions and 2 MiB) is much smaller than
+the 20 MiB consensus ceiling, partly node-configurable. The eventual consensus
+ceiling should fit the smallest supported validator, not the largest test
+machine. Changing those ceilings is a separate consensus decision.
 
-At minimum:
+Rules:
 
-- every transaction has a weight and data-byte cap;
-- every block has a total weight, data-byte and state-byte cap;
-- signature and executed-sigop caps remain;
-- `USERDATA`, `FILE`, order, contract and EVM payloads have per-transaction and
-  per-block data caps, not just a 1 MiB transaction limit;
-- a batch block cannot exceed the same ceiling as a non-batch block;
-- the producer and every verifier enforce the same ceilings and fee rule.
+- A transaction and a block must meet both byte and weight limits.
+- Persistent payload bytes have their own per-transaction and per-block cap in
+  addition to the general byte cap.
+- Batch blocks and non-batch blocks use the same ceilings. A producer must not
+  create a block that a verifier rejects.
+- The producer and every verifier compute the same weight and the same fee.
 
-Changing any consensus ceiling is a consensus change. Do not make the cap a
-node-local property if two nodes could disagree on a block.
+### 5.4 Simple mempool selection
 
-### 5.4 Mempool and block selection
+Use fee rate only, with the simplest fair ordering:
 
-Make the mempool a fee-rate market:
+1. Reject a transaction whose fee surplus is below `requiredFee`, or that
+   exceeds byte or weight caps.
+2. Order pending transactions by `feeSurplus / weight` from high to low.
+3. When the mempool is full, evict the lowest fee-rate transaction first, but
+   never evict a parent while a selected child depends on it.
+4. Build blocks by highest fee-rate order subject to block weight, byte,
+   persistent-byte, sigop and per-type limits.
+5. Keep per-token batch grouping and all stablecoin, order and contract policy
+   checks. A high fee never bypasses policy.
 
-1. Reject transactions below `minRelayFeeRate` and `minFeeFloor`.
-2. Store a derived fee rate: `feeSurplus / weight` using integer comparison.
-3. When the mempool is full, evict the lowest fee-rate transactions first,
-   after respecting dependency packages.
-4. When a block or batch is built, select highest fee-rate packages first,
-   subject to block weight, data, sigop and per-type constraints. Preserve
-   parent-before-child order when a child pays a parent's fee (CPFP).
-5. Add fee-based replacement only if the dapp/wallet needs it. RBF must require
-   a higher fee rate and an explicit opt-in flag; do not silently replace a
-   confirmed or non-opt-in payment.
-6. Expose fee-rate estimation from the node or wallet using the same
-   deterministic weight function.
-7. Preserve per-token batch grouping and policy checks. A high-fee transaction
-   must not bypass stablecoin or contract policy.
+Leave CPFP, RBF and priority tips out of v1. Wallets can resubmit a transaction
+with a higher fee under a future explicitly designed replacement rule. Do not
+add a dynamic base fee until fee-rate ordering and real congestion data exist.
 
-Do not put a mutable `baseFee` in a Spring singleton. If a dynamic base fee is
-added later, it must be a deterministic chain state derived from previous block
-weight and be identical on every node and every branch.
+### 5.5 Fees are shared, not hidden
 
-### 5.5 Fee distribution and accounting
-
-For the first version keep the existing distribution model:
+Keep the existing distribution model:
 
 - fees are paid in BIG to the epoch validator reward pool;
 - escrow and bridge burns are excluded;
 - the fee pool is recomputed deterministically from confirmed blocks;
-- no new burn or treasury split is introduced.
+- no burn, no treasury split and no operator cut in v1.
 
-Changing fee distribution or burning the base fee is an economic and monetary
-policy decision. It needs a separate proposal, clearly bounded totals and
-consensus compatibility. Do not combine a fee-market change with a supply
-change.
+`SlotData.feePool` is currently a `long`. Bound the per-epoch fee total or
+reject an overflowing payout so a fee spike cannot truncate the pool. A wider
+wire field is a separate consensus change.
 
-`SlotData.feePool` is currently a `long`. Cap total per-epoch fees or define a
-bounded value so a fee spike cannot truncate the pool. If a future fee scale
-needs wider values, change the wire field only as a separate planned consensus
-change.
+### 5.6 Only protocol messages are exempt
 
-### 5.6 Protocol fee exemptions
+A transaction is fee-exempt only when its block has the exact authorized
+protocol shape and the handler verifies authorization. Never exempt by data
+class name alone.
 
-Keep exemptions narrow and explicit. A protocol action is exempt only if the
-block has the exact authorized shape and the handler verifies its authorization.
-Never inspect only a data class name.
+Audit the existing exemptions: epoch-start beacon rewards, stake/exit/slashing
+messages, cross-chain anchors, bridge light-client updates, vault spends,
+protocol mints, and bridge burns themselves. An exempt message does not make
+other transactions in the same block free. Every exempt path has a hard size
+and weight cap.
 
-Expected exempt or specially handled paths to audit:
+### 5.7 Easy to use and fair
 
-- epoch-start beacon rewards and reward transactions;
-- stake, exit and slashing protocol messages;
-- cross-chain anchors, peg-in/peg-out, bridge light-client updates and
-  bridge-related vault spends;
-- bridge burn amounts themselves, which are collateral, not fees;
-- order opening and contract events with declared BIG escrow, where only the
-  attached fee is revenue;
-- input-less protocol mints, which must still have size, weight and block caps.
+User-facing rules:
 
-An exempt block gets no free extra transactions. A block carrying a fee-exempt
-message plus an ordinary transfer must charge the ordinary transfer. Add tests
-for every exemption shape.
+- The wallet estimates the fee from the same policy. The user sees one
+  `Network fee` amount and one total before signing. The wallet adds BIG change
+  and never asks the user to compute weight or sigops.
+- For a small ordinary payment the fee stays at today's floor. Only large,
+  data-heavy, signature-heavy or execution-heavy transactions pay more.
+- Overpayment is returned as BIG change. There is no forced tip in v1.
+- A token-only customer needs a small BIG fee input or a fee sponsor. The
+  wallet or issuer must make this explicit and funded; do not silently fail a
+  stablecoin payment because the user has no BIG.
+- Fees go to all validators through the existing epoch pool, not to a single
+  block producer or platform account. That keeps the fee market fair across
+  block producers.
+- Rejection messages must state the required fee for that transaction, not just
+  `NoFeeException`. The asset API and wallet show the estimated fee and any
+  sponsor.
+- A fee-free chain stays visibly fee-free. No hidden global fee schedule is
+  applied to `L1-SOCIAL` or test chains.
+
+Fairness is proportional: a user who consumes one ordinary transfer pays the
+floor; a user who stores megabytes or runs expensive code pays for that extra
+resource. Small users do not subsidize large data, and no user pays a dynamic
+spike before the chain has real congestion data.
 
 ## 6. Storage protection
 
@@ -323,46 +344,52 @@ endowment or rent model needs a separate plan.
 
 Serialized bytes undercount database cost. Each UTXO, index row, user-data
 row, order row or contract receipt has row headers, indexes, WAL and backup
-amplification. Calibrate `W_STATE` from measured database growth per 1,000
-transactions, not from payload length alone. Use conservative multipliers and
-document expected disk growth per block.
+amplification. Calibrate persistent-byte weighting from measured database
+growth per 1,000 transactions, not from payload length alone. Use conservative
+multipliers and document expected disk growth per block.
 
 ## 7. EVM and contract execution
 
 The EVM path charges internal gas in EVM state, but the native block fee is a
-separate BIG fee. Decide one of:
+separate BIG fee. In v1:
 
-1. Treat EVM gas as the execution weight and map `gasUsed` into native
-   transaction weight, collecting the resulting BIG fee in the normal fee pool.
-2. Keep EVM gas as contract-level accounting and add a native base weight plus
-   data state weight for every EVM transaction.
-3. Run the EVM on a separately priced contract layer with its own fee rules and
-   expose the fee explicitly.
-
-Do not count the same gas twice or let an EVM transaction pay only an internal
-token fee while consuming free native block production and storage. Add a
-mismatch test: EVM deployment/call with low internal gas and large code or
-storage must still pay native weight and meet block limits.
+- Every EVM transaction pays native weight for bytes, persistent payload bytes,
+  sigops and a fixed execution class weight or hard cap. EVM gas limit and EVM
+  gas used remain separate contract-layer constraints.
+- Do not count EVM gas twice. Phase 4 replaces the fixed class weight with a
+  calibrated `executionUnits` mapping from `gasUsed`, tested against real
+  contract workloads.
+- If gas mapping is not ready when the native weight fee activates, keep EVM
+  block types on a fixed conservative weight or test-only. Do not let an EVM
+  transaction pay only an internal token fee while consuming free native block
+  production and storage.
+- Add a mismatch test: an EVM deployment or call with low internal gas and large
+  code or storage must still pay native weight and meet block limits.
 
 ## 8. Parameter and code shape
 
-The chain needs a versioned, genesis-defined fee schedule, not a collection of
-Spring properties. Suggested shape:
+The chain needs a small, versioned, genesis-defined fee schedule, not a
+collection of Spring properties. Suggested v1 shape:
 
 ```text
 FeeSchedule {
   version
   enabled
-  defaultFeeFloor
-  weightUnit
-  minFeeRate
-  W_BASE, W_BYTE, W_DATA, W_IO, W_SIGOP, W_STATE, W_EXEC
-  maxTxBytes, maxTxWeight, maxTxDataBytes
-  maxBlockBytes, maxBlockWeight, maxBlockDataBytes, maxStateBytesPerBlock
-  maxBlockSigOps, maxExecutedSigOps
-  exemptProtocolTypes[]
+  minFeeFloor
+  feeRatePerKb
+  maxTxBytes
+  maxTxPersistentBytes
+  maxBlockBytes
+  maxBlockPersistentBytes
+  maxBlockWeight
 }
 ```
+
+The signature constant `64 * sigOps` and the persistent-byte double count are
+fixed constants of the fee policy version. Execution units have a fixed class
+mapping in the policy version; EVM gas mapping is added in the EVM alignment
+phase. Changing these constants is a new schedule version, not a node-local
+property.
 
 Implementation direction:
 
@@ -375,14 +402,13 @@ Implementation direction:
   `ConsensusHistoryPreflight`, `BlockSaveService` and `SlotService`.
 - `bigt-ai-core/wallet`: fee estimation from the same policy; remove assumptions
   that `Coin.FEE_DEFAULT` is the entire fee.
-- `bigt-ai-servercore/store`: account for state-row weight and verify schema
-  writes for persistent data classes.
+- `bigt-ai-servercore/store`: account for persistent-byte weight and verify
+  schema writes for persistent data classes.
 - `l1-order-server` and `l1-contract-server`: order, contract and EVM paths
-  must declare deterministic execution and state units; do not leave them
-  outside the fee policy.
-- `layer0-server`: no production change without approval. Deploy the same
-  policy in test or a new genesis only after the cross-chain and L0/L1 boundary
-  tests pass.
+  declare deterministic execution units; do not leave them outside the fee
+  policy.
+- `layer0-server`: no production change without approval. Test the same policy
+  on a test chain or fresh test genesis first.
 - Remove or clearly mark `FeeService` as non-consensus if it remains as a
   diagnostic. Two fee models in the same JVM will drift.
 
@@ -411,25 +437,25 @@ not a mempool tweak.
 
 | Phase | Work | Consensus change | Exit criteria |
 |---|---|---|---|
-| 0. Measure | Profile transaction classes, serialized sizes, sigops, DB growth, CPU verification cost, mempool backlog and current fee distribution | No | Baseline report per data class; calibrated weight candidates; storage-growth per 1,000 transactions |
-| 1. Policy and tooling | Add pure weight/fee policy, fee estimator, tests and metrics; keep consensus flat fee | No | Unit and property tests for weight/fee; estimator matches policy; no producer/verifier divergence |
-| 2. Mempool market | Fee-rate admission, eviction, selection, package handling and RBF beyond consensus floor | Mempool only | High-fee package wins; low-fee spam evicted; no policy bypass; deterministic block choice |
-| 3. Consensus weight fee | Per-transaction weight fee, block weight/data/state ceilings, batch parity, exemption audit, fee pool wire cap | Yes, test chain or approved fresh genesis | Old and new blocks have explicit acceptance rules; all nodes agree; L0 negative tests pass |
-| 4. Storage and EVM alignment | Data-class caps, state weight calibration, EVM gas/native fee mapping, storage growth monitoring | Yes if consensus parameters change | Large data costs more; EVM cannot bypass native fee; per-block DB growth bounded |
-| 5. Optional dynamic base fee | Deterministic base fee from block utilization, priority tip, distribution decision | Yes, separate proposal | Strong congestion tests; no node-local state; economic and security review |
+| 0. Measure | Profile transaction classes, bytes, persistent bytes, sigops, DB growth, CPU cost, mempool backlog and current fees | No | Baseline report and simple two-number calibration (`minFeeFloor`, `feeRatePerKb`) |
+| 1. Policy and tooling | Add pure weight/fee policy, wallet estimator, required-fee error and metrics; keep consensus flat fee | No | Unit and property tests; estimator matches policy; no producer/verifier divergence |
+| 2. Mempool market | Fee-rate admission, eviction and highest-fee-rate selection; no CPFP/RBF in v1 | Mempool only | Low-fee spam evicted; high-fee transactions win; policy checks unchanged |
+| 3. Consensus weight fee | Per-transaction weight fee, block byte/persistent-byte/weight ceilings, batch parity, exemption audit and fee-pool overflow bound | Yes, test chain or approved fresh genesis | Every node agrees on fee and weight; no producer shortcut; L0 negative tests pass |
+| 4. EVM and persistent data alignment | Fixed execution-unit mapping, persistent-byte classification, EVM gas weight and storage growth monitoring | Yes if consensus parameters change | EVM cannot bypass native fee; large persistent data is priced and capped |
+| 5. Optional future work | Dynamic base fee, CPFP/RBF, storage rent or fee split | Yes, separate proposal | Only after real congestion, usage data, security and economic review |
 
 Recommendation: stop before Phase 3 until the operator explicitly approves the
-consensus change. The first deliverable should be Phase 0 measurements and a
-pure policy that can be tested without altering block acceptance on any running
-chain.
+consensus change. The first deliverable is Phase 0 measurements and a pure
+policy tested without changing block acceptance on any running chain.
 
 ## 11. Tests
 
 Consensus and policy tests:
 
-- weight is deterministic from canonical serialization and chain state;
-- fee is monotonic in bytes, data bytes, inputs, outputs, sigops, state bytes
-  and execution units;
+- weight is deterministic from canonical serialization, persistent bytes,
+  sigops and execution units;
+- fee is monotonic in canonical bytes, persistent bytes, sigops and execution
+  units;
 - zero, minimum, maximum, overflow and truncation cases;
 - large `USERDATA`, `FILE`, token metadata, order, contract and EVM payloads
   pay materially more than a small transfer;
@@ -438,7 +464,7 @@ Consensus and policy tests:
 - each non-exempt transaction in a batch pays its own fee;
 - exactly shaped protocol exemptions remain free, and adding an ordinary
   transfer to an exempt block makes that transfer pay;
-- block weight, data-byte, state-byte and sigop ceilings are checked by the
+- block byte, persistent-byte, weight and sigop ceilings are checked by the
   producer and by every verifier;
 - `defaultFee = 0` chains remain fully fee-free;
 - fee pool equals the sum of collected fee surplus, with bounded overflow;
@@ -446,15 +472,16 @@ Consensus and policy tests:
 
 Mempool and wallet tests:
 
-- low fee-rate transaction rejected below relay minimum;
-- full mempool evicts lowest fee rate first;
-- block builder selects highest fee-rate packages and preserves parent-child
-  order;
-- RBF requires higher fee rate and explicit opt-in;
+- low fee-rate transaction rejected below the required fee;
+- full mempool evicts lowest fee rate first and never evicts a parent needed by
+  a selected child;
+- block builder selects highest fee-rate order subject to block and policy
+  limits;
 - fee estimator produces a fee accepted by the node and never understates the
   required weight fee;
 - stablecoin, order, contract and bridge policy checks still run on high-fee
-  transactions.
+  transactions;
+- token-only wallet shows the BIG fee requirement or an explicit sponsor.
 
 Storage and performance tests:
 
@@ -464,63 +491,73 @@ Storage and performance tests:
 - test the largest allowed transaction and block on the smallest supported
   validator.
 
-## 12. Risks and open decisions
+## 12. Risks and simplified decisions
 
-Open decisions before coding:
+Decisions still needed before coding:
 
-1. Should the first consensus change apply to L0 production, L1-order only, or
-   both? L0 needs explicit operator approval and a fresh-genesis plan.
-2. What are the target fees for small payments, large data, contract/EVM work
-   and bridge messages? Calibrate against BIG price and validator cost.
-3. Is the initial block ceiling still 20 MiB, or should the consensus ceiling
-   align with the 2 MiB batch practice? Changing it is a separate high-risk
-   consensus change.
-4. One-time storage fee only, or a later storage rent or endowment model?
-5. Fee distribution: all to the validator epoch pool, a base-fee burn, or a
-   protocol treasury split?
-6. Should EVM gas be mapped into native weight or remain contract-level
-   accounting?
-7. Is CPFP and RBF required in the first fee market, or only fee-rate ordering
-   and eviction?
-8. Which protocol messages are strictly fee-exempt, and what is the hard cap
-   on each?
-9. How is a fee schedule changed later? Genesis only, governed parameter
-   change with a separately designed consensus rule, or off-chain coordination?
-10. What is the bounds policy for `SlotData.feePool` and per-epoch fees?
+1. Apply the first consensus change to L0 production, L1-order only, or both?
+   L0 needs explicit operator approval and a fresh-genesis plan.
+2. What are `minFeeFloor` and `feeRatePerKb` after measuring real validator
+   cost and BIG price? Start from the existing 1000 BIG floor and calibrate
+   only the extra weight rate.
+3. Should the consensus block ceiling remain 20 MiB or align with the 2 MiB
+   batch practice? This is a separate high-risk consensus decision.
+4. Is one-time storage pricing enough for v1, with hard caps, or is a later
+   storage-rent design required? Do not mix rent into v1.
+5. Keep all fees in the existing validator epoch pool, or later design a burn
+   or treasury split? Keep the pool in v1.
+6. How is EVM execution mapped into the simple weight formula? This can be a
+   fixed schedule in Phase 4, not a dynamic gas market in v1.
+7. Which protocol messages are strictly fee-exempt and what are their hard
+   caps?
+8. How is a fee schedule changed later: genesis only or a separately designed
+   governance rule?
+9. What is the overflow bound for `SlotData.feePool` and per-epoch fees?
+
+Not part of v1: dynamic base fee, CPFP, RBF, fee burn, storage rent, fee-asset
+change and variable per-validator tips. Each needs a separate proposal after
+real usage data.
 
 Main risks:
 
 - **Consensus divergence:** a node-local rate, mutable `baseFee`, differing
   serialization size or producer shortcut makes two nodes accept different
   blocks.
-- **Overpaying and exclusion:** fee spikes could hurt small payments and
-  stablecoin users; need an estimator, clear mempool metrics and perhaps
-  low-priority transaction lanes.
+- **Complexity regression:** adding more weight terms or dynamic parameters
+  before basic usage is measured makes fees unpredictable and hard to audit.
+  Keep the formula at four inputs and two chain numbers.
+- **Overpaying and exclusion:** even with a floor, high `feeRatePerKb` could
+  hurt large normal transactions; calibrate with real data and show the fee
+  before signing.
 - **Storage underpricing:** one-time fee may still be too low for indefinite
   disk growth; cap data aggressively and measure.
-- **Mempool starvation:** fee-rate ordering can break parent-child or
-  order-dependent transactions if package handling is wrong.
+- **Token-only users:** stablecoin holders may have no BIG for fees; provide a
+  funded sponsor or wallet BIG reserve, not a silent failure.
 - **Economic change:** fee burn, redistribution or high minimum fees affects
   validator revenue and BIG supply; keep separate from the first fee fix.
-- **Test churn:** many fixtures use `Coin.FEE_DEFAULT`; update them to a policy
-  or chain parameter rather than silently keeping node-local defaults.
+- **Test churn:** many fixtures use `Coin.FEE_DEFAULT`; update them to the
+  policy or chain parameter rather than silently keeping node-local defaults.
 
 ## 13. Recommendation
 
-Adopt a **Bitcoin-style resource-weighted fee** first, not a full EIP-1559
-rewrite:
+Adopt a **simple Bitcoin-style weight fee** first:
 
-1. Keep BIG as the fee asset and keep the existing fee-pool reward model.
-2. Price serialized bytes, payload data, inputs/outputs, sigops and persistent
-   state bytes, with calibrated integer weights.
-3. Add hard per-transaction and per-block weight, data and state-byte ceilings.
-4. Make the mempool fee-rate aware with eviction and package-aware selection.
-5. Require each non-exempt transaction to pay its own fee, including inside
+1. Keep BIG as the fee asset and the existing validator fee-pool distribution.
+2. Use one weight: canonical bytes + persistent bytes + 64 * sigops +
+   deterministic execution units.
+3. Charge `max(minFeeFloor, ceil(weight * feeRatePerKb / 1000))`. Small
+   ordinary payments stay at the floor; large data and expensive work pay more.
+4. Add only five simple ceilings: transaction bytes, transaction persistent
+   bytes, block bytes, block persistent bytes and block weight. Keep sigop
+   caps.
+5. Order the mempool by fee rate, with simple highest-fee-rate selection and
+   low-fee eviction. No CPFP, RBF, dynamic base fee or fee burn in v1.
+6. Require every non-exempt transaction to pay its own fee, including inside
    batch blocks, and remove producer/verifier shortcuts.
-6. Keep protocol exemptions narrow, exact-shaped and capped.
-7. Add an optional deterministic base fee only later, after measuring real
-   congestion and storage growth.
+7. Keep protocol exemptions exact-shaped and capped.
+8. Make the wallet compute and show one network fee, return BIG change and
+   provide a fee sponsor path for token-only users.
 
-Do not combine this with a block-size change, fee burn, storage rent or token
-economics change in the same step. Each one is a separate consensus or economic
-decision.
+Do not combine this with block-size reduction, fee burn, storage rent, fee
+asset change or token economics in one step. Each is a separate consensus or
+economic decision.
