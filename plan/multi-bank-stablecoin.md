@@ -132,52 +132,93 @@ circulating_supply = total_minted - total_burned
   issuer and auditor. A mismatch freezes new minting and opens an incident;
   it does not silently reduce customer balances.
 
-### 4.2 Customer mapping: stablecoin account to external bank account
+### 4.2 Customer mapping: the on-chain address is the account
 
-A customer stablecoin account is a platform account record with either:
+In the primary model the customer's stablecoin account **is an `L1-order`
+address**. For example, the customer holds `100 USD` of issuer A's token at
+address `A`. That address is the customer-facing account. There is no separate
+platform ledger account required for a self-custody customer.
 
-- a self-custody chain address, plus an off-chain bank beneficiary mapping, or
-- a custodial sub-ledger account, plus an off-chain bank beneficiary mapping
-  or a bank-provided virtual account.
-
-The mapping record is off-chain and encrypted. On chain, only an opaque
-commitment may appear, for example:
+One address maps to one external bank account for one asset:
 
 ```text
-bank_account_ref_hash = SHA-256(issuer_id || currency || bank_adapter_id ||
-                                bank_reference_token || customer_mapping_id)
+(chain_address A, asset A-USD) <-> external bank account handle
 ```
 
-Never store raw IBANs, account numbers, names, addresses, phone numbers or KYC
-documents on chain, in block metadata, logs or webhooks. The bank adapter
-vault stores the real bank details and returns a reference token to the asset
-API. The customer can have several mapped accounts but one active default per
-currency and issuer. Unlink requires a new signed consent record and blocked
-pending payouts.
+Recommended rule: use a dedicated deposit address per issuer and currency, so
+the mapping is literally one address to one bank account. If a wallet reuses
+one address for several assets, the binding key must still include `assetId`.
+A single address must never have one bank binding that silently applies to a
+different issuer's token.
 
-For direct fiat deposits, a bank partner may provide a unique virtual IBAN or
-virtual account per customer stablecoin account. The bank's deposit webhook
-then identifies the customer account from that reference, which avoids manual
-reference matching and gives a literal 1:1 account mapping. If the bank does
-not provide virtual accounts, the asset API uses bank reference matching plus
-issuer reconciliation instead.
+How the binding is created:
 
-### 4.3 Internal ledger mapping
+1. The customer opens or uses address `A` in the wallet for issuer A's USD
+   stablecoin.
+2. The issuer or its bank partner creates a dedicated virtual account, virtual
+   IBAN or bank reference for that exact address. The bank stores the bank
+   account details and links them to `A`.
+3. The wallet shows the deposit instructions and a masked bank account label.
+   The customer does not manage a separate mapping screen for every payment.
 
-The asset API keeps a double-entry sub-ledger:
+On chain, only an optional commitment is needed:
 
 ```text
-entry(mint):   debit bank_reserve_account(issuer, currency), credit
-               stablecoin_liability(issuer, currency, customer)
-entry(redeem): debit stablecoin_liability(issuer, currency, customer),
-               credit bank_payout_pending(issuer, currency, customer)
-entry(payout): debit bank_payout_pending, credit bank_reserve_account
+bindingHash = SHA-256(chain_address || asset_id || bank_adapter_id ||
+                      bank_account_token || nonce)
 ```
 
-The chain is the authoritative settlement record for on-chain tokens; the
-sub-ledger is the authoritative customer service record for custodial
-accounts. A reconciliation job proves they agree. An issuer or platform
-cannot use one side to hide a supply or reserve mismatch on the other.
+Raw IBANs, account numbers, names and KYC data cannot be published on a public
+chain. They are permanent, visible to everyone and conflict with banking
+secrecy and data protection law. The bank or issuer therefore keeps the real
+account details in its vault. The binding is enforced by the bank adapter and
+issuer: deposits for `A` mint to `A`, and a redemption burned at `A` pays only
+the external account bound to `A`.
+
+The customer sees only a normal token balance, for example `100 USD` at
+address `A`. The bank account is the cash-in and cash-out endpoint of that
+on-chain account, not a second balance the customer has to operate.
+
+Binding rules:
+
+- The bank account is bound to the address, not to whoever currently holds the
+  tokens. If the customer transfers tokens from `A` to `B`, address `B` must
+  have its own bank binding before it can redeem to fiat.
+- Changing or unlinking a bank account requires fresh consent and blocks new
+  payouts until verified. Existing pending payouts keep their original binding.
+- A signed bank binding receipt can be shown to the customer and verified by
+  the issuer. Storing the binding hash on chain is optional and is not needed
+  for consensus to validate token ownership.
+- A shared reserve account with a payment reference is a fallback when the bank
+  cannot issue virtual accounts. It is weaker UX because deposits need manual
+  or statement reference matching. Dedicated virtual accounts are the target.
+
+A full on-chain mapping of external bank account numbers is not feasible for an
+external bank. The chain can own the token and address. The bank owns the fiat
+account and the bank rail. The binding is the interface between them.
+
+### 4.3 Accounting and optional custodial mode
+
+The asset API still keeps double-entry accounting for reconciliation, but the
+accounting record is not the customer's primary stablecoin account:
+
+```text
+entry(deposit): debit bank_reserve_account(issuer, currency), credit
+                outstanding_stablecoin_liability(issuer, token, address A)
+entry(redeem):  debit outstanding_stablecoin_liability(issuer, token, address A),
+                credit bank_payout_pending(issuer, currency, address A)
+entry(payout):  debit bank_payout_pending, credit bank_reserve_account
+```
+
+For a self-custody address, the on-chain balance at `A` is authoritative and the
+accounting entry mirrors it. A separate custodial sub-ledger is optional only
+for a bank's own app or an explicitly custodial product. If offered, it must be
+labelled custodial and reconciled to the same reserve. It must not be presented
+as the default account when the customer actually holds tokens at an address.
+
+The chain is the authoritative settlement record for addresses. The accounting
+records and bank statements are the reconciliation evidence. An issuer or
+platform cannot use one side to hide a supply or reserve mismatch on the other.
 
 ## 5. Target architecture
 
@@ -187,7 +228,7 @@ cannot use one side to hide a supply or reserve mismatch on the other.
           ▼
    Stablecoin asset API
    ├─ issuer registry and asset registry
-   ├─ customer account and bank-account mapping (encrypted)
+   ├─ address-to-bank binding (encrypted, bank-side details)
    ├─ mint / redeem orchestrator
    ├─ fiat deposit and payout orchestrator
    ├─ reserve attestation service
@@ -209,9 +250,9 @@ cannot use one side to hide a supply or reserve mismatch on the other.
 - `L1-order`: issuer token issuance, reissuance mint, stablecoin transfers,
   issuer transfer policy and redeem burn. It never holds fiat and never stores
   customer bank details.
-- `asset API`: issuer KYB state, asset registry, customer accounts, encrypted
-  bank mappings, fiat orchestration, idempotency, reconciliation and operator
-  controls.
+- `asset API`: issuer KYB state, asset registry, address-to-bank bindings,
+  encrypted bank references, fiat orchestration, idempotency, reconciliation
+  and operator controls.
 - Bank adapter: one implementation per bank and rail. It isolates bank API
   dialects, credentials, webhook formats and payout retries.
 - Reserve attestor: pulls bank or trustee statements, verifies account
@@ -315,18 +356,19 @@ Rules:
 
 Reuse the existing token reissuance mints on `L1-order`:
 
-1. Customer or bank transfers fiat to the mapped reserve or virtual account.
-2. Bank adapter confirms the credit with an immutable bank reference and
-   idempotency key.
-3. Asset API verifies the issuer, reserve capacity and recipient. For a
-   custodial account, it records the customer sub-ledger credit. For
-   self-custody, it obtains the customer address or builds an unsigned
-   transaction.
+1. Customer or bank transfers fiat to the virtual account or reserve account
+   bound to the customer's address.
+2. Bank adapter confirms the credit with an immutable bank reference, the
+   resolved address and an idempotency key.
+3. Asset API verifies the issuer, reserve capacity, active address binding and
+   recipient address. The mint order records `recipient_address`. A custodial
+   product may also credit an internal customer record, but that is optional.
 4. Issuer HSM signs the reissuance block with its M-of-N mint keys. The block
    references the bank confirmation hash in `TokenKeyValues` or an approved
    attestation memo.
 5. Wait for `L1-order` finality. `notify-worker` emits a FINALIZED event.
-6. Reconciliation joins bank reference, mint tx, recipient and supply delta.
+6. Reconciliation joins bank reference, mint tx, recipient address and supply
+   delta.
 
 A bank confirmation must never be reused for a second mint. Store
 `(issuer_id, bank_reference, idempotency_key)` as unique. A bank webhook
@@ -435,7 +477,7 @@ interface:
 
 ```text
 BankAdapter {
-  createVirtualAccount(issuerId, customerMappingId, currency)
+  createVirtualAccount(issuerId, assetId, chainAddress, currency)
   getAccountBalance(reserveAccountRef)
   getStatement(reserveAccountRef, period)
   verifyDeposit(bankReference)
@@ -482,12 +524,12 @@ GET  /v1/assets?issuer=                   registry-verified assets only
 GET  /v1/assets/{assetId}
 GET  /v1/assets/{assetId}/supply
 
-# Customer accounts and bank mapping
-GET  /v1/assets/{assetId}/accounts/{accountId}
-GET  /v1/assets/{assetId}/accounts/{accountId}/history
-POST /v1/assets/{assetId}/accounts/{accountId}/bank-links
-GET  /v1/assets/{assetId}/accounts/{accountId}/bank-links
-DELETE /v1/assets/{assetId}/accounts/{accountId}/bank-links/{linkId}
+# Customer address and bank binding
+GET  /v1/assets/{assetId}/addresses/{address}
+GET  /v1/assets/{assetId}/addresses/{address}/history
+POST /v1/assets/{assetId}/addresses/{address}/bank-binding
+GET  /v1/assets/{assetId}/addresses/{address}/bank-binding
+DELETE /v1/assets/{assetId}/addresses/{address}/bank-binding
 
 # Issuer-only operations
 POST /v1/issuance/assets/{assetId}/mint
@@ -521,10 +563,10 @@ stablecoin_asset
   product_id, bank_adapter_id, reserve_account_ref_hash, status,
   profile_hash, created_at, updated_at
 
-bank_account_mapping
-  mapping_id PK, issuer_id, customer_id, currency, bank_adapter_id,
-  bank_reference_token, bank_reference_hash, status, consent_ref,
-  created_at, updated_at
+address_bank_binding
+  mapping_id PK, issuer_id, asset_id, chain_address UNIQUE per active binding,
+  currency, bank_adapter_id, bank_reference_token, bank_reference_hash,
+  status, consent_ref, created_at, updated_at
 
 reserve_account
   reserve_account_id PK, issuer_id, bank_adapter_id, currency,
@@ -537,12 +579,13 @@ reserve_attestation
 
 mint_order
   mint_order_id PK, issuer_id, token_id, bank_reference, idempotency_key,
-  amount_minor, recipient, chain_tx_hash, status, created_at, finalized_at
+  amount_minor, recipient_address, chain_tx_hash, status, created_at,
+  finalized_at
 
 redemption_order
   redemption_order_id PK, issuer_id, token_id, burn_tx_hash,
-  idempotency_key, amount_minor, bank_mapping_id, payout_id, status,
-  created_at, finalized_at
+  idempotency_key, amount_minor, source_address, binding_id, payout_id,
+  status, created_at, finalized_at
 
 fiat_payout
   payout_id PK, redemption_order_id, bank_adapter_id, idempotency_key,
@@ -569,37 +612,44 @@ payout per burn. Audit tables are append-only.
 6. Wallet and asset API resolve the new asset by registry id, issuer and
    token id. A symbol alone is never accepted.
 
-### 10.2 Fiat deposit and mint
+### 10.2 Fiat deposit and mint to an address
 
-1. Customer links or is issued a bank account mapping in the chosen currency.
-2. Customer sends fiat to the issuer reserve account or virtual account.
-3. Bank adapter receives a webhook or statement credit, verifies reference and
-   deduplicates.
-4. Asset API creates a mint order and checks issuer status, reserve capacity,
-   policy eligibility and recipient.
+1. The wallet has a target address `A` for asset A-USD. The customer binds `A`
+   to a bank account or is issued a dedicated virtual account for `A`.
+2. Customer sends fiat to the virtual account or reference shown for `A`.
+3. Bank adapter receives a webhook or statement credit, verifies that the
+   reference resolves to `A`, and deduplicates the event.
+4. Asset API creates a mint order with `recipient_address = A` and checks the
+   active binding, issuer status, reserve capacity and policy eligibility.
 5. Issuer HSM signs the reissuance block. Chain gateway submits and waits for
    FINALIZED.
-6. Asset API completes the customer sub-ledger or token delivery and emits a
-   FINALIZED notification. Reconciliation proves bank credit and mint match.
+6. The customer sees the token balance at `A`, for example `100 USD` at that
+   address. Reconciliation proves the bank credit and the mint to `A` match.
 
-### 10.3 Customer transfer
+### 10.3 Customer transfer and redemption ownership
 
-- For self-custody: customer signs an `L1-order` transfer. The issuer's policy
-  checks both input owners and output recipients at confirmation.
-- For custodial mode: asset API moves sub-ledger balances atomically and
-  accrues a net settlement instruction to the issuer reserve. The operator is
-  explicitly the custodian for that balance and must reconcile to reserve.
+- The customer signs an `L1-order` transfer from `A` to another address `B`.
+  The issuer's policy checks both input owners and output recipients at
+  confirmation.
+- The bank binding belongs to the address, not to the token. Tokens received at
+  `B` can be redeemed only after `B` has its own verified bank binding. This
+  prevents someone who receives stolen or transferred tokens from paying fiat
+  to another person's bank account.
+- A custodial mode is optional. If a bank operates an omnibus account, it must
+  be explicitly labelled custodial and reconciled to the reserve. It is not the
+  primary on-chain address model.
 
 ### 10.4 Redemption and direct fiat payout
 
-1. Customer requests redemption to a linked external bank account.
-2. Asset API validates mapping, KYC state, issuer status and policy.
-3. Customer signs a burn transaction, or the custodian burns from the
-   custodial treasury after debiting the customer sub-ledger.
+1. Customer signs a redemption from address `A` to the external bank account
+   bound to `A`.
+2. Asset API validates the active binding for `(assetId, A)`, KYC state, issuer
+   status and policy.
+3. Customer signs the burn transaction from `A`, or the custodian burns from
+   the custodial treasury after debiting the customer balance.
 4. Chain gateway waits for FINALIZED burn and records `burn_tx_hash`.
 5. Asset API creates one payout with an idempotency key derived from the burn
-   tx. Bank adapter sends fiat to the mapped external account or virtual
-   account beneficiary.
+   tx. Bank adapter sends fiat to the external account bound to `A`.
 6. Bank webhook and statement reconcile the payout. A retry checks existing
    payout status before resending.
 7. Customer sees the burn and bank payout reference in one history view.
@@ -608,8 +658,8 @@ payout per burn. Audit tables are append-only.
 
 1. Attestor fetches bank statement or balance for every reserve account.
 2. Reconciler sums on-chain circulating supply per issuer, token and currency.
-3. It compares reserve balance, outstanding mint orders, burn pending payouts
-   and customer sub-ledger liabilities.
+3. It compares reserve balance, outstanding mint orders, burn pending payouts,
+   on-chain address balances and any optional custodial sub-ledger.
 4. A difference above tolerance freezes new mint, raises an incident and keeps
    redemption processing unless a legal restriction applies.
 5. Daily or weekly signed attestation is published to the asset API and, when
@@ -698,13 +748,16 @@ Unit and property tests:
 Integration and acceptance tests:
 
 1. Bank A and company B each create a token with separate reserve accounts and
-   policies. Customer deposits fiat into A's virtual account and receives A's
-   token. Customer B receives B's token from a separate deposit.
-2. A's issuer freezes an address under A policy. B's token transfers continue.
+   policies. Customer deposits fiat into the virtual account for address `A`
+   and sees A's token at `A`. Another customer receives B's token from a
+   separate deposit at address `B`.
+2. A's issuer freezes address `A` under A policy. B's token transfers continue.
    A cannot freeze B's token.
-3. Customer transfers token to another wallet. Confirmation checks both sides.
-4. Customer redeems to a linked external bank account. The burn is FINALIZED
-   before payout. A duplicate payout request does not pay twice.
+3. Customer transfers token from `A` to a new address `C`. Confirmation checks
+   both sides. `C` must create its own bank binding before redeeming.
+4. Customer redeems from `A`. The burn is FINALIZED before payout, and fiat
+   goes only to the bank account bound to `A`. A duplicate payout request does
+   not pay twice.
 5. Bank statement reconciliation matches deposits, mint supply, burns and
    payouts per issuer and currency.
 6. Operator suspends issuer A for a missing attestation. Mint stops, existing
@@ -715,11 +768,13 @@ Integration and acceptance tests:
 
 1. **Issuer permission model:** off-chain registry only for the pilot, or an
    on-chain issuer allowlist that consensus enforces from a fresh genesis?
-2. **Custody model:** self-custody UTXO users, custodial asset API accounts,
-   or both? For a direct fiat consumer product, custodial accounts plus bank
-   virtual accounts are simpler; self-custody is a separate capability.
-3. **Account mapping:** does the bank partner provide unique virtual accounts
-   per customer or only a reserve account plus reference matching?
+2. **Custody model:** the primary model is decided: the customer holds tokens
+   at an `L1-order` address and that address is the account. Is a separate
+   custodial account product needed for a bank's own app, or can v1 be
+   address-only?
+3. **Address-to-bank mapping:** does the bank partner provide a dedicated
+   virtual account per `(assetId, address)`, or only a shared account with a
+   payment reference? How many active addresses per customer are allowed?
 4. **Currencies and rails:** which currencies, banks and rails are in the
    first pilot? Do not promise multi-currency until per-currency reserves and
    reconciliation exist.
@@ -755,8 +810,11 @@ Start with a **closed pilot on `L1-order`**:
 
 - one licensed bank issuer and one approved company issuer, each with its own
   token, HSM M-of-N keys and policy authority;
-- one fiat currency per issuer first, with a segregated reserve account and
-  bank-sandbox virtual accounts;
+- one fiat currency per issuer first, with a segregated reserve account and a
+  dedicated virtual bank account for each on-chain stablecoin address;
+- the customer's `L1-order` address is the stablecoin account, with the `100
+  USD` token balance visible at that address and the external bank account
+  bound as its cash-in and cash-out endpoint;
 - profile/registry validation and the bank adapter first, no new consensus
   block type yet;
 - reserve attestations off-chain and reconciliation enforced by the asset API
