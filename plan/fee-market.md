@@ -337,7 +337,9 @@ Today a normal transfer pays the chain parameter `defaultFee`, which is 1000
 BIG smallest units, or 0.001 BIG because BIG has 6 decimals. A fee-free chain
 such as `L1-SOCIAL` pays 0.
 
-Under the proposed v1 rule, a normal payment has no persistent payload bytes:
+Under the proposed v1 rule, a normal payment has no persistent payload bytes.
+This example is a small EC-signed or witness-stripped baseline; see 5.8a for
+the much larger PQ-signed case:
 
 ```text
 example: 500 canonical bytes, 1 output, 1 input signature (1 sigop)
@@ -364,6 +366,27 @@ byte growth, it pays for 140 weight above the 1000 allowance; at rate 10,000
 that is 1,400 units (0.0014 BIG), for a total of 501,400 units (0.5014 BIG).
 The per-output weight is a first fixed allowance; Phase 0 must measure real
 state-write and validation cost before activation.
+
+### 5.8a PQ signatures and the 0.5 BIG baseline
+
+The 500-byte, 564-weight example is a small EC-signed or witness-stripped
+baseline, not the full signed size of a PQ transaction. Java
+`Transaction.bitcoinSerializeToStream` writes the input scriptSig,
+`dataSignature`, `pqKeyBundle` and `pqSignatureBundle` when the transaction
+version is at least 2. The ML-DSA-87 signature alone is 4,627 bytes and the
+SLH-DSA-SHA2-256s signature is 29,792 bytes; the bundle caps are 8 KiB for keys
+and 64 KiB for signatures. The current signer puts the PQ signature bundle in
+the input script and also stores it at transaction level. A normal PQ-signed
+payment therefore exceeds 1000 weight and pays more than 0.5 BIG under the v1
+formula. Before claiming exact 0.5 BIG for normal payments, choose one:
+
+- measure the standard PQ transaction weight and set `includedWeight` to cover
+  it;
+- define a witness-discounted weight that excludes signature bundles, and
+  review the bandwidth and storage tradeoff explicitly; or
+- accept that a PQ-signed payment pays the excess-weight fee above 0.5 BIG.
+
+The 500-byte example must not be used as a PQ fee estimate.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
@@ -535,7 +558,9 @@ requiredFee = 500000 + ceil(chargeableWeight * feeRatePerKb / 1000)
 500,000 units is 0.5 BIG. Every non-exempt transaction pays this base, and only
 weight above 1000 pays the weight fee. The simplest 500-byte, one-output,
 one-sigop payment has weight 564, so `chargeableWeight = 0` and the fee is
-exactly 500,000 units (0.5 BIG) at any `feeRatePerKb`.
+exactly 500,000 units (0.5 BIG) at any `feeRatePerKb`. This is the
+EC/witness-stripped baseline; a normal PQ-signed payment can exceed the
+1000-weight allowance (5.8a).
 
 A 10-output transaction with the same 500-byte illustration has 9 extra outputs
 and adds 576 weight, giving at least 1140 weight before the extra output bytes
@@ -662,6 +687,64 @@ Implementation direction:
 - Remove or clearly mark `FeeService` as non-consensus if it remains as a
   diagnostic. Two fee models in the same JVM will drift.
 
+### 8.1 Cross-client parity (Java and TypeScript)
+
+The fee schedule is simple enough to port, but the current draft is not yet
+robust across Java and TypeScript unless the following are a shared contract and
+tested. There is no TS fee implementation or shared golden fee vector set in
+this repository, and the existing `PQCrossPlatformCompatTest` is disabled with a
+TODO.
+
+- **Canonical transaction bytes must be byte-for-byte identical.** Define the
+  complete wire layout: version, input/output VarInts and entries, lockTime,
+  dataClassName bytes and length, data bytes, address bytes, memo UTF-8 bytes,
+  dataSignature and version 2 PQ key/signature bundles. TS must use DataView or
+  BigInt for little-endian uint32 and VarInt, not JS bitwise operators or
+  `JSON.stringify` of a decoded object.
+- **Fix or constrain `dataClassName` encoding.** Java writes
+  `dataClassName.length()` (UTF-16 chars) but `dataClassName.getBytes()` with the
+  platform default charset. TS must not guess a charset. Require ASCII known
+  class names, or use an explicit UTF-8 byte-length rule in a new genesis, and
+  add a non-ASCII negative test.
+- **SigOps must match the Java definition.** `Transaction.getSigOpCount()`
+  sums `Script.getSigOpCount` over both input and output scripts, counts
+  multisig as 20, and ignores partial parse errors in a specific way. TS must
+  port the script chunk parser and test malformed and multisig scripts.
+- **Persistent-byte classification must be published.** TS cannot derive
+  `persistentPayloadBytes` from JSON semantics. Share the exact data-class
+  mapping and byte ranges, and expose the policy version with the estimator.
+- **Use BigInt everywhere in TS.** Fee values, input/output sums, `feeSurplus`,
+  `weight`, `feeRatePerKb`, `baseFee`, `feePool` and uint64 fields can exceed
+  `Number.MAX_SAFE_INTEGER`. Use integer ceiling arithmetic and serialize BIG
+  amounts as decimal strings or hex in APIs. Java uses BigInteger or bounded
+  long; TS must not use `Math.ceil` or floating division.
+- **Count wire outputs, not semantic payments.** `extraOutputs` is
+  `max(0, outputCount - 1)` on the canonical output list, including change,
+  token, escrow and protocol outputs. Both clients must count the same list.
+- **Fee surplus classification must match.** Bigint input minus output,
+  excluding declared escrow and bridge burn, must have one shared spec and
+  vectors. Wallet change is a normal output and is not a protocol refund.
+- **PQ signature size must match before signing.** The full PQ signature and
+  key bundles affect `canonicalTxBytes`; ML-DSA-87 is 4,627 bytes and
+  SLH-DSA-SHA2-256s is 29,792 bytes. A TS wallet must estimate the signed size
+  or sign and re-check before broadcasting, never understate the fee. If a
+  witness-discounted weight is chosen, both clients must use the same stripped
+  encoding.
+- **Version and parameter hash are part of the contract.** Java and TS must
+  load the same versioned chain policy and reject a node or RPC response with a
+  different policy version or hash. Compare fee-rate ordering by integer
+  cross-multiplication, with a deterministic tie-break.
+- **Golden vectors must run in both codebases.** Store raw transaction hex or
+  bytes plus expected `canonicalTxBytes`, output count, sigOps, persistent
+  bytes, weight, required fee and transaction/witness hash. Cover simple and
+  dual PQ transactions, version 1 and 2, multiple outputs, all persistent data
+  classes, weight 1000/1001 boundaries, max-size and overflow cases, fee-free
+  chains and malformed scripts.
+
+If TypeScript is only a wallet, a mismatch causes rejected or overpaid
+transactions. If TypeScript also validates or indexes blocks, the same mismatch
+is a consensus divergence.
+
 ## 9. Rollout and consensus constraints
 
 Fee validation changes which blocks are accepted. It is a consensus change,
@@ -708,6 +791,8 @@ Consensus and policy tests:
 - a simplest payment of weight 564 pays exactly 0.5 BIG at any fee rate;
 - weight 1000 pays exactly 0.5 BIG, and weight 1001 starts charging above it;
 - the 10-output example has extraOutputs 9 and charges only weight above 1000;
+- Java and TypeScript golden vectors match raw bytes, weight, required fee and
+  transaction/witness hash, including PQ and non-ASCII negative cases;
 - fee is monotonic in canonical bytes, persistent bytes, sigops and outputs;
 - the first output has no extra-output charge, and each additional output adds
   64 weight, including change outputs;
@@ -779,6 +864,10 @@ Main risks:
 - **Consensus divergence:** a node-local rate, mutable `baseFee`, differing
   serialization size or producer shortcut makes two nodes accept different
   blocks.
+- **Cross-client divergence:** Java and TypeScript disagree on canonical bytes,
+  sigOps, persistent bytes, PQ signature encoding or integer precision. Use
+  shared golden vectors and BigInt before a wallet or validator relies on the
+  fee.
 - **Complexity regression:** adding more weight terms or dynamic parameters
   before basic usage is measured makes fees unpredictable and hard to audit.
   Keep the formula at four inputs and two chain numbers.
