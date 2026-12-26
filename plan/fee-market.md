@@ -46,9 +46,9 @@ This revision makes v1 deliberately small:
   does not refund any BIG left in the fee surplus.
 - No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
   and no fee-asset change in v1.
-- Every non-exempt payment pays the 0.5 BIG base. The first 1000 weight is
-  included in that base; weight above 1000, extra outputs and heavy signatures
-  pay proportionally more above it.
+- Every non-exempt payment pays the 0.5 BIG base. The first 13,000 weight is
+  included in that base, which covers a standard ML-DSA-87 PQ-signed payment;
+  weight above 13,000, another output and extra signatures pay above it.
 - Fees go to the shared validator reward pool, not to a hidden operator.
 - The wallet computes the fee automatically. Users see one network fee and
   one total; they do not choose weight terms, sigops or storage parameters.
@@ -143,13 +143,18 @@ extraOutputs = max(0, outputCount - 1)
 weight(tx) = canonicalTxBytes
            + persistentPayloadBytes
            + 64 * sigOps
-           + 64 * extraOutputs
+
+includedWeight = 13000
+chargeableWeight = max(0, weight(tx) - includedWeight)
+extraOutputWeight = 64 * extraOutputs
+billableWeight = chargeableWeight + extraOutputWeight
 ```
 
 Definitions:
 
 - **canonicalTxBytes** is the transaction's canonical serialized byte length.
-  It already prices inputs, outputs, signatures and ordinary memo bytes.
+  It already prices inputs, outputs, signatures, PQ key/signature bundles and
+  ordinary memo bytes.
 - **persistentPayloadBytes** is the bytes of data that will be stored beyond
   the transaction's immediate UTXO effect: `USERDATA`, `FILE`, token metadata,
   order or contract payload, user data, notes and similar rows. It is counted
@@ -160,12 +165,16 @@ Definitions:
   expensive, and this makes many-signature transactions pay more even when
   their script bytes are small.
 - **64 * extraOutputs** is a fixed per-output processing allowance beyond the
-  first output. The 0.5 BIG base covers the first output; every additional
-  output, including change, a token recipient or an escrow output, adds 64
-  weight. Count every serialized output rather than classifying recipients
-  versus change, because classification can be gamed and every output still
-  writes state. The canonical bytes already price the serialized output size;
-  this term prices the extra validation and state-write work.
+  first output. It is charged outside the included allowance so that a
+  multi-payment transaction still pays for extra state writes even when its
+  total weight is below 13,000. Every additional output, including change, a
+  token recipient or an escrow output, adds 64 billable weight. Count every
+  serialized output rather than classifying recipients versus change, because
+  classification can be gamed and every output still writes state.
+- **includedWeight = 13000** is a provisional fixed allowance that covers the
+  measured 12,089-weight ML-DSA-87 single-input, single-output payment. It is
+  fixed by the v1 policy version, not a node property; Phase 0 must freeze the
+  measured value before activation.
 
 There is no execution-unit term in v1. `executionUnits = 0` for every
 transaction because these chains do not use EVM and no deterministic native
@@ -189,18 +198,19 @@ rawBigSurplus = sum(BIG inputs) - sum(BIG outputs)
 nonFeeBigBurn = declared order/contract escrow + bridge burn
 feeSurplus = max(0, rawBigSurplus - nonFeeBigBurn)
 
-weightFee = ceil(max(0, weight(tx) - includedWeight) * feeRatePerKb / 1000)
+weightFee = ceil(billableWeight * feeRatePerKb / 1000)
 requiredFee = baseFee + weightFee
 ```
 
 `baseFee` is proposed at 500,000 BIG smallest units (0.5 BIG). `includedWeight`
-is a fixed 1000-weight allowance in v1. `feeRatePerKb` is the only market rate
-parameter in v1, in BIG minor units per 1000 weight. The charge is additive
+is a fixed 13,000-weight allowance in v1. `feeRatePerKb` is the only market
+rate parameter in v1, in BIG minor units per 1000 weight. The charge is additive
 above the included allowance: every non-exempt transaction pays the 0.5 BIG
-base, and only weight above 1000 is charged at `feeRatePerKb`. A simplest
-one-output payment has weight 564, so it pays exactly 0.5 BIG. A multi-output,
-large-data or many-signature transaction pays 0.5 BIG plus the weight fee for
-its excess above 1000.
+base, weight above 13,000 is charged, and extra outputs are always charged
+through `64 * extraOutputs`. A simplest EC payment has weight 564 and a simple
+ML-DSA-87 PQ payment has weight 12,089, so both pay exactly 0.5 BIG. A
+dual-suite PQ payment, large-data transaction or multi-output transaction pays
+0.5 BIG plus its excess billable weight.
 
 Rules:
 
@@ -268,7 +278,7 @@ add a dynamic base fee until fee-rate ordering and real congestion data exist.
 
 Ordering caveat: `feeSurplus / weight` includes the 0.5 BIG base, so a
 minimum-fee simple payment (0.5 BIG for 564 weight) has much higher fee density
-than a minimum-fee 1 MB transaction (about 10.49 BIG for 1,000,000 weight).
+than a minimum-fee 1 MB transaction (about 10.37 BIG for 1,000,000 weight).
 This is a consequence of the fixed base, not an accident. Before activation,
 decide whether that bias toward small payments is acceptable or whether a large
 native transaction must overpay to be selected when blocks are full. Compare
@@ -307,10 +317,12 @@ User-facing rules:
 - The wallet estimates the fee from the same policy. The user sees one
   `Network fee` amount and one total before signing. The wallet adds BIG change
   and never asks the user to compute weight or sigops.
-- For a small ordinary payment whose weight is at or below 1000, the fee is
-  exactly 0.5 BIG. A transaction above 1000 weight, with multiple payment
-  outputs or with large data or signature use, pays an additional weight fee
-  for the excess above 1000.
+- For a small ordinary payment whose weight is at or below 13,000, the fee is
+  exactly 0.5 BIG. This covers the standard ML-DSA-87 PQ payment. Weight above
+  13,000, multiple payment outputs, dual-suite signatures and large data pay an
+  additional weight fee. Extra outputs are charged even when total weight is
+  under 13,000, so multi-payment transactions never avoid output processing
+  cost.
 - Overpayment is returned by the wallet as a normal BIG change output. The
   protocol treats the entire BIG input-minus-output surplus as fee; there is no
   automatic refund, so the wallet must create the change output.
@@ -339,33 +351,33 @@ such as `L1-SOCIAL` pays 0.
 
 Under the proposed v1 rule, a normal payment has no persistent payload bytes.
 This example is a small EC-signed or witness-stripped baseline; see 5.8a for
-the much larger PQ-signed case:
+the PQ-signed case, which is covered by the same 0.5 BIG base:
 
 ```text
 example: 500 canonical bytes, 1 output, 1 input signature (1 sigop)
 extraOutputs = max(0, 1 - 1) = 0
-weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop + 64 * 0
-       = 564
-chargeableWeight = max(0, 564 - 1000) = 0
+weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop = 564
+chargeableWeight = max(0, 564 - 13000) = 0
+extraOutputWeight = 64 * 0 = 0
+billableWeight = 0
 fee = 500000 + 0 = 500000 units = 0.5 BIG
 ```
 
-The base fee is 500,000 units (0.5 BIG) and includes the first 1000 weight. The
+The base fee is 500,000 units (0.5 BIG) and includes the first 13,000 weight. The
 simplest payment has weight 564, so it pays exactly 0.5 BIG at both illustrative
 `feeRatePerKb = 1000` and `feeRatePerKb = 10,000`. The rate only affects weight
-above 1000. The real `feeRatePerKb` is not chosen yet; it will be calibrated in
-Phase 0. A payment with more inputs, outputs, signature operations or data
-bytes crosses the 1000-weight allowance and pays an additional weight fee above
-the same 0.5 BIG base.
+above 13,000 and extra outputs. The real `feeRatePerKb` is not chosen yet; it
+will be calibrated in Phase 0. A payment with more inputs, outputs, signature
+operations or data bytes that pushes weight above 13,000 pays an additional
+weight fee above the same 0.5 BIG base.
 
 Multiple payments in one transaction are priced explicitly. A transaction with
-10 outputs has `extraOutputs = 9`, adding 576 weight to the 564 example if the
-canonical bytes are held constant for illustration. The real transaction also
-has more output bytes, so its weight is higher than 1140. Even ignoring that
-byte growth, it pays for 140 weight above the 1000 allowance; at rate 10,000
-that is 1,400 units (0.0014 BIG), for a total of 501,400 units (0.5014 BIG).
-The per-output weight is a first fixed allowance; Phase 0 must measure real
-state-write and validation cost before activation.
+10 outputs has `extraOutputs = 9` and `extraOutputWeight = 576`, even if its
+base weight stays under 13,000. At rate 10,000 that is 5,760 units (0.00576 BIG),
+for a total of 505,760 units (0.50576 BIG). If the ten outputs also make the
+canonical transaction large enough to cross 13,000 weight, that excess is
+charged as well. The per-output weight is a first fixed allowance; Phase 0 must
+measure real state-write and validation cost before activation.
 
 ### 5.8a PQ signatures and the 0.5 BIG baseline
 
@@ -376,17 +388,24 @@ baseline, not the full signed size of a PQ transaction. Java
 version is at least 2. The ML-DSA-87 signature alone is 4,627 bytes and the
 SLH-DSA-SHA2-256s signature is 29,792 bytes; the bundle caps are 8 KiB for keys
 and 64 KiB for signatures. The current signer puts the PQ signature bundle in
-the input script and also stores it at transaction level. A normal PQ-signed
-payment therefore exceeds 1000 weight and pays more than 0.5 BIG under the v1
-formula. Before claiming exact 0.5 BIG for normal payments, choose one:
+the input script and also stores it at transaction level.
 
-- measure the standard PQ transaction weight and set `includedWeight` to cover
-  it;
-- define a witness-discounted weight that excludes signature bundles, and
-  review the bandwidth and storage tradeoff explicitly; or
-- accept that a PQ-signed payment pays the excess-weight fee above 0.5 BIG.
+A probe of the current Java tree for a simple 1-input, 1-output payment with
+`dataClassName = TRANSFER` gives:
 
-The 500-byte example must not be used as a PQ fee estimate.
+| Signing suite | Raw canonical bytes | SigOps | Weight |
+|---|---|---|---|
+| ML-DSA-87 only (default `PQKey.createNew()`) | 12,025 | 1 | 12,089 |
+| ML-DSA-87 + SLH-DSA-SHA2-256s | 71,682 | 1 | 71,746 |
+
+The proposed `includedWeight = 13,000` covers the default ML-DSA-87 simple
+payment with margin, so that payment pays exactly 0.5 BIG. It does not cover
+the optional SLH-DSA backstop. A dual-suite payment has 58,746 weight above the
+allowance; at rate 10,000 that adds 587,460 units (0.58746 BIG), for a total of
+1.08746 BIG. If dual-suite simple payments must also pay exactly 0.5 BIG, set
+`includedWeight` near 72,000 to 75,000, but that grants much more free weight
+and needs a separate review. Phase 0 must repeat this measurement with the
+actual standard wallet transaction and freeze the allowance.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
@@ -409,9 +428,9 @@ It changes the whole fee curve, not just the minimum:
   is 0.5 BIG, not 1 BIG.
 - To keep large data priced proportionally, raise `feeRatePerKb` together with
   the base. For example, with `feeRatePerKb = 10,000`, the simplest 500-byte
-  one-signature payment stays at exactly 0.5 BIG because its weight 564 is
-  inside the included 1000-weight allowance, while a 1 MB transaction pays about
-  10.49 BIG.
+  EC payment (weight 564) and simple ML-DSA-87 PQ payment (weight 12,089) both
+  stay at exactly 0.5 BIG because their weights are inside the included
+  13,000-weight allowance, while a 1 MB transaction pays about 10.37 BIG.
 - The fiat cost depends on BIG market value. If 0.5 BIG is a meaningful amount,
   the base may block small payments; if BIG is very cheap, it may be a good
   spam floor. Do not set it without measuring BIG price and target payment size.
@@ -448,7 +467,7 @@ Illustrative cases, assuming every transaction pays the same fee:
 | Fee rule | Fee per tx | Daily gross fees | Annual gross fees |
 |---|---|---|---|
 | Current 1000-unit floor | 0.001 BIG | 8,640 BIG | 3,153,600 BIG |
-| 0.5 BIG base, simplest payment (weight 564 is inside the 1000 included weight) | 0.5 BIG | 4,320,000 BIG | 1,576,800,000 BIG |
+| 0.5 BIG base, simplest EC or ML-DSA-87 PQ payment (weight <= 13,000 included) | 0.5 BIG | 4,320,000 BIG | 1,576,800,000 BIG |
 | 1 BIG floor | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG |
 | 500-unit weight with illustrative rate 2000 and one sigop (1128 units) | 0.001128 BIG | 9,745.92 BIG | 3,557,260.8 BIG |
 | 500-unit weight with illustrative rate 10,000 and one sigop (5640 units) | 0.00564 BIG | 48,729.6 BIG | 17,786,304 BIG |
@@ -463,7 +482,7 @@ payloads, fee-rate choice, failed or rejected transactions and real TPS. If the
 ### 5.11 Is 0.01 BIG a better floor?
 
 This section compares fee floors only; the selected v1 schedule is a 0.5 BIG
-base with the first 1000 weight included and the weight fee charged only above
+base with the first 13,000 weight included and the weight fee charged only above
 that allowance (5.13), so every row below would have the excess-weight fee
 added if it were adopted.
 
@@ -508,7 +527,7 @@ TPS there are 3,153,600,000 transactions per year:
 | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG | 3.15% |
 
 These are the base-fee component only; the weight fee is added only for weight
-above the included 1000 allowance (5.13). They are gross transfers from fee
+above the included 13,000 allowance (5.13). They are gross transfers from fee
 payers to the validator reward pool, not a burn. The percentage is therefore a
 transfer share, not a supply reduction.
 Validator yield depends on how much BIG is actually staked. If 20% of supply is
@@ -536,46 +555,53 @@ security: actual TPS, staked share, validator operating cost and BIG market
 value must be measured. If average TPS is 10 instead of 100, base revenue is
 one tenth of the table.
 
-Keep the 0.5 BIG base with its included 1000 weight, and charge the weight fee
-only for excess above it, so large data and many-signature transactions pay
-more than a small payment while the simplest payment stays exactly 0.5 BIG. If
-real traffic is much lower than 100 TPS, a fixed 0.5 BIG base may need a future
-deterministic base adjustment or a reviewed fee schedule, not a silent node
-setting.
+Keep the 0.5 BIG base with its included 13,000 weight, and charge the weight
+fee only for excess above it, so large data and many-signature transactions
+pay more than a small payment while the simplest ML-DSA-87 PQ payment stays
+exactly 0.5 BIG. If real traffic is much lower than 100 TPS, a fixed 0.5 BIG
+base may need a future deterministic base adjustment or a reviewed fee
+schedule, not a silent node setting.
 
 ### 5.13 Additive 0.5 BIG base plus excess-weight fee
 
-A simplest one-payment transaction must pay exactly 0.5 BIG. To keep the base
-additive without charging weight on that payment, the base includes the first
-1000 weight:
+A simplest one-payment transaction must pay exactly 0.5 BIG. To cover a normal
+ML-DSA-87 PQ-signed payment without charging it extra, the base includes the
+first 13,000 weight:
 
 ```text
-includedWeight = 1000
+includedWeight = 13000
 chargeableWeight = max(0, weight(tx) - includedWeight)
-requiredFee = 500000 + ceil(chargeableWeight * feeRatePerKb / 1000)
+requiredFee = 500000
+            + ceil((chargeableWeight + 64 * extraOutputs) * feeRatePerKb / 1000)
 ```
 
-500,000 units is 0.5 BIG. Every non-exempt transaction pays this base, and only
-weight above 1000 pays the weight fee. The simplest 500-byte, one-output,
-one-sigop payment has weight 564, so `chargeableWeight = 0` and the fee is
-exactly 500,000 units (0.5 BIG) at any `feeRatePerKb`. This is the
-EC/witness-stripped baseline; a normal PQ-signed payment can exceed the
-1000-weight allowance (5.8a).
+500,000 units is 0.5 BIG. Every non-exempt transaction pays this base, weight
+above 13,000 pays the weight fee, and extra outputs are always charged through
+`64 * extraOutputs`. The simplest EC payment (weight 564) and the measured
+simple ML-DSA-87 PQ payment (weight 12,089) both have zero chargeable weight
+and one output, so both pay exactly 500,000 units (0.5 BIG) at any
+`feeRatePerKb`.
 
-A 10-output transaction with the same 500-byte illustration has 9 extra outputs
-and adds 576 weight, giving at least 1140 weight before the extra output bytes
-are counted. It pays for at least 140 weight above the 1000 allowance; at rate
-10,000 that is at least 1,400 units (0.0014 BIG), for a total of at least
-501,400 units (0.5014 BIG). Real canonical bytes make the fee higher.
+A dual-suite ML-DSA-87 plus SLH-DSA-SHA2-256s payment has weight 71,746. It has
+58,746 chargeable weight; at rate 10,000 that adds 587,460 units (0.58746 BIG),
+for a total of 1.08746 BIG. Covering that optional suite for 0.5 BIG would need
+`includedWeight` near 72,000 to 75,000 and a separate review of the much larger
+free allowance.
+
+A 10-output EC transaction with `extraOutputs = 9` has 576 output billable
+weight even while its base weight stays under 13,000. At rate 10,000 that adds
+5,760 units (0.00576 BIG), for a total of 505,760 units (0.50576 BIG). If its
+canonical bytes also push weight above 13,000, the excess is charged too.
 
 At 100 TPS of simplest payments, the base collects exactly 4,320,000 BIG/day
-and 1,576,800,000 BIG/year (1.58% of 100B). All excess-weight fees are added
-above this. A 1 MB transaction with weight about 1,000,000 has 999,000
-chargeable weight; at rate 10,000 its fee is 0.5 + 9.99 = 10.49 BIG.
+and 1,576,800,000 BIG/year (1.58% of 100B). All excess-weight and extra-output
+fees are added above this. A 1 MB transaction with weight about 1,000,000 has
+987,000 chargeable weight; at rate 10,000 its fee is 0.5 + 9.87 = 10.37 BIG.
 
-This is the simplest design that satisfies both constraints: 0.5 BIG is the
-base, and the simplest payment pays exactly 0.5 BIG; only transactions that
-exceed one standard payment size pay the extra weight fee.
+This is the simplest design that satisfies both constraints: a default
+ML-DSA-87 PQ payment pays exactly 0.5 BIG, and only transactions that exceed
+one standard payment envelope or add outputs pay the extra fee. Dual-suite
+SLH-DSA is optional and pays above the base unless the allowance is raised.
 
 ## 6. Storage protection
 
@@ -658,7 +684,7 @@ FeeSchedule {
 ```
 
 The signature constant `64 * sigOps`, the extra-output constant
-`64 * extraOutputs`, the fixed `includedWeight = 1000`, the persistent-byte
+`64 * extraOutputs`, the fixed `includedWeight = 13000`, the persistent-byte
 double count and `executionUnits = 0` are fixed constants of the v1 policy
 version. They must be covered by the canonical policy version and parameter
 hash along with the `FeeSchedule` fields, not supplied by node-local
@@ -738,8 +764,9 @@ TODO.
   bytes plus expected `canonicalTxBytes`, output count, sigOps, persistent
   bytes, weight, required fee and transaction/witness hash. Cover simple and
   dual PQ transactions, version 1 and 2, multiple outputs, all persistent data
-  classes, weight 1000/1001 boundaries, max-size and overflow cases, fee-free
-  chains and malformed scripts.
+  classes, weight 13000/13001 boundaries, max-size and overflow cases, fee-free
+  chains and malformed scripts. Include the measured 12,089-weight ML-DSA-87
+  vector and the 71,746-weight dual-suite vector.
 
 If TypeScript is only a wallet, a mismatch causes rejected or overpaid
 transactions. If TypeScript also validates or indexes blocks, the same mismatch
@@ -788,9 +815,12 @@ Consensus and policy tests:
 
 - weight is deterministic from canonical serialization, persistent bytes,
   sigops and output count;
-- a simplest payment of weight 564 pays exactly 0.5 BIG at any fee rate;
-- weight 1000 pays exactly 0.5 BIG, and weight 1001 starts charging above it;
-- the 10-output example has extraOutputs 9 and charges only weight above 1000;
+- a simplest EC payment of weight 564 and ML-DSA-87 PQ payment of weight 12,089
+  each pay exactly 0.5 BIG at any fee rate;
+- weight 13,000 pays exactly 0.5 BIG, and weight 13,001 starts charging above
+  it;
+- the dual-suite PQ example pays excess weight and the 10-output example pays
+  576 output weight even below 13,000;
 - Java and TypeScript golden vectors match raw bytes, weight, required fee and
   transaction/witness hash, including PQ and non-ASCII negative cases;
 - fee is monotonic in canonical bytes, persistent bytes, sigops and outputs;
@@ -839,7 +869,8 @@ Decisions still needed before coding:
    L0 needs explicit operator approval and a fresh-genesis plan.
 2. What are `baseFee` and `feeRatePerKb` after measuring real validator
    cost and BIG price? Start from the proposed 0.5 BIG base with the included
-   1000 weight and calibrate the weight rate; do not keep the current 1000-unit
+   13,000 weight and calibrate the weight rate; freeze the allowance from the
+   measured standard wallet transaction. Do not keep the current 1000-unit
    default by assumption.
 3. Should the consensus block ceiling remain 20 MiB or align with the 2 MiB
    batch practice? This is a separate high-risk consensus decision.
@@ -925,7 +956,7 @@ It is not automatically robust. These gaps must be closed before activation:
 
 The model is fair in structure:
 
-- small ordinary payments within the 1000 included weight pay exactly 0.5 BIG;
+- small ordinary payments within the 13,000 included weight pay exactly 0.5 BIG;
 - large data and many-signature transactions pay for their extra resources;
 - overpayment is handled by the wallet as a normal BIG change output; the
   protocol does not refund surplus left in the fee;
@@ -967,13 +998,14 @@ it as economically final until Phase 0 data and operator approval exist.
 Adopt a **simple Bitcoin-style weight fee** first:
 
 1. Keep BIG as the fee asset and the existing validator fee-pool distribution.
-2. Use one weight: canonical bytes + persistent bytes + 64 * sigops + 64 *
-   extra outputs. There is no execution-unit term in v1; keep EVM block types
+2. Use one weight: canonical bytes + persistent bytes + 64 * sigops. Charge
+   extra outputs separately as `64 * extraOutputs` outside the included
+   allowance. There is no execution-unit term in v1; keep EVM block types
    disabled.
-3. Charge `baseFee + ceil(max(0, weight - 1000) * feeRatePerKb / 1000)`, with
-   `baseFee` proposed at 0.5 BIG and the first 1000 weight included. The simplest
-   one-payment transaction pays exactly 0.5 BIG; large data and many-signature
-   transactions pay more above it.
+3. Charge `baseFee + ceil((max(0, weight - 13000) + 64 * extraOutputs) *
+   feeRatePerKb / 1000)`, with `baseFee` proposed at 0.5 BIG and the first
+   13,000 weight included. The simplest EC and ML-DSA-87 PQ payments pay exactly
+   0.5 BIG; dual-suite PQ, large data and multiple outputs pay more above it.
 4. Add only five simple ceilings: transaction bytes, transaction persistent
    bytes, block bytes, block persistent bytes and block weight. Keep sigop
    caps.
