@@ -1075,6 +1075,92 @@ bank/e-money instruction. A bank adapter must never debit one customer's token
 or fiat balance without the corresponding signed authorization or approved
 payment order.
 
+### 10.10 Prepayment use case: company collects EUR, customer uses either rail
+
+Use case: a company receives an upfront payment from a customer, and the
+customer can later use that value either on chain or as fiat to a real bank
+account. This is a regulated prepaid or e-money-like product when the value is
+redeemable for fiat and transferable. It is not just an internal loyalty point.
+
+Recommended structure: the licensed bank or e-money issuer holds the reserve
+and issues the stablecoin. The company is a merchant or programme partner, not
+the holder of unrestricted customer cash. If the company itself issues the
+token, it must have the appropriate licence and a bankruptcy-remote reserve
+trust. Otherwise it may be taking customer funds and issuing e-money without
+permission.
+
+Setup:
+
+1. The issuer approves the company as a merchant or programme. The company has
+a collection virtual account or reference at the bank.
+2. The customer pays 1,000 EUR to the company's virtual account with an invoice
+   or customer reference.
+3. The bank confirms the credit into the segregated reserve account. The issuer
+   mints 1,000 EUR of its token to the customer's bound address `addr_alice`.
+4. The company records deferred revenue or a settlement receivable. It does not
+   book the 1,000 EUR as unrestricted operating cash while the customer token
+   is outstanding. The reserve remains 1:1 against the token supply.
+
+Use option 1, on-chain spend:
+
+1. The customer sends the token from `addr_alice` to the company's address
+   `addr_company` (or another approved customer address) on `L1-order`.
+2. The issuer policy checks both sides, including allowlist or denylist rules.
+   A company can require an allowlist of KYB-approved merchant or customer
+   addresses if the programme is closed-loop.
+3. After finality the company has the token. It can hold it, apply the invoice
+   or prepayment credit, or redeem it to its own bank account. If the customer
+   sends to another person's address, that person needs their own verified
+   bank binding before redeeming to fiat.
+
+Use option 2, fiat to a real bank account:
+
+1. The customer requests payout from `addr_alice` to a verified external bank
+   account. The customer signs a burn of the token.
+2. After finality the issuer bank pays EUR from the reserve to the bound
+   beneficiary account. Third-party beneficiaries require the payout controls
+   above.
+3. Token supply and reserve fall together. The customer cannot keep the token
+   and also receive the fiat.
+
+Example with split use:
+
+```text
+Customer pays 1,000 EUR -> 1,000 ATL-EUR minted to addr_alice
+Customer spends 600 ATL-EUR to company address -> company holds 600
+Customer burns remaining 400 ATL-EUR -> 400 EUR paid to customer's bank
+After company redeems 600: supply 0, reserve 0
+```
+
+If the customer instead transfers 400 ATL-EUR to a friend, that friend's
+address must bind a bank account before redeeming. Supply remains 1,000 and
+the reserve remains 1,000 until the friend or company redeems or burns.
+
+Important legal and accounting rules:
+
+- If the customer can cash out to a real bank account and transfer the token to
+  other people, treat it as e-money or a regulated stablecoin, not as a
+  non-refundable store credit. Check whether redemption at par, safeguarding,
+  disclosure, complaints handling and capital rules apply.
+- The company should not spend the prepayment reserve as working capital while
+  customer tokens remain outstanding. If it needs liquidity, use a separate
+  credit facility and disclose it. Releasing the reserve without burning the
+  token breaks the 1:1 backing.
+- If the product is closed-loop and only spendable at the company, it may avoid
+  some cash-out rules but it also cannot be marketed as a redeemable stablecoin.
+  Decide the legal product before writing the wallet UI.
+- KYC/AML, sanctions, source of funds and transaction monitoring are needed for
+  company collection, on-chain transfers and external payouts. Prepaid value is
+  attractive to fraud and money mule schemes.
+- Confirm the customer understands whether unused prepayment is refundable, how
+  long it lasts, what fees apply and what happens if the company or issuer
+  fails. Consumer protection terms must match the actual reserve and legal
+  claim.
+- The company receiving a token payment should not create a second claim on
+  the same reserve. The token it receives is a claim on the issuer; its
+  redemption removes supply and the matching reserve. The customer's prepayment
+  receivable and the token balance must be reconciled, not double counted.
+
 ## 11. Chain changes by phase
 
 No change is made to L0. L0 keeps rejecting token creation and stablecoin
