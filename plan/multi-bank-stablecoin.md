@@ -1003,6 +1003,78 @@ multi-issuer stablecoin does not inherit that rail automatically. Build or
 connect to a EUR clearing layer, or keep the normal SEPA/RTGS path as the
 cross-issuer fallback.
 
+### 10.9 Dual-rail payments from a virtual bank customer account
+
+Yes, a virtual bank customer can have a payment selector with two rails. Keep
+the rails, the accounting and the legal balance separate.
+
+| Recipient | Rail | What moves | Who acts |
+|---|---|---|---|
+| Another platform customer or external wallet holding the same token | On-chain token transfer | `ATL-EUR` at source address to recipient address | Customer signs; issuer policy checks |
+| Another platform customer holding a platform fiat balance | Internal bank or e-money transfer | Platform fiat balance | Licensed bank or e-money operator debit and credit |
+| External real bank account | Fiat payout | Token burned, then EUR sent by SEPA or RTGS | Issuer or bank signs burn and executes payout |
+| Customer of another issuer | Redeem and mint, or swap and clearing | `ATL-EUR` to `MER-EUR` through a clearing leg | Both issuers or a clearing provider |
+
+**On-chain transfer.** The customer sees `100 ATL-EUR` at `addr_atlas`. To pay
+Bob, who has an `ATL-EUR` address `addr_bob_atlas`, Alice signs a transfer of
+`100 ATL-EUR` to `addr_bob_atlas`. Bob gets the token after `L1-order`
+finality. The Atlas policy checks Alice's input and Bob's output. Bob can hold
+the token, transfer it again or redeem it to his bound bank account.
+
+**Fiat transfer to a real bank account.** Alice wants Bob to receive EUR in
+his external bank account, not a token. Alice creates a payment order with
+Bob's beneficiary details and signs a burn of `100 ATL-EUR`. After finality the
+issuer or bank adapter sends 100 EUR through SEPA or RTGS to Bob's verified
+bank account. Bob does not need a wallet. Alice's token supply and Atlas's
+reserve both fall by 100 EUR. The bank payment carries a payment reference and
+an idempotency key.
+
+**Customer account and virtual bank balance.** A virtual bank customer account
+may show a fiat balance as well as token balances. Those are different
+liabilities:
+
+- A customer fiat balance is a bank or e-money claim. Paying it to another bank
+  account is a normal SEPA/RTGS payment executed by the licensed bank or
+  e-money operator.
+- A stablecoin balance is an issuer token backed by the issuer reserve. Paying
+  it to an external bank account is a redemption/burn followed by a bank payout.
+- Moving customer fiat into a stablecoin debits the customer fiat account,
+  credits the issuer reserve and mints the token. Moving back burns the token,
+  debits the reserve and credits the fiat account.
+
+Do not show both the customer fiat balance and the stablecoin balance as claims
+on the same euro reserve. That would double-count the backing. The platform
+must label which balance is debited and which legal entity owes the customer.
+
+**Own-account withdrawal versus third-party fiat payment.** A withdrawal to the
+bank account bound to the customer's address is a redemption. It can be
+low-friction because the beneficiary is already verified. Paying a different
+person's real bank account is a third-party payment: collect beneficiary name,
+IBAN or rail details, purpose, sanctions and AML checks, limits and step-up
+authentication. This capability requires a payment licence or a partner bank
+that is permitted to execute it. Do not let one `redeem` endpoint silently pay
+an arbitrary third-party account.
+
+**Which balance does Alice use?**
+
+- If Alice pays Bob's wallet `addr_bob_atlas`, use Alice's `ATL-EUR` token.
+- If Alice pays Bob's real bank account directly from her virtual bank fiat
+  balance, use the licensed bank/e-money SEPA rail. No token is burned because
+  no token was held for that payment.
+- If Alice holds only `ATL-EUR` tokens and wants Bob to receive fiat, burn the
+  tokens and let the issuer bank pay Bob's verified account.
+- If Bob is another platform customer with a platform fiat balance, the
+  platform may credit his fiat account internally and net-settle the banks. That
+  is a custodial platform transfer, not an on-chain token transfer, and must be
+  reconciled to the reserve.
+
+No rail should silently switch custody. A self-custody token at `addr_atlas`
+can move on-chain by Alice's signature or be burned to fiat after her
+authorization. A platform fiat balance can move by the platform's licensed
+bank/e-money instruction. A bank adapter must never debit one customer's token
+or fiat balance without the corresponding signed authorization or approved
+payment order.
+
 ## 11. Chain changes by phase
 
 No change is made to L0. L0 keeps rejecting token creation and stablecoin
