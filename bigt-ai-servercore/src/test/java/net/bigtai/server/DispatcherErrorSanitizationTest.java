@@ -77,4 +77,49 @@ public class DispatcherErrorSanitizationTest {
         assertFalse(message.contains(".java:"), "no source file or line numbers");
         assertFalse(message.contains("net.bigtai"), "no internal package names");
     }
+
+    @Test
+    public void unknownRequestCommandIsANotFoundNotAnInternalError() throws Exception {
+        ServerConfiguration configuration = new ServerConfiguration();
+        configuration.setPermissioned(false);
+        configuration.setServiceReady(true);
+        StoreService storeService = mock(StoreService.class);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(storeService.getStore()).thenReturn(store);
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        HttpServletResponse servletResponse = mock(HttpServletResponse.class);
+
+        final AbstractResponse[] captured = new AbstractResponse[1];
+        BaseDispatcherController controller = new BaseDispatcherController() {
+            @Override
+            protected String getChainName() {
+                return "test";
+            }
+
+            @Override
+            protected boolean handleLayerSpecific(ReqCmd reqCmd, byte[] bodyByte, HttpServletResponse response,
+                    Stopwatch watch, BlockStoreInterface blockStore, String reqCmdName) {
+                return true;
+            }
+
+            @Override
+            public void outPrintJSONString(HttpServletResponse response, AbstractResponse body, Stopwatch watch,
+                    String reqCmd) {
+                captured[0] = body;
+            }
+        };
+        controller.networkParameters = TestParams.get();
+        controller.serverConfiguration = configuration;
+        controller.storeService = storeService;
+
+        // An older node receiving a command introduced by a newer image (the
+        // 2026-12-26 L0 0.6.125 / ORDER 0.6.126 getBridgeUpdate skew) must not
+        // log an ERROR stack trace on every request; it answers a plain 404.
+        controller.processDo("someFutureCommand", new byte[0], servletResponse, request);
+
+        assertNotNull(captured[0], "a response is written for the unknown command");
+        assertEquals(404, captured[0].getErrorcode());
+        assertEquals("unknown command", captured[0].getMessage());
+    }
 }

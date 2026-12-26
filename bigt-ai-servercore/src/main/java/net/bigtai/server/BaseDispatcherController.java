@@ -212,7 +212,22 @@ public abstract class BaseDispatcherController implements DisposableBean {
 					contentBytes.length);
 
 			bodyByte = contentBytes;
-			ReqCmd reqCmd0000 = ReqCmd.valueOf(reqCmd);
+			ReqCmd reqCmd0000;
+			try {
+				reqCmd0000 = ReqCmd.valueOf(reqCmd);
+			} catch (IllegalArgumentException unknownCommand) {
+				// A peer running a newer image can call a command this node does
+				// not know (for example during a rolling image change). That is
+				// version skew, not an internal failure: match it with a 404 at
+				// DEBUG and keep ERROR-level logging for real handler failures.
+				logger.debug("reqCmd : {} from {}: unknown command (404)", reqCmd,
+						httprequest.getRemoteAddr());
+				AbstractResponse resp = ErrorResponse.create(404);
+				resp.setErrorcode(404);
+				resp.setMessage("unknown command");
+				this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
+				return;
+			}
 			if (!checkPermission(httpServletResponse, httprequest, watch, store)) {
 				return;
 			}

@@ -333,3 +333,37 @@ synthetic keys (existing single-row format still loads).
   l1-social-server 62 tests).
 - No production deployment, fresh-genesis cut or multi-node drill was run from
   agent work.
+
+## Triage of the 11:05 UTC chainscheck alert (2026-12-26, 10 FAIL / 20 WARN)
+
+Read-only investigation; no production change was made. The chain state is
+healthy: L0 nodes agree (chainlength 355840, same head hash, finalized epoch
+44478), `helper/prod/forkcheck.sh` reports `OK: spread 1 <= 8, hashes agree, no
+slashing`; ORDER 2070/2070/2068 (finalized epoch 256); SOCIAL 359018 on all
+three (finalized epoch 44874). No L0/ORDER/SOCIAL ERROR or WARN lines apart
+from the L0 noise below; disks at 75%/55%/79%/78%.
+
+The three shown `eu1`/`eu2`/`hk1 logs: 10110 error lines >= 20 (since 1h)`
+FAILs are log noise from one image skew, in two parts:
+
+- **6740 `Merkle tree did not verify` per L0 node** (10:21-10:23 UTC only):
+  0.6.125 replaying the 0.6.126-produced fresh-chain messages still in Kafka
+  when the restored pre-cut L0 databases were started at 10:20-10:22 UTC. It
+  ages out of the one-hour window and repeats only on an L0 restart.
+- **~285/h `No enum constant net.bigtangle.params.ReqCmd.getBridgeUpdate`**:
+  `getBridgeUpdate` exists only since `ecb5f8ec6` (0.6.126). ORDER is on
+  `l1-order-server:0.6.126` (started 2026-12-24 22:33 UTC) and its
+  `PegInWatcherService` polls L0 every 15-30s; L0 is on
+  `layer0-server:0.6.125` because 0.6.126's beacon header merkle rule rejects
+  the 355,499 restored old-chain blocks in the consensus replay preflight.
+  The old node logs the enum lookup with a full stack trace at ERROR.
+
+Fixed on `main`: `BaseDispatcherController` now treats an unknown `ReqCmd` as
+version skew (404 response, DEBUG, no stack trace) instead of an ERROR
+(`DispatcherErrorSanitizationTest#unknownRequestCommandIsANotFoundNotAnInternalError`).
+
+Operator options, none run by the agent: restore/run the matching-generation
+ORDER/SOCIAL images and databases so all chains are on the same image as their
+restored data, or pause ORDER's bridge polling/L0 URLs until a build that
+supports the restored L0 chain is rolled. The L0 old-chain database cannot run
+under 0.6.126 as-is.
