@@ -805,6 +805,73 @@ binding may be committed as an optional hash such as
 real virtual account reference, beneficiary IBAN and KYC stay in the bank and
 issuer vault.
 
+### 10.7 Bank-to-company EUR transfer example
+
+Using the four-issuer example: Bank Atlas issues `ATL-EUR`; MeridianPay issues
+`MER-EUR`; Alice holds `100 ATL-EUR` at `addr_atlas` and wants to pay
+MeridianPay 100 EUR. The answer depends on which token the company accepts.
+
+**Case 1: the company accepts Bank Atlas's token.**
+
+1. MeridianPay opens an `ATL-EUR` address `addr_company_atlas` and binds it to
+   its own bank authority.
+2. Alice signs an `L1-order` transfer of `100 ATL-EUR` from `addr_atlas` to
+   `addr_company_atlas`.
+3. The Atlas policy checks Alice's input and MeridianPay's output address. If
+   the company is not allowed by the Atlas allowlist or denylist, the transfer
+   fails and Case 2 or a policy change is needed.
+4. After finality the company sees `100 ATL-EUR` at `addr_company_atlas`. It can
+   hold it, transfer it onward or burn it for a Bank Atlas EUR payout to its
+   bound bank account.
+
+This is a same-issuer token transfer. Atlas is still the issuer and the Atlas
+reserve backs the company's `100 ATL-EUR` balance. The company has taken Bank
+Atlas credit risk, not MeridianPay risk.
+
+**Case 2: the company insists on its own `MER-EUR` token.**
+
+`ATL-EUR` and `MER-EUR` have different token ids and different issuers. A plain
+`L1-order` transfer cannot change one into the other. The safe route is redeem
+and mint:
+
+1. Alice burns `100 ATL-EUR` at `addr_atlas` (or transfers it to her own
+   redemption address and burns from there).
+2. Chain gateway waits for `L1-order` FINALIZED burn.
+3. Bank Atlas pays 100 EUR from `RSV-ATLAS-EUR-1` to Alice's bound external
+   account. A direct payment to MeridianPay's bank account is a third-party
+   payout and needs separate payment instructions and AML limits.
+4. Alice's bank or MeridianPay sends 100 EUR to the Meridian virtual account
+   `VA-ATLAS-MERIDIAN-COMPANY-1`, which is bound to the company's `MER-EUR`
+   address `addr_meridian`.
+5. Bank Atlas confirms the EUR credit to Meridian's reserve account
+   `RSV-ATLAS-MERIDIAN-EUR-1`. Meridian signs the reissuance and, after
+   finality, the company has `100 MER-EUR` at `addr_meridian`.
+
+Reserve accounting after both legs:
+
+```text
+Bank Atlas:  ATL-EUR supply 100 -> 0,   RSV-ATLAS-EUR-1 100 -> 0
+MeridianPay: MER-EUR supply 0 -> 100,   RSV-ATLAS-MERIDIAN-EUR-1 0 -> 100
+```
+
+The two reserves do not net against each other. Bank Atlas cannot sign the
+Meridian mint, and Meridian cannot spend Atlas's reserve. Each leg is
+idempotent: a duplicate burn payout or duplicate deposit webhook must not mint
+`MER-EUR` twice.
+
+**Case 3: a swap or liquidity provider.**
+
+A bank, market maker or exchange can swap `ATL-EUR` for `MER-EUR` at an agreed
+rate, usually at par minus a fee for two EUR stablecoins. This is a separate
+DvP or swap workflow, not a native `L1-order` transfer. It needs both parties to
+sign, settlement of both legs, and clear issuer credit-risk disclosure. It is
+not part of the v1 plan.
+
+If MeridianPay only wants EUR fiat, the simpler path is a normal bank payment to
+its EUR account. Stablecoins add value only when the company wants the token,
+programmable settlement or on-chain auditability. Do not force a two-issuer
+redeem-and-mint cycle when one EUR bank transfer is enough.
+
 ## 11. Chain changes by phase
 
 No change is made to L0. L0 keeps rejecting token creation and stablecoin
