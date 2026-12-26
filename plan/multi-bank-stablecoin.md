@@ -1638,6 +1638,52 @@ liquidity. Choose one shared token if network effect matters more than issuer
 isolation; choose per-bank tokens only if a clearing layer is part of the
 product, not an afterthought.
 
+### 17.3 Is it superior to USDT and USDC?
+
+It can be superior for one specific job, but not as a general global stablecoin.
+The dual transfer feature is a real differentiator: a customer has a balance at
+an address that can be spent on chain to a company or another customer, or
+burned to pay fiat to a real bank account. That is stronger than USDT or USDC
+for a closed or regulated bank/company prepayment network with direct virtual
+accounts.
+
+It is not automatically superior. It becomes superior only if all of these are
+true:
+
+- Every issuer is properly licensed and has a bankruptcy-remote reserve trust,
+  not a self-attested deposit at the issuer itself.
+- The same-currency tokens are interchangeable for users through a clearing
+  house, swap network, consortium settlement or central bank money. Without
+  this, `ATL-EUR` and `MER-EUR` fragment the experience.
+- A bank partner actually supports dedicated virtual accounts or reliable
+  payment references per address at acceptable cost and scale.
+- Direct fiat payout works reliably, with clear legal redemption rights, failure
+  compensation, AML controls and consumer protection.
+- The chain, redeem block, attestation, registry and bank adapters are audited
+  and operated at production reliability.
+- The target customers value bank relationships, local licensing and B2B
+  settlement more than open DeFi composability or 24/7 global exchange
+  liquidity.
+
+It loses to USDT and USDC on:
+
+- network effects, liquidity, market makers, exchange listings and merchant
+  acceptance;
+- ERC-20, EVM and multi-chain composability;
+- years of operational history, incident response and legal precedent;
+- reserve asset quality if the bank tokens hold commercial bank deposits rather
+  than central bank money or short-dated government securities;
+- regulatory clarity, especially for USDC in major regulated markets;
+- user simplicity if a wallet shows four EUR tokens instead of one.
+
+The honest positioning is: **a regulated multi-bank EUR payment and prepayment
+network with direct bank rails**, not "USDC for every bank." That phrase sets
+the wrong expectation because it implies one global fungible token. If the
+product is sold as one seamless EUR balance, the user experience must hide the
+issuer choice while still showing issuer risk, and the clearing layer must be
+funded and operational. If that is not built, the multi-bank model is weaker
+than one USDC-like issuer.
+
 ## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
