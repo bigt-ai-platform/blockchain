@@ -42,10 +42,18 @@ Per node (`prod.sh` `cmd_reset`):
   `NOTIFY_REQUIRE_SIGNATURE`), the Kafka purge helper (or the explicit
   `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` opt-out) and the local
   `GENESIS_CSV` path and `GENESIS_EXPECTED_SHA256` before `cmd_down`;
+- with Kafka enabled, also runs the helper's read-only broker reachability
+  check (`prod-kafka.sh check`) with the same environment as the purge before
+  `cmd_down`: an unreachable broker, bad SSH access or a renamed broker
+  container refuses the reset while every node and database is still intact,
+  instead of surfacing only after `cmd_down` and the database drops;
 - verifies on every host that its postgres container is running and accepts
   `psql` as `DB_USERNAME` before `cmd_down`, so a stopped, renamed or
   unreachable server on a later host never aborts after the nodes are removed
-  or earlier databases are dropped (all three reset scripts do this);
+  or earlier databases are dropped (all three reset scripts do this). The
+  SOCIAL preflight uses a read-only container lookup: it never starts a
+  stopped pinned container and never auto-creates a missing one, so a stopped
+  or missing server is refused rather than silently replaced;
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
@@ -55,7 +63,10 @@ Per node (`prod.sh` `cmd_reset`):
   or set `ALLOW_STALE_GENESIS=true` to keep it deliberately. A configured
   `GENESIS_CSV` is copied to `/data/l0-genesis.csv` on every host only after
   `cmd_down` and its checksum verified there, so a failed preflight or image
-  pull leaves the live mounted CSV unchanged;
+  pull leaves the live mounted CSV unchanged. When `GENESIS_CSV` is empty
+  (including with `ALLOW_STALE_GENESIS=true`), the kept CSV is compared
+  read-only across every host before `cmd_down`; a divergent layout refuses
+  the reset while the old chain still serves;
 - stops + removes the `l0-server` container;
 - `DROP DATABASE ... WITH (FORCE)` for each node's L0 database
   (`DB_NAME`, or the per-node `L0_DB_NAMES`). The dedicated postgres container

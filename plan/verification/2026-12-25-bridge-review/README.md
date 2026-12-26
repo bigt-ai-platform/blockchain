@@ -839,3 +839,53 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
 - **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
   still must be run before opening the bridge; acceptance criterion 10 remains
   open.
+
+## Twenty-first pass (2026-12-26): latest review findings 1-3 addressed
+
+Baseline: `fa3c0a433` plus the twenty-first-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (medium)** all three resets discovered an unreachable Kafka broker only after dropping the databases | `prod-kafka.sh` now has a read-only `check` command (`first_reachable_broker` / `cmd_check`) that probes brokers with `kafka-topics --list` only and fails when none answers. `prod.sh`, `prod-order.sh` and `prod-social.sh` `kafka_purge_preflight` call it after the executable-helper check and before `cmd_down`, with the same environment as the purge (`KAFKA_CHAINS`, `SSH_OPTS`, `SSH_USER`; L0's purge call now passes the SSH environment too). `reset.md` and `reset-order.md` document the broker check. Fixtures: L0/ORDER/SOCIAL resets with an executable helper whose `check` fails assert rc=1, no `down`/`stage`/`drop`/`up`, and that `check` ran with the chain list; `t_prod_kafka_check_command` covers the helper's success/failure and asserts no `--delete`/`--create`/`--alter` call. |
+| **2 (low)** SOCIAL PostgreSQL preflight could start or auto-create a stopped/missing container | SOCIAL now has `pg_running_container_of`, a read-only lookup used by `reset_pg_preflight`: it never runs `docker start` and never calls `create_pg`/`docker run` (`PG_AUTOCREATE` stays for deploy, not preflight). A stopped or missing pinned server is refused with `no running postgres container found`. Fixtures `t_social_pg_preflight_readonly` cover stopped and missing containers, enable `PG_AUTOCREATE=true`, make `docker start`/`docker run` succeed if called, and assert rc=1 with no `start`/`run` call. `reset.md`/`reset-order.md` state the preflight is read-only. |
+| **3 (low)** L0 could find mismatched kept genesis files only after its nodes were removed | `validate_genesis_local` now runs `genesis_agreement_scan check` whenever `GENESIS_CSV` is empty (also without `GENESIS_EXPECTED_SHA256`, e.g. `ALLOW_STALE_GENESIS=true`), comparing the staged CSV checksum on every host read-only before `cmd_down`. Fixture `t_prod_genesis_agreement_preflight_before_down` covers two hosts with different checksums (refused before `down`/`stage`/`drop`/`up`) and identical checksums (reset proceeds). `reset.md` documents the pre-down comparison. |
+| **4 (release gate)** bridge goal still not proven or fully approved | No code change was possible for the open owner/operator items. See "Approval record and remaining gaps" below. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **75 passed, 0 failed** (8 new
+  fixtures: three reset Kafka broker preflights, direct `prod-kafka.sh check`,
+  two SOCIAL read-only PG cases, two L0 kept-genesis agreement cases).
+- Mutation check in a scratch copy: reverting the three Kafka preflight calls,
+  the SOCIAL read-only lookup and the unconditional L0 genesis scan made those
+  6 new fixtures fail while the other tests passed; restoring the fixes made
+  all pass. The pre-existing SOCIAL image-pull fixture now stubs
+  `kafka_purge_preflight` alongside its other preflight stubs.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  `kafka/prod-kafka.sh` and `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -q -DskipTests package` -> exit 0.
+- **Not run (environment gap):** PostgreSQL is unavailable (`psql`/
+  `pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not run.
+  Docker is unavailable (`/var/run/docker.sock` absent), so the opt-in
+  `RemoteBridgeDrillIT` with the C2 attack was not run against a deployed
+  stack.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Full PostgreSQL verification** has not been repeated on this commit
+  (database unavailable in this environment).

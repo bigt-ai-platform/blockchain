@@ -26,6 +26,26 @@ load_funcs() { # $1=script $2=dest
     sed -n "1,$((end - 1))p" "$script" > "$dest"
 }
 
+# A Kafka purge helper that is executable but whose read-only broker check
+# fails (simulates an unreachable broker / bad SSH). Records the check call.
+make_fake_kafka_helper() { # $1=path $2=log
+    mkdir -p "$(dirname "$1")"
+    cat > "$1" <<EOF
+#!/bin/sh
+case "\$1" in
+  check)
+    echo "check:\${KAFKA_CHAINS}" >> "$2"
+    echo "[prod-kafka] FAIL: no reachable broker (run: \$0 up)" >&2
+    exit 1 ;;
+  purge)
+    echo "purge:\${KAFKA_CHAINS}" >> "$2"
+    exit 0 ;;
+esac
+exit 0
+EOF
+    chmod +x "$1"
+}
+
 # ---- F3: snapshot_big KEEP_BIG=0 with a non-BIG lock ------------------------
 t_keep_big_zero() {
     local wd out rc
@@ -727,6 +747,7 @@ t_social_pull_before_down() {
         capture_live_node_config() { :; }
         node_has_validator_key() { return 0; }
         capture_live_genesis_bootstrap() { :; }
+        kafka_purge_preflight() { :; }
         reset_pg_preflight() { :; }
         pull_all() { echo pull >> "$wd/trace"; }
         cmd_down() { echo down >> "$wd/trace"; }
@@ -1896,6 +1917,370 @@ t_social_pg_preflight_before_down() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: Kafka broker preflight before cmd_down (all 3) ---------
+t_l0_kafka_broker_preflight_before_down() {
+    local wd out rc trace helper_log
+    wd="$(mktemp -d)"
+    printf 'genesis-bytes\n' > "$wd/genesis.csv"
+    make_fake_kafka_helper "$wd/kafka-check.sh" "$wd/helper.log"
+    (
+        set +e
+        unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT \
+            BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT \
+            BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE \
+            UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE \
+            NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        HOSTS=(h1 h2)
+        ADVS=(a1 a2)
+        CNAMES=(c1 c2)
+        DBNS=(db1 db2)
+        APORTS=(8080 8080)
+        PGCS=(pg1 pg2)
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=true
+        KAFKA_PURGE_SCRIPT="$wd/kafka-check.sh"
+        capture_live_node_config() { :; }
+        validate_genesis_local() { echo genesis >> "$wd/trace"; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+        reset_pg_preflight() { echo pg >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        pg_container_of() { echo pg1; }
+        remote() { echo drop >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    helper_log="$(cat "$wd/helper.log" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'Kafka broker not reachable' \
+        && printf '%s\n' "$helper_log" | grep -qx 'check:L0' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+        pass "L0 reset checks Kafka broker reachability before cmd_down"
+    else
+        fail "L0 reset checks Kafka broker reachability before cmd_down" "out=$out trace=$trace helper=$helper_log"
+    fi
+    rm -rf "$wd"
+}
+
+t_order_kafka_broker_preflight_before_down() {
+    local wd out rc trace helper_log
+    wd="$(mktemp -d)"
+    make_fake_kafka_helper "$wd/order-prod/kafka/prod-kafka.sh" "$wd/helper.log"
+    (
+        set +e
+        unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT \
+            BRIDGE_BOOTSTRAP_STATES BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY \
+            BRIDGE_TRUSTED_L0_SOURCE UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY \
+            NOTIFY_HMAC_KEY_FILE NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        PROD_DIR="$wd/order-prod"
+        HOSTS=(h1 h2)
+        ADVS=(a1 a2)
+        CNAMES=(c1 c2)
+        DBNS=(db1 db2)
+        PGCS=(pg1 pg2)
+        ORDER_RESET_WITH_L0=true
+        ORDER_RESET_KEEP_BIG=0
+        ORDER_INIT_PEGIN=0
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=true
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        require_apikey_gate() { :; }
+        snapshot_big() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        init_setup_preflight() { :; }
+        init_setup_require_bootstrap() { :; }
+        capture_live_node_config() { :; }
+        pull_image() { echo pull >> "$wd/trace"; }
+        node_has_validator_key() { return 0; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        reset_pg_preflight() { echo pg >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        remote() { return 0; }
+        purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    helper_log="$(cat "$wd/helper.log" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'Kafka broker not reachable' \
+        && printf '%s\n' "$helper_log" | grep -qx 'check:ordermatch' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+        pass "ORDER reset checks Kafka broker reachability before cmd_down"
+    else
+        fail "ORDER reset checks Kafka broker reachability before cmd_down" "out=$out trace=$trace helper=$helper_log"
+    fi
+    rm -rf "$wd"
+}
+
+t_social_kafka_broker_preflight_before_down() {
+    local wd out rc trace helper_log
+    wd="$(mktemp -d)"
+    make_fake_kafka_helper "$wd/kafka-check.sh" "$wd/helper.log"
+    (
+        set +e
+        unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT \
+            BRIDGE_BOOTSTRAP_STATES BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY \
+            BRIDGE_TRUSTED_L0_SOURCE UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY \
+            NOTIFY_HMAC_KEY_FILE NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        HOSTS=(h1 h2)
+        ADVS=(a1 a2)
+        SCNames=(c1 c2)
+        SDBNS=(db1 db2)
+        SPORTS=(8080 8080)
+        PGCS=(pg1 pg2)
+        SOCIAL_RESET_WITH_L0=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        DB_PASSWORD=explicit-secret
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=true
+        KAFKA_PURGE_SCRIPT="$wd/kafka-check.sh"
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        capture_live_node_config() { :; }
+        node_has_validator_key() { return 0; }
+        capture_live_genesis_bootstrap() { :; }
+        reset_pg_preflight() { echo pg >> "$wd/trace"; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        purge_kafka() { echo kafka_purge >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        remote() { return 0; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    helper_log="$(cat "$wd/helper.log" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'Kafka broker not reachable' \
+        && printf '%s\n' "$helper_log" | grep -qx 'check:SOCIAL' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+        pass "SOCIAL reset checks Kafka broker reachability before cmd_down"
+    else
+        fail "SOCIAL reset checks Kafka broker reachability before cmd_down" "out=$out trace=$trace helper=$helper_log"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: prod-kafka.sh read-only check command -------------------
+t_prod_kafka_check_command() {
+    local wd out calls
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/kafka/prod-kafka.sh" "$wd/kafka-funcs.sh" || exit 90
+        source "$wd/kafka-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        remote() {
+            echo "$*" >> "$wd/calls"
+            case "$*" in
+                *"kafka-topics --bootstrap-server localhost:9092 --list"*) return 0 ;;
+            esac
+            return 1
+        }
+        ( cmd_check ) >/dev/null 2>&1
+        printf 'ok=%s\n' "$?"
+        remote() {
+            echo "$*" >> "$wd/calls"
+            return 1
+        }
+        ( cmd_check ) >/dev/null 2>&1
+        printf 'bad=%s\n' "$?"
+    ) > "$wd/out" 2>&1
+    out="$(cat "$wd/out")"
+    calls="$(cat "$wd/calls" 2>/dev/null || true)"
+    if printf '%s\n' "$out" | grep -qx 'ok=0' \
+        && printf '%s\n' "$out" | grep -qx 'bad=1' \
+        && printf '%s\n' "$calls" | grep -q 'kafka-topics --bootstrap-server localhost:9092 --list' \
+        && ! printf '%s\n' "$calls" | grep -qE -- '--(delete|create|alter)'; then
+        pass "prod-kafka.sh check succeeds on a reachable broker and fails otherwise without mutating topics"
+    else
+        fail "prod-kafka.sh check succeeds on a reachable broker and fails otherwise without mutating topics" "out=$out calls=$calls"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: SOCIAL PG preflight never starts/creates containers -----
+t_social_pg_preflight_readonly() {
+    local wd scenario out rc trace
+    wd="$(mktemp -d)"
+    for scenario in stopped missing; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+            source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            HOSTS=(h1)
+            SDBNS=(db1)
+            PGCS=(pg1)
+            PG_CONTAINER_MAP=""
+            PG_AUTOCREATE=true
+            DB_USERNAME=root
+            remote() {
+                local host="$1"; shift
+                case "$*" in
+                    *"docker ps -a"*)
+                        if [ "$scenario" = stopped ]; then echo pg1; return 0; fi
+                        return 1 ;;
+                    *"docker ps"*) return 1 ;;
+                    *"docker start"*) echo start >> "$wd/trace"; return 0 ;;
+                    *"docker run"*) echo run >> "$wd/trace"; return 0 ;;
+                    *"pg_isready"*) return 0 ;;
+                    *"psql"*) echo 1; return 0 ;;
+                esac
+                return 1
+            }
+            ( reset_pg_preflight ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no running postgres container found' \
+            && ! printf '%s\n' "$trace" | grep -qE '^(start|run)$'; then
+            pass "SOCIAL PG preflight refuses a $scenario postgres container without starting/creating it"
+        else
+            fail "SOCIAL PG preflight refuses a $scenario postgres container without starting/creating it" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: L0 genesis agreement checked before cmd_down ------------
+t_prod_genesis_agreement_preflight_before_down() {
+    local wd scenario out rc trace scan_sum
+    wd="$(mktemp -d)"
+    for scenario in differ agree; do
+        rm -f "$wd/trace" "$wd/out"
+        if [ "$scenario" = differ ]; then
+            scan_sum=''
+        else
+            scan_sum="$(printf '%064d' 0 | tr '0' 'c')"
+        fi
+        (
+            set +e
+            unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT \
+                BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT \
+                BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE \
+                UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE \
+                NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES GENESIS_EXPECTED_SHA256
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            HOSTS=(h1 h2)
+            ADVS=(a1 a2)
+            CNAMES=(c1 c2)
+            DBNS=(db1 db2)
+            APORTS=(8080 8080)
+            PGCS=(pg1 pg2)
+            L0_RESET_WITH_L1=true
+            ALLOW_STALE_GENESIS=true
+            GENESIS_CSV=""
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            if [ "$scenario" = agree ]; then
+                RUN_KAFKA=false
+                ALLOW_KAFKA_PURGE_SKIP=true
+            fi
+            capture_live_node_config() { :; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            reset_pg_preflight() { echo pg >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            pg_container_of() { echo pg1; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() {
+                local host="$1"; shift
+                case "$*" in
+                    *"sha256sum"*)
+                        echo "scan:$host" >> "$wd/trace"
+                        if [ "$scenario" = differ ]; then
+                            if [ "$host" = h1 ]; then
+                                printf '%064d\n' 0 | tr '0' 'a'
+                            else
+                                printf '%064d\n' 0 | tr '0' 'b'
+                            fi
+                        else
+                            printf '%s\n' "$scan_sum"
+                        fi
+                        return 0 ;;
+                    *"DROP DATABASE"*)
+                        echo drop >> "$wd/trace"
+                        return 0 ;;
+                    *"test -s"*) return 0 ;;
+                esac
+                return 0
+            }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out")"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$scenario" = differ ]; then
+            if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'genesis CSV disagreement across hosts' \
+                && printf '%s\n' "$trace" | grep -qx 'scan:h1' \
+                && printf '%s\n' "$trace" | grep -qx 'scan:h2' \
+                && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+                pass "L0 reset refuses divergent kept genesis files before cmd_down"
+            else
+                fail "L0 reset refuses divergent kept genesis files before cmd_down" "out=$out trace=$trace"
+            fi
+        else
+            if [ "$rc" = "0" ] \
+                && printf '%s\n' "$trace" | grep -qx 'down' \
+                && printf '%s\n' "$trace" | grep -qx 'stage' \
+                && printf '%s\n' "$trace" | grep -qx 'drop' \
+                && printf '%s\n' "$trace" | grep -qx 'up'; then
+                pass "L0 reset accepts identical kept genesis files across hosts"
+            else
+                fail "L0 reset accepts identical kept genesis files across hosts" "out=$out trace=$trace"
+            fi
+        fi
+    done
+    rm -rf "$wd"
+}
+
 t_keep_big_zero
 t_carryover_guard
 t_legacy_retired
@@ -1929,6 +2314,12 @@ t_prod_pg_preflight_before_down
 t_order_pg_preflight_before_down
 t_order_pg_container_log_stderr
 t_social_pg_preflight_before_down
+t_l0_kafka_broker_preflight_before_down
+t_order_kafka_broker_preflight_before_down
+t_social_kafka_broker_preflight_before_down
+t_prod_kafka_check_command
+t_social_pg_preflight_readonly
+t_prod_genesis_agreement_preflight_before_down
 
 echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
 exit "$FAIL"

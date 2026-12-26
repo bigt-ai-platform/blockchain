@@ -25,6 +25,8 @@
 #                             pre-reset blocks otherwise replay on every node and can
 #                             never connect. Only the chains in
 #                             KAFKA_CHAINS/KAFKA_CHAIN are touched.
+#   prod-kafka.sh check       read-only: find a reachable broker without changing
+#                             topics (used by reset preflights before cmd_down).
 #   prod-kafka.sh status      broker state + topic/URP overview per host
 #   prod-kafka.sh bootstrap   print the client bootstrap string for
 #                             KAFKA_BOOTSTRAP / BOOT_STRAP_SERVERS
@@ -500,14 +502,8 @@ cmd_restart() { # $1=index — recreate ONE broker in place (no topic changes)
 
 cmd_topics() {
     # Run topic admin against the first reachable broker.
-    local h="" i
-    for i in "${!HOSTS[@]}"; do
-        if remote "$i" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"; then
-            h="$i"
-            break
-        fi
-    done
-    [ -n "$h" ] || die "no reachable broker (run: $0 up)"
+    local h
+    h="$(first_reachable_broker)" || die "no reachable broker (run: $0 up)"
     log "admin via ${HOSTS[$h]}"
     local existing t cur_rf
     local -a raise=()
@@ -541,15 +537,26 @@ cmd_topics() {
         | grep -E '^(Topic|.*Leader)' || true
 }
 
-cmd_purge() { # delete + recreate the chain topics (drops ALL retained data)
-    local h="" i
+first_reachable_broker() { # prints the first host index whose broker answers
+    local i
     for i in "${!HOSTS[@]}"; do
         if remote "$i" "docker exec ${KAFKA_CONTAINER} kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1"; then
-            h="$i"
-            break
+            printf '%s' "$i"
+            return 0
         fi
     done
-    [ -n "$h" ] || die "no reachable broker (run: $0 up)"
+    return 1
+}
+
+cmd_check() { # read-only broker reachability probe for reset preflights
+    local h
+    h="$(first_reachable_broker)" || die "no reachable broker (run: $0 up)"
+    log "broker reachable via ${HOSTS[$h]}"
+}
+
+cmd_purge() { # delete + recreate the chain topics (drops ALL retained data)
+    local h
+    h="$(first_reachable_broker)" || die "no reachable broker (run: $0 up)"
     log "purging ${#TOPICS[@]} topic(s) via ${HOSTS[$h]} — ALL retained data dropped:"
     local t
     for t in "${TOPICS[@]}"; do
@@ -617,6 +624,7 @@ case "${1:-}" in
     restart) shift; cmd_restart "$@" ;;
     topics) shift; cmd_topics "$@" ;;
     purge) shift; cmd_purge "$@" ;;
+    check) shift; cmd_check "$@" ;;
     status) shift; cmd_status "$@" ;;
     bootstrap) shift; cmd_bootstrap "$@" ;;
     down) shift; cmd_down "$@" ;;

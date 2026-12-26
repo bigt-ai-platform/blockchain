@@ -520,6 +520,22 @@ pg_container_of() { # $1=host-index → running postgres container name (empty i
     remote "$host" "docker ps --format '{{.Names}} {{.Image}}' | awk '\$2 ~ /postgres/ {print \$1; exit}'" 2>/dev/null || true
 }
 
+# Read-only lookup for preflights: returns ONLY an already-running postgres
+# container. Unlike pg_container_of it never starts a stopped pinned container
+# and never creates a missing one (PG_AUTOCREATE is for deploy, not preflight).
+pg_running_container_of() { # $1=host-index → running postgres container name (empty if none)
+    local idx="$1"
+    local host="${HOSTS[$idx]}" want
+    want="$(pinned_pg_of "$idx")"
+    if [ -n "$want" ]; then
+        if remote "$host" "docker ps --format '{{.Names}}' | grep -qx '$want'" 2>/dev/null; then
+            printf '%s' "$want"
+        fi
+        return 0
+    fi
+    remote "$host" "docker ps --format '{{.Names}} {{.Image}}' | awk '\$2 ~ /postgres/ {print \$1; exit}'" 2>/dev/null || true
+}
+
 ensure_db() { # $1=host-index — CREATE DATABASE when absent
     local idx="$1" db="${SDBNS[$1]}"
     local host="${HOSTS[$idx]}" pgc
@@ -1461,7 +1477,7 @@ reset_pg_preflight() {
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}"
         db="${SDBNS[$i]}"
-        pgc="$(pg_container_of "$i")"
+        pgc="$(pg_running_container_of "$i")"
         [ -n "$pgc" ] \
             || die "${host}: no running postgres container found — refusing reset before dropping ${db}"
         remote "$host" "docker ps --format '{{.Names}}' | grep -qx '${pgc}'" \
@@ -1484,6 +1500,9 @@ kafka_purge_preflight() {
     fi
     local script="${KAFKA_PURGE_SCRIPT:-$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh}"
     [ -x "$script" ] || die "Kafka purge helper ${script} not found or not executable: refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+    KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" check \
+        || die "Kafka broker not reachable via ${script} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker"
+    log "Kafka broker reachable (checked before reset)"
     return 0
 }
 
@@ -1493,7 +1512,7 @@ purge_kafka() { # chain topics only; dai's social.v1 is a different topic and is
     [ "${RUN_KAFKA:-true}" = "true" ] || return 0
     script="${KAFKA_PURGE_SCRIPT:-$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh}"
     log "purging Kafka topics for chain ${SOCIAL_KAFKA_CHAINS}"
-    KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" "$script" purge \
+    KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" purge \
         || die "Kafka purge failed — refusing reset"
 }
 

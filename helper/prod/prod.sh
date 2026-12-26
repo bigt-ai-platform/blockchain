@@ -695,9 +695,11 @@ ensure_genesis() { # $1=host
 # while the old chain still serves, without overwriting the live mounted CSV.
 validate_genesis_local() {
     if [ -z "${GENESIS_CSV:-}" ]; then
-        if [ -n "${GENESIS_EXPECTED_SHA256:-}" ]; then
-            genesis_agreement_scan check
-        fi
+        # Even with GENESIS_CSV empty (code-default or deliberately kept stale
+        # CSV), the kept files must agree across hosts. Compare read-only before
+        # cmd_down; a divergent layout used to surface only in the post-down
+        # stage_genesis_agreement, leaving every L0 node stopped.
+        genesis_agreement_scan check
         return 0
     fi
     [ -f "$GENESIS_CSV" ] \
@@ -1748,6 +1750,9 @@ kafka_purge_preflight() {
     fi
     local helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
     [ -x "$helper" ] || die "Kafka purge helper not found: ${helper} — refusing reset (pre-reset blocks would replay)"
+    KAFKA_CHAINS=L0 SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$helper" check \
+        || die "Kafka broker not reachable via ${helper} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker"
+    log "Kafka broker reachable (checked before reset)"
     return 0
 }
 
@@ -1901,7 +1906,7 @@ cmd_reset() {
     done
     if [ "${RUN_KAFKA:-true}" = "true" ]; then
         local kafka_helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
-        KAFKA_CHAINS=L0 "$kafka_helper" purge \
+        KAFKA_CHAINS=L0 SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$kafka_helper" purge \
             || die "Kafka purge failed — refusing reset"
     fi
     log "databases reset and L0 topics purged; redeploying ${L0_IMAGE}:${IMAGE_TAG}"
