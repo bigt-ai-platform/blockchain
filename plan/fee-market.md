@@ -37,15 +37,16 @@ This revision makes v1 deliberately small:
 
 - One billable-weight formula with three inputs: canonical bytes, persistent
   data bytes and signature operations.
-- Two user-facing numbers: a minimum fee floor (`minFeeFloor`, usually the
-  current 1000 BIG) and a fee rate per 1000 weight (`feeRatePerKb`). All other
-  weights are fixed constants of the fee policy version.
+- Two user-facing numbers: a base fee (`baseFee`, proposed 0.5 BIG) and a
+  fee rate per 1000 weight (`feeRatePerKb`). All other weights are fixed
+  constants of the fee policy version.
 - Fees are still paid as the BIG surplus of the transaction. Overpayment is
   returned as normal BIG change.
 - No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
   and no fee-asset change in v1.
-- Small ordinary payments pay the same floor as today. Large data and heavy
-  signature use pay proportionally more.
+- Every non-exempt payment pays the base fee plus its weight fee. Large data and
+  heavy signature use pay proportionally more; nothing is absorbed into the
+  base.
 - Fees go to the shared validator reward pool, not to a hidden operator.
 - The wallet computes the fee automatically. Users see one network fee and
   one total; they do not choose weight terms, sigops or storage parameters.
@@ -177,13 +178,15 @@ nonFeeBigBurn = declared order/contract escrow + bridge burn
 feeSurplus = max(0, rawBigSurplus - nonFeeBigBurn)
 
 weightFee = ceil(weight(tx) * feeRatePerKb / 1000)
-requiredFee = max(minFeeFloor, weightFee)
+requiredFee = baseFee + weightFee
 ```
 
-`minFeeFloor` is normally the current `defaultFee` of 1000 BIG. `feeRatePerKb`
+`baseFee` is proposed at 500,000 BIG smallest units (0.5 BIG). `feeRatePerKb`
 is the only market rate parameter in v1, in BIG minor units per 1000 weight.
-A small ordinary payment whose weight fee is below the floor pays the floor.
-A large data or many-signature transaction pays the larger weight fee.
+The charge is additive: every non-exempt transaction pays the 0.5 BIG base fee
+plus its weight fee. A small ordinary payment pays 0.5 BIG plus a small weight
+fee; a large data or many-signature transaction pays 0.5 BIG plus a larger
+weight fee.
 
 Rules:
 
@@ -199,8 +202,9 @@ Rules:
   fee.
 - On a `defaultFee = 0` chain, the schedule is explicitly disabled and
   transactions remain zero-fee, for example `L1-SOCIAL`.
-- There is no base fee, burn, rent or tip in v1. The fee is predictable from
-  the transaction and the two chain numbers.
+- There is no dynamic base fee, burn, rent or tip in v1. The base fee is fixed
+  by the chain schedule and the fee is predictable from the transaction and the
+  two chain numbers.
 
 ### 5.3 Simple resource ceilings
 
@@ -280,8 +284,9 @@ User-facing rules:
 - The wallet estimates the fee from the same policy. The user sees one
   `Network fee` amount and one total before signing. The wallet adds BIG change
   and never asks the user to compute weight or sigops.
-- For a small ordinary payment the fee stays at today's floor. Only large,
-  data-heavy or signature-heavy transactions pay more.
+- For a small ordinary payment the fee is the 0.5 BIG base plus a small weight
+  fee. Only large, data-heavy or signature-heavy transactions pay much more
+  above the base.
 - Overpayment is returned as BIG change. There is no forced tip in v1.
 - A token-only customer needs a small BIG fee input or a fee sponsor. The
   wallet or issuer must make this explicit and funded; do not silently fail a
@@ -296,9 +301,9 @@ User-facing rules:
   applied to `L1-SOCIAL` or test chains.
 
 Fairness is proportional: a user who consumes one ordinary transfer pays the
-floor; a user who stores megabytes or runs expensive code pays for that extra
-resource. Small users do not subsidize large data, and no user pays a dynamic
-spike before the chain has real congestion data.
+base fee plus a small weight fee; a user who stores megabytes or runs expensive
+code pays for that extra resource. Small users do not subsidize large data,
+and no user pays a dynamic spike before the chain has real congestion data.
 
 ### 5.8 One ordinary payment transaction
 
@@ -311,47 +316,56 @@ Under the proposed v1 rule, a normal payment has no persistent payload bytes:
 ```text
 example: 500 canonical bytes, 1 input signature (1 sigop)
 weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop = 564
-fee = max(1000, ceil(564 * feeRatePerKb / 1000))
+fee = 500000 + ceil(564 * feeRatePerKb / 1000)
 ```
 
-With an illustrative `feeRatePerKb = 1000`, the weight fee is 564 units, below
-the 1000 floor, so the payment still pays 1000 units (0.001 BIG). With an
-illustrative `feeRatePerKb = 2000`, the weight fee is 1128 units, so the payment
-pays 1128 units (0.001128 BIG). The real `feeRatePerKb` is not chosen yet; it
-will be calibrated in Phase 0. A payment with more inputs, outputs, signature
-operations or data bytes has a higher weight and therefore a higher fee.
+The base fee is 500,000 units (0.5 BIG). With an illustrative
+`feeRatePerKb = 1000`, the weight fee is 564 units, so the payment pays
+500,564 units (0.500564 BIG). With `feeRatePerKb = 10,000`, the weight fee is
+5,640 units, so the payment pays 505,640 units (0.50564 BIG). The real
+`feeRatePerKb` is not chosen yet; it will be calibrated in Phase 0. A payment
+with more inputs, outputs, signature operations or data bytes has a higher
+weight and therefore a higher total fee above the same 0.5 BIG base.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
-One BIG is 1,000,000 BIG smallest units. Setting `minFeeFloor = 1 BIG` is a
-1000x increase over the current 1000-unit (0.001 BIG) floor.
+One BIG is 1,000,000 BIG smallest units. A 1 BIG floor is a 1000x increase
+over the current 1000-unit (0.001 BIG) floor; a 1 BIG additive base would be
+even more expensive because the weight fee is added on top.
 
 It changes the whole fee curve, not just the minimum:
 
-- Every non-exempt payment pays at least 1 BIG per transaction. Small
-  micro-payments may no longer be economical, and a stablecoin-only user needs
-  at least 1 BIG per transaction or a fee sponsor.
-- The floor dominates the weight fee until `weight > 1000 * 1,000,000 /
+- Every non-exempt payment pays at least 1 BIG per transaction, plus the weight
+  fee when the base is additive. Small micro-payments may no longer be
+  economical, and a stablecoin-only user needs at least 1 BIG per transaction
+  or a fee sponsor.
+- A 1 BIG floor would dominate the weight fee until `weight > 1000 * 1,000,000 /
   feeRatePerKb`. With `feeRatePerKb = 1000`, the weight fee stays below 1 BIG
   until weight reaches 1,000,000 (roughly a 1 MB transaction). That means almost
   every allowed 1 MB transaction would pay the same 1 BIG as a small payment.
+- An additive base prices every transaction from the first byte: even a small
+  payment pays 1 BIG plus its weight fee. That is why the proposed additive base
+  is 0.5 BIG, not 1 BIG.
 - To keep large data priced proportionally, raise `feeRatePerKb` together with
-  the floor. For example, with `feeRatePerKb = 10,000`, a 500-byte one-signature
-  payment pays the 1 BIG floor, while a 1 MB transaction pays roughly 10 BIG.
-- The fiat cost depends on BIG market value. If 1 BIG is a meaningful amount,
-  the floor may block small payments; if 1 BIG is very cheap, it may be a good
+  the base. For example, with `feeRatePerKb = 10,000`, a 500-byte one-signature
+  payment pays the 0.5 BIG base plus 0.00564 BIG, while a 1 MB transaction pays
+  about 10.5 BIG.
+- The fiat cost depends on BIG market value. If 0.5 BIG is a meaningful amount,
+  the base may block small payments; if BIG is very cheap, it may be a good
   spam floor. Do not set it without measuring BIG price and target payment size.
 - It is a consensus parameter change: old wallets that attach 1000 units will
   be rejected, tests and fee estimators must change, and an existing production
   chain needs explicit operator approval and a fresh-genesis or coordinated
   upgrade plan.
-- Fee pool totals scale up by 1000x. Keep the per-epoch and per-transaction
-  bounds and overflow checks before enabling it.
+- Fee pool totals scale up by 500x relative to the current 1000-unit default.
+  Keep the per-epoch and per-transaction bounds and overflow checks before
+  enabling it.
 
 If "base fee" means an additive 1 BIG plus weight fee, every transaction pays
-1 BIG on top of its weight fee. That is even more expensive and less simple
-than a floor. The recommended meaning is `minFeeFloor`: pay the larger of 1 BIG
-and the weight fee, not 1 BIG plus the weight fee.
+1 BIG on top of its weight fee. That is the model chosen for the current
+proposal, but at 0.5 BIG rather than 1 BIG. A 1 BIG additive base would be
+twice as expensive and is not recommended; use 0.5 BIG as the base and let the
+weight fee price the extra resource use.
 
 ### 5.10 Rough daily fee estimate at 100 TPS
 
@@ -372,6 +386,8 @@ Illustrative cases, assuming every transaction pays the same fee:
 | Fee rule | Fee per tx | Daily gross fees | Annual gross fees |
 |---|---|---|---|
 | Current 1000-unit floor | 0.001 BIG | 8,640 BIG | 3,153,600 BIG |
+| 0.5 BIG base plus additive weight fee, ordinary 564 weight, rate 1000 | 0.500564 BIG | 4,324,872.96 BIG | 1,578,578,630.4 BIG |
+| 0.5 BIG base plus additive weight fee, ordinary 564 weight, rate 10,000 | 0.50564 BIG | 4,368,729.6 BIG | 1,594,586,304 BIG |
 | 1 BIG floor | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG |
 | 500-unit weight with illustrative rate 2000 and one sigop (1128 units) | 0.001128 BIG | 9,745.92 BIG | 3,557,260.8 BIG |
 | 500-unit weight with illustrative rate 10,000 and one sigop (5640 units) | 0.00564 BIG | 48,729.6 BIG | 17,786,304 BIG |
@@ -384,6 +400,10 @@ payloads, fee-rate choice, failed or rejected transactions and real TPS. If the
 100 TPS regardless of small variations in payment size.
 
 ### 5.11 Is 0.01 BIG a better floor?
+
+This section compares fee floors only; the selected v1 schedule is an additive
+0.5 BIG base plus the weight fee (5.13), so every row below would have the
+weight fee added if it were adopted.
 
 0.01 BIG is 10,000 smallest units, which is 10x the current 1000-unit floor and
 100x smaller than a 1 BIG floor. At 100 TPS it produces about 86,400 BIG/day
@@ -412,10 +432,10 @@ set with the weight rate together. Do not change the floor alone.
 ### 5.12 Fee scale versus the fixed 100 billion BIG supply
 
 BIG has a fixed total supply of 100,000,000,000 BIG and validator rewards are
-fee-only, so the fee floor is also the validator security budget. At 100 TPS
-there are 3,153,600,000 transactions per year:
+fee-only, so the base fee is the core of the validator security budget. At 100
+TPS there are 3,153,600,000 transactions per year:
 
-| Fee per tx | Daily gross fees | Annual gross fees | Annual share of 100B supply |
+| Base fee per tx | Daily gross base fees | Annual gross base fees | Annual share of 100B supply |
 |---|---|---|---|
 | 0.001 BIG | 8,640 BIG | 3,153,600 BIG | 0.00315% |
 | 0.01 BIG | 86,400 BIG | 31,536,000 BIG | 0.0315% |
@@ -425,63 +445,63 @@ there are 3,153,600,000 transactions per year:
 | 0.5 BIG | 4,320,000 BIG | 1,576,800,000 BIG | 1.58% |
 | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG | 3.15% |
 
-These are gross transfers from fee payers to the validator reward pool, not a
+These are the base-fee component only; the weight fee is added on top (5.13).
+They are gross transfers from fee payers to the validator reward pool, not a
 burn. The percentage is therefore a transfer share, not a supply reduction.
 Validator yield depends on how much BIG is actually staked. If 20% of supply is
-staked, annual fee yield is roughly:
+staked, annual fee yield from the base alone is roughly:
 
-- 0.01 BIG floor: 0.16% on staked BIG;
-- 0.03 BIG floor: 0.47%;
-- 0.1 BIG floor: 1.58%;
-- 0.5 BIG floor: 7.88%;
-- 1 BIG floor: 15.8%.
+- 0.1 BIG base: 1.58% on staked BIG;
+- 0.3 BIG base: 4.73%;
+- 0.5 BIG base: 7.88%;
+- 1 BIG base: 15.8%.
 
-With 10% staked, those yields are 0.32%, 0.95%, 3.15%, 15.8% and 31.5%.
-With 30% staked, they are 0.11%, 0.32%, 1.05%, 5.26% and 10.5%.
+With 10% staked, the 0.1 to 1 BIG base yields are 3.15% to 31.5%; with 30%
+staked, they are 1.05% to 10.5%.
 
-For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG per ordinary
-transaction is the low-cost balanced starting point**: it produces about 0.315% of
-supply per year, roughly 1.6% validator fee yield if 20% is staked, and still
-leaves a large data transaction room to pay more through the weight rate.
-
-- 0.001 or 0.01 BIG is too small for a fee-only security budget at high stake
-  participation; it is suitable only if validator costs are tiny or other
-  funding exists.
-- 0.3 to 0.5 BIG is a strong security budget: 0.5 BIG gives about 5.3%
-  validator fee yield if 30% is staked, at the cost of transferring 1.58% of
-  supply per year at 100 TPS. 1 BIG transfers 3.15% and is likely too expensive
-  for ordinary payments.
-- 0.5 BIG is defensible if validators need roughly 5% fee yield at 30% staked,
-  or if average traffic is nearer 20 TPS rather than 100 TPS (at 20 TPS it
-  produces the same annual revenue as 0.1 BIG at 100 TPS). If 100 TPS is truly
-  sustained and 20% is staked, 0.5 BIG pays about 7.9%, which is generous and
-  expensive for users.
-- 0.1 BIG is still not a promise of security: actual TPS, staked share,
-  validator operating cost and BIG market value must be measured. If average
-  TPS is 10 instead of 100, revenue is one tenth of the table.
-
-For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG is the low-cost
-starting point for ordinary payments; 0.5 BIG is the choice if the security
-target is deliberately higher**. The right rule is to pick the target staked
-yield and stake share first: annual fee revenue must equal
-`staked BIG * target yield`, then divide by annual transaction count. For
-example, 5% yield on 30% of 100B BIG requires 1.5B BIG/year, which is about
-0.48 BIG per transaction at 100 TPS. A static floor cannot guarantee that if
-real traffic is lower than 100 TPS.
+A 0.1 BIG base gives only about 1.05% to 1.58% validator yield at 20% to 30%
+staked, which is too low for a fee-only security budget. A 0.5 BIG base gives
+about 5.26% at 30% staked and 7.88% at 20% staked, at the cost of transferring
+1.58% of supply per year at 100 TPS. 1 BIG transfers 3.15% of supply per year
+and is likely too expensive for ordinary payments.
 
 Under the stated assumptions, 100B fixed supply, fee-only rewards, sustained
-100 TPS and a 5% target yield on 30% staked, **0.5 BIG is the best single
-floor**. It gives about 5.26% at 30% staked and 7.88% at 20% staked; 0.1 BIG
-would give only about 1.05% to 1.58% and underfund security. If 0.5 BIG is too
-expensive in fiat terms for ordinary payments, reduce the security target, raise
-stake participation, or introduce a deterministic base fee; do not rely on a
-lower floor without checking the resulting security budget.
+100 TPS and a 5% target yield on 30% staked, **0.5 BIG is the best base fee**.
+The 5% target on 30B BIG staked requires 1.5B BIG/year, about 0.48 BIG per
+transaction at 100 TPS, which 0.5 BIG covers. This is still not a promise of
+security: actual TPS, staked share, validator operating cost and BIG market
+value must be measured. If average TPS is 10 instead of 100, base revenue is
+one tenth of the table.
 
-Keep the chosen floor with a weight rate that makes large data and
-many-signature transactions pay above it; do not rely on the floor alone. If
-real traffic is much lower than 100 TPS, a static 0.1 to 0.5 BIG floor may need
-a future deterministic base fee or a reviewed fee schedule, not a silent node
-setting.
+Keep the 0.5 BIG base and add the weight fee on top, so large data and
+many-signature transactions pay more than a small payment. If real traffic is
+much lower than 100 TPS, a fixed 0.5 BIG base may need a future deterministic
+base adjustment or a reviewed fee schedule, not a silent node setting.
+
+### 5.13 Additive 0.5 BIG base plus weight fee
+
+The proposed schedule is additive, not a minimum:
+
+```text
+requiredFee = 500000 + ceil(weight(tx) * feeRatePerKb / 1000)
+```
+
+500,000 units is 0.5 BIG. Every non-exempt transaction pays this base, and the
+weight fee is added on top. For the 500-byte, one-sigop payment above
+(weight 564):
+
+- rate 1000: weight fee 564 units, total 500,564 units (0.500564 BIG);
+- rate 10,000: weight fee 5,640 units, total 505,640 units (0.50564 BIG).
+
+At 100 TPS the total annual fee is the base table above plus the weight-fee
+revenue. With the ordinary payment example and rate 1000, total annual fees
+are about 1,578,578,630 BIG (1.579% of 100B); with rate 10,000 they are about
+1,594,586,304 BIG (1.595% of 100B). The 0.5 BIG base is not reduced or absorbed
+when the weight fee is added.
+
+A 1 MB transaction with weight about 1,000,000 pays 0.5 BIG plus about 10 BIG
+at rate 10,000, or about 10.5 BIG total. That is the intended split: a security
+base paid by every payment, plus a proportional price for heavy resource use.
 
 ## 6. Storage protection
 
@@ -553,7 +573,7 @@ collection of Spring properties. Suggested v1 shape:
 FeeSchedule {
   version
   enabled
-  minFeeFloor
+  baseFee
   feeRatePerKb
   maxTxBytes
   maxTxPersistentBytes
@@ -606,7 +626,8 @@ not a mempool tweak.
   configuration.
 - Wallet and RPC compatibility: old wallets that pay `defaultFee` only must be
   updated before a chain starts using weight fees. Otherwise ordinary small
-  payments may be rejected once weight exceeds the floor.
+  payments may be rejected once the required base plus weight exceeds the old
+  floor.
 - Do not silently change `MAX_DEFAULT_BLOCK_SIZE` or `MAX_TX_BYTES` in the same
   step without separate review and rollout planning.
 
@@ -614,7 +635,7 @@ not a mempool tweak.
 
 | Phase | Work | Consensus change | Exit criteria |
 |---|---|---|---|
-| 0. Measure | Profile transaction classes, bytes, persistent bytes, sigops, DB growth, CPU cost, mempool backlog and current fees | No | Baseline report and simple two-number calibration (`minFeeFloor`, `feeRatePerKb`) |
+| 0. Measure | Profile transaction classes, bytes, persistent bytes, sigops, DB growth, CPU cost, mempool backlog and current fees | No | Baseline report and simple two-number calibration (`baseFee`, `feeRatePerKb`) |
 | 1. Policy and tooling | Add pure weight/fee policy, wallet estimator, required-fee error and metrics; keep consensus flat fee | No | Unit and property tests; estimator matches policy; no producer/verifier divergence |
 | 2. Mempool market | Fee-rate admission, eviction and highest-fee-rate selection; no CPFP/RBF in v1 | Mempool only | Low-fee spam evicted; high-fee transactions win; policy checks unchanged |
 | 3. Consensus weight fee | Per-transaction weight fee, block byte/persistent-byte/weight ceilings, batch parity, exemption audit and fee-pool overflow bound | Yes, test chain or approved fresh genesis | Every node agrees on fee and weight; no producer shortcut; L0 negative tests pass |
@@ -673,9 +694,10 @@ Decisions still needed before coding:
 
 1. Apply the first consensus change to L0 production, L1-order only, or both?
    L0 needs explicit operator approval and a fresh-genesis plan.
-2. What are `minFeeFloor` and `feeRatePerKb` after measuring real validator
-   cost and BIG price? Start from the existing 1000 BIG floor and calibrate
-   only the extra weight rate.
+2. What are `baseFee` and `feeRatePerKb` after measuring real validator
+   cost and BIG price? Start from the proposed 0.5 BIG base plus weight fee and
+   calibrate the weight rate; do not keep the current 1000-unit default by
+   assumption.
 3. Should the consensus block ceiling remain 20 MiB or align with the 2 MiB
    batch practice? This is a separate high-risk consensus decision.
 4. Is one-time storage pricing enough for v1, with hard caps, or is a later
@@ -702,9 +724,9 @@ Main risks:
 - **Complexity regression:** adding more weight terms or dynamic parameters
   before basic usage is measured makes fees unpredictable and hard to audit.
   Keep the formula at three inputs and two chain numbers.
-- **Overpaying and exclusion:** even with a floor, high `feeRatePerKb` could
-  hurt large normal transactions; calibrate with real data and show the fee
-  before signing.
+- **Overpaying and exclusion:** even with a base fee, a high `feeRatePerKb` or
+  base could hurt large normal transactions or small payments; calibrate with
+  real data and show the fee before signing.
 - **Storage underpricing:** one-time fee may still be too low for indefinite
   disk growth; cap data aggressively and measure.
 - **Token-only users:** stablecoin holders may have no BIG for fees; provide a
@@ -755,7 +777,7 @@ It is not automatically robust. These gaps must be closed before activation:
 
 The model is fair in structure:
 
-- small ordinary payments stay at the current 1000 BIG floor;
+- small ordinary payments pay the 0.5 BIG base plus a small weight fee;
 - large data and many-signature transactions pay for their extra resources;
 - overpayment becomes BIG change, so users do not lose excess fees;
 - fees go to all validators through the epoch pool, not to a hidden operator;
@@ -764,7 +786,7 @@ The model is fair in structure:
 
 Economic risks remain:
 
-1. **Fee level is unknown until measured.** `minFeeFloor` and `feeRatePerKb`
+1. **Fee level is unknown until measured.** `baseFee` and `feeRatePerKb`
    must be set from validator CPU, bandwidth, database growth and BIG market
    value. If too low, spam is still cheap; if too high, ordinary payments and
    small users are excluded.
@@ -798,9 +820,9 @@ Adopt a **simple Bitcoin-style weight fee** first:
 1. Keep BIG as the fee asset and the existing validator fee-pool distribution.
 2. Use one weight: canonical bytes + persistent bytes + 64 * sigops. There is
    no execution-unit term in v1; keep EVM block types disabled.
-3. Charge `max(minFeeFloor, ceil(weight * feeRatePerKb / 1000))`. Small
-   ordinary payments stay at the floor; large data and many-signature
-   transactions pay more.
+3. Charge `baseFee + ceil(weight * feeRatePerKb / 1000)`, with `baseFee`
+   proposed at 0.5 BIG. Small ordinary payments pay the base plus a small weight
+   fee; large data and many-signature transactions pay more above it.
 4. Add only five simple ceilings: transaction bytes, transaction persistent
    bytes, block bytes, block persistent bytes and block weight. Keep sigop
    caps.
