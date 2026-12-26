@@ -1713,6 +1713,50 @@ the token model. It is scale, reserve composition, legal structure, compliance
 history and network effects. A single bank's token does not become decentralized
 because it uses a chain. It only becomes a regulated bank-issued token.
 
+### 17.5 Exchange on L1-order as the interoperability layer
+
+A native exchange on `L1-order` materially reduces the main weakness of the
+multi-issuer model. If `ATL-EUR` and `MER-EUR` can be traded atomically on the
+same chain, the user or merchant can convert between issuer tokens without a
+separate clearing house or bank leg. A company can accept its preferred EUR
+token, and a customer holding another issuer's token can trade into it before
+paying. This is a real benefit for the prepayment and merchant use case.
+
+The exchange is a liquidity layer, not a guarantee of par:
+
+- An order book lets the market price issuer risk. Two 1:1 EUR tokens may trade
+  at a small spread or a discount if one issuer's reserve, bank or legal
+  position is weaker. The exchange does not force 1:1 convertibility. A protocol
+  that guarantees par needs a shared reserve, a clearing guarantee or central
+  bank settlement.
+- Liquidity must be seeded by banks, market makers or the programme operator.
+  A thin token can have wide spreads or no buyer. In stress, liquidity can
+  disappear exactly when a holder wants to exit. Do not promise that every
+  issuer token is always sellable at par.
+- If the exchange is a custodial operator or the same platform controls the
+  order book, matching, wallets and validators, it becomes a new central
+  chokepoint. Prefer non-custodial on-chain order matching and settlement, with
+  transparent listing, market-making and delisting rules.
+- Stablecoin policy must apply to both legs of an exchange trade. Check inputs
+  and outputs at order open, order match and settlement, including allowlist,
+  denylist and pause. The exchange must not create a policy bypass.
+- Multi-token atomic trades need explicit rules for partial fills, cancellation,
+  price-time priority, replay, block size and conflict handling. Verify that
+  the matching engine and conflict resolver can settle two issuer tokens without
+  one leg succeeding alone.
+- The exchange does not replace direct fiat redemption. A holder still needs
+  the issuer bank, a bankruptcy-remote reserve and a payout rail to turn the
+  token into EUR in a real bank account.
+- Wallet UX must show issuer and token, not only `EUR`. Users can choose to
+  trade, but they must understand that the resulting token is a different
+  issuer's liability.
+
+If the exchange is deep, non-custodial and policy-aware, it can make the
+multi-bank model usable without building a separate clearing house first. If it
+is thin or operator-controlled, it becomes a single point of liquidity and
+control. Add market-maker commitments, listing rules, issuer-risk disclosure
+and policy-bypass tests before treating it as the interoperability solution.
+
 ## 18. Recommendation
 
 Start with a **closed pilot on `L1-order`**:
