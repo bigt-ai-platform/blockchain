@@ -321,6 +321,38 @@ pays 1128 units (0.001128 BIG). The real `feeRatePerKb` is not chosen yet; it
 will be calibrated in Phase 0. A payment with more inputs, outputs, signature
 operations or data bytes has a higher weight and therefore a higher fee.
 
+### 5.9 What changes if the base or floor fee is 1 BIG
+
+One BIG is 1,000,000 BIG smallest units. Setting `minFeeFloor = 1 BIG` is a
+1000x increase over the current 1000-unit (0.001 BIG) floor.
+
+It changes the whole fee curve, not just the minimum:
+
+- Every non-exempt payment pays at least 1 BIG per transaction. Small
+  micro-payments may no longer be economical, and a stablecoin-only user needs
+  at least 1 BIG per transaction or a fee sponsor.
+- The floor dominates the weight fee until `weight > 1000 * 1,000,000 /
+  feeRatePerKb`. With `feeRatePerKb = 1000`, the weight fee stays below 1 BIG
+  until weight reaches 1,000,000 (roughly a 1 MB transaction). That means almost
+  every allowed 1 MB transaction would pay the same 1 BIG as a small payment.
+- To keep large data priced proportionally, raise `feeRatePerKb` together with
+  the floor. For example, with `feeRatePerKb = 10,000`, a 500-byte one-signature
+  payment pays the 1 BIG floor, while a 1 MB transaction pays roughly 10 BIG.
+- The fiat cost depends on BIG market value. If 1 BIG is a meaningful amount,
+  the floor may block small payments; if 1 BIG is very cheap, it may be a good
+  spam floor. Do not set it without measuring BIG price and target payment size.
+- It is a consensus parameter change: old wallets that attach 1000 units will
+  be rejected, tests and fee estimators must change, and an existing production
+  chain needs explicit operator approval and a fresh-genesis or coordinated
+  upgrade plan.
+- Fee pool totals scale up by 1000x. Keep the per-epoch and per-transaction
+  bounds and overflow checks before enabling it.
+
+If "base fee" means an additive 1 BIG plus weight fee, every transaction pays
+1 BIG on top of its weight fee. That is even more expensive and less simple
+than a floor. The recommended meaning is `minFeeFloor`: pay the larger of 1 BIG
+and the weight fee, not 1 BIG plus the weight fee.
+
 ## 6. Storage protection
 
 Fees must price storage in addition to bytes in flight.
