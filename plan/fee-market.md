@@ -41,8 +41,9 @@ This revision makes v1 deliberately small:
 - Two user-facing numbers: a base fee (`baseFee`, proposed 0.5 BIG) and a
   fee rate per 1000 weight (`feeRatePerKb`). All other weights are fixed
   constants of the fee policy version.
-- Fees are still paid as the BIG surplus of the transaction. Overpayment is
-  returned as normal BIG change.
+- Fees are still paid as the BIG surplus of the transaction. Wallets return
+  excess over the required fee with a normal BIG change output; the protocol
+  does not refund any BIG left in the fee surplus.
 - No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
   and no fee-asset change in v1.
 - Every non-exempt payment pays the 0.5 BIG base. The first 1000 weight is
@@ -265,6 +266,15 @@ Leave CPFP, RBF and priority tips out of v1. Wallets can resubmit a transaction
 with a higher fee under a future explicitly designed replacement rule. Do not
 add a dynamic base fee until fee-rate ordering and real congestion data exist.
 
+Ordering caveat: `feeSurplus / weight` includes the 0.5 BIG base, so a
+minimum-fee simple payment (0.5 BIG for 564 weight) has much higher fee density
+than a minimum-fee 1 MB transaction (about 10.49 BIG for 1,000,000 weight).
+This is a consequence of the fixed base, not an accident. Before activation,
+decide whether that bias toward small payments is acceptable or whether a large
+native transaction must overpay to be selected when blocks are full. Compare
+rates with integer cross-multiplication, not floating point, and define a
+deterministic tie-break such as canonical txid.
+
 ### 5.5 Fees are shared, not hidden
 
 Keep the existing distribution model:
@@ -301,7 +311,9 @@ User-facing rules:
   exactly 0.5 BIG. A transaction above 1000 weight, with multiple payment
   outputs or with large data or signature use, pays an additional weight fee
   for the excess above 1000.
-- Overpayment is returned as BIG change. There is no forced tip in v1.
+- Overpayment is returned by the wallet as a normal BIG change output. The
+  protocol treats the entire BIG input-minus-output surplus as fee; there is no
+  automatic refund, so the wallet must create the change output.
 - A token-only customer needs a small BIG fee input or a fee sponsor. The
   wallet or issuer must make this explicit and funded; do not silently fail a
   stablecoin payment because the user has no BIG.
@@ -345,13 +357,13 @@ bytes crosses the 1000-weight allowance and pays an additional weight fee above
 the same 0.5 BIG base.
 
 Multiple payments in one transaction are priced explicitly. A transaction with
-10 outputs has `extraOutputs = 9`, adding 576 weight to the 564 example, for a
-weight of 1140 before any byte growth. It pays for 140 weight above the 1000
-allowance; at rate 10,000 that is 1,400 units (0.0014 BIG), so the total is
-501,400 units (0.5014 BIG). If the ten outputs also make the transaction larger,
-canonical bytes raise the fee further. The per-output weight is a first fixed
-allowance; Phase 0 must measure real state-write and validation cost before
-activation.
+10 outputs has `extraOutputs = 9`, adding 576 weight to the 564 example if the
+canonical bytes are held constant for illustration. The real transaction also
+has more output bytes, so its weight is higher than 1140. Even ignoring that
+byte growth, it pays for 140 weight above the 1000 allowance; at rate 10,000
+that is 1,400 units (0.0014 BIG), for a total of 501,400 units (0.5014 BIG).
+The per-output weight is a first fixed allowance; Phase 0 must measure real
+state-write and validation cost before activation.
 
 ### 5.9 What changes if the base or floor fee is 1 BIG
 
@@ -525,10 +537,11 @@ weight above 1000 pays the weight fee. The simplest 500-byte, one-output,
 one-sigop payment has weight 564, so `chargeableWeight = 0` and the fee is
 exactly 500,000 units (0.5 BIG) at any `feeRatePerKb`.
 
-A 10-output transaction using the same 564 base weight has weight 1140. It pays
-for 140 weight above the allowance; at rate 10,000 that is 1,400 units
-(0.0014 BIG), for a total of 501,400 units (0.5014 BIG). A larger transaction
-adds canonical bytes on top of that.
+A 10-output transaction with the same 500-byte illustration has 9 extra outputs
+and adds 576 weight, giving at least 1140 weight before the extra output bytes
+are counted. It pays for at least 140 weight above the 1000 allowance; at rate
+10,000 that is at least 1,400 units (0.0014 BIG), for a total of at least
+501,400 units (0.5014 BIG). Real canonical bytes make the fee higher.
 
 At 100 TPS of simplest payments, the base collects exactly 4,320,000 BIG/day
 and 1,576,800,000 BIG/year (1.58% of 100B). All excess-weight fees are added
@@ -622,8 +635,11 @@ FeeSchedule {
 The signature constant `64 * sigOps`, the extra-output constant
 `64 * extraOutputs`, the fixed `includedWeight = 1000`, the persistent-byte
 double count and `executionUnits = 0` are fixed constants of the v1 policy
-version. EVM is not part of v1. Changing any constant or adding an execution
-unit is a new schedule version, not a node-local property.
+version. They must be covered by the canonical policy version and parameter
+hash along with the `FeeSchedule` fields, not supplied by node-local
+properties. EVM is not part of v1. Changing any constant or adding an execution
+unit is a new schedule version, not a node-local property. Do not reuse the
+mutable `FeeService.baseFee` as a consensus input.
 
 Implementation direction:
 
@@ -822,7 +838,8 @@ The model is fair in structure:
 
 - small ordinary payments within the 1000 included weight pay exactly 0.5 BIG;
 - large data and many-signature transactions pay for their extra resources;
-- overpayment becomes BIG change, so users do not lose excess fees;
+- overpayment is handled by the wallet as a normal BIG change output; the
+  protocol does not refund surplus left in the fee;
 - fees go to all validators through the epoch pool, not to a hidden operator;
 - protocol messages needed for consensus are exempt and capped, not paid by
   users through arbitrary hidden waivers.
