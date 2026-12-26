@@ -139,11 +139,16 @@ starts at 0 BIG and is funded from the fresh L0.
       on every host before `cmd_down`, and refuse without stopping containers
       or dropping any database. The preflight is read-only (it never starts or
       creates a postgres container).
-- [ ] Confirm the Kafka mirror has a reachable broker before starting: with
-      `RUN_KAFKA=true`, all three reset scripts run the purge helper's
-      read-only `check` with the same environment as the purge before
-      `cmd_down`. An unreachable broker or bad SSH access refuses the reset
-      before any container is stopped or any database is dropped.
+- [ ] Confirm the Kafka mirror has a reachable broker and a healthy controller
+      quorum before starting: with `RUN_KAFKA=true`, all three reset scripts
+      run the purge helper's read-only `check` with the same environment as
+      the purge before `cmd_down`. An unreachable broker, bad SSH access, no
+      elected controller leader or fewer than a majority of the
+      metadata-quorum voters reachable on their controller listeners refuses
+      the reset before any container is stopped or any database is dropped
+      (a surviving broker can still list topics from cached metadata without
+      a controller majority, but the purge needs that majority to delete and
+      recreate the topics).
 - [ ] Record the old L0 genesis hash (`ORDER_PREVIOUS_L0_GENESIS`) and
       `unset BRIDGE_BOOTSTRAP_STATES`. Leave the live L0, ORDER and SOCIAL
       containers running so each reset script can capture the full per-node

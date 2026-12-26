@@ -1751,8 +1751,8 @@ kafka_purge_preflight() {
     local helper="${KAFKA_PURGE_SCRIPT:-${PROD_DIR}/kafka/prod-kafka.sh}"
     [ -x "$helper" ] || die "Kafka purge helper not found: ${helper} — refusing reset (pre-reset blocks would replay)"
     KAFKA_CHAINS=L0 SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$helper" check \
-        || die "Kafka broker not reachable via ${helper} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker"
-    log "Kafka broker reachable (checked before reset)"
+        || die "Kafka broker not reachable or controller quorum unavailable via ${helper} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker/controller majority"
+    log "Kafka broker and controller quorum healthy (checked before reset)"
     return 0
 }
 

@@ -2551,8 +2551,8 @@ kafka_purge_preflight() {
         die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
     fi
     KAFKA_CHAINS="${ORDER_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" check \
-        || die "Kafka broker not reachable via ${script} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker"
-    log "Kafka broker reachable (checked before reset)"
+        || die "Kafka broker not reachable or controller quorum unavailable via ${script} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker/controller majority"
+    log "Kafka broker and controller quorum healthy (checked before reset)"
     return 0
 }
 

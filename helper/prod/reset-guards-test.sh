@@ -46,6 +46,27 @@ EOF
     chmod +x "$1"
 }
 
+# A Kafka purge helper whose broker list would succeed but whose controller
+# quorum check fails (two of three voters unreachable). Records the check.
+make_fake_kafka_quorum_helper() { # $1=path $2=log
+    mkdir -p "$(dirname "$1")"
+    cat > "$1" <<EOF
+#!/bin/sh
+case "\$1" in
+  check)
+    echo "list-ok:\${KAFKA_CHAINS}" >> "$2"
+    echo "quorum-fail:\${KAFKA_CHAINS}" >> "$2"
+    echo "[prod-kafka] FAIL: controller quorum unavailable: only 1/3 voter controller(s) reachable (need majority 2)" >&2
+    exit 1 ;;
+  purge)
+    echo "purge:\${KAFKA_CHAINS}" >> "$2"
+    exit 0 ;;
+esac
+exit 0
+EOF
+    chmod +x "$1"
+}
+
 # ---- F3: snapshot_big KEEP_BIG=0 with a non-BIG lock ------------------------
 t_keep_big_zero() {
     local wd out rc
@@ -2039,6 +2060,65 @@ t_order_kafka_broker_preflight_before_down() {
     rm -rf "$wd"
 }
 
+t_l0_kafka_quorum_preflight_before_down() {
+    local wd out rc trace helper_log
+    wd="$(mktemp -d)"
+    printf 'genesis-bytes\n' > "$wd/genesis.csv"
+    make_fake_kafka_quorum_helper "$wd/kafka-quorum.sh" "$wd/helper.log"
+    (
+        set +e
+        unset RUN_KAFKA ALLOW_KAFKA_PURGE_SKIP KAFKA_PURGE_SCRIPT \
+            BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT \
+            BRIDGE_ISSUANCE_PUBKEY BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE \
+            UPGRADE_ORDER NOTIFY_ENABLED NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE \
+            NOTIFY_REQUIRE_SIGNATURE NOTIFY_NODES
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        HOSTS=(h1 h2)
+        ADVS=(a1 a2)
+        CNAMES=(c1 c2)
+        DBNS=(db1 db2)
+        APORTS=(8080 8080)
+        PGCS=(pg1 pg2)
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=true
+        KAFKA_PURGE_SCRIPT="$wd/kafka-quorum.sh"
+        capture_live_node_config() { :; }
+        validate_genesis_local() { echo genesis >> "$wd/trace"; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        pull_all() { echo pull >> "$wd/trace"; }
+        stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+        reset_pg_preflight() { echo pg >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        pg_container_of() { echo pg1; }
+        remote() { echo drop >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out")"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    helper_log="$(cat "$wd/helper.log" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'controller quorum unavailable' \
+        && printf '%s\n' "$helper_log" | grep -qx 'list-ok:L0' \
+        && printf '%s\n' "$helper_log" | grep -qx 'quorum-fail:L0' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+        pass "L0 reset refuses a broker list without a controller quorum before cmd_down"
+    else
+        fail "L0 reset refuses a broker list without a controller quorum before cmd_down" "out=$out trace=$trace helper=$helper_log"
+    fi
+    rm -rf "$wd"
+}
+
 t_social_kafka_broker_preflight_before_down() {
     local wd out rc trace helper_log
     wd="$(mktemp -d)"
@@ -2109,6 +2189,10 @@ t_prod_kafka_check_command() {
             echo "$*" >> "$wd/calls"
             case "$*" in
                 *"kafka-topics --bootstrap-server localhost:9092 --list"*) return 0 ;;
+                *"kafka-metadata-quorum --bootstrap-server localhost:9092 describe --status"*)
+                    printf 'ClusterId:              test\nLeaderId:               1\nLeaderEpoch:            1\nHighWatermark:          1\nMaxFollowerLag:         0\nMaxFollowerLagTimeMs:   0\nCurrentVoters:          [1,2,3]\nCurrentObservers:       []\n'
+                    return 0 ;;
+                *"/dev/tcp/"*) return 0 ;;
             esac
             return 1
         }
@@ -2131,6 +2215,72 @@ t_prod_kafka_check_command() {
     else
         fail "prod-kafka.sh check succeeds on a reachable broker and fails otherwise without mutating topics" "out=$out calls=$calls"
     fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: prod-kafka.sh check requires a controller majority ----
+t_prod_kafka_check_quorum_majority() {
+    local wd scenario out calls rc expected
+    wd="$(mktemp -d)"
+    for scenario in status_fails no_leader leader_not_voter one_voter two_voters json_voters; do
+        rm -f "$wd/out" "$wd/cmd.out" "$wd/calls"
+        case "$scenario" in
+            status_fails|no_leader|leader_not_voter|one_voter) expected=1 ;;
+            two_voters|json_voters) expected=0 ;;
+        esac
+        (
+            set +e
+            load_funcs "$PROD/kafka/prod-kafka.sh" "$wd/kafka-funcs.sh" || exit 90
+            source "$wd/kafka-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            remote() {
+                echo "$*" >> "$wd/calls"
+                case "$*" in
+                    *"kafka-topics --bootstrap-server localhost:9092 --list"*) return 0 ;;
+                    *"kafka-metadata-quorum --bootstrap-server localhost:9092 describe --status"*)
+                        case "$scenario" in
+                            status_fails) return 1 ;;
+                            no_leader)
+                                printf 'LeaderId:               -1\nCurrentVoters:          [1,2,3]\n'
+                                return 0 ;;
+                            leader_not_voter)
+                                printf 'LeaderId:               9\nCurrentVoters:          [1,2,3]\n'
+                                return 0 ;;
+                            one_voter|two_voters)
+                                printf 'LeaderId:               1\nCurrentVoters:          [1,2,3]\n'
+                                return 0 ;;
+                            json_voters)
+                                printf 'LeaderId:               2\nCurrentVoters:          [{"id": 1, "directoryId": "a", "endpoints": ["CONTROLLER://kafkaeu1.bigtangle.org:9093"]},\n                         {"id": 2, "directoryId": "b", "endpoints": ["CONTROLLER://kafkaeu2.bigtangle.org:9093"]},\n                         {"id": 3, "directoryId": "c", "endpoints": ["CONTROLLER://kafkahk1.bigtangle.org:9093"]}]\n'
+                                return 0 ;;
+                        esac
+                        return 1 ;;
+                    *"/dev/tcp/"*)
+                        case "$scenario" in
+                            one_voter)
+                                case "$*" in *kafkaeu1*) return 0 ;; *) return 1 ;; esac ;;
+                            two_voters|json_voters)
+                                case "$*" in *kafkahk1*) return 1 ;; *) return 0 ;; esac ;;
+                            *) return 0 ;;
+                        esac ;;
+                esac
+                return 1
+            }
+            ( cmd_check ) > "$wd/cmd.out" 2>&1
+            printf 'rc=%s\n' "$?" >> "$wd/out"
+            cat "$wd/cmd.out" >> "$wd/out"
+        )
+        out="$(cat "$wd/out" 2>/dev/null || true)"
+        calls="$(cat "$wd/calls" 2>/dev/null || true)"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        if [ "$rc" = "$expected" ] \
+            && if [ "$expected" = "1" ]; then printf '%s\n' "$out" | grep -q 'controller quorum unavailable'; else true; fi \
+            && printf '%s\n' "$calls" | grep -q 'kafka-topics --bootstrap-server localhost:9092 --list' \
+            && ! printf '%s\n' "$calls" | grep -qE -- '--(delete|create|alter)'; then
+            pass "prod-kafka.sh check quorum case $scenario (rc=$expected)"
+        else
+            fail "prod-kafka.sh check quorum case $scenario (rc=$expected)" "out=$out calls=$calls"
+        fi
+    done
     rm -rf "$wd"
 }
 
@@ -2318,6 +2468,8 @@ t_l0_kafka_broker_preflight_before_down
 t_order_kafka_broker_preflight_before_down
 t_social_kafka_broker_preflight_before_down
 t_prod_kafka_check_command
+t_prod_kafka_check_quorum_majority
+t_l0_kafka_quorum_preflight_before_down
 t_social_pg_preflight_readonly
 t_prod_genesis_agreement_preflight_before_down
 

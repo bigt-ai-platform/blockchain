@@ -25,8 +25,11 @@
 #                             pre-reset blocks otherwise replay on every node and can
 #                             never connect. Only the chains in
 #                             KAFKA_CHAINS/KAFKA_CHAIN are touched.
-#   prod-kafka.sh check       read-only: find a reachable broker without changing
-#                             topics (used by reset preflights before cmd_down).
+#   prod-kafka.sh check       read-only: find a reachable broker AND require an
+#                             elected controller leader with a majority of the
+#                             metadata-quorum voters reachable on their
+#                             controller listeners, without changing topics
+#                             (used by reset preflights before cmd_down).
 #   prod-kafka.sh status      broker state + topic/URP overview per host
 #   prod-kafka.sh bootstrap   print the client bootstrap string for
 #                             KAFKA_BOOTSTRAP / BOOT_STRAP_SERVERS
@@ -548,10 +551,77 @@ first_reachable_broker() { # prints the first host index whose broker answers
     return 1
 }
 
-cmd_check() { # read-only broker reachability probe for reset preflights
-    local h
+cmd_check() { # read-only broker + controller-quorum probe for reset preflights
+    # kafka-topics --list is answered from a broker's cached metadata, so one
+    # surviving broker can answer while the controller quorum cannot commit.
+    # purge deletes + recreates topics through the controller, so require an
+    # elected quorum leader and a majority of the listed voters reachable on
+    # their controller listeners (the advertised address:9093 endpoint).
+    local h status leader ids=() id idx need alive=0
     h="$(first_reachable_broker)" || die "no reachable broker (run: $0 up)"
     log "broker reachable via ${HOSTS[$h]}"
+    status="$(remote "$h" "docker exec ${KAFKA_CONTAINER} kafka-metadata-quorum --bootstrap-server localhost:9092 describe --status 2>/dev/null")" \
+        || die "controller quorum unavailable: cannot describe metadata quorum via ${HOSTS[$h]}"
+    leader="$(printf '%s\n' "$status" | sed -n 's/^LeaderId:[[:space:]]*\(-\{0,1\}[0-9][0-9]*\).*/\1/p' | head -n 1)"
+    if [ -z "$leader" ] || [ "$leader" -lt 1 ]; then
+        die "controller quorum unavailable: no elected leader in metadata-quorum status"
+    fi
+    mapfile -t ids < <(status_voter_ids "$status")
+    [ "${#ids[@]}" -gt 0 ] \
+        || die "controller quorum unavailable: no voters in metadata-quorum status"
+    local leader_is_voter=false
+    for id in "${ids[@]}"; do
+        if [ "$id" = "$leader" ]; then leader_is_voter=true; fi
+        if [ "$id" -lt 1 ] || [ "$id" -gt "$N" ]; then
+            die "metadata-quorum voter id ${id} outside 1..${N} — KAFKA_HOSTS reordered? Set KAFKA_CONTROLLER_IDS explicitly."
+        fi
+    done
+    [ "$leader_is_voter" = true ] \
+        || die "controller quorum unavailable: leader ${leader} is not a current voter"
+    need=$(( ${#ids[@]} / 2 + 1 ))
+    for id in "${ids[@]}"; do
+        idx=$((id - 1))
+        if remote "$h" "timeout 2 bash -c '</dev/tcp/${ADVS[$idx]}/9093' >/dev/null 2>&1"; then
+            alive=$((alive + 1))
+        fi
+    done
+    [ "$alive" -ge "$need" ] \
+        || die "controller quorum unavailable: only ${alive}/${#ids[@]} voter controller(s) reachable (need majority ${need})"
+    log "controller quorum healthy (leader ${leader}, ${alive}/${#ids[@]} voters reachable)"
+}
+
+# Voter node ids from `kafka-metadata-quorum describe --status` output:
+# `CurrentVoters: [1,2,3]` (Kafka 3.7) or the JSON object form (Kafka 4.x),
+# possibly wrapped over several lines. Prints one numeric id per line.
+status_voter_ids() {
+    local block
+    block="$(printf '%s\n' "$1" | awk '
+        /^CurrentVoters:/ {
+            s = $0
+            sub(/^CurrentVoters:[[:space:]]*/, "", s)
+            t = s
+            depth = gsub(/\[/, "[", t) - gsub(/\]/, "]", t)
+            while (depth > 0 && getline > 0) {
+                s = s " " $0
+                t = $0
+                depth += gsub(/\[/, "[", t) - gsub(/\]/, "]", t)
+            }
+            print s
+            exit
+        }')"
+    [ -n "$block" ] || return 0
+    case "$block" in
+        *'"id"'*)
+            printf '%s\n' "$block" \
+                | grep -o '"id"[[:space:]]*:[[:space:]]*[0-9][0-9]*' \
+                | grep -o '[0-9][0-9]*$' || true
+            ;;
+        *)
+            printf '%s\n' "$block" \
+                | sed 's/.*\[//; s/\].*//; s/[[:space:]]//g' \
+                | tr ',' '\n' | grep -E '^[0-9]+$' || true
+            ;;
+    esac
 }
 
 cmd_purge() { # delete + recreate the chain topics (drops ALL retained data)

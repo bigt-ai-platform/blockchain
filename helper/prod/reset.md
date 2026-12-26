@@ -42,11 +42,15 @@ Per node (`prod.sh` `cmd_reset`):
   `NOTIFY_REQUIRE_SIGNATURE`), the Kafka purge helper (or the explicit
   `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` opt-out) and the local
   `GENESIS_CSV` path and `GENESIS_EXPECTED_SHA256` before `cmd_down`;
-- with Kafka enabled, also runs the helper's read-only broker reachability
-  check (`prod-kafka.sh check`) with the same environment as the purge before
-  `cmd_down`: an unreachable broker, bad SSH access or a renamed broker
-  container refuses the reset while every node and database is still intact,
-  instead of surfacing only after `cmd_down` and the database drops;
+- with Kafka enabled, also runs the helper's read-only broker and controller
+  quorum check (`prod-kafka.sh check`) with the same environment as the purge
+  before `cmd_down`: an unreachable broker, bad SSH access, a renamed broker
+  container, no elected controller leader or fewer than a majority of the
+  metadata-quorum voters reachable on their controller listeners refuses the
+  reset while every node and database is still intact, instead of surfacing
+  only after `cmd_down` and the database drops (one broker alone can still
+  answer `kafka-topics --list` from cached metadata while the controllers
+  cannot commit the purge's topic delete/recreate);
 - verifies on every host that its postgres container is running and accepts
   `psql` as `DB_USERNAME` before `cmd_down`, so a stopped, renamed or
   unreachable server on a later host never aborts after the nodes are removed

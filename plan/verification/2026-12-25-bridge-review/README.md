@@ -889,3 +889,77 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   open.
 - **Full PostgreSQL verification** has not been repeated on this commit
   (database unavailable in this environment).
+
+## Twenty-second pass (2026-12-26): latest review finding 1 fixed, release gate refreshed
+
+Baseline: `b8e104249` plus the twenty-second-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (low)** the Kafka preflight could pass while two of three controllers were down, so a purge could fail after every node and database was gone | `prod-kafka.sh check` now verifies more than a broker answering `kafka-topics --list` (cached metadata survives a dead controller majority). After finding the broker it runs the read-only `kafka-metadata-quorum --bootstrap-server localhost:9092 describe --status`, requires a numeric elected `LeaderId` that is one of the `CurrentVoters` (parses both the Kafka 3.7 `[1,2,3]` and 4.x JSON `{"id":...}` forms, including multi-line output), and probes each voter's advertised `:9093` controller listener from that broker host (`timeout 2 bash -c '</dev/tcp/...'`). At least `N/2+1` voters must answer. The helper remains read-only (no `--delete`, `--create` or `--alter`). The three reset wrappers now name both broker reachability and controller quorum in their failure/success messages. Fixtures: `t_prod_kafka_check_quorum_majority` covers status failure, `LeaderId -1`, a non-voter leader, only 1/3 reachable (all refused) and 2/3 reachable in list and JSON forms (accepted), asserting no mutating calls; `t_l0_kafka_quorum_preflight_before_down` runs a helper whose broker list succeeds but quorum check fails and asserts rc=1 with no `down`/`stage`/`drop`/`up`; the existing `t_prod_kafka_check_command` now answers status and TCP probes too. `reset.md`, `reset-order.md` and `prod.md` document the leader/majority requirement. |
+| **2 (release gate)** bridge goal still not proven or fully approved | Full `mvn -B -Pcontract verify` with PostgreSQL was repeated on this tree (results below), closing the stale-test portion. The two items needing owner approval and the deployed-stack drill remain open below. |
+
+### Prior findings status
+
+- **1 (Kafka checked too late):** closed for the unreachable-broker, bad-SSH,
+  renamed-container, no-leader and lost-controller-majority cases; the direct
+  and reset fixtures assert the refusal happens before `down`/`stage`/`drop`/`up`.
+- **2 (SOCIAL PostgreSQL preflight changes the host):** unchanged, closed
+  (read-only stopped/missing fixtures still pass).
+- **3 (L0 genesis mismatch found after shutdown):** unchanged, closed
+  (`validate_genesis_local` before `cmd_down` fixtures still pass).
+- **4 (release gate):** remains open solely for owner approvals, the Phase 4
+  decision and the deployed-stack drill.
+- No new defect was found in the C1, C2 or C3 bridge code.
+
+### Verification (this pass)
+
+- `bash helper/prod/reset-guards-test.sh` -> **82 passed, 0 failed** (7 new
+  PASS lines: six `prod-kafka.sh check` quorum cases plus one L0 reset
+  quorum-failure preflight).
+- Mutation check in a scratch copy: replacing `cmd_check` with the old
+  broker-only body made the four `t_prod_kafka_check_quorum_majority` refusal
+  cases (`status_fails`, `no_leader`, `leader_not_voter`, `one_voter`) fail
+  (`78 passed, 4 failed`) while the existing fixtures still passed; restoring
+  the fix made all **82** pass.
+- `bash -n` on `helper/prod/kafka/prod-kafka.sh`, `helper/prod/prod.sh`,
+  `helper/prod/prod-order.sh`, `helper/prod/prod-social.sh` and
+  `helper/prod/reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.4
+  (`DB_HOSTNAME=localhost DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 30:43 min. Counts from the surefire
+  and failsafe XML reports (current run only):
+  - bigt-ai-core: 555 tests, 0 failures, 0 errors, 8 skipped
+  - bigt-ai-servercore: 1370 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-bridge: 267 tests, 0 failures, 0 errors, 0 skipped
+  - layer0-server: 356 tests (258 surefire + 98 failsafe), 0 failures,
+    0 errors, 11 skipped
+  - l1-order-server: 246 tests (243 + 3 IT), 0 failures, 0 errors, 8 skipped
+  - l1-payment-server: 4 tests, 0 failures, 0 errors, 0 skipped
+  - l1-social-server: 62 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-evm: 27 tests, 0 failures, 0 errors, 0 skipped
+  - l1-contract-server: 7 tests, 0 failures, 0 errors, 0 skipped
+  - **Total: 2894 tests, 0 failures, 0 errors, 27 skipped.**
+- **Not run (environment gap):** Docker is unavailable
+  (`/var/run/docker.sock` absent), so the opt-in `RemoteBridgeDrillIT` with
+  the C2 attack was not run against a deployed stack.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
+  bridge enabled until the Phase 4 decision and approvals are recorded.

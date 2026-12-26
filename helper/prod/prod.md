@@ -622,10 +622,18 @@ broker+controllers (3-voter quorum since 2026-10-28; `hk1002` was added
   mirror stays broker-only). RF growth goes through a
   single `kafka-reassign-partitions` plan — `kafka-topics --alter
   --replication-factor` is unsupported in this build.
+- `prod-kafka.sh check` is the read-only reset preflight: besides finding a
+  broker that answers `kafka-topics --list`, it requires an elected controller
+  leader (`kafka-metadata-quorum ... describe --status`) and a majority of the
+  listed voters reachable on their advertised `:9093` controller listener.
+  A surviving broker can list topics from cached metadata while two of three
+  controllers are down, but deleting/recreating the topics needs the
+  controller majority.
 
 ```bash
 helper/prod/kafka/prod-kafka.sh up          # rolling restart + create topics (RF=3)
 helper/prod/kafka/prod-kafka.sh add 2       # add broker 3 on a live cluster
+helper/prod/kafka/prod-kafka.sh check       # read-only broker + controller-majority preflight
 helper/prod/kafka/prod-kafka.sh status      # broker state + URP per host
 helper/prod/kafka/prod-kafka.sh bootstrap   # print client bootstrap string
 ```
