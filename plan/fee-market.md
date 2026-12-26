@@ -353,6 +353,36 @@ If "base fee" means an additive 1 BIG plus weight fee, every transaction pays
 than a floor. The recommended meaning is `minFeeFloor`: pay the larger of 1 BIG
 and the weight fee, not 1 BIG plus the weight fee.
 
+### 5.10 Rough daily fee estimate at 100 TPS
+
+At a sustained 100 transactions per second:
+
+```text
+100 tx/s * 86,400 s/day = 8,640,000 transactions/day
+```
+
+Because 1 BIG = 1,000,000 smallest units, the daily fee in BIG is:
+
+```text
+daily BIG = 8.64 * feePerTransactionInSmallestUnits
+```
+
+Illustrative cases, assuming every transaction pays the same fee:
+
+| Fee rule | Fee per tx | Daily gross fees | Annual gross fees |
+|---|---|---|---|
+| Current 1000-unit floor | 0.001 BIG | 8,640 BIG | 3,153,600 BIG |
+| 1 BIG floor | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG |
+| 500-unit weight with illustrative rate 2000 and one sigop (1128 units) | 0.001128 BIG | 9,745.92 BIG | 3,557,260.8 BIG |
+| 500-unit weight with illustrative rate 10,000 and one sigop (5640 units) | 0.00564 BIG | 48,729.6 BIG | 17,786,304 BIG |
+| 1 BIG floor plus additive weight fee (example rate 10,000) | about 1.00564 BIG | about 8,688,729.6 BIG | about 3,171,386,304 BIG |
+
+These are gross fees paid into the validator reward pool, not profit, burn or
+net yield. Actual totals depend on transaction weight, signatures, persistent
+payloads, fee-rate choice, failed or rejected transactions and real TPS. If the
+1 BIG floor dominates, the network collects roughly 8.64 million BIG per day at
+100 TPS regardless of small variations in payment size.
+
 ## 6. Storage protection
 
 Fees must price storage in addition to bytes in flight.
