@@ -1074,3 +1074,56 @@ deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
   open.
 - **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
   bridge enabled until the Phase 4 decision and approvals are recorded.
+
+## Twenty-fifth pass (2026-12-26): latest review finding 1 addressed
+
+Baseline: `3a9b6b714` plus the twenty-fifth-pass working tree. No production
+deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
+
+### Finding addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** `RemoteBridgeDrillIT` called L1 `getBridgeProof` twice back to back, so the head-proof call landed inside the server's 250 ms per-caller throttle window and aborted with 429 before the C2 attack was built | New test helper `BridgeProofRetry.on429` retries only `ServerErrorException` with code 429, waits `RETRY_DELAY_MS = 500` (above the 250 ms throttle) between attempts, stops at a bounded deadline (`bridge.drill.proofRetryTimeoutMs`, default 60000 ms), and rethrows every other error immediately. `RemoteBridgeDrillIT.requestL1BridgeProof` now builds the request map once and wraps `fetchL1BridgeProof` in that retry, so retries keep the same target epoch and the burn and head proof calls both benefit. New `BridgeProofRetryTest` (4 tests) covers: first call returns 429 then success with the same target epoch; a non-429 error fails immediately without sleeping; repeated 429 stops at the time limit; a retry delay at or below 250 ms is rejected. Mutation check: disabling the 429 branch (rethrow all errors) made `BridgeProofRetryTest` fail with 4 tests, 1 failure and 1 error (`stopsRetryingWhenTheTimeLimitIsReached` expected 3 calls but was 1; `retries429ThenReturnsTheHeadProofWithTheSameRequest` propagated the 429); restoring it made all 4 pass. |
+
+### Verification (this pass)
+
+- `bash helper/prod/reset-guards-test.sh` -> **84 passed, 0 failed**.
+- `bash -n` on `prod-order.sh`, `prod-social.sh`, `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean for tracked changes; the two new Java files have
+  no trailing whitespace or conflict markers.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.9
+  (`DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 32:38 min, **2901 tests, 0 failures,
+  0 errors, 26 skipped** (counts from fresh surefire/failsafe reports; one
+  stale 2026-12-25 `AttestationStallReproIT` surefire report in `target` was
+  excluded):
+  - bigt-ai-core: 555 (8 skipped)
+  - bigt-ai-servercore: 1370 (1354 surefire + 16 failsafe)
+  - bigt-ai-bridge: 267
+  - layer0-server: 363 (265 surefire + 98 failsafe, 10 skipped)
+  - l1-order-server: 246 (243 surefire + 3 failsafe, 8 skipped)
+  - l1-payment-server: 4
+  - l1-social-server: 62
+  - bigt-ai-evm: 27
+  - l1-contract-server: 7
+- **Not run (operator/environment):** Docker is unavailable
+  (`/var/run/docker.sock` absent) and no deployed L0/L1 stack is reachable, so
+  `RemoteBridgeDrillIT` with `-Dbridge.drill=true` and the C2 attack was not
+  run. Acceptance criterion 10 remains open.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
+  bridge enabled until the Phase 4 decision and approvals are recorded.

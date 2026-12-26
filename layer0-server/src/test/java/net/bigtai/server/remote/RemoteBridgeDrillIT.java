@@ -97,7 +97,8 @@ import net.bigtai.wallet.Wallet;
  * (default 600), {@code bridge.drill.mintTimeoutSec} (default 1800),
  * {@code bridge.drill.burnTimeoutSec} (default 1800),
  * {@code bridge.drill.anchorTimeoutSec} (default 1800),
- * {@code bridge.drill.releaseTimeoutSec} (default 1800). Finality lags the
+ * {@code bridge.drill.releaseTimeoutSec} (default 1800),
+ * {@code bridge.drill.proofRetryTimeoutMs} (default 60000). Finality lags the
  * head by about two epochs (a single-validator chain plus the epoch-boundary
  * reorg abstention), so the mint/anchor waits must span several epochs. The
  * burn spends the output this drill's own mint created, not an older output of
@@ -131,6 +132,13 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     /** Time allowed for L1 to finalize the burn and accept the hostile anchor. */
     private static final int ANCHOR_TIMEOUT_SEC = Math.max(120,
             Integer.getInteger("bridge.drill.anchorTimeoutSec", 1800));
+    /**
+     * Bounded time for retrying {@code getBridgeProof} when L1 answers 429
+     * because the drill's previous proof call is still inside the server's
+     * 250 ms per-caller throttle window.
+     */
+    private static final long PROOF_RETRY_TIMEOUT_MS = Math.max(1000L,
+            Long.getLong("bridge.drill.proofRetryTimeoutMs", BridgeProofRetry.DEFAULT_TIMEOUT_MS));
 
     @Test
     @EnabledIfSystemProperty(named = "bridge.drill", matches = "true")
@@ -894,6 +902,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         request.put("targetEpoch", targetEpoch < 0 ? "latest" : targetEpoch);
         request.put("lockBlockHash", blockHash);
         request.put("txIndex", txIndex);
+        // Keep the exact same request (target epoch included) across 429
+        // retries: the endpoint is read-only and only rejects because the
+        // previous proof call is still inside its 250 ms throttle window.
+        return BridgeProofRetry.on429(() -> fetchL1BridgeProof(request),
+                PROOF_RETRY_TIMEOUT_MS, BridgeProofRetry.RETRY_DELAY_MS);
+    }
+
+    private BridgeProofBundle fetchL1BridgeProof(Map<String, Object> request) throws Exception {
         Map<?, ?> resp = json(post(l1Url + ReqCmd.getBridgeProof.name(), request));
         Object hex = resp.get("dataHex");
         if (hex == null || hex.toString().isEmpty()) {
