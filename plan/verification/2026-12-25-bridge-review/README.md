@@ -427,6 +427,12 @@ The adapted `FinalitySurvivesRestartIT` and `ReorgFinalityGuardIT` from
 finality accessor is asserted directly, and the temporary `slotsPerEpoch(1L)`
 fixture is restored in `finally` / `@AfterEach`.
 
+Finding 3 adds a bridge consensus validation rule (canonical lowercase burn
+token ids) on top of the normalized replay keys. As with items 3-5 of the
+eleventh pass, it requires explicit operator approval and the shared
+same-image/fresh-genesis rollout before any production cut; no production
+change was made from agent work.
+
 ### Twelfth-pass verification
 
 - `mvn -q -o -pl bigt-ai-bridge test` -> 247 tests, 0 failures, 0 errors.
@@ -434,5 +440,12 @@ fixture is restored in `finally` / `@AfterEach`.
 - `mvn -q -o -pl layer0-server test -Dtest='BridgeProofThrottleTest'` -> 4 tests, 0 failures.
 - `mvn -q -o -DskipTests package` -> exit 0.
 - `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`; `git diff --check` -> clean.
-- Full `mvn -B -Pcontract verify` is run separately on the final tree; the targeted
-  module tests above cover every changed module.
+- Full `mvn -B -Pcontract verify` ran core, servercore (12:18) and bridge as
+  `SUCCESS`; `layer0-server` then failed on two pre-existing `BridgeServiceTest`
+  fixtures that used an over-long PQ public key as a stand-in token id, which the
+  new canonical token-id rule correctly rejects. Those fixtures now use canonical
+  token ids. `mvn -B -Pcontract verify -rf :layer0-server` passed `layer0-server`
+  (256 tests), `l1-order-server` and `l1-payment-server`; `l1-social-server` hit
+  an unrelated flaky `UserdataL1Test.testSaveUserDataWithECKey` NPE once and
+  passed on rerun (3 tests); `bigt-ai-evm` (27) and `l1-contract-server` (7)
+  passed.

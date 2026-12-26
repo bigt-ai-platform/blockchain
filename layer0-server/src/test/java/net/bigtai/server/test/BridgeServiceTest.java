@@ -572,7 +572,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
 
         // A valid signed + SPV-verified anchor, but the burn's token differs
         // from the vault's actual token.
-        String foreignTokenHex = Utils.HEX.encode(PQKey.createNew().getPubKey());
+        String foreignTokenHex = Sha256Hash.of("foreign-token".getBytes()).toString();
         assertFalse(foreignTokenHex.equals(vault.getTokenIdHex()),
                 "test setup must use a genuinely foreign token id");
         // Provide live foreign-token collateral so the per-token flow backstop
@@ -639,7 +639,7 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         // that does not exist.
         LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(
                 Sha256Hash.of("fictive".getBytes()).toString() + ":0", recipient,
-                vault.getAmount(), Utils.HEX.encode(PQKey.createNew().getPubKey()));
+                vault.getAmount(), Sha256Hash.of("fictive-token".getBytes()).toString());
         LayerAnchor anchor = new LayerAnchor(L1_CHAIN_ID, L1_CHAIN_ID + ":" + height,
                 head, height, root, null, proof, burn);
         anchor.setSignature(anchor.sign(testKey).serialize());
