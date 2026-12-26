@@ -422,6 +422,7 @@ there are 3,153,600,000 transactions per year:
 | 0.03 BIG | 259,200 BIG | 94,608,000 BIG | 0.0946% |
 | 0.1 BIG | 864,000 BIG | 315,360,000 BIG | 0.315% |
 | 0.3 BIG | 2,592,000 BIG | 946,080,000 BIG | 0.946% |
+| 0.5 BIG | 4,320,000 BIG | 1,576,800,000 BIG | 1.58% |
 | 1 BIG | 8,640,000 BIG | 3,153,600,000 BIG | 3.15% |
 
 These are gross transfers from fee payers to the validator reward pool, not a
@@ -432,29 +433,46 @@ staked, annual fee yield is roughly:
 - 0.01 BIG floor: 0.16% on staked BIG;
 - 0.03 BIG floor: 0.47%;
 - 0.1 BIG floor: 1.58%;
+- 0.5 BIG floor: 7.88%;
 - 1 BIG floor: 15.8%.
 
-With 10% staked, those yields are 0.32%, 0.95%, 3.15% and 31.5%. With 30%
-staked, they are 0.11%, 0.32%, 1.05% and 10.5%.
+With 10% staked, those yields are 0.32%, 0.95%, 3.15%, 15.8% and 31.5%.
+With 30% staked, they are 0.11%, 0.32%, 1.05%, 5.26% and 10.5%.
 
 For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG per ordinary
-transaction is the most balanced starting point**: it produces about 0.315% of
+transaction is the low-cost balanced starting point**: it produces about 0.315% of
 supply per year, roughly 1.6% validator fee yield if 20% is staked, and still
 leaves a large data transaction room to pay more through the weight rate.
 
 - 0.001 or 0.01 BIG is too small for a fee-only security budget at high stake
   participation; it is suitable only if validator costs are tiny or other
   funding exists.
-- 0.3 to 1 BIG is a strong security budget but likely too expensive for ordinary
-  payments and would transfer 1% to 3% of total supply per year at 100 TPS.
+- 0.3 to 0.5 BIG is a strong security budget: 0.5 BIG gives about 5.3%
+  validator fee yield if 30% is staked, at the cost of transferring 1.58% of
+  supply per year at 100 TPS. 1 BIG transfers 3.15% and is likely too expensive
+  for ordinary payments.
+- 0.5 BIG is defensible if validators need roughly 5% fee yield at 30% staked,
+  or if average traffic is nearer 20 TPS rather than 100 TPS (at 20 TPS it
+  produces the same annual revenue as 0.1 BIG at 100 TPS). If 100 TPS is truly
+  sustained and 20% is staked, 0.5 BIG pays about 7.9%, which is generous and
+  expensive for users.
 - 0.1 BIG is still not a promise of security: actual TPS, staked share,
   validator operating cost and BIG market value must be measured. If average
   TPS is 10 instead of 100, revenue is one tenth of the table.
 
-Keep the floor at 0.1 BIG with a weight rate that makes large data and
+For a sustained 100 TPS and fee-only validator rewards, **0.1 BIG is the balanced
+starting point for ordinary payments; 0.5 BIG is the choice if the security
+target is deliberately higher**. The right rule is to pick the target staked
+yield and stake share first: annual fee revenue must equal
+`staked BIG * target yield`, then divide by annual transaction count. For
+example, 5% yield on 30% of 100B BIG requires 1.5B BIG/year, which is about
+0.48 BIG per transaction at 100 TPS. A static floor cannot guarantee that if
+real traffic is lower than 100 TPS.
+
+Keep the chosen floor with a weight rate that makes large data and
 many-signature transactions pay above it; do not rely on the floor alone. If
-real traffic is much lower than 100 TPS, a static 0.1 BIG floor may need a
-future deterministic base fee or a reviewed fee schedule, not a silent node
+real traffic is much lower than 100 TPS, a static 0.1 to 0.5 BIG floor may need
+a future deterministic base fee or a reviewed fee schedule, not a silent node
 setting.
 
 ## 6. Storage protection
