@@ -300,6 +300,27 @@ floor; a user who stores megabytes or runs expensive code pays for that extra
 resource. Small users do not subsidize large data, and no user pays a dynamic
 spike before the chain has real congestion data.
 
+### 5.8 One ordinary payment transaction
+
+Today a normal transfer pays the chain parameter `defaultFee`, which is 1000
+BIG smallest units, or 0.001 BIG because BIG has 6 decimals. A fee-free chain
+such as `L1-SOCIAL` pays 0.
+
+Under the proposed v1 rule, a normal payment has no persistent payload bytes:
+
+```text
+example: 500 canonical bytes, 1 input signature (1 sigop)
+weight = 500 bytes + 0 persistent bytes + 64 * 1 sigop = 564
+fee = max(1000, ceil(564 * feeRatePerKb / 1000))
+```
+
+With an illustrative `feeRatePerKb = 1000`, the weight fee is 564 units, below
+the 1000 floor, so the payment still pays 1000 units (0.001 BIG). With an
+illustrative `feeRatePerKb = 2000`, the weight fee is 1128 units, so the payment
+pays 1128 units (0.001128 BIG). The real `feeRatePerKb` is not chosen yet; it
+will be calibrated in Phase 0. A payment with more inputs, outputs, signature
+operations or data bytes has a higher weight and therefore a higher fee.
+
 ## 6. Storage protection
 
 Fees must price storage in addition to bytes in flight.
