@@ -13,7 +13,6 @@ prices the resources a transaction consumes:
 - serialized block bytes and network bandwidth;
 - persistent block, UTXO, state and index storage;
 - signature and script verification cost;
-- native execution work and EVM execution work;
 - mempool and block inclusion priority.
 
 The fee must protect the chain from cheap storage filling, oversized
@@ -30,14 +29,14 @@ input-minus-output surplus unless a future approved design changes that.
 
 The first draft was too complicated for a first change. It exposed seven
 weight terms, ten chain parameters, a dynamic base fee, storage rent, package
-CPFP, replacement-by-fee and EVM gas mapping all at once. That is hard for
-validators to audit, hard for wallets to predict and likely to produce
+CPFP, replacement-by-fee and contract execution metering all at once. That is
+hard for validators to audit, hard for wallets to predict and likely to produce
 parameter disputes or consensus bugs.
 
 This revision makes v1 deliberately small:
 
-- One billable-weight formula with four inputs: canonical bytes, persistent
-  data bytes, signature operations and deterministic execution units.
+- One billable-weight formula with three inputs: canonical bytes, persistent
+  data bytes and signature operations.
 - Two user-facing numbers: a minimum fee floor (`minFeeFloor`, usually the
   current 1000 BIG) and a fee rate per 1000 weight (`feeRatePerKb`). All other
   weights are fixed constants of the fee policy version.
@@ -45,8 +44,8 @@ This revision makes v1 deliberately small:
   returned as normal BIG change.
 - No dynamic base fee, no fee burn, no storage rent, no CPFP or RBF requirement
   and no fee-asset change in v1.
-- Small ordinary payments pay the same floor as today. Large data, heavy
-  signature use and expensive execution pay proportionally more.
+- Small ordinary payments pay the same floor as today. Large data and heavy
+  signature use pay proportionally more.
 - Fees go to the shared validator reward pool, not to a hidden operator.
 - The wallet computes the fee automatically. Users see one network fee and
   one total; they do not choose weight terms, sigops or storage parameters.
@@ -71,7 +70,7 @@ shape is:
 | Batch production | Default 250 transactions and 2 MiB per batch block, both adjustable by node properties for some tests | The public network's practical block size is much smaller than the 20 MiB consensus ceiling; the cap must not cause producer/peer divergence |
 | `FeeService` | A Spring service with a mutable `baseFee`, `GAS_LIMIT = 10_000_000`, `TARGET_GAS = 5_000_000`, and `updateBaseFee(gasUsed)` | `BlockSaveService` currently calls it with a transaction count, not gas; it is not a consensus fee calculation and is not used by the block validator. Do not build new consensus logic on it |
 | Fee pool | `SlotService.computeFeeSurplus` sums non-coinbase BIG input minus output, then subtracts escrow and bridge burn; epoch reward logic pays the pool to validators | Fee formula changes must preserve escrow and burn separation and reward accounting |
-| EVM path | `EVMTxProcessor` charges `gasPrice * gasLimit` in EVM world state and refunds unused gas | This is contract-state accounting, not a native BIG validator fee. It needs its own alignment decision |
+| EVM path | EVM gas accounting exists in the code, but this plan does not use EVM | EVM block types stay disabled on the paid chains covered here; no EVM execution weight in v1 |
 
 Existing review notes already identify related risks:
 
@@ -93,7 +92,7 @@ Attack or misuse cases:
 1. **Large byte spam.** Many 1 MiB transactions or many small transactions fill
    blocks and the database because the fee is flat.
 2. **Cheap persistent state.** `USERDATA`, `FILE`, token metadata, order,
-   contract, anchor, vault and EVM state rows grow the database and indexes
+   contract, anchor and vault state rows grow the database and indexes
    without a storage price.
 3. **Expensive verification.** Many signature operations, script checks,
    proof verification or bridge light-client checks cost CPU much more than a
@@ -140,7 +139,6 @@ or database latency in consensus.
 weight(tx) = canonicalTxBytes
            + persistentPayloadBytes
            + 64 * sigOps
-           + executionUnits
 ```
 
 Definitions:
@@ -156,15 +154,18 @@ Definitions:
   protocol constant in v1, not a per-node setting. PQ signatures are large and
   expensive, and this makes many-signature transactions pay more even when
   their script bytes are small.
-- **executionUnits** is deterministic native work where a safe counter exists,
-  such as matched order work, and EVM gas mapped by a fixed scale in the EVM
-  alignment phase. If no safe counter exists, use a fixed class weight and a
-  hard cap. Never estimate by wall-clock timing.
+
+There is no execution-unit term in v1. `executionUnits = 0` for every
+transaction because these chains do not use EVM and no deterministic native
+execution meter is added. Native order, contract and policy validation cost is
+covered by canonical bytes, persistent bytes, signature weight and the hard
+block limits. If a future chain adds a deterministic execution counter, it
+uses a new fee schedule version; it must not be guessed from wall-clock timing.
 
 This is deliberately simpler than the first draft. There are no separate
 `W_IO`, `W_BASE`, `W_HEADER` or per-field parameters. Input/output count is
-covered by canonical bytes, persistent storage gets one clear surcharge,
-signatures get one fixed constant and execution gets one deterministic term.
+covered by canonical bytes, persistent storage gets one clear surcharge, and
+signatures get one fixed constant.
 
 ### 5.2 Fee formula
 
@@ -182,8 +183,7 @@ requiredFee = max(minFeeFloor, weightFee)
 `minFeeFloor` is normally the current `defaultFee` of 1000 BIG. `feeRatePerKb`
 is the only market rate parameter in v1, in BIG minor units per 1000 weight.
 A small ordinary payment whose weight fee is below the floor pays the floor.
-A large data, many-signature or execution-heavy transaction pays the larger
-weight fee.
+A large data or many-signature transaction pays the larger weight fee.
 
 Rules:
 
@@ -281,7 +281,7 @@ User-facing rules:
   `Network fee` amount and one total before signing. The wallet adds BIG change
   and never asks the user to compute weight or sigops.
 - For a small ordinary payment the fee stays at today's floor. Only large,
-  data-heavy, signature-heavy or execution-heavy transactions pay more.
+  data-heavy or signature-heavy transactions pay more.
 - Overpayment is returned as BIG change. There is no forced tip in v1.
 - A token-only customer needs a small BIG fee input or a fee sponsor. The
   wallet or issuer must make this explicit and funded; do not silently fail a
@@ -315,7 +315,7 @@ Classify transaction data before assigning weight:
 | `USERDATA` / `FILE` | Persistent payload and index rows | high per-byte data and state weight; per-block cap |
 | Token creation | Token metadata and keys | base plus metadata/state weight; still capped |
 | Order open/cancel | Order, matching and escrow rows | base plus order payload and state weight |
-| Contract event / EVM | Receipts, code, storage and logs | EVM gas plus state weight; separate integration decision |
+| Contract event | Receipts, code and logs | canonical bytes, persistent payload and sigop weight; EVM disabled in v1 |
 | Stake, exit, slashing | Stake and bond rows | protocol fee rule plus bounded size |
 | Bridge anchor/update | Anchor, proof and light-client rows | protocol fee rule, exact-shape exemption, hard caps |
 | `BEACON` / reward | Protocol messages | exempt only for valid protocol shapes; bounded weight |
@@ -348,23 +348,18 @@ amplification. Calibrate persistent-byte weighting from measured database
 growth per 1,000 transactions, not from payload length alone. Use conservative
 multipliers and document expected disk growth per block.
 
-## 7. EVM and contract execution
+## 7. EVM and execution units
 
-The EVM path charges internal gas in EVM state, but the native block fee is a
-separate BIG fee. In v1:
+The paid chains covered by this plan do not use EVM. V1 therefore has no EVM
+gas mapping, no execution-unit term and `executionUnits = 0` for every
+transaction. Keep EVM block types disabled through the chain allow-set. If EVM
+is ever enabled on a future chain, that chain needs a separate fee design
+before activation; do not let EVM consume free block space.
 
-- Every EVM transaction pays native weight for bytes, persistent payload bytes,
-  sigops and a fixed execution class weight or hard cap. EVM gas limit and EVM
-  gas used remain separate contract-layer constraints.
-- Do not count EVM gas twice. Phase 4 replaces the fixed class weight with a
-  calibrated `executionUnits` mapping from `gasUsed`, tested against real
-  contract workloads.
-- If gas mapping is not ready when the native weight fee activates, keep EVM
-  block types on a fixed conservative weight or test-only. Do not let an EVM
-  transaction pay only an internal token fee while consuming free native block
-  production and storage.
-- Add a mismatch test: an EVM deployment or call with low internal gas and large
-  code or storage must still pay native weight and meet block limits.
+Native order, contract and policy validation is priced through canonical
+bytes, persistent payload bytes, sigOps and hard block limits. Do not add a
+wall-clock execution counter. If a deterministic native execution meter is
+introduced later, add it in a new fee schedule version with tests.
 
 ## 8. Parameter and code shape
 
@@ -385,11 +380,10 @@ FeeSchedule {
 }
 ```
 
-The signature constant `64 * sigOps` and the persistent-byte double count are
-fixed constants of the fee policy version. Execution units have a fixed class
-mapping in the policy version; EVM gas mapping is added in the EVM alignment
-phase. Changing these constants is a new schedule version, not a node-local
-property.
+The signature constant `64 * sigOps`, the persistent-byte double count and
+`executionUnits = 0` are fixed constants of the v1 policy version. EVM is not
+part of v1. Changing any constant or adding an execution unit is a new schedule
+version, not a node-local property.
 
 Implementation direction:
 
@@ -404,9 +398,9 @@ Implementation direction:
   that `Coin.FEE_DEFAULT` is the entire fee.
 - `bigt-ai-servercore/store`: account for persistent-byte weight and verify
   schema writes for persistent data classes.
-- `l1-order-server` and `l1-contract-server`: order, contract and EVM paths
-  declare deterministic execution units; do not leave them outside the fee
-  policy.
+- `l1-order-server`: order and native contract validation are priced by
+  canonical bytes, persistent payload and sigops; keep EVM block types disabled
+  on these chains.
 - `layer0-server`: no production change without approval. Test the same policy
   on a test chain or fresh test genesis first.
 - Remove or clearly mark `FeeService` as non-consensus if it remains as a
@@ -441,7 +435,7 @@ not a mempool tweak.
 | 1. Policy and tooling | Add pure weight/fee policy, wallet estimator, required-fee error and metrics; keep consensus flat fee | No | Unit and property tests; estimator matches policy; no producer/verifier divergence |
 | 2. Mempool market | Fee-rate admission, eviction and highest-fee-rate selection; no CPFP/RBF in v1 | Mempool only | Low-fee spam evicted; high-fee transactions win; policy checks unchanged |
 | 3. Consensus weight fee | Per-transaction weight fee, block byte/persistent-byte/weight ceilings, batch parity, exemption audit and fee-pool overflow bound | Yes, test chain or approved fresh genesis | Every node agrees on fee and weight; no producer shortcut; L0 negative tests pass |
-| 4. EVM and persistent data alignment | Fixed execution-unit mapping, persistent-byte classification, EVM gas weight and storage growth monitoring | Yes if consensus parameters change | EVM cannot bypass native fee; large persistent data is priced and capped |
+| 4. Persistent data alignment | Persistent-byte classification, large-data caps, storage growth monitoring and fee calibration | Yes if consensus parameters change | Large persistent data is priced and capped; no EVM block types enabled |
 | 5. Optional future work | Dynamic base fee, CPFP/RBF, storage rent or fee split | Yes, separate proposal | Only after real congestion, usage data, security and economic review |
 
 Recommendation: stop before Phase 3 until the operator explicitly approves the
@@ -452,13 +446,12 @@ policy tested without changing block acceptance on any running chain.
 
 Consensus and policy tests:
 
-- weight is deterministic from canonical serialization, persistent bytes,
-  sigops and execution units;
-- fee is monotonic in canonical bytes, persistent bytes, sigops and execution
-  units;
+- weight is deterministic from canonical serialization, persistent bytes and
+  sigops;
+- fee is monotonic in canonical bytes, persistent bytes and sigops;
 - zero, minimum, maximum, overflow and truncation cases;
-- large `USERDATA`, `FILE`, token metadata, order, contract and EVM payloads
-  pay materially more than a small transfer;
+- large `USERDATA`, `FILE`, token metadata, order and contract payloads pay
+  materially more than a small transfer;
 - a fee cannot be paid by escrow, bridge burn, coinbase, reward or another
   transaction;
 - each non-exempt transaction in a batch pays its own fee;
@@ -506,8 +499,8 @@ Decisions still needed before coding:
    storage-rent design required? Do not mix rent into v1.
 5. Keep all fees in the existing validator epoch pool, or later design a burn
    or treasury split? Keep the pool in v1.
-6. How is EVM execution mapped into the simple weight formula? This can be a
-   fixed schedule in Phase 4, not a dynamic gas market in v1.
+6. Confirm EVM block types are disabled on the paid chains; any future EVM fee
+   design is a separate proposal.
 7. Which protocol messages are strictly fee-exempt and what are their hard
    caps?
 8. How is a fee schedule changed later: genesis only or a separately designed
@@ -525,7 +518,7 @@ Main risks:
   blocks.
 - **Complexity regression:** adding more weight terms or dynamic parameters
   before basic usage is measured makes fees unpredictable and hard to audit.
-  Keep the formula at four inputs and two chain numbers.
+  Keep the formula at three inputs and two chain numbers.
 - **Overpaying and exclusion:** even with a floor, high `feeRatePerKb` could
   hurt large normal transactions; calibrate with real data and show the fee
   before signing.
@@ -543,10 +536,11 @@ Main risks:
 Adopt a **simple Bitcoin-style weight fee** first:
 
 1. Keep BIG as the fee asset and the existing validator fee-pool distribution.
-2. Use one weight: canonical bytes + persistent bytes + 64 * sigops +
-   deterministic execution units.
+2. Use one weight: canonical bytes + persistent bytes + 64 * sigops. There is
+   no execution-unit term in v1; keep EVM block types disabled.
 3. Charge `max(minFeeFloor, ceil(weight * feeRatePerKb / 1000))`. Small
-   ordinary payments stay at the floor; large data and expensive work pay more.
+   ordinary payments stay at the floor; large data and many-signature
+   transactions pay more.
 4. Add only five simple ceilings: transaction bytes, transaction persistent
    bytes, block bytes, block persistent bytes and block weight. Keep sigop
    caps.
