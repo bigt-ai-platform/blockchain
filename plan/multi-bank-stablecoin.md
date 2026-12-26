@@ -233,6 +233,45 @@ Before implementation, each issuer needs:
 - KYB on the issuer legal entity, UBO checks, sanctions screening and
   technical key registration.
 
+### 3.1 Participation model: not every company or person becomes a bank
+
+No. This design lets approved licensed institutions, and approved companies
+working under a licensed issuer or sponsor bank, offer branded payment and
+stablecoin services. It does not make every company or person a bank or issuer.
+
+| Participant | What they can do | What they cannot do |
+|---|---|---|
+| Licensed bank or e-money institution | Issue the token, hold reserve, mint, burn, redeem, execute payouts | Avoid reserve, capital, AML or consumer protection rules |
+| Approved company or merchant | Accept prepayment, accept the issuer's token, run a branded wallet or programme, settle to fiat | Issue a redeemable token or hold unprotected customer funds without its own licence or bank/EMI sponsor |
+| Sponsor bank or EMI | Sponsor a company programme, safeguard funds, perform KYC/AML and payouts | Let the company or agent act without due diligence, limits and agency oversight |
+| Individual or corporate customer | Hold an address, pay on chain, receive fiat to a verified bank account | Mint or redeem token supply, act as issuer or bank |
+| Platform operator | Provide chain, asset API, bank adapter, wallet and reconciliation software | Call itself a bank, hold customer funds or execute payments without a licence |
+| Auditor or attestor | Verify reserves and sign attestations | Become the issuer or take custody of customer funds |
+
+Becoming an issuer requires a legal entity, the relevant banking, e-money,
+payment or stablecoin licence, a reserve bank or trustee, segregated accounts, a
+bankruptcy-remote trust, HSM keys, AML/KYC and sanctions controls, consumer
+redemption terms, independent attestation, audits and regulator engagement. A
+natural person or ordinary company cannot satisfy that by creating a token.
+
+A permissionless chain may let anyone create a token technically. That token is
+not a recognised stablecoin, has no bank reserve, no redemption right and no
+bank account binding. Wallets and the asset API must reject it or label it
+unverified. Allowing anyone to mint a token called EUR with no reserve would
+create fraud and consumer harm, not bank services.
+
+What the platform can offer is banking-as-a-service for approved participants:
+a company gets a branded wallet, virtual accounts and payment flows while the
+licensed bank or EMI remains the issuer and safeguarded-funds provider. The
+sponsor must approve the company, monitor it, set limits and remain responsible
+for KYC/AML and payouts. That is a supervised partnership, not every person
+running a bank.
+
+If the real goal is permissionless issuance, that is a separate product. A
+crypto-collateralized token can allow anyone to open a vault and mint against
+collateral, but it has no 1:1 bank reserve, no direct bank account binding and
+no fiat redemption right. It is not a bank service.
+
 ## 4. What "1:1 mapped to an external bank" means
 
 Use three distinct mappings. Do not collapse them into one account number on
