@@ -179,8 +179,23 @@ public class BridgeService {
             return;
         }
         validateIssuanceMatchesChain();
-        if (isMultisigVault()) {
-            validateColocatedVaultKeys();
+        boolean sawSingleKey = false;
+        boolean sawAnyScript = false;
+        for (String chainId : configuredVaultChains()) {
+            VaultSettings settings = vaultSettingsForChain(chainId);
+            if (!settings.scriptConfigured()) {
+                continue;
+            }
+            sawAnyScript = true;
+            if (!settings.multisig()) {
+                sawSingleKey = true;
+            }
+        }
+        validateColocatedVaultKeys();
+        if (!sawAnyScript) {
+            sawSingleKey = true; // no vault configured at all still warns like before
+        }
+        if (!sawSingleKey) {
             return;
         }
         String msg = "bridge.active=true with a SINGLE-KEY vault (bridge.vaultPubKeyHex only): "
@@ -206,25 +221,33 @@ public class BridgeService {
                 || bridgeConfiguration.isAllowColocatedVaultKeys()) {
             return;
         }
-        int required = bridgeConfiguration.getVaultM();
-        if (required <= 0) {
-            return;
-        }
-        List<PQKey> localKeys;
-        try {
-            localKeys = localVaultSignerKeys();
-        } catch (Exception invalid) {
-            throw new IllegalStateException(
-                    "invalid vault private key configuration; refusing to start", invalid);
-        }
-        if (localKeys.size() >= required) {
-            throw new IllegalStateException(
-                    "this node holds " + localKeys.size() + " of " + required
-                            + " required vault keys matching the active redeem script; a single "
-                            + "host must not be able to release alone. Split the vault keys across "
-                            + "independent operators (one key each) and configure "
-                            + "bridge.vaultOperatorUrls; set bridge.allowColocatedVaultKeys=true "
-                            + "only for a single-node dev/test drill");
+        for (String chainId : configuredVaultChains()) {
+            VaultSettings settings = vaultSettingsForChain(chainId);
+            if (!settings.multisig()) {
+                continue;
+            }
+            int required = settings.m();
+            if (required <= 0) {
+                continue;
+            }
+            List<PQKey> localKeys;
+            try {
+                localKeys = localVaultSignerKeys(settings);
+            } catch (Exception invalid) {
+                throw new IllegalStateException(
+                        "invalid vault private key configuration; refusing to start", invalid);
+            }
+            if (localKeys.size() >= required) {
+                throw new IllegalStateException(
+                        "this node holds " + localKeys.size() + " of " + required
+                                + " required vault keys matching the active redeem script"
+                                + (chainId == null ? "" : " for chain " + chainId)
+                                + "; a single host must not be able to release alone. Split the "
+                                + "vault keys across independent operators (one key each) and "
+                                + "configure bridge.vaultOperatorUrls; set "
+                                + "bridge.allowColocatedVaultKeys=true only for a single-node "
+                                + "dev/test drill");
+            }
         }
     }
 
@@ -408,33 +431,40 @@ public class BridgeService {
                                 + "; each chain needs a distinct vault script, refusing to start");
             }
         }
-        String single = bridgeConfiguration.getVaultPubKeyHex();
-        boolean configured = (single != null && !single.isEmpty()) || isMultisigVault();
-        if (!configured) {
-            return;
-        }
-        String actual = Utils.HEX.encode(vaultScript().getProgram())
-                .toLowerCase(java.util.Locale.ROOT);
-        boolean matches = false;
-        // When the genesis fixes a vault script for THIS chain, match only
-        // that script. Another chain's vault script lets the node start with
-        // custody for the wrong collateral (releases are then rejected on L0
-        // and the funds are stuck). L0 itself has no chain-specific script and
-        // still accepts any genesis vault script.
-        String ownChainScript = genesisVaults.get(networkParameters.getChainId());
-        java.util.Collection<String> candidates = ownChainScript != null
-                ? java.util.List.of(ownChainScript) : genesisVaults.values();
-        for (String configuredScript : candidates) {
-            if (configuredScript != null
-                    && actual.equals(configuredScript.trim().toLowerCase(java.util.Locale.ROOT))) {
-                matches = true;
-                break;
+        // Item 7: each configured vault (the per-chain entries plus the legacy
+        // global default) must match a genesis-fixed bridge vault script. An
+        // explicit per-chain entry must match THAT chain's script; the global
+        // default keeps the historical own-chain-or-any behavior.
+        for (String chainId : configuredVaultChains()) {
+            VaultSettings settings = vaultSettingsForChain(chainId);
+            if (!settings.scriptConfigured()) {
+                continue;
             }
-        }
-        if (!matches) {
-            throw new IllegalStateException("bridge vault script " + actual
-                    + " does not match any genesis-fixed bridge vault script "
-                    + genesisVaults + "; refusing to start with a mismatched vault");
+            String actual = Utils.HEX.encode(configuredVaultScript(settings).getProgram())
+                    .toLowerCase(java.util.Locale.ROOT);
+            boolean matches = false;
+            if (chainId != null) {
+                String expected = genesisVaults.get(chainId);
+                matches = expected != null
+                        && actual.equals(expected.trim().toLowerCase(java.util.Locale.ROOT));
+            } else {
+                String ownChainScript = genesisVaults.get(networkParameters.getChainId());
+                java.util.Collection<String> candidates = ownChainScript != null
+                        ? java.util.List.of(ownChainScript) : genesisVaults.values();
+                for (String configuredScript : candidates) {
+                    if (configuredScript != null && actual.equals(
+                            configuredScript.trim().toLowerCase(java.util.Locale.ROOT))) {
+                        matches = true;
+                        break;
+                    }
+                }
+            }
+            if (!matches) {
+                throw new IllegalStateException("bridge vault script " + actual
+                        + (chainId == null ? "" : " for chain " + chainId)
+                        + " does not match any genesis-fixed bridge vault script "
+                        + genesisVaults + "; refusing to start with a mismatched vault");
+            }
         }
     }
 
@@ -442,11 +472,140 @@ public class BridgeService {
         return bridgeConfiguration != null && bridgeConfiguration.isActive();
     }
 
-    public Address vaultAddress() {
-        if (isMultisigVault()) {
-            return Address.fromP2SHScript(networkParameters, vaultScript());
+    /**
+     * Item 7: one node may serve vaults for several bridge chains. Every
+     * custody decision resolves the settings for the burn/anchor's chain id
+     * first, falling back field-by-field to the legacy global configuration.
+     */
+    private record VaultSettings(String pubKeyHex, String priKeyHex,
+            List<String> pubKeyHexList, List<String> priKeyHexList, int m,
+            List<String> operatorUrls) {
+        boolean multisig() {
+            return pubKeyHexList != null && !pubKeyHexList.isEmpty();
         }
-        PQKey vaultKey = PQKey.fromPublicOnly(Utils.HEX.decode(bridgeConfiguration.getVaultPubKeyHex()));
+
+        boolean configured() {
+            return (pubKeyHex != null && !pubKeyHex.isEmpty())
+                    || (priKeyHex != null && !priKeyHex.isEmpty())
+                    || multisig()
+                    || (priKeyHexList != null && !priKeyHexList.isEmpty());
+        }
+
+        boolean scriptConfigured() {
+            return multisig() || (pubKeyHex != null && !pubKeyHex.isEmpty());
+        }
+
+        boolean hasOperatorUrls() {
+            return operatorUrls != null && !operatorUrls.isEmpty();
+        }
+    }
+
+    private static String nonEmpty(String preferred, String fallback) {
+        return preferred != null && !preferred.isEmpty() ? preferred : fallback;
+    }
+
+    private static List<String> nonEmptyList(List<String> preferred, List<String> fallback) {
+        return preferred != null && !preferred.isEmpty() ? preferred
+                : (fallback == null ? List.of() : fallback);
+    }
+
+    private VaultSettings vaultSettingsForChain(String chainId) {
+        if (bridgeConfiguration == null) {
+            return new VaultSettings(null, null, List.of(), List.of(), 0, List.of());
+        }
+        VaultSettings global = new VaultSettings(
+                bridgeConfiguration.getVaultPubKeyHex(),
+                bridgeConfiguration.getVaultPriKeyHex(),
+                bridgeConfiguration.getVaultPubKeyHexList(),
+                bridgeConfiguration.getVaultPriKeyHexList(),
+                bridgeConfiguration.getVaultM(),
+                bridgeConfiguration.getVaultOperatorUrls());
+        if (chainId == null || bridgeConfiguration.getVaults() == null) {
+            return global;
+        }
+        BridgeConfiguration.ChainVault chain = bridgeConfiguration.getVaults().get(chainId);
+        if (chain == null || !chain.isConfigured()) {
+            return global;
+        }
+        boolean chainSinglePub = hasText(chain.getVaultPubKeyHex());
+        boolean chainListPub = chain.getVaultPubKeyHexList() != null
+                && !chain.getVaultPubKeyHexList().isEmpty();
+        boolean chainSinglePri = hasText(chain.getVaultPriKeyHex());
+        boolean chainListPri = chain.getVaultPriKeyHexList() != null
+                && !chain.getVaultPriKeyHexList().isEmpty();
+        return new VaultSettings(
+                // A chain that declares its own public or private key mode
+                // keeps that mode instead of inheriting the opposite mode from
+                // the global single-key/multisig legacy configuration.
+                chainSinglePub || chainListPub ? chain.getVaultPubKeyHex() : global.pubKeyHex(),
+                chainSinglePri || chainListPri ? chain.getVaultPriKeyHex() : global.priKeyHex(),
+                chainListPub ? chain.getVaultPubKeyHexList()
+                        : (chainSinglePub ? List.of() : global.pubKeyHexList()),
+                chainListPri ? chain.getVaultPriKeyHexList()
+                        : (chainSinglePri ? List.of() : global.priKeyHexList()),
+                chain.getVaultM() > 0 ? chain.getVaultM() : global.m(),
+                nonEmptyList(chain.getVaultOperatorUrls(), global.operatorUrls()));
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isEmpty();
+    }
+
+    /** Legacy/default settings (global, else the first configured per-chain entry). */
+    private VaultSettings defaultVaultSettings() {
+        if (bridgeConfiguration == null) {
+            return new VaultSettings(null, null, List.of(), List.of(), 0, List.of());
+        }
+        VaultSettings global = vaultSettingsForChain(null);
+        if (global.configured()) {
+            return global;
+        }
+        if (bridgeConfiguration.getVaults() != null) {
+            java.util.List<String> chains = new ArrayList<>(bridgeConfiguration.getVaults().keySet());
+            java.util.Collections.sort(chains);
+            for (String chainId : chains) {
+                BridgeConfiguration.ChainVault entry = bridgeConfiguration.getVaults().get(chainId);
+                if (entry != null && entry.isConfigured()) {
+                    return vaultSettingsForChain(chainId);
+                }
+            }
+        }
+        return global;
+    }
+
+    /** All configured vault chain ids plus the default pseudo-chain. */
+    private java.util.Set<String> configuredVaultChains() {
+        java.util.Set<String> chains = new java.util.LinkedHashSet<>();
+        if (bridgeConfiguration != null && bridgeConfiguration.getVaults() != null) {
+            for (Map.Entry<String, BridgeConfiguration.ChainVault> entry
+                    : bridgeConfiguration.getVaults().entrySet()) {
+                if (entry.getValue() != null && entry.getValue().isConfigured()) {
+                    chains.add(entry.getKey());
+                }
+            }
+        }
+        if (defaultVaultSettings().configured()) {
+            chains.add(null);
+        }
+        return chains;
+    }
+
+    public Address vaultAddress() {
+        return configuredVaultAddress(defaultVaultSettings());
+    }
+
+    public Address vaultAddress(String chainId) {
+        return configuredVaultAddress(vaultSettingsForChain(chainId));
+    }
+
+    private Address configuredVaultAddress(VaultSettings settings) {
+        if (settings.multisig()) {
+            return Address.fromP2SHScript(networkParameters, configuredVaultScript(settings));
+        }
+        if (settings.pubKeyHex() == null || settings.pubKeyHex().isEmpty()) {
+            throw new IllegalStateException("no bridge vault public key configured");
+        }
+        PQKey vaultKey = PQKey.fromPublicOnly(Utils.HEX.decode(settings.pubKeyHex()));
         return Address.fromHash160(networkParameters, Utils.sha256hash160(vaultKey.getPubKey()));
     }
 
@@ -456,17 +615,20 @@ public class BridgeService {
      * single-key vault otherwise.
      */
     private boolean isMultisigVault() {
-        return bridgeConfiguration.getVaultPubKeyHexList() != null
-                && !bridgeConfiguration.getVaultPubKeyHexList().isEmpty();
+        return defaultVaultSettings().multisig();
+    }
+
+    private boolean isMultisigVault(String chainId) {
+        return vaultSettingsForChain(chainId).multisig();
     }
 
     /** The sorted M-of-N redeem script ({@code M <pk...> N OP_CHECKMULTISIG}). */
-    private Script vaultRedeemScript() {
+    private Script vaultRedeemScript(VaultSettings settings) {
         List<PQKey> pubkeys = new ArrayList<>();
-        for (String hex : bridgeConfiguration.getVaultPubKeyHexList()) {
+        for (String hex : settings.pubKeyHexList()) {
             pubkeys.add(PQKey.fromPublicOnly(Utils.HEX.decode(hex)));
         }
-        return ScriptBuilder.createRedeemScript(bridgeConfiguration.getVaultM(), pubkeys);
+        return ScriptBuilder.createRedeemScript(settings.m(), pubkeys);
     }
 
     /**
@@ -476,23 +638,30 @@ public class BridgeService {
      * script is the single source of truth for what "the vault" is.
      */
     public Script vaultScript() {
-        if (isMultisigVault()) {
-            return ScriptBuilder.createP2SHOutputScript(vaultRedeemScript());
+        return configuredVaultScript(defaultVaultSettings());
+    }
+
+    public Script vaultScript(String chainId) {
+        return configuredVaultScript(vaultSettingsForChain(chainId));
+    }
+
+    private Script configuredVaultScript(VaultSettings settings) {
+        if (settings.multisig()) {
+            return ScriptBuilder.createP2SHOutputScript(vaultRedeemScript(settings));
         }
-        return ScriptBuilder.createOutputScript(vaultAddress());
+        return ScriptBuilder.createOutputScript(configuredVaultAddress(settings));
     }
 
     /** The node-configured vault script, or null when this node holds no vault configuration. */
-    private Script localVaultScriptOrNull() {
+    private Script localVaultScriptOrNull(String chainId) {
         if (bridgeConfiguration == null) {
             return null;
         }
-        boolean single = bridgeConfiguration.getVaultPubKeyHex() != null
-                && !bridgeConfiguration.getVaultPubKeyHex().isEmpty();
-        if (!single && !isMultisigVault()) {
+        VaultSettings settings = vaultSettingsForChain(chainId);
+        if (!settings.configured()) {
             return null;
         }
-        return vaultScript();
+        return configuredVaultScript(settings);
     }
 
     /**
@@ -544,18 +713,23 @@ public class BridgeService {
      * itself just because the legacy single key is empty.
      */
     public boolean canSignVaultRelease() {
+        return canSignVaultRelease(null);
+    }
+
+    public boolean canSignVaultRelease(String chainId) {
         if (bridgeConfiguration == null) {
             return false;
         }
         try {
-            if (isMultisigVault()) {
-                int required = bridgeConfiguration.getVaultM();
+            VaultSettings settings = vaultSettingsForChain(chainId);
+            if (settings.multisig()) {
+                int required = settings.m();
                 if (required <= 0) {
                     return false;
                 }
-                return localVaultSignerKeys().size() >= required;
+                return localVaultSignerKeys(settings).size() >= required;
             }
-            String single = bridgeConfiguration.getVaultPriKeyHex();
+            String single = settings.priKeyHex();
             if (single == null || single.isEmpty()) {
                 return false;
             }
@@ -580,19 +754,24 @@ public class BridgeService {
         if (!isActive()) {
             return false;
         }
-        if (!isMultisigVault()) {
-            return false;
-        }
-        try {
-            if (!localVaultSignerKeys().isEmpty()) {
+        for (String chainId : configuredVaultChains()) {
+            if (canSignVaultRelease(chainId)) {
                 return true;
             }
-        } catch (Exception invalid) {
-            return false;
-        }
-        if (bridgeConfiguration.getVaultOperatorUrls() != null
-                && !bridgeConfiguration.getVaultOperatorUrls().isEmpty()) {
-            return true;
+            VaultSettings settings = vaultSettingsForChain(chainId);
+            if (!settings.multisig()) {
+                continue;
+            }
+            try {
+                if (!localVaultSignerKeys(settings).isEmpty()) {
+                    return true;
+                }
+            } catch (Exception invalid) {
+                return false;
+            }
+            if (settings.hasOperatorUrls()) {
+                return true;
+            }
         }
         return vaultReleaseSignatureStore.size() > 0;
     }
@@ -602,12 +781,16 @@ public class BridgeService {
      * active sorted redeem script, in redeem-script order (deterministic).
      */
     private List<PQKey> localVaultSignerKeys() {
+        return localVaultSignerKeys(defaultVaultSettings());
+    }
+
+    private List<PQKey> localVaultSignerKeys(VaultSettings settings) {
         List<PQKey> matched = new ArrayList<>();
-        if (bridgeConfiguration == null || !isMultisigVault()) {
+        if (bridgeConfiguration == null || settings == null || !settings.multisig()) {
             return matched;
         }
         Map<String, PQKey> signerByPub = new HashMap<>();
-        List<String> keys = bridgeConfiguration.getVaultPriKeyHexList();
+        List<String> keys = settings.priKeyHexList();
         if (keys != null) {
             for (String hex : keys) {
                 if (hex == null || hex.isEmpty()) {
@@ -618,7 +801,7 @@ public class BridgeService {
                         .toLowerCase(Locale.ROOT), key);
             }
         }
-        for (PQKey pub : redeemPubKeysSorted()) {
+        for (PQKey pub : redeemPubKeysSorted(settings)) {
             PQKey signer = signerByPub.get(Utils.HEX.encode(pub.getPublicKeyBytes())
                     .toLowerCase(Locale.ROOT));
             if (signer != null) {
@@ -642,21 +825,22 @@ public class BridgeService {
      *     {@code vaultM} private keys in {@code bridge.vaultPriKeyHexList}.</li>
      * </ul>
      */
-    private boolean signVaultRelease(Transaction tx) throws Exception {
-        if (!canSignVaultRelease()) {
+    private boolean signVaultRelease(Transaction tx, String chainId) throws Exception {
+        if (!canSignVaultRelease(chainId)) {
             logger.warn("Peg-out vault release cannot be signed with the configured keys; skipping");
             return false;
         }
-        if (isMultisigVault()) {
-            Script redeem = vaultRedeemScript();
-            List<PQKey> sortedPubkeys = redeemPubKeysSorted();
+        VaultSettings settings = vaultSettingsForChain(chainId);
+        if (settings.multisig()) {
+            Script redeem = vaultRedeemScript(settings);
+            List<PQKey> sortedPubkeys = redeemPubKeysSorted(settings);
             Map<String, PQKey> signerByPub = new HashMap<>();
-            for (String hex : bridgeConfiguration.getVaultPriKeyHexList()) {
+            for (String hex : settings.priKeyHexList()) {
                 PQKey key = PQKey.fromPrivateKeyHex(hex);
                 signerByPub.put(Utils.HEX.encode(key.getPublicKeyBytes()), key);
             }
             List<byte[]> signatures = new ArrayList<>();
-            int required = bridgeConfiguration.getVaultM();
+            int required = settings.m();
             for (PQKey pub : sortedPubkeys) {
                 if (signatures.size() >= required) {
                     break;
@@ -678,21 +862,22 @@ public class BridgeService {
             return true;
         }
 
-        String vaultPriKeyHex = bridgeConfiguration.getVaultPriKeyHex();
+        String vaultPriKeyHex = settings.priKeyHex();
         if (vaultPriKeyHex == null || vaultPriKeyHex.isEmpty()) {
             logger.warn("Peg-out requires bridge.vaultPriKeyHex to sign the release; skipping");
             return false;
         }
         PQKey vaultKey = PQKey.fromPrivateKeyHex(vaultPriKeyHex);
-        Sha256Hash sighash = tx.hashForSignature(0, vaultScript().getProgram(), Transaction.SigHash.ALL, false);
+        Sha256Hash sighash = tx.hashForSignature(0,
+                configuredVaultScript(settings).getProgram(), Transaction.SigHash.ALL, false);
         tx.getInput(0).setScriptSig(ScriptBuilder.createInputScriptForPQ(vaultKey.sign(sighash), vaultKey));
         return true;
     }
 
     /** The vault redeem-script pubkeys in their sorted (script) order. */
-    private List<PQKey> redeemPubKeysSorted() {
+    private List<PQKey> redeemPubKeysSorted(VaultSettings settings) {
         List<PQKey> pubkeys = new ArrayList<>();
-        for (String hex : bridgeConfiguration.getVaultPubKeyHexList()) {
+        for (String hex : settings.pubKeyHexList()) {
             pubkeys.add(PQKey.fromPublicOnly(Utils.HEX.decode(hex)));
         }
         pubkeys.sort(PQKey.PUBKEY_COMPARATOR);
@@ -784,7 +969,8 @@ public class BridgeService {
             throw new VaultReleaseException("chain " + anchor.getChainId()
                     + " has no genesis-fixed vault script");
         }
-        Script localVault = localVaultScriptOrNull();
+        VaultSettings settings = vaultSettingsForChain(anchor.getChainId());
+        Script localVault = localVaultScriptOrNull(anchor.getChainId());
         if (localVault == null
                 || !java.util.Arrays.equals(localVault.getProgram(),
                         chainVaultScript.getProgram())) {
@@ -799,10 +985,10 @@ public class BridgeService {
         }
         VaultReleaseInfo releaseInfo = new VaultReleaseInfo(anchor.getChainId(), anchorHash,
                 canonicalVaultRef, burn.getRecipient(), burn.getAmount(), burn.getTokenIdHex());
-        Script redeemScript = isMultisigVault() ? vaultRedeemScript() : null;
-        List<PQKey> redeemPubkeys = isMultisigVault() ? redeemPubKeysSorted() : List.of();
-        int threshold = isMultisigVault() ? bridgeConfiguration.getVaultM() : 1;
-        if (isMultisigVault() && (threshold <= 0 || redeemPubkeys.size() < threshold)) {
+        Script redeemScript = settings.multisig() ? vaultRedeemScript(settings) : null;
+        List<PQKey> redeemPubkeys = settings.multisig() ? redeemPubKeysSorted(settings) : List.of();
+        int threshold = settings.multisig() ? settings.m() : 1;
+        if (settings.multisig() && (threshold <= 0 || redeemPubkeys.size() < threshold)) {
             throw new VaultReleaseException("invalid M-of-N vault threshold configuration");
         }
         Transaction unsignedTx = VaultReleaseTransactionBuilder.build(networkParameters,
@@ -902,7 +1088,7 @@ public class BridgeService {
     public VaultReleasePartialSignature signVaultReleaseRequest(VaultReleaseRequest request,
             BlockStoreInterface store) throws Exception {
         ReleaseContext ctx = validateVaultReleaseRequest(request, store);
-        if (!isMultisigVault()) {
+        if (!isMultisigVault(request.getChainId())) {
             throw new VaultReleaseException(
                     "single-key vault does not use operator partial signatures");
         }
@@ -910,7 +1096,8 @@ public class BridgeService {
     }
 
     private VaultReleasePartialSignature signLocalPartial(ReleaseContext ctx) throws Exception {
-        List<PQKey> localKeys = localVaultSignerKeys();
+        List<PQKey> localKeys = localVaultSignerKeys(
+                vaultSettingsForChain(ctx.releaseInfo().getChainId()));
         if (localKeys.isEmpty()) {
             throw new VaultReleaseException("this node holds no operator vault key");
         }
@@ -928,7 +1115,7 @@ public class BridgeService {
     public int acceptVaultReleasePartial(VaultReleaseRequest request,
             VaultReleasePartialSignature partial, BlockStoreInterface store) throws Exception {
         ReleaseContext ctx = validateVaultReleaseRequest(request, store);
-        if (!isMultisigVault()) {
+        if (!isMultisigVault(request.getChainId())) {
             throw new VaultReleaseException("single-key vault does not use partial signatures");
         }
         return vaultReleaseSignatureStore.add(request, partial, ctx.redeemPubKeys);
@@ -939,7 +1126,7 @@ public class BridgeService {
             List<VaultReleasePartialSignature> partials, BlockStoreInterface store)
             throws Exception {
         ReleaseContext ctx = validateVaultReleaseRequest(request, store);
-        if (!isMultisigVault()) {
+        if (!isMultisigVault(request.getChainId())) {
             throw new VaultReleaseException("single-key vault does not use partial signatures");
         }
         return VaultReleaseCombiner.combine(request, ctx.unsignedTx, ctx.vaultScript,
@@ -954,7 +1141,7 @@ public class BridgeService {
     public Sha256Hash submitVaultReleasePartial(VaultReleaseRequest request,
             VaultReleasePartialSignature partial, BlockStoreInterface store) throws Exception {
         ReleaseContext ctx = validateVaultReleaseRequest(request, store);
-        if (!isMultisigVault()) {
+        if (!isMultisigVault(request.getChainId())) {
             throw new VaultReleaseException("single-key vault does not use partial signatures");
         }
         int count = vaultReleaseSignatureStore.add(request, partial, ctx.redeemPubKeys);
@@ -995,7 +1182,7 @@ public class BridgeService {
 
     /** Combines already-stored partials when the threshold is met, else null. */
     private Transaction combineStoredVaultRelease(ReleaseContext ctx) throws Exception {
-        if (!isMultisigVault()) {
+        if (!isMultisigVault(ctx.releaseInfo().getChainId())) {
             return null;
         }
         if (vaultReleaseSignatureStore.count(ctx.request) < ctx.threshold) {
@@ -1012,10 +1199,11 @@ public class BridgeService {
      * the method returns without waiting for a slow or hanging operator.
      */
     private void collectVaultReleasePartials(ReleaseContext ctx, BlockStoreInterface store) {
-        if (!isMultisigVault()) {
+        VaultSettings settings = vaultSettingsForChain(ctx.releaseInfo().getChainId());
+        if (!settings.multisig()) {
             return;
         }
-        if (!localVaultSignerKeys().isEmpty()) {
+        if (!localVaultSignerKeys(settings).isEmpty()) {
             try {
                 VaultReleasePartialSignature local = signLocalPartial(ctx);
                 vaultReleaseSignatureStore.add(ctx.request, local, ctx.redeemPubKeys);
@@ -1027,7 +1215,7 @@ public class BridgeService {
         if (vaultReleaseSignatureStore.count(ctx.request) >= ctx.threshold) {
             return;
         }
-        List<String> operatorUrls = bridgeConfiguration.getVaultOperatorUrls();
+        List<String> operatorUrls = settings.operatorUrls();
         if (operatorUrls == null || operatorUrls.isEmpty()) {
             return;
         }
@@ -1505,11 +1693,11 @@ public class BridgeService {
             if (ctx == null) {
                 return;
             }
-            if (canSignVaultRelease()) {
+            if (canSignVaultRelease(anchor.getChainId())) {
                 // Dev/legacy path: this node holds the full local threshold and
                 // signs all required signatures itself. Production C4 refuses
                 // this configuration at startup (validateColocatedVaultKeys).
-                if (!signVaultRelease(ctx.unsignedTx())) {
+                if (!signVaultRelease(ctx.unsignedTx(), anchor.getChainId())) {
                     logger.warn("Peg-out: vault release not signed (vault {}), skipping",
                             burn.getVaultRef());
                     return;
@@ -1518,7 +1706,7 @@ public class BridgeService {
                 logScheduledRelease(anchor, burn, ctx, releaseHash);
                 return;
             }
-            if (isMultisigVault()) {
+            if (isMultisigVault(anchor.getChainId())) {
                 // C4: independent operators provide partial signatures. The
                 // request is strictly re-validated (confirmed finalized anchor,
                 // matching burn, unspent vault output) before collection.
@@ -2086,8 +2274,8 @@ public class BridgeService {
                     + "bridge.allowUnfinalizedIssuance=true (untrusted L0 finality claims)");
             return;
         }
-        if ((bridgeConfiguration.getVaultPubKeyHex() == null
-                || bridgeConfiguration.getVaultPubKeyHex().isEmpty()) && !isMultisigVault()) {
+        if (!vaultSettingsForChain(networkParameters == null ? null
+                : networkParameters.getChainId()).scriptConfigured()) {
             logger.warn("bridge vault is not configured; cannot observe L0 vault locks");
             return;
         }
@@ -2321,7 +2509,8 @@ public class BridgeService {
         Script ownVault = networkParameters == null ? null
                 : vaultScriptForChain(networkParameters.getChainId());
         if (ownVault == null) {
-            ownVault = vaultScript();
+            ownVault = vaultScript(networkParameters == null ? null
+                    : networkParameters.getChainId());
         }
         byte[] vaultProgram = ownVault.getProgram();
         java.util.List<TransactionOutput> outputs = lockTx.getOutputs();
@@ -2634,7 +2823,8 @@ public class BridgeService {
      * querying a member key's hash would find nothing.
      */
     byte[] vaultBalanceKeyHash160() {
-        return vaultAddress().getHash160();
+        return vaultAddress(networkParameters == null ? null
+                : networkParameters.getChainId()).getHash160();
     }
 
     private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls,

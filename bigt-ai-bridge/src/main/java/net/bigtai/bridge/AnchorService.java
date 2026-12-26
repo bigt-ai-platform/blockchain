@@ -71,6 +71,44 @@ public class AnchorService {
     private final java.util.Map<String, Integer> unknownBurnAttempts =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * Item 6 (2026-12-26 review): a durable, reorg-safe index of confirmed
+     * burns with a cursor over the chainlength range already scanned. Each
+     * post scans only confirmed blocks above the verified cursor instead of
+     * every block since genesis, while the index keeps earlier uncommitted
+     * burns eligible until an anchor commits them.
+     */
+    private static final String BURN_INDEX_SERVICE = "anchor_burn_index";
+    private static final String BURN_INDEX_CURSOR_PREFIX = "cursor:";
+    private static final String BURN_INDEX_ENTRY_PREFIX = "burn:";
+    private final Object burnIndexLock = new Object();
+    private final java.util.Map<String, BurnIndexState> burnIndexStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class IndexedBurn {
+        final Sha256Hash sourceBlockHash;
+        final Sha256Hash txHash;
+        final long sourceChainlength;
+        final LayerAnchor.AnchorBurn burn;
+        final int txIndex;
+
+        IndexedBurn(Sha256Hash sourceBlockHash, Sha256Hash txHash, long sourceChainlength,
+                LayerAnchor.AnchorBurn burn, int txIndex) {
+            this.sourceBlockHash = sourceBlockHash;
+            this.txHash = txHash;
+            this.sourceChainlength = sourceChainlength;
+            this.burn = burn;
+            this.txIndex = txIndex;
+        }
+    }
+
+    private static final class BurnIndexState {
+        long scannedHeight = -1L;
+        Sha256Hash scannedBlockHash;
+        boolean loaded;
+        final java.util.Map<String, IndexedBurn> burns = new java.util.LinkedHashMap<>();
+    }
+
     private record CachedL0Verdict(String rowKey, L0AnchorVerdict verdict) {
     }
 
@@ -973,7 +1011,8 @@ public class AnchorService {
      * embedded in an anchor; ordering is deterministic (block hash, tx order).
      */
     private record ConfirmedBurn(LayerAnchor.AnchorBurn burn,
-            net.bigtai.bridge.lightclient.BridgeBlockProof proof) {
+            net.bigtai.bridge.lightclient.BridgeBlockProof proof,
+            Sha256Hash sourceBlockHash, Sha256Hash txHash, long sourceChainlength) {
     }
 
     /** Burns selected for one anchor pass: batched regular burns plus isolated retries. */
@@ -1030,14 +1069,10 @@ public class AnchorService {
         if (upToHeight <= 0) {
             return new BurnPlan(new ArrayList<>(), new ArrayList<>());
         }
-        List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, upToHeight);
-        if (hashes == null || hashes.isEmpty()) {
-            return new BurnPlan(new ArrayList<>(), new ArrayList<>());
-        }
         java.util.Set<Sha256Hash> locallySettledBlocks = new java.util.HashSet<>();
         java.util.Set<String> committed = collectLocallyCommittedBurns(store, locallySettledBlocks);
-        List<ConfirmedBurn> candidates = scanConfirmedBurnCandidates(store, confirmedHashes,
-                hashes, committed);
+        List<ConfirmedBurn> candidates = collectIndexedBurnCandidates(store, upToHeight,
+                confirmedHashes, committed);
         if (candidates.isEmpty()) {
             return new BurnPlan(new ArrayList<>(), new ArrayList<>());
         }
@@ -1073,6 +1108,320 @@ public class AnchorService {
             regular.add(candidate);
         }
         return new BurnPlan(regular, solo);
+    }
+
+    /**
+     * Item 6: read the durable burn index, advance it over only the confirmed
+     * blocks above its verified cursor, and return every uncommitted indexed
+     * burn up to {@code upToHeight} with a fresh proof. A cursor whose block is
+     * no longer confirmed (reorg) or whose reward row changed resets the index
+     * so reorged burns are re-derived from the canonical branch. If a caller
+     * asks for a height below the current cursor (for example a stale L0 state
+     * candidate), fall back to the bounded full scan for that call without
+     * moving the cursor backwards.
+     */
+    private List<ConfirmedBurn> collectIndexedBurnCandidates(BlockStoreInterface store,
+            long upToHeight, List<Sha256Hash> confirmedHashes,
+            java.util.Set<String> committed) throws Exception {
+        List<IndexedBurn> indexed;
+        synchronized (burnIndexLock) {
+            String chainId = networkParameters == null ? "" : networkParameters.getChainId();
+            BurnIndexState state = burnIndexStates.computeIfAbsent(chainId,
+                    k -> new BurnIndexState());
+            loadBurnIndexState(store, chainId, state);
+            if (!burnCursorStillOnBranch(store, state)) {
+                resetBurnIndexState(store, chainId, state);
+            }
+            if (state.scannedHeight > upToHeight && state.scannedHeight > 0) {
+                // Stale/older anchor height: answer from the bounded full scan
+                // without rewinding the canonical cursor.
+                List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, upToHeight);
+                if (hashes == null || hashes.isEmpty()) {
+                    return new ArrayList<>();
+                }
+                return scanConfirmedBurnCandidates(store, confirmedHashes, hashes, committed);
+            }
+            if (state.scannedHeight < upToHeight) {
+                long fromHeight = Math.max(0L, state.scannedHeight + 1L);
+                List<Sha256Hash> hashes =
+                        store.getBlocksInChainlengthInterval(fromHeight, upToHeight);
+                scanIntoBurnIndex(store, chainId, state, hashes);
+                state.scannedHeight = upToHeight;
+                TXReward reward = null;
+                try {
+                    reward = store.getRewardConfirmedAtHeight(upToHeight);
+                } catch (Exception ignoredReward) {
+                    reward = null;
+                }
+                if (reward != null && reward.getBlockHash() != null) {
+                    state.scannedBlockHash = reward.getBlockHash();
+                } else if (hashes != null && !hashes.isEmpty()) {
+                    List<Sha256Hash> sorted = new ArrayList<>(hashes);
+                    sorted.removeIf(java.util.Objects::isNull);
+                    sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+                    state.scannedBlockHash = sorted.isEmpty() ? null
+                            : sorted.get(sorted.size() - 1);
+                }
+                saveBurnIndexCursor(store, chainId, state);
+            }
+            indexed = new ArrayList<>(state.burns.values());
+        }
+        indexed.sort(java.util.Comparator
+                .comparing((IndexedBurn b) -> b.sourceBlockHash == null ? ""
+                        : b.sourceBlockHash.toString())
+                .thenComparingInt(b -> b.txIndex)
+                .thenComparing(b -> b.txHash == null ? "" : b.txHash.toString()));
+        List<ConfirmedBurn> out = new ArrayList<>();
+        for (IndexedBurn entry : indexed) {
+            if (entry == null || entry.burn == null || entry.sourceBlockHash == null) {
+                continue;
+            }
+            if (entry.sourceChainlength > 0 && entry.sourceChainlength > upToHeight) {
+                continue;
+            }
+            boolean confirmed;
+            try {
+                confirmed = store.isBlockConfirmed(entry.sourceBlockHash);
+            } catch (Exception unreadable) {
+                confirmed = false;
+            }
+            if (!confirmed) {
+                removeIndexedBurn(store, chainIdOrEmpty(), entry.txHash);
+                continue;
+            }
+            if (committed.contains(burnIdentity(entry.burn))) {
+                continue;
+            }
+            net.bigtai.bridge.lightclient.BridgeBlockProof proof = null;
+            if (confirmedHashes != null && !confirmedHashes.isEmpty()) {
+                proof = buildBurnProof(store, confirmedHashes, entry.sourceBlockHash,
+                        entry.txHash, entry.txIndex);
+                if (proof == null) {
+                    continue;
+                }
+            }
+            out.add(new ConfirmedBurn(entry.burn, proof, entry.sourceBlockHash, entry.txHash,
+                    entry.sourceChainlength));
+        }
+        return out;
+    }
+
+    private String chainIdOrEmpty() {
+        return networkParameters == null ? "" : networkParameters.getChainId();
+    }
+
+    private void loadBurnIndexState(BlockStoreInterface store, String chainId,
+            BurnIndexState state) {
+        if (state.loaded) {
+            return;
+        }
+        state.loaded = true;
+        try {
+            byte[] raw = store.getPosState(BURN_INDEX_SERVICE,
+                    BURN_INDEX_CURSOR_PREFIX + chainId);
+            if (raw != null && raw.length > 0) {
+                String[] parts = new String(raw, StandardCharsets.UTF_8).split("\\|", 2);
+                state.scannedHeight = Long.parseLong(parts[0]);
+                state.scannedBlockHash = parts.length > 1 && !parts[1].isEmpty()
+                        ? Sha256Hash.wrap(parts[1]) : null;
+            }
+            java.util.Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    BURN_INDEX_SERVICE, BURN_INDEX_ENTRY_PREFIX + chainId + ":");
+            if (rows != null) {
+                for (byte[] value : rows.values()) {
+                    IndexedBurn entry = parseIndexedBurn(value);
+                    if (entry != null && entry.txHash != null) {
+                        state.burns.putIfAbsent(entry.txHash.toString(), entry);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Minimal fixture stores may not implement durable pos_state; the
+            // in-memory cursor still bounds repeated work within this service.
+        }
+    }
+
+    private boolean burnCursorStillOnBranch(BlockStoreInterface store,
+            BurnIndexState state) {
+        if (state.scannedHeight < 0) {
+            return true;
+        }
+        if (state.scannedHeight == 0) {
+            return true;
+        }
+        if (state.scannedBlockHash == null) {
+            return false;
+        }
+        try {
+            TXReward reward = store.getRewardConfirmedAtHeight(state.scannedHeight);
+            if (reward != null && reward.getBlockHash() != null) {
+                return state.scannedBlockHash.equals(reward.getBlockHash());
+            }
+            return store.isBlockConfirmed(state.scannedBlockHash);
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
+
+    private void resetBurnIndexState(BlockStoreInterface store, String chainId,
+            BurnIndexState state) {
+        state.scannedHeight = -1L;
+        state.scannedBlockHash = null;
+        state.burns.clear();
+        try {
+            store.deletePosState(BURN_INDEX_SERVICE, BURN_INDEX_CURSOR_PREFIX + chainId);
+            java.util.Map<String, byte[]> rows = store.getPosStateByServicePrefix(
+                    BURN_INDEX_SERVICE, BURN_INDEX_ENTRY_PREFIX + chainId + ":");
+            if (rows != null) {
+                for (String key : rows.keySet()) {
+                    store.deletePosState(BURN_INDEX_SERVICE, key);
+                }
+            }
+        } catch (Exception ignored) {
+            // best effort: entries are revalidated against the branch on read
+        }
+    }
+
+    private void scanIntoBurnIndex(BlockStoreInterface store, String chainId,
+            BurnIndexState state, List<Sha256Hash> hashes) throws BlockStoreException {
+        if (hashes == null || hashes.isEmpty()) {
+            return;
+        }
+        List<Sha256Hash> sorted = new ArrayList<>(hashes);
+        sorted.removeIf(java.util.Objects::isNull);
+        sorted.sort(java.util.Comparator.comparing(Sha256Hash::toString));
+        for (Sha256Hash hash : sorted) {
+            if (!store.isBlockConfirmed(hash)) {
+                continue;
+            }
+            Block block = store.get(hash);
+            if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_CROSSTANGLE
+                    || block.getTransactions() == null) {
+                continue;
+            }
+            long sourceChainlength = chainlengthOfConfirmedBlock(store, hash, block);
+            for (int txIndex = 0; txIndex < block.getTransactions().size(); txIndex++) {
+                Transaction tx = block.getTransactions().get(txIndex);
+                if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+                    continue;
+                }
+                String key = tx.getHash() == null ? null : tx.getHash().toString();
+                if (key == null || state.burns.containsKey(key)) {
+                    continue;
+                }
+                try {
+                    BridgeBurnInfo info = BridgeBurnInfo.fromBytes(tx.getData());
+                    info.validate(networkParameters);
+                    IndexedBurn entry = new IndexedBurn(hash, tx.getHash(), sourceChainlength,
+                            info.toAnchorBurn(), txIndex);
+                    state.burns.put(key, entry);
+                    saveIndexedBurn(store, chainId, entry);
+                } catch (Exception invalidBurn) {
+                    logger.warn("Skipping invalid confirmed BridgeBurnInfo tx {} in block {}: {}",
+                            tx.getHash(), hash, invalidBurn.getMessage());
+                }
+            }
+        }
+    }
+
+    private long chainlengthOfConfirmedBlock(BlockStoreInterface store, Sha256Hash hash,
+            Block block) {
+        try {
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
+            if (evaluation != null && evaluation.getChainlength() > 0) {
+                return evaluation.getChainlength();
+            }
+        } catch (Exception ignoredEvaluation) {
+            // fall through to the header height
+        }
+        return block == null || block.getHeight() <= 0 ? -1L : block.getHeight();
+    }
+
+    private void saveBurnIndexCursor(BlockStoreInterface store, String chainId,
+            BurnIndexState state) {
+        try {
+            String value = state.scannedHeight + "|"
+                    + (state.scannedBlockHash == null ? "" : state.scannedBlockHash.toString());
+            store.savePosState(BURN_INDEX_SERVICE, BURN_INDEX_CURSOR_PREFIX + chainId,
+                    value.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // best effort; the in-memory cursor still bounds work in-process
+        }
+    }
+
+    private void saveIndexedBurn(BlockStoreInterface store, String chainId, IndexedBurn entry) {
+        try {
+            String value = entry.sourceBlockHash + "|" + entry.txHash + "|"
+                    + entry.sourceChainlength + "|" + entry.txIndex + "|"
+                    + entry.burn.getVaultRef() + "|" + entry.burn.getRecipient() + "|"
+                    + entry.burn.getAmount() + "|" + entry.burn.getTokenIdHex();
+            store.savePosState(BURN_INDEX_SERVICE,
+                    BURN_INDEX_ENTRY_PREFIX + chainId + ":" + entry.txHash,
+                    value.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            // best effort
+        }
+    }
+
+    private IndexedBurn parseIndexedBurn(byte[] value) {
+        if (value == null || value.length == 0) {
+            return null;
+        }
+        try {
+            String[] parts = new String(value, StandardCharsets.UTF_8).split("\\|", 8);
+            if (parts.length != 8) {
+                return null;
+            }
+            LayerAnchor.AnchorBurn burn = new LayerAnchor.AnchorBurn(parts[4], parts[5],
+                    Long.parseLong(parts[6]), parts[7]);
+            return new IndexedBurn(Sha256Hash.wrap(parts[0]), Sha256Hash.wrap(parts[1]),
+                    Long.parseLong(parts[2]), burn, Integer.parseInt(parts[3]));
+        } catch (Exception malformed) {
+            return null;
+        }
+    }
+
+    private void removeIndexedBurn(BlockStoreInterface store, String chainId,
+            Sha256Hash txHash) {
+        if (txHash == null) {
+            return;
+        }
+        try {
+            synchronized (burnIndexLock) {
+                BurnIndexState state = burnIndexStates.get(chainId);
+                if (state != null) {
+                    state.burns.remove(txHash.toString());
+                }
+            }
+            store.deletePosState(BURN_INDEX_SERVICE,
+                    BURN_INDEX_ENTRY_PREFIX + chainId + ":" + txHash);
+        } catch (Exception ignored) {
+            // best effort
+        }
+    }
+
+    private net.bigtai.bridge.lightclient.BridgeBlockProof buildBurnProof(
+            BlockStoreInterface store, List<Sha256Hash> confirmedHashes,
+            Sha256Hash blockHash, Sha256Hash txHash, int txIndex) throws BlockStoreException {
+        Block block = store.get(blockHash);
+        if (block == null || block.getTransactions() == null
+                || txIndex < 0 || txIndex >= block.getTransactions().size()
+                || (txHash != null && !txHash.equals(block.getTransactions().get(txIndex).getHash()))) {
+            return null;
+        }
+        try {
+            List<Sha256Hash> leaves = new ArrayList<>(block.getTransactions().size());
+            for (Transaction leafTx : block.getTransactions()) {
+                leaves.add(leafTx.getWitnessHash());
+            }
+            net.bigtai.core.BlockMerkleProof txProof =
+                    net.bigtai.core.BlockMerkleProof.build(leaves, txIndex);
+            MerkleProof blockProof = MerkleProof.buildProofFor(confirmedHashes, blockHash);
+            return new net.bigtai.bridge.lightclient.BridgeBlockProof(
+                    block.bitcoinSerialize(), txIndex, txProof, blockProof);
+        } catch (Exception missingProof) {
+            return null;
+        }
     }
 
     private java.util.Set<String> collectLocallyCommittedBurns(BlockStoreInterface store,
@@ -1127,7 +1476,9 @@ public class AnchorService {
                     || block.getTransactions() == null) {
                 continue;
             }
-            for (Transaction tx : block.getTransactions()) {
+            long sourceChainlength = chainlengthOfConfirmedBlock(store, hash, block);
+            for (int txIndex = 0; txIndex < block.getTransactions().size(); txIndex++) {
+                Transaction tx = block.getTransactions().get(txIndex);
                 if (tx == null || !BridgeBurnInfo.DATA_CLASS.equals(tx.getDataClassName())) {
                     continue;
                 }
@@ -1143,7 +1494,6 @@ public class AnchorService {
                     }
                     net.bigtai.bridge.lightclient.BridgeBlockProof proof = null;
                     if (confirmedHashes != null && !confirmedHashes.isEmpty()) {
-                        int txIndex = block.getTransactions().indexOf(tx);
                         List<Sha256Hash> leaves = new ArrayList<>(block.getTransactions().size());
                         for (Transaction leafTx : block.getTransactions()) {
                             leaves.add(leafTx.getWitnessHash());
@@ -1155,7 +1505,8 @@ public class AnchorService {
                         proof = new net.bigtai.bridge.lightclient.BridgeBlockProof(
                                 block.bitcoinSerialize(), txIndex, txProof, blockProof);
                     }
-                    burns.add(new ConfirmedBurn(anchorBurn, proof));
+                    burns.add(new ConfirmedBurn(anchorBurn, proof, hash, tx.getHash(),
+                            sourceChainlength));
                 } catch (Exception invalidBurn) {
                     logger.warn("Skipping invalid confirmed BridgeBurnInfo tx {} in block {}: {}",
                             tx.getHash(), hash, invalidBurn.getMessage());
@@ -1187,9 +1538,37 @@ public class AnchorService {
             return verdicts;
         }
         String chainId = networkParameters.getChainId();
+        // Item 6: resume the L0 anchor scan from a verified local height
+        // instead of height 0. A confirmed burn's source chainlength is a
+        // branch fact: no anchor below it can carry that burn. When the fixture
+        // has no evaluation row, the latest locally confirmed anchor height is
+        // a verified floor (rows below it cannot be newer than the burn we are
+        // about to anchor). This keeps work per post proportional to the new
+        // anchors rather than the entire anchor history.
+        long sinceHeight = 0L;
+        long minSourceChainlength = Long.MAX_VALUE;
+        for (ConfirmedBurn candidate : candidates) {
+            if (candidate.sourceChainlength() >= 0
+                    && candidate.sourceChainlength() < minSourceChainlength) {
+                minSourceChainlength = candidate.sourceChainlength();
+            }
+        }
+        if (minSourceChainlength != Long.MAX_VALUE) {
+            sinceHeight = Math.max(0L, minSourceChainlength);
+        } else {
+            try {
+                AnchorRecord latestConfirmed =
+                        store.getLatestConfirmedAnchorByChainId(chainId);
+                if (latestConfirmed != null) {
+                    sinceHeight = Math.max(0L, latestConfirmed.getL1Height());
+                }
+            } catch (Exception ignoredLatest) {
+                sinceHeight = 0L;
+            }
+        }
         L0AnchorFetcher.FetchResult fetched;
         try {
-            fetched = L0AnchorFetcher.fetchAllPagesWithStatus(l0Urls, chainId, 0L,
+            fetched = L0AnchorFetcher.fetchAllPagesWithStatus(l0Urls, chainId, sinceHeight,
                     Json.jsonmapper());
         } catch (Exception e) {
             logger.debug("Cannot read L0 anchors for burn resolution: {}", e.getMessage());

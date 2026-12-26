@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +19,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.server.service.StakeService;
 
 /**
@@ -40,11 +42,17 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
     private StakeService stakeService;
 
     private List<PQKey> validators;
+    private long originalSlotsPerEpoch;
 
     @Override
     @BeforeEach
     public void setUp() throws Exception {
+        originalSlotsPerEpoch = networkParameters.getSlotsPerEpoch();
         super.setUp();
+        // The chain-derived finality fixture below finalizes epoch 4 at
+        // chainlength 4, so one slot per epoch keeps the same reward-chain
+        // shape the pre-chain-derived test used.
+        networkParameters.setSlotsPerEpoch(1L);
         ghostService.restoreState();
         casperService.restoreState();
         validators = new ArrayList<>();
@@ -53,6 +61,13 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
             validators.add(k);
             store.saveStakeDeposit(new StakeRecord(k.getPubKey(), StakeService.MIN_STAKE, k.getPubKeyHash()));
             stakeService.activateValidator(k.getPubKey(), 0, store);
+        }
+    }
+
+    @AfterEach
+    public void restoreNetworkParameters() {
+        if (originalSlotsPerEpoch > 0) {
+            networkParameters.setSlotsPerEpoch(originalSlotsPerEpoch);
         }
     }
 
@@ -84,14 +99,19 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
     }
 
     /**
-     * Persists a finalized Casper checkpoint the way the live node does
-     * (pos_state service='casper', key='ckpt_&lt;epoch&gt;') and reloads it,
-     * so the monotone-finality guard sees it via getLastFinalizedCheckpoint.
+     * Persists the durable ancestry checkpoint snapshot the live confirmation
+     * path writes for a chain-derived finalized epoch. The monotone-finality
+     * guard reads finality from this ancestry, never from a node-local
+     * checkpoint map.
      */
-    private void persistFinalizedCheckpoint(long epoch, Sha256Hash hash) throws Exception {
-        String val = hash.toString() + ",true,true";
-        store.savePosState("casper", "ckpt_" + epoch, val.getBytes(StandardCharsets.UTF_8));
-        casperService.restoreState();
+    private void persistChainFinality(Block head, long epoch) throws Exception {
+        long cl = store.getRewardChainLength(head.getHash());
+        assertTrue(cl >= epoch * networkParameters.getSlotsPerEpoch(),
+                "precondition: chain must reach the finalized epoch boundary");
+        String fold = "V|1\nH|" + head.getHash() + "|" + cl + "|" + epoch + "|" + epoch + "|1\n";
+        store.savePosState("ancckpt",
+                "fold_" + Utils.HEX.encode(head.getHash().getBytes()),
+                fold.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
@@ -151,8 +171,8 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         assertEquals(6L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
                 "precondition: canonical chain confirmed at cl 6");
 
-        // Finalize epoch 5 on A at chainlength 4.
-        persistFinalizedCheckpoint(5, chainA.get(3).getHash());
+        // Finalize epoch 4 on A at chainlength 4 (one slot per epoch).
+        persistChainFinality(aHead, 4);
         assertEquals(4L,
                 store.getRewardChainLength(
                         casperService.getLastFinalizedCheckpoint(store).getBlockHash()),
@@ -205,7 +225,7 @@ public class ReorgFinalityGuardIT extends AbstractIntegrationTest {
         Block aHead = buildChain(6, chainA);
         assertEquals(6L, cacheBlockService.getMaxConfirmedReward(store).getChainLength(),
                 "precondition: canonical chain confirmed at cl 6");
-        persistFinalizedCheckpoint(5, chainA.get(3).getHash());
+        persistChainFinality(aHead, 4);
 
         // Longer competing branch from A at CL 3 (below finality), on a
         // different stale tip so it really forks. Delivered block-by-block.

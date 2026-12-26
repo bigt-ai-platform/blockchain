@@ -876,6 +876,38 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		if (policies == null || policies.isEmpty() || block == null || transactions == null) {
 			return;
 		}
+		// A vault output is a bridge lock, not an ordinary payment. Creating
+		// one outside a complete, valid lock (a plain transfer to the vault
+		// script in any block type, a malformed PegInInfo, a beneficiary or an
+		// amount the release path cannot represent) strands those funds
+		// permanently, so it is rejected deterministically here.
+		for (Transaction tx : transactions) {
+			if (tx == null || tx.getOutputs() == null) {
+				continue;
+			}
+			for (TransactionOutput out : tx.getOutputs()) {
+				if (out == null) {
+					continue;
+				}
+				boolean recognized = false;
+				boolean allowed = false;
+				for (VaultSpendPolicy policy : policies) {
+					if (policy == null || !policy.isVaultOutput(out, networkParameters)) {
+						continue;
+					}
+					recognized = true;
+					if (policy.allowsVaultOutput(block, tx, out, networkParameters)) {
+						allowed = true;
+						break;
+					}
+				}
+				if (recognized && !allowed) {
+					throw new InvalidTransactionException(
+							"genesis bridge vault output may only be created by a complete, valid "
+									+ "PegInInfo lock: " + Utils.HEX.encode(out.getScriptBytes()));
+				}
+			}
+		}
 		for (Transaction tx : transactions) {
 			if (tx == null || tx.isCoinBase() || tx.getInputs() == null) {
 				continue;

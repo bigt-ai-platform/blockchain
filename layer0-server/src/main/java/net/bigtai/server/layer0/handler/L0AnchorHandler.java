@@ -268,7 +268,34 @@ public class L0AnchorHandler implements BlockTypeHandler {
 
     private static void validatePegInLockShape(Transaction tx, NetworkParameters params)
             throws BlockInvalidException {
-        if (tx == null || !"PegInInfo".equals(tx.getDataClassName())) {
+        if (tx == null) {
+            return;
+        }
+        boolean paysVault = false;
+        if (tx.getOutputs() != null) {
+            for (TransactionOutput output : tx.getOutputs()) {
+                if (output != null && output.getScriptPubKey() != null && params != null
+                        && params.getBridgeVaultScripts() != null) {
+                    String scriptHex = Utils.HEX.encode(output.getScriptPubKey().getProgram())
+                            .trim().toLowerCase(java.util.Locale.ROOT);
+                    for (String vault : params.getBridgeVaultScripts().values()) {
+                        if (vault != null
+                                && scriptHex.equals(vault.trim().toLowerCase(java.util.Locale.ROOT))) {
+                            paysVault = true;
+                            break;
+                        }
+                    }
+                }
+                if (paysVault) {
+                    break;
+                }
+            }
+        }
+        if (!"PegInInfo".equals(tx.getDataClassName())) {
+            if (paysVault) {
+                throw new BlockInvalidException(
+                        "a genesis-fixed bridge vault output may only come from a complete PegInInfo lock");
+            }
             return;
         }
         if (tx.getInputs() == null || tx.getInputs().size() != 1
@@ -301,6 +328,22 @@ public class L0AnchorHandler implements BlockTypeHandler {
                         .equalsIgnoreCase(vaultScript.trim())) {
             throw new BlockInvalidException(
                     "PegInInfo lock output must pay the chain's genesis-fixed vault script");
+        }
+        // Item 5 (2026-12-26 review): only a COMPLETE lock can ever be minted
+        // on L1 and released again. A missing or malformed L1 beneficiary and
+        // an amount outside the release path's signed long both leave the
+        // locked value permanently stranded.
+        byte[] beneficiary = tx.getToAddressInSubtangle();
+        if (beneficiary == null || beneficiary.length != 20) {
+            throw new BlockInvalidException(
+                    "PegInInfo lock must declare a valid 20-byte L1 beneficiary");
+        }
+        if (out.getValue() == null || out.getValue().getValue() == null
+                || out.getValue().getValue().signum() <= 0
+                || out.getValue().getValue().compareTo(
+                        java.math.BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+            throw new BlockInvalidException(
+                    "PegInInfo lock amount must be positive and fit in a 64-bit long");
         }
     }
 
@@ -451,13 +494,19 @@ public class L0AnchorHandler implements BlockTypeHandler {
 
     /**
      * F3: a vault release is valid only when the named burn anchor is a
-     * confirmed fact on the RELEASE BLOCK's own branch. This is derived from
-     * the branch's reward ancestry (the confirming beacon's reward parent when
-     * validating a reference, else the release block's chain parent), never
-     * from this node's mutable {@code blocks.confirmed} flag, which differs
-     * between a syncing node and its peers. Missing ancestry is a retryable
-     * deferral; a store read failure is a deferral, never a permanent
-     * BlockInvalidException.
+     * confirmed fact on the RELEASE BLOCK's own branch. The branch outcome
+     * summary at the branch anchor is the single authority: it is one bounded
+     * pos_state read (materialized by every confirmed beacon, and carried by
+     * checkpoint snapshots for pruned stores) instead of an unbounded walk of
+     * every old beacon body. Never consult this node's mutable
+     * {@code blocks.confirmed} flag or local confirming-beacon index, which
+     * differ between a lagging node and its peers.
+     *
+     * <p>An accepted reference succeeds; a reference the branch itself recorded
+     * as vetoed (a losing conflict, for example a replayed anchor) is
+     * deterministically invalid; anything not decided on this branch yet is a
+     * retryable deferral. A store read failure is a deferral, never a permanent
+     * invalid verdict.</p>
      */
     private static void requireAnchorConfirmedOnReleaseBranch(Block releaseBlock, Sha256Hash anchorBlockHash,
             Sha256Hash branchAnchor, BlockStoreInterface store) throws Exception {
@@ -466,10 +515,10 @@ public class L0AnchorHandler implements BlockTypeHandler {
             throw new VerificationException.MissingDependencyException(
                     "VaultReleaseInfo release branch anchor is not derivable");
         }
-        boolean confirmed;
+        net.bigtai.server.service.base.ReferenceVerdicts.BranchRecorded recorded;
         try {
-            confirmed = net.bigtai.server.service.base.SettlementReferences
-                    .confirmedOnAncestry(anchorBlockHash, anchor, store);
+            recorded = net.bigtai.server.service.base.ReferenceVerdicts
+                    .recordedOnBranch(store, anchor);
         } catch (VerificationException.MissingDependencyException e) {
             throw e;
         } catch (BlockStoreException e) {
@@ -481,46 +530,12 @@ public class L0AnchorHandler implements BlockTypeHandler {
             throw new net.bigtai.server.data.TransientCheckException(
                     "VaultReleaseInfo anchor confirmation is not derivable", e);
         }
-        if (confirmed) {
+        if (recorded.isAccepted(anchorBlockHash)) {
             return;
         }
-        // The branch walk completed without finding a confirming reward
-        // reference. If a durable confirmation index names a confirming beacon
-        // that is provably NOT on this branch, the anchor was confirmed on an
-        // incompatible branch: deterministic Invalid. If no confirming beacon
-        // is visible, the anchor is simply not provably confirmed yet: defer.
-        Sha256Hash confirmingBeacon;
-        try {
-            confirmingBeacon = store.getConfirmingBeacon(anchorBlockHash);
-        } catch (BlockStoreException e) {
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "VaultReleaseInfo anchor confirming beacon is not readable", e);
-        } catch (net.bigtai.server.data.TransientCheckException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new net.bigtai.server.data.TransientCheckException(
-                    "VaultReleaseInfo anchor confirming beacon is not derivable", e);
-        }
-        if (confirmingBeacon != null) {
-            boolean beaconOnBranch;
-            try {
-                beaconOnBranch = net.bigtai.server.service.base.SettlementReferences
-                        .confirmedOnAncestry(confirmingBeacon, anchor, store);
-            } catch (VerificationException.MissingDependencyException e) {
-                throw e;
-            } catch (BlockStoreException e) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "VaultReleaseInfo anchor confirming beacon ancestry is not readable", e);
-            } catch (net.bigtai.server.data.TransientCheckException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new net.bigtai.server.data.TransientCheckException(
-                        "VaultReleaseInfo anchor confirming beacon ancestry is not derivable", e);
-            }
-            if (!beaconOnBranch) {
-                throw new BlockInvalidException(
-                        "VaultReleaseInfo burn anchor is confirmed only on an incompatible branch");
-            }
+        if (recorded.isVetoed(anchorBlockHash)) {
+            throw new BlockInvalidException(
+                    "VaultReleaseInfo burn anchor was rejected on the release branch");
         }
         throw new VerificationException.MissingDependencyException(
                 "VaultReleaseInfo burn anchor is not yet proven confirmed on the release branch");

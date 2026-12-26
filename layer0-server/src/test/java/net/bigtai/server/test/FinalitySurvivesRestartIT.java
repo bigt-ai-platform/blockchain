@@ -17,6 +17,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.CasperService.Checkpoint;
 
@@ -97,6 +98,20 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         assertEquals(hash, cp.getBlockHash(), "finalized checkpoint block must be preserved");
         assertTrue(cp.isJustified(), "restored checkpoint must stay justified");
         assertTrue(cp.isFinalized(), "restored checkpoint must stay finalized");
+    }
+
+    /**
+     * Persists the durable ancestry checkpoint snapshot the live confirmation
+     * path writes for a chain-derived finalized epoch.
+     */
+    private void persistChainFinality(Block head, long epoch) throws Exception {
+        long cl = store.getRewardChainLength(head.getHash());
+        assertTrue(cl >= epoch * networkParameters.getSlotsPerEpoch(),
+                "precondition: chain must reach the finalized epoch boundary");
+        String fold = "V|1\nH|" + head.getHash() + "|" + cl + "|" + epoch + "|" + epoch + "|1\n";
+        store.savePosState("ancckpt",
+                "fold_" + Utils.HEX.encode(head.getHash().getBytes()),
+                fold.getBytes(StandardCharsets.UTF_8));
     }
 
     private Block buildChain(int n, List<Block> out) throws Exception {
@@ -190,12 +205,16 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         store.commitDatabaseBatchWrite();
 
         restartNode();
-        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 1, originalBoundary);
+        assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 1, originalBoundary);
+        assertEquals(0L, casperService.getLastFinalizedCheckpoint(store).getEpoch(),
+                "a stored sibling checkpoint must not become chain-derived consensus finality");
         assertEquals(checkpoint, new String(store.getPosState("casper", "ckpt_1"), StandardCharsets.UTF_8));
         assertEquals(confirmedBoundary, casperService.epochBoundaryHash(1, store));
 
         restartNode();
-        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 1, originalBoundary);
+        assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 1, originalBoundary);
+        assertEquals(0L, casperService.getLastFinalizedCheckpoint(store).getEpoch(),
+                "chain-derived finality must stay independent of the stored checkpoint ledger");
         assertEquals(checkpoint, new String(store.getPosState("casper", "ckpt_1"), StandardCharsets.UTF_8));
     }
 
@@ -211,14 +230,16 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         // highest justified one.
         persistCheckpoint(6, chainA.get(4).getHash(), true, false);
 
-        Checkpoint pre = casperService.getLastFinalizedCheckpoint(store);
+        Checkpoint pre = casperService.getLastFinalizedCheckpoint();
         assertCheckpoint(pre, 5, finalizedHash);
+        assertEquals(0L, casperService.getLastFinalizedCheckpoint(store).getEpoch(),
+                "chain-derived consensus finality stays genesis without ancestry finality");
         assertEquals(4L, store.getRewardChainLength(finalizedHash),
                 "precondition: finalized block reward chainlength intact");
 
         restartNode();
 
-        Checkpoint post = casperService.getLastFinalizedCheckpoint(store);
+        Checkpoint post = casperService.getLastFinalizedCheckpoint();
         assertCheckpoint(post, 5, finalizedHash);
         assertEquals(4L, store.getRewardChainLength(finalizedHash),
                 "finalized block reward chainlength must survive the restart");
@@ -227,7 +248,7 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         assertEquals(6, justified.getEpoch(), "justified epoch must be preserved");
         // Restore is idempotent: reloading again must not reset to genesis.
         casperService.restoreState();
-        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 5, finalizedHash);
+        assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 5, finalizedHash);
 
         // The restarted node keeps operating off the restored state.
         Block grown = makeRewardBlock();
@@ -247,35 +268,47 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
      */
     @Test
     public void testRestoredFinalityStillRefusesBelowFinalityReorg() throws Exception {
-        List<Block> chainA = new ArrayList<>();
-        Block aHead = buildChain(6, chainA);
-        Sha256Hash finalizedHash = chainA.get(3).getHash();
-        persistCheckpoint(5, finalizedHash, true, true);
-        restartNode();
-        assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 5, finalizedHash);
+        long originalSlots = networkParameters.getSlotsPerEpoch();
+        networkParameters.setSlotsPerEpoch(1L);
+        try {
+            List<Block> chainA = new ArrayList<>();
+            Block aHead = buildChain(6, chainA);
+            Sha256Hash finalizedHash = chainA.get(3).getHash();
+            persistCheckpoint(4, finalizedHash, true, true);
+            persistChainFinality(aHead, 4);
+            restartNode();
+            assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 4, finalizedHash);
+            assertEquals(4L, casperService.getLastFinalizedCheckpoint(store).getEpoch(),
+                    "restored ancestry snapshot must preserve chain-derived finality");
+            assertEquals(finalizedHash, casperService.getLastFinalizedCheckpoint(store).getBlockHash(),
+                    "restored chain-derived finalized block must be preserved");
 
-        // Longer competing branch from A at cl 3 (at/below the restored
-        // finality 4), on a different stale tip so it really forks. Delivered
-        // block-by-block like live sync traffic, attested by 2/3 so it would
-        // win GHOST if the guard were disarmed.
-        List<Block> chainB = new ArrayList<>();
-        Sha256Hash prevReward = chainA.get(2).getHash();
-        Block bHead = null;
-        for (int i = 0; i < 6; i++) {
-            bHead = makeUnsyncedRewardBlock(prevReward, chainA.get(0).getHash());
-            chainB.add(bHead);
-            connectBranchStep(bHead);
-            prevReward = bHead.getHash();
+            // Longer competing branch from A at cl 3 (at/below the restored
+            // finality 4), on a different stale tip so it really forks. Delivered
+            // block-by-block like live sync traffic, attested by 2/3 so it would
+            // win GHOST if the guard were disarmed.
+            List<Block> chainB = new ArrayList<>();
+            Sha256Hash prevReward = chainA.get(2).getHash();
+            Block bHead = null;
+            for (int i = 0; i < 6; i++) {
+                bHead = makeUnsyncedRewardBlock(prevReward, chainA.get(0).getHash());
+                chainB.add(bHead);
+                connectBranchStep(bHead);
+                prevReward = bHead.getHash();
+            }
+            attestTo(bHead.getHash(), validators.get(0));
+            attestTo(bHead.getHash(), validators.get(1));
+            blockGraph.processChainConnected(store, false, false);
+            blockGraph.updateChain(false);
+
+            TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
+            assertEquals(aHead.getHash(), tip.getBlockHash(),
+                    "after a restart the restored finalized checkpoint must still refuse a below-finality reorg");
+            assertEquals(6L, tip.getChainLength(),
+                    "confirmed chainlength must not go backwards after a restart");
+        } finally {
+            networkParameters.setSlotsPerEpoch(originalSlots);
         }
-        attestTo(bHead.getHash(), validators.get(0));
-        attestTo(bHead.getHash(), validators.get(1));
-        blockGraph.processChainConnected(store, false, false);
-        blockGraph.updateChain(false);
-
-        TXReward tip = cacheBlockService.getMaxConfirmedReward(store);
-        assertEquals(aHead.getHash(), tip.getBlockHash(),
-                "after a restart the restored finalized checkpoint must still refuse a below-finality reorg");
-        assertEquals(6L, tip.getChainLength(), "confirmed chainlength must not go backwards after a restart");
     }
 
     /**
@@ -290,7 +323,7 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         buildChain(6, chainA);
         Sha256Hash finalizedHash = chainA.get(3).getHash();
         persistCheckpoint(5, finalizedHash, true, true);
-        Checkpoint pre = casperService.getLastFinalizedCheckpoint(store);
+        Checkpoint pre = casperService.getLastFinalizedCheckpoint();
         assertCheckpoint(pre, 5, finalizedHash);
 
         // Pin at the SAME epoch/hash as the restored checkpoint: reload must
@@ -301,7 +334,7 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
         org.springframework.test.util.ReflectionTestUtils.setField(casperService, "weakSubjectivityCheckpoint", pin);
         try {
             casperService.restoreState();
-            assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 5, finalizedHash);
+            assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 5, finalizedHash);
 
             // A pin at a LOWER epoch than the restored finality must never
             // lower the anchor: the highest restored checkpoint wins.
@@ -309,7 +342,7 @@ public class FinalitySurvivesRestartIT extends AbstractIntegrationTest {
             org.springframework.test.util.ReflectionTestUtils.setField(casperService, "weakSubjectivityCheckpoint",
                     "1:" + lower);
             casperService.restoreState();
-            assertCheckpoint(casperService.getLastFinalizedCheckpoint(store), 5, finalizedHash);
+            assertCheckpoint(casperService.getLastFinalizedCheckpoint(), 5, finalizedHash);
             assertEquals(5, casperService.getJustifiedCheckpoint().getEpoch(),
                     "a low pin must not lower the justified checkpoint either");
 

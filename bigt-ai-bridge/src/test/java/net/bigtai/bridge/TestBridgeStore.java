@@ -83,6 +83,33 @@ public final class TestBridgeStore {
                             }
                             return out;
                         }
+                        case "getPosStateByServicePrefixLimit": {
+                            String service = (String) args[0];
+                            String prefix = (String) args[1];
+                            int limit = (Integer) args[2];
+                            List<Map.Entry<String, byte[]>> matched = new ArrayList<>();
+                            for (Map.Entry<String, byte[]> entry : posState.entrySet()) {
+                                String key = entry.getKey();
+                                int sep = key.indexOf('\u0000');
+                                if (sep <= 0) {
+                                    continue;
+                                }
+                                String svc = key.substring(0, sep);
+                                String k = key.substring(sep + 1);
+                                if (svc.equals(service) && k.startsWith(prefix)) {
+                                    matched.add(Map.entry(k, entry.getValue()));
+                                }
+                            }
+                            matched.sort(Map.Entry.comparingByKey());
+                            Map<String, byte[]> out = new java.util.LinkedHashMap<>();
+                            for (Map.Entry<String, byte[]> entry : matched) {
+                                if (out.size() >= limit) {
+                                    break;
+                                }
+                                out.put(entry.getKey(), entry.getValue());
+                            }
+                            return out;
+                        }
                         case "getVaultUTXOsByChainId": {
                             List<VaultRecord> out = new ArrayList<>();
                             for (VaultRecord v : vaults) {

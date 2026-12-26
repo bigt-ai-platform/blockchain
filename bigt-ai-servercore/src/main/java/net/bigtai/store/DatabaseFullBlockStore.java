@@ -5395,6 +5395,35 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	}
 
 	@Override
+	public Map<String, byte[]> getPosStateByServicePrefixLimit(String service, String keyPrefix,
+			int limit) throws BlockStoreException {
+		Map<String, byte[]> result = new java.util.LinkedHashMap<>();
+		if (limit <= 0) {
+			return result;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"SELECT key, value FROM pos_state WHERE service = ? AND left(key, "
+						+ POS_STATE_KEY_HEAD_LEN
+						+ ") LIKE ? ESCAPE '\\' AND key LIKE ? ESCAPE '\\' ORDER BY key LIMIT ?")) {
+			s.setString(1, service);
+			String head = keyPrefix.length() > POS_STATE_KEY_HEAD_LEN
+					? keyPrefix.substring(0, POS_STATE_KEY_HEAD_LEN)
+					: keyPrefix;
+			s.setString(2, escapeLikePattern(head) + "%");
+			s.setString(3, escapeLikePattern(keyPrefix) + "%");
+			s.setInt(4, limit);
+			try (ResultSet rs = s.executeQuery()) {
+				while (rs.next()) {
+					result.put(rs.getString("key"), rs.getBytes("value"));
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return result;
+	}
+
+	@Override
 	public Set<String> getPosStateKeysByServicePrefix(String service, String keyPrefix) throws BlockStoreException {
 		Set<String> result = new HashSet<>();
 		try (PreparedStatement s = getConnection().prepareStatement(

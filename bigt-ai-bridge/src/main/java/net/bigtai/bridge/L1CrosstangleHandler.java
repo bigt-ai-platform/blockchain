@@ -113,7 +113,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
     public SolidityState checkFull(SolidityContext ctx) {
         try {
             BlockStoreInterface branchStore = branchStore(ctx);
-            validateCrosstangle(ctx.block(), branchStore);
+            validateCrosstangle(ctx.block(), branchStore, ctx.branchAnchor());
             return SolidityState.getSuccessState();
         } catch (BlockInvalidException e) {
             // Deterministic validation verdict: malformed payload, bad
@@ -275,8 +275,111 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             if (burnKey != null) {
                 keys.add(burnKey);
             }
+            if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+                keys.addAll(layerAnchorConflictKeys(tx.getData()));
+            }
+            if (BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName()) && tx.getData() != null) {
+                String updateKey = lightClientUpdateConflictKey(tx.getData());
+                if (updateKey != null) {
+                    keys.add(updateKey);
+                }
+            }
         }
         return keys;
+    }
+
+    /**
+     * Item 3 (2026-12-26 review): L1 self-anchors and light-client updates are
+     * data-only and fee-exempt, so without a conflict identity the same valid
+     * payload could be wrapped in new blocks forever (each forcing certificate
+     * verification and ancestry walks). Empty anchors are unique per
+     * (chainId, height); burn-carrying anchors are keyed by each burn identity
+     * so distinct burns at the same height still coexist; updates are unique
+     * per (source chain, target checkpoint epoch). Parsing is best-effort and
+     * never verifies a signature.
+     */
+    static java.util.List<String> layerAnchorConflictKeys(byte[] data) {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if (data == null) {
+            return keys;
+        }
+        try {
+            LayerAnchor anchor = LayerAnchor.parseCanonical(data);
+            if (anchor.getChainId() == null || anchor.getChainId().isEmpty()
+                    || anchor.getL1Height() < 0) {
+                return keys;
+            }
+            java.util.List<LayerAnchor.AnchorBurn> burns = anchor.getBurns();
+            if (burns == null || burns.isEmpty()) {
+                keys.add("crosstangle-anchor-empty:" + anchor.getChainId() + ":"
+                        + anchor.getL1Height());
+            } else {
+                for (LayerAnchor.AnchorBurn burn : burns) {
+                    if (burn == null) {
+                        continue;
+                    }
+                    keys.add("crosstangle-anchor-burn:" + anchor.getChainId() + ":"
+                            + burn.getVaultRef() + ":" + burn.getAmount() + ":"
+                            + burn.getTokenIdHex() + ":" + burn.getRecipient());
+                }
+            }
+        } catch (Exception ignored) {
+            // A malformed payload is rejected by validateLayerAnchorOnL1.
+        }
+        return keys;
+    }
+
+    static String lightClientUpdateConflictKey(byte[] data) {
+        if (data == null) {
+            return null;
+        }
+        try {
+            net.bigtai.bridge.lightclient.BridgeLightClientUpdate update =
+                    net.bigtai.bridge.lightclient.BridgeLightClientUpdate.parse(data);
+            return "crosstangle-update:" + update.getSourceChainId() + ":"
+                    + update.getCheckpointEpoch();
+        } catch (Exception ignored) {
+            // A malformed update is rejected by validateLightClientUpdate.
+            return null;
+        }
+    }
+
+    /**
+     * Reject a replayed self-anchor/update from the branch's own accepted
+     * reference summary before any certificate signature or ancestry work.
+     * The summary is branch-scoped and a missing summary is a deferral, never
+     * an invalid verdict.
+     */
+    private void rejectBranchReplay(Block block, Transaction tx, BlockStoreInterface store,
+            Sha256Hash explicitBranchAnchor) throws Exception {
+        if (block == null || tx == null || store == null || block.getHash() == null) {
+            return;
+        }
+        Sha256Hash branchAnchor = ReferenceVerdicts.branchAnchorOf(store);
+        if (branchAnchor == null) {
+            branchAnchor = explicitBranchAnchor;
+        }
+        if (branchAnchor == null) {
+            return;
+        }
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        if ("LayerAnchor".equals(tx.getDataClassName()) && tx.getData() != null) {
+            keys.addAll(layerAnchorConflictKeys(tx.getData()));
+        } else if (BRIDGE_UPDATE_DATA_CLASS.equals(tx.getDataClassName())
+                && tx.getData() != null) {
+            String updateKey = lightClientUpdateConflictKey(tx.getData());
+            if (updateKey != null) {
+                keys.add(updateKey);
+            }
+        }
+        for (String key : keys) {
+            Sha256Hash winner = ReferenceVerdicts.branchConflictWinner(store, branchAnchor, key);
+            if (winner != null && !winner.equals(block.getHash())) {
+                throw new BlockInvalidException(
+                        "L1 CROSSTANGLE message was already accepted by block " + winner
+                                + " (conflict key " + key + ")");
+            }
+        }
     }
 
     /** H1: a burn redeems a specific lock once per branch. */
@@ -603,7 +706,8 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         return null;
     }
 
-    private void validateCrosstangle(Block block, BlockStoreInterface store) throws Exception {
+    private void validateCrosstangle(Block block, BlockStoreInterface store,
+            Sha256Hash explicitBranchAnchor) throws Exception {
         // C1/H2: a bridge message is the sole transaction in its block, so a
         // lock/burn/update/mint can never be merged with another message and a
         // proof always targets exactly one message.
@@ -615,6 +719,9 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
         }
         java.util.Set<String> blockLocks = new java.util.HashSet<>();
         for (Transaction tx : block.getTransactions()) {
+            // Item 3: reject a replayed self-anchor/update from the branch's
+            // accepted conflict summary before any signature or ancestry work.
+            rejectBranchReplay(block, tx, store, explicitBranchAnchor);
             // v1 bridge policy: Track B stablecoins are chain-local. Reject
             // both peg-in mints and peg-out spends here, on the L1 chain where
             // the wrapped value would be created or destroyed.

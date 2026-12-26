@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -71,6 +72,11 @@ public final class BridgeProofService {
 
     public static final String CERTIFICATE_SERVICE = "bridge_certificate";
     private static final String CERTIFICATE_PREFIX = "link_";
+    /** Item 2: a request inspects a bounded page per source state and a bounded total. */
+    static final int CERTIFICATE_PAGE_SIZE = 4;
+    static final int MAX_CERTIFICATE_ROWS_PER_REQUEST = 256;
+    /** Retention never keeps more than this many certs when no trusted state is available. */
+    static final int MAX_RETAINED_CERTIFICATES = 512;
 
     private BridgeProofService() {
     }
@@ -241,32 +247,21 @@ public final class BridgeProofService {
         }
     }
 
-    private static Map<String, BridgeCheckpointCertificate> savedCertificates(String chainId,
+    /** Exact saved-certificate existence check: one keyed read, no table scan. */
+    private static boolean savedCertificateExists(String chainId, long sourceEpoch,
+            Sha256Hash sourceCheckpoint, long targetEpoch, Sha256Hash targetCheckpoint,
             BlockStoreInterface store) {
-        Map<String, BridgeCheckpointCertificate> out = new LinkedHashMap<>();
-        try {
-            Map<String, byte[]> rows = store.getPosStateByServicePrefix(
-                    CERTIFICATE_SERVICE, CERTIFICATE_PREFIX + chainId + ":");
-            if (rows == null) {
-                return out;
-            }
-            for (Map.Entry<String, byte[]> row : rows.entrySet()) {
-                try {
-                    BridgeCheckpointCertificate cert =
-                            BridgeCheckpointCertificate.parse(row.getValue());
-                    if (cert != null && chainId.equals(cert.getChainId())) {
-                        out.put(cert.getPreviousEpoch() + ":"
-                                + cert.getPreviousCheckpointHash() + "->"
-                                + cert.getEpoch() + ":" + cert.getBlockHash(), cert);
-                    }
-                } catch (Exception ignored) {
-                    // skip malformed cache row
-                }
-            }
-        } catch (Exception ignored) {
-            // no cache available
+        if (chainId == null || store == null || sourceCheckpoint == null
+                || targetCheckpoint == null) {
+            return false;
         }
-        return out;
+        try {
+            return store.getPosState(CERTIFICATE_SERVICE,
+                    certificateKey(chainId, sourceEpoch, sourceCheckpoint, targetEpoch,
+                            targetCheckpoint)) != null;
+        } catch (Exception unreadable) {
+            return false;
+        }
     }
 
     /**
@@ -444,6 +439,137 @@ public final class BridgeProofService {
     }
 
     /**
+     * Item 2 (2026-12-26 review): certificates are queried lazily by exact
+     * source state (one bounded page per state, with a per-request row budget)
+     * instead of loading and parsing every {@code bridge_certificate} row.
+     * Attestation-derived links are still built from the persisted votes. A
+     * path builder therefore never materializes more than a fixed maximum
+     * number of stored certificate rows regardless of chain history.
+     */
+    private static final class LinkProvider {
+        private final String sourceChainId;
+        private final BlockStoreInterface store;
+        private final Map<String, List<LinkOption>> attestationOptions = new HashMap<>();
+        private final Map<String, List<LinkOption>> savedByState = new HashMap<>();
+        private final Set<String> loadedStates = new HashSet<>();
+        private int rowsLoaded;
+
+        LinkProvider(String sourceChainId, BlockStoreInterface store,
+                List<AttestationData> attestations) {
+            this.sourceChainId = sourceChainId;
+            this.store = store;
+            Set<String> seenLinks = new HashSet<>();
+            if (attestations != null) {
+                for (AttestationData att : attestations) {
+                    if (att == null || att.getSourceEpoch() < 0
+                            || att.getSourceCheckpoint() == null
+                            || att.getTargetEpoch() <= att.getSourceEpoch()
+                            || att.getTargetCheckpoint() == null) {
+                        continue;
+                    }
+                    String key = att.getSourceEpoch() + ":" + att.getSourceCheckpoint() + "->"
+                            + att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
+                    if (seenLinks.add(key)) {
+                        attestationOptions.computeIfAbsent(att.getSourceEpoch() + ":"
+                                + att.getSourceCheckpoint(), k -> new ArrayList<>())
+                                .add(new LinkOption(null, att.getSourceEpoch(),
+                                        att.getSourceCheckpoint(), att.getTargetEpoch(),
+                                        att.getTargetCheckpoint()));
+                    }
+                }
+            }
+        }
+
+        List<LinkOption> optionsFor(long sourceEpoch, Sha256Hash sourceCheckpoint) {
+            if (sourceCheckpoint == null) {
+                return List.of();
+            }
+            String stateKey = sourceEpoch + ":" + sourceCheckpoint;
+            loadSavedState(sourceEpoch, sourceCheckpoint, stateKey);
+            List<LinkOption> out = new ArrayList<>();
+            List<LinkOption> attested = attestationOptions.get(stateKey);
+            if (attested != null) {
+                out.addAll(attested);
+            }
+            List<LinkOption> savedOptions = savedByState.get(stateKey);
+            if (savedOptions != null) {
+                out.addAll(savedOptions);
+            }
+            return out;
+        }
+
+        private void loadSavedState(long sourceEpoch, Sha256Hash sourceCheckpoint,
+                String stateKey) {
+            if (!loadedStates.add(stateKey)) {
+                return;
+            }
+            int room = MAX_CERTIFICATE_ROWS_PER_REQUEST - rowsLoaded;
+            if (room <= 0) {
+                return;
+            }
+            int pageLimit = Math.min(CERTIFICATE_PAGE_SIZE, room);
+            String prefix = CERTIFICATE_PREFIX + sourceChainId + ":" + sourceEpoch + ":"
+                    + sourceCheckpoint + ":";
+            Map<String, byte[]> rows;
+            try {
+                rows = store.getPosStateByServicePrefixLimit(CERTIFICATE_SERVICE, prefix,
+                        pageLimit);
+                if (rows == null) {
+                    // Minimal fixture proxies may not implement the bounded
+                    // variant; the default interface method or the plain
+                    // exact-state prefix keeps this state page bounded.
+                    Map<String, byte[]> all = store.getPosStateByServicePrefix(
+                            CERTIFICATE_SERVICE, prefix);
+                    if (all == null) {
+                        return;
+                    }
+                    List<String> keys = new ArrayList<>(all.keySet());
+                    keys.sort(Comparator.nullsFirst(Comparator.naturalOrder()));
+                    rows = new LinkedHashMap<>();
+                    for (String key : keys) {
+                        if (rows.size() >= pageLimit) {
+                            break;
+                        }
+                        rows.put(key, all.get(key));
+                    }
+                }
+            } catch (Exception unreadable) {
+                return;
+            }
+            List<LinkOption> options = new ArrayList<>();
+            for (Map.Entry<String, byte[]> row : rows.entrySet()) {
+                if (rowsLoaded >= MAX_CERTIFICATE_ROWS_PER_REQUEST) {
+                    break;
+                }
+                rowsLoaded++;
+                try {
+                    BridgeCheckpointCertificate cert =
+                            BridgeCheckpointCertificate.parse(row.getValue());
+                    if (cert == null || !sourceChainId.equals(cert.getChainId())
+                            || cert.getPreviousEpoch() != sourceEpoch
+                            || !sourceCheckpoint.equals(cert.getPreviousCheckpointHash())
+                            || cert.getEpoch() <= cert.getPreviousEpoch()
+                            || cert.getBlockHash() == null) {
+                        continue;
+                    }
+                    options.add(new LinkOption(cert, cert.getPreviousEpoch(),
+                            cert.getPreviousCheckpointHash(), cert.getEpoch(),
+                            cert.getBlockHash()));
+                } catch (Exception malformed) {
+                    // skip malformed cache row
+                }
+            }
+            if (!options.isEmpty()) {
+                savedByState.put(stateKey, options);
+            }
+        }
+
+        int rowsLoaded() {
+            return rowsLoaded;
+        }
+    }
+
+    /**
      * Finds a certificate path from the trusted state to the exact target
      * state, using persisted certificates first and rebuilding links from
      * persisted attestations otherwise. Links may skip epochs.
@@ -451,8 +577,7 @@ public final class BridgeProofService {
     private static List<BridgeCheckpointCertificate> findPath(String sourceChainId,
             long fromEpoch, Sha256Hash fromCheckpoint, long toEpoch, Sha256Hash toCheckpoint,
             NetworkParameters params, BlockStoreInterface store,
-            Map<String, BridgeCheckpointCertificate> saved,
-            List<AttestationData> attestations) throws Exception {
+            LinkProvider provider) throws Exception {
         List<BridgeCheckpointCertificate> path = new ArrayList<>();
         if (fromEpoch == toEpoch && fromCheckpoint.equals(toCheckpoint)) {
             return path;
@@ -460,18 +585,17 @@ public final class BridgeProofService {
         if (fromEpoch > toEpoch) {
             return null;
         }
-        Map<String, List<LinkOption>> optionsBySource = collectLinkOptions(saved, attestations);
         Set<String> failed = new HashSet<>();
         List<BridgeCheckpointCertificate> found = dfsPath(sourceChainId, fromEpoch,
-                fromCheckpoint, toEpoch, toCheckpoint, params, store, optionsBySource,
-                attestations, failed, new HashSet<>());
+                fromCheckpoint, toEpoch, toCheckpoint, params, store, provider,
+                failed, new HashSet<>());
         return found;
     }
 
     private static List<BridgeCheckpointCertificate> dfsPath(String sourceChainId,
             long currentEpoch, Sha256Hash currentCheckpoint, long toEpoch,
             Sha256Hash toCheckpoint, NetworkParameters params, BlockStoreInterface store,
-            Map<String, List<LinkOption>> optionsBySource, List<AttestationData> attestations,
+            LinkProvider provider,
             Set<String> failed, Set<String> visiting) throws Exception {
         if (currentEpoch == toEpoch && currentCheckpoint.equals(toCheckpoint)) {
             return new ArrayList<>();
@@ -480,7 +604,7 @@ public final class BridgeProofService {
         if (failed.contains(stateKey) || !visiting.add(stateKey)) {
             return null;
         }
-        List<LinkOption> options = optionsBySource.get(stateKey);
+        List<LinkOption> options = provider.optionsFor(currentEpoch, currentCheckpoint);
         if (options == null || options.isEmpty()) {
             visiting.remove(stateKey);
             failed.add(stateKey);
@@ -507,7 +631,7 @@ public final class BridgeProofService {
             }
             List<BridgeCheckpointCertificate> rest = dfsPath(sourceChainId,
                     option.targetEpoch, option.targetCheckpoint, toEpoch, toCheckpoint,
-                    params, store, optionsBySource, attestations, failed, visiting);
+                    params, store, provider, failed, visiting);
             if (rest != null) {
                 List<BridgeCheckpointCertificate> out = new ArrayList<>();
                 out.add(cert);
@@ -530,29 +654,12 @@ public final class BridgeProofService {
      */
     private static BridgeCheckpointCertificate findFinalityLink(String sourceChainId,
             long epoch, Sha256Hash checkpoint, NetworkParameters params,
-            BlockStoreInterface store, Map<String, BridgeCheckpointCertificate> saved,
-            List<AttestationData> attestations) throws Exception {
+            BlockStoreInterface store, LinkProvider provider) throws Exception {
         long targetEpoch = epoch + 1;
-        String stateKey = epoch + ":" + checkpoint;
         List<LinkOption> options = new ArrayList<>();
-        for (BridgeCheckpointCertificate cert : saved.values()) {
-            if (cert.getPreviousEpoch() == epoch
-                    && checkpoint.equals(cert.getPreviousCheckpointHash())
-                    && cert.getEpoch() == targetEpoch) {
-                options.add(new LinkOption(cert, epoch, checkpoint, cert.getEpoch(),
-                        cert.getBlockHash()));
-            }
-        }
-        Set<String> seen = new HashSet<>();
-        for (AttestationData att : attestations) {
-            if (att.getSourceEpoch() != epoch || !checkpoint.equals(att.getSourceCheckpoint())
-                    || att.getTargetEpoch() != targetEpoch || att.getTargetCheckpoint() == null) {
-                continue;
-            }
-            String key = att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
-            if (seen.add(key)) {
-                options.add(new LinkOption(null, epoch, checkpoint, att.getTargetEpoch(),
-                        att.getTargetCheckpoint()));
+        for (LinkOption option : provider.optionsFor(epoch, checkpoint)) {
+            if (option != null && option.targetEpoch == targetEpoch) {
+                options.add(option);
             }
         }
         options.sort(Comparator.comparingLong((LinkOption o) -> o.targetEpoch));
@@ -567,39 +674,6 @@ public final class BridgeProofService {
             }
         }
         return null;
-    }
-
-    private static Map<String, List<LinkOption>> collectLinkOptions(
-            Map<String, BridgeCheckpointCertificate> saved, List<AttestationData> attestations) {
-        Map<String, List<LinkOption>> optionsBySource = new HashMap<>();
-        for (BridgeCheckpointCertificate cert : saved.values()) {
-            if (cert.getEpoch() <= cert.getPreviousEpoch()) {
-                continue;
-            }
-            optionsBySource.computeIfAbsent(cert.getPreviousEpoch() + ":"
-                    + cert.getPreviousCheckpointHash(), k -> new ArrayList<>())
-                    .add(new LinkOption(cert, cert.getPreviousEpoch(),
-                            cert.getPreviousCheckpointHash(), cert.getEpoch(),
-                            cert.getBlockHash()));
-        }
-        Set<String> seenLinks = new HashSet<>();
-        for (AttestationData att : attestations) {
-            if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
-                    || att.getTargetEpoch() <= att.getSourceEpoch()
-                    || att.getTargetCheckpoint() == null) {
-                continue;
-            }
-            String key = att.getSourceEpoch() + ":" + att.getSourceCheckpoint() + "->"
-                    + att.getTargetEpoch() + ":" + att.getTargetCheckpoint();
-            if (seenLinks.add(key)) {
-                optionsBySource.computeIfAbsent(att.getSourceEpoch() + ":"
-                        + att.getSourceCheckpoint(), k -> new ArrayList<>())
-                        .add(new LinkOption(null, att.getSourceEpoch(),
-                                att.getSourceCheckpoint(), att.getTargetEpoch(),
-                                att.getTargetCheckpoint()));
-            }
-        }
-        return optionsBySource;
     }
 
     /** Result of {@link #buildFurthestCertificateChain}. */
@@ -644,9 +718,8 @@ public final class BridgeProofService {
             throw new BridgeLightClientException("trusted checkpoint is required");
         }
         int budget = Math.max(1, Math.min(maxCertificateBytes, MAX_CERTIFICATE_CHAIN_BYTES));
-        Map<String, BridgeCheckpointCertificate> saved = savedCertificates(sourceChainId, store);
         List<AttestationData> attestations = allAttestations(store);
-        Map<String, List<LinkOption>> optionsBySource = collectLinkOptions(saved, attestations);
+        LinkProvider provider = new LinkProvider(sourceChainId, store, attestations);
         long cursorEpoch = fromEpoch;
         Sha256Hash cursorCheckpoint = fromCheckpoint;
         List<BridgeCheckpointCertificate> chain = new ArrayList<>();
@@ -657,7 +730,7 @@ public final class BridgeProofService {
             // link cursor -> cursor + 1 (the normal "checkpoint epoch equals
             // the latest state epoch" case).
             BridgeCheckpointCertificate cursorFinality = consecutiveLink(sourceChainId,
-                    cursorEpoch, cursorCheckpoint, optionsBySource, params, store);
+                    cursorEpoch, cursorCheckpoint, provider, params, store);
             if (cursorFinality != null) {
                 int finalityBytes = cursorFinality.toByteArray().length + 4;
                 if (size + finalityBytes <= budget
@@ -670,7 +743,7 @@ public final class BridgeProofService {
             if (cursorEpoch >= maxTargetEpoch) {
                 break;
             }
-            List<LinkOption> options = optionsBySource.get(cursorEpoch + ":" + cursorCheckpoint);
+            List<LinkOption> options = provider.optionsFor(cursorEpoch, cursorCheckpoint);
             if (options == null || options.isEmpty()) {
                 break;
             }
@@ -712,7 +785,7 @@ public final class BridgeProofService {
             for (int i = 0; i < candidates.size(); i++) {
                 LinkOption option = candidates.get(i);
                 BridgeCheckpointCertificate nextFinality = consecutiveLink(sourceChainId,
-                        option.targetEpoch, option.targetCheckpoint, optionsBySource,
+                        option.targetEpoch, option.targetCheckpoint, provider,
                         params, store);
                 if (nextFinality == null) {
                     continue;
@@ -739,9 +812,9 @@ public final class BridgeProofService {
     }
 
     private static BridgeCheckpointCertificate consecutiveLink(String sourceChainId,
-            long epoch, Sha256Hash checkpoint, Map<String, List<LinkOption>> optionsBySource,
+            long epoch, Sha256Hash checkpoint, LinkProvider provider,
             NetworkParameters params, BlockStoreInterface store) throws Exception {
-        List<LinkOption> options = optionsBySource.get(epoch + ":" + checkpoint);
+        List<LinkOption> options = provider.optionsFor(epoch, checkpoint);
         if (options == null) {
             return null;
         }
@@ -798,18 +871,17 @@ public final class BridgeProofService {
             throw new BridgeLightClientException(
                     "target bridge checkpoint unavailable at epoch " + targetEpoch);
         }
-        Map<String, BridgeCheckpointCertificate> saved = savedCertificates(sourceChainId, store);
         List<AttestationData> attestations = allAttestations(store);
+        LinkProvider provider = new LinkProvider(sourceChainId, store, attestations);
         List<BridgeCheckpointCertificate> path = findPath(sourceChainId, fromEpoch,
-                fromCheckpoint, targetEpoch, targetCheckpoint, params, store, saved,
-                attestations);
+                fromCheckpoint, targetEpoch, targetCheckpoint, params, store, provider);
         if (path == null) {
             throw new BridgeLightClientException(
                     "no verifiable bridge link chain from epoch " + fromEpoch
                             + " to epoch " + targetEpoch);
         }
         BridgeCheckpointCertificate finality = findFinalityLink(sourceChainId, targetEpoch,
-                targetCheckpoint, params, store, saved, attestations);
+                targetCheckpoint, params, store, provider);
         if (finality == null) {
             throw new BridgeLightClientException(
                     "checkpoint epoch " + targetEpoch
@@ -842,8 +914,6 @@ public final class BridgeProofService {
         }
         int saved = 0;
         try {
-            Map<String, BridgeCheckpointCertificate> existing = savedCertificates(sourceChainId,
-                    store);
             Set<String> groups = new HashSet<>();
             for (AttestationData att : allAttestations(store)) {
                 if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
@@ -856,10 +926,9 @@ public final class BridgeProofService {
                 if (!groups.add(key)) {
                     continue;
                 }
-                String cacheKey = att.getSourceEpoch() + ":"
-                        + att.getSourceCheckpoint() + "->" + att.getTargetEpoch() + ":"
-                        + att.getTargetCheckpoint();
-                if (existing.containsKey(cacheKey)) {
+                if (savedCertificateExists(sourceChainId, att.getSourceEpoch(),
+                        att.getSourceCheckpoint(), att.getTargetEpoch(),
+                        att.getTargetCheckpoint(), store)) {
                     continue;
                 }
                 try {
@@ -877,6 +946,7 @@ public final class BridgeProofService {
                                     att.getSourceEpoch(), att.getTargetEpoch(), e.getMessage());
                 }
             }
+            pruneSavedCertificates(sourceChainId, params, store);
         } catch (Exception e) {
             // best-effort capture; the anchor/proof path retries
             org.slf4j.LoggerFactory.getLogger(BridgeProofService.class)
@@ -907,8 +977,6 @@ public final class BridgeProofService {
         }
         long retainFrom = Long.MAX_VALUE;
         try {
-            Map<String, BridgeCheckpointCertificate> existing =
-                    savedCertificates(sourceChainId, store);
             Map<String, List<AttestationData>> groups = new LinkedHashMap<>();
             for (AttestationData att : parseAllAttestations(persistedAttestations(store))) {
                 if (att.getSourceEpoch() < 0 || att.getSourceCheckpoint() == null
@@ -925,10 +993,12 @@ public final class BridgeProofService {
                 if (votes.isEmpty()) {
                     continue;
                 }
-                if (existing.containsKey(group.getKey())) {
+                AttestationData first = votes.get(0);
+                if (savedCertificateExists(sourceChainId, first.getSourceEpoch(),
+                        first.getSourceCheckpoint(), first.getTargetEpoch(),
+                        first.getTargetCheckpoint(), store)) {
                     continue;
                 }
-                AttestationData first = votes.get(0);
                 BridgeCheckpointCertificate cert = null;
                 String failure = null;
                 try {
@@ -984,6 +1054,7 @@ public final class BridgeProofService {
                     retainFrom = Math.min(retainFrom, minSlot);
                 }
             }
+            pruneSavedCertificates(sourceChainId, params, store);
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(BridgeProofService.class).warn(
                     "ALERT: capturing bridge link certificates before prune failed; "
@@ -991,6 +1062,197 @@ public final class BridgeProofService {
             return 0L;
         }
         return retainFrom;
+    }
+
+    /**
+     * Item 2 retention rule (2026-12-26 review): link certificates used to be
+     * appended forever with no deletion. Keep the union of a deterministic
+     * furthest-advancing saved-link path from every recent trusted state
+     * (current, verified history and the genesis bootstrap exposed by
+     * {@link BridgeLightClientStore#recentTrustedStates}) so catch-up from the
+     * oldest supported state always has a path; delete every other certificate
+     * row for this chain. When no trusted state is readable yet, keep only the
+     * newest {@value #MAX_RETAINED_CERTIFICATES} rows so storage stays bounded.
+     *
+     * @return number of certificate rows deleted
+     */
+    public static int pruneSavedCertificates(String sourceChainId, NetworkParameters params,
+            BlockStoreInterface store) {
+        if (sourceChainId == null || store == null) {
+            return 0;
+        }
+        String prefix = CERTIFICATE_PREFIX + sourceChainId + ":";
+        Set<String> keys = new LinkedHashSet<>();
+        try {
+            Set<String> keyRows = store.getPosStateKeysByServicePrefix(CERTIFICATE_SERVICE,
+                    prefix);
+            if (keyRows != null) {
+                keys.addAll(keyRows);
+            } else {
+                Map<String, byte[]> rows = store.getPosStateByServicePrefix(CERTIFICATE_SERVICE,
+                        prefix);
+                if (rows != null) {
+                    keys.addAll(rows.keySet());
+                }
+            }
+        } catch (Exception unreadable) {
+            return 0;
+        }
+        if (keys.isEmpty()) {
+            return 0;
+        }
+        Map<String, SavedLink> links = new LinkedHashMap<>();
+        Map<String, List<SavedLink>> bySource = new HashMap<>();
+        for (String key : keys) {
+            SavedLink link = parseSavedLinkKey(key, prefix);
+            if (link == null) {
+                continue;
+            }
+            links.put(key, link);
+            bySource.computeIfAbsent(link.sourceStateKey(), k -> new ArrayList<>()).add(link);
+        }
+        if (links.isEmpty()) {
+            return 0;
+        }
+        for (List<SavedLink> options : bySource.values()) {
+            options.sort(Comparator
+                    .comparingLong((SavedLink l) -> l.targetEpoch).reversed()
+                    .thenComparing(l -> l.targetCheckpoint == null ? ""
+                            : l.targetCheckpoint.toString()));
+        }
+        Set<String> keep = new HashSet<>();
+        List<BridgeLightClientState> trusted = new ArrayList<>();
+        if (params != null) {
+            try {
+                trusted.addAll(BridgeLightClientStore.recentTrustedStates(sourceChainId, params,
+                        store, BridgeLightClientStore.MAX_RECENT_TRUSTED_STATES));
+            } catch (Exception ignoredTrusted) {
+                // fall through to the bounded newest-rows fallback
+            }
+        }
+        for (BridgeLightClientState state : trusted) {
+            if (state == null || state.getCheckpointHash() == null) {
+                continue;
+            }
+            long epoch = state.getEpoch();
+            Sha256Hash checkpoint = state.getCheckpointHash();
+            Set<String> visited = new HashSet<>();
+            while (visited.add(epoch + ":" + checkpoint)) {
+                if (keep.size() >= MAX_RETAINED_CERTIFICATES) {
+                    break;
+                }
+                List<SavedLink> options = bySource.get(epoch + ":" + checkpoint);
+                if (options == null || options.isEmpty()) {
+                    break;
+                }
+                // Prefer the furthest hop that can itself advance (or has a
+                // consecutive finality link), so the retained path stays
+                // usable for catch-up rather than ending on a dead link.
+                SavedLink chosen = null;
+                for (SavedLink option : options) {
+                    if (option.targetEpoch <= epoch) {
+                        continue;
+                    }
+                    if (chosen == null) {
+                        // Furthest advancing hop is the fallback when no hop
+                        // has a continuation of its own.
+                        chosen = option;
+                    }
+                    boolean targetContinues = bySource.containsKey(option.targetStateKey());
+                    boolean targetFinality = hasSavedTarget(bySource.get(option.targetStateKey()),
+                            option.targetEpoch + 1);
+                    if (targetContinues || targetFinality) {
+                        chosen = option;
+                        break;
+                    }
+                }
+                if (chosen == null) {
+                    break;
+                }
+                keep.add(chosen.key);
+                epoch = chosen.targetEpoch;
+                checkpoint = chosen.targetCheckpoint;
+            }
+        }
+        if (keep.isEmpty()) {
+            List<SavedLink> newest = new ArrayList<>(links.values());
+            newest.sort(Comparator
+                    .comparingLong((SavedLink l) -> l.targetEpoch).reversed()
+                    .thenComparing(l -> l.key));
+            for (SavedLink link : newest) {
+                if (keep.size() >= MAX_RETAINED_CERTIFICATES) {
+                    break;
+                }
+                keep.add(link.key);
+            }
+        }
+        int deleted = 0;
+        for (String key : links.keySet()) {
+            if (keep.contains(key)) {
+                continue;
+            }
+            try {
+                store.deletePosState(CERTIFICATE_SERVICE, key);
+                deleted++;
+            } catch (Exception ignoredDelete) {
+                // keep pruning the remaining rows
+            }
+        }
+        return deleted;
+    }
+
+    private static boolean hasSavedTarget(List<SavedLink> options, long targetEpoch) {
+        if (options == null) {
+            return false;
+        }
+        for (SavedLink option : options) {
+            if (option.targetEpoch == targetEpoch) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final class SavedLink {
+        final String key;
+        final long sourceEpoch;
+        final Sha256Hash sourceCheckpoint;
+        final long targetEpoch;
+        final Sha256Hash targetCheckpoint;
+
+        SavedLink(String key, long sourceEpoch, Sha256Hash sourceCheckpoint, long targetEpoch,
+                Sha256Hash targetCheckpoint) {
+            this.key = key;
+            this.sourceEpoch = sourceEpoch;
+            this.sourceCheckpoint = sourceCheckpoint;
+            this.targetEpoch = targetEpoch;
+            this.targetCheckpoint = targetCheckpoint;
+        }
+
+        String sourceStateKey() {
+            return sourceEpoch + ":" + sourceCheckpoint;
+        }
+
+        String targetStateKey() {
+            return targetEpoch + ":" + targetCheckpoint;
+        }
+    }
+
+    private static SavedLink parseSavedLinkKey(String key, String prefix) {
+        if (key == null || !key.startsWith(prefix)) {
+            return null;
+        }
+        String[] parts = key.substring(prefix.length()).split(":", 4);
+        if (parts.length != 4 || parts[0].isEmpty() || parts[2].isEmpty()
+                || parts[1].length() != 64 || parts[3].length() != 64) {
+            return null;
+        }
+        try {
+            return new SavedLink(key, Long.parseLong(parts[0]), Sha256Hash.wrap(parts[1]),
+                    Long.parseLong(parts[2]), Sha256Hash.wrap(parts[3]));
+        } catch (Exception malformed) {
+            return null;
+        }
     }
 
     private enum BridgeQuorum { YES, NO, UNKNOWN, PERMANENT }

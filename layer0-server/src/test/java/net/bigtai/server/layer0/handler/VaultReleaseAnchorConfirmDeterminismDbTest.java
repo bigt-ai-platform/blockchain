@@ -174,7 +174,7 @@ public class VaultReleaseAnchorConfirmDeterminismDbTest {
     }
 
     @Test
-    public void anchorConfirmedOnlyOnAnIncompatibleBranchIsRejected() throws Exception {
+    public void anchorConfirmedOnlyOnAnIncompatibleBranchDefersUntilTheBranchAdvances() throws Exception {
         Block anchorBranchBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 100L,
                 List.of(anchorBlock.getHash()));
         Block otherBranchBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 100L,
@@ -191,9 +191,65 @@ public class VaultReleaseAnchorConfirmDeterminismDbTest {
                     List.of(anchorBlock.getHash()), List.of(100L),
                     List.of(anchorBranchBeacon.getHash()));
         }
-        SolidityState state = handler.checkFull(ctx(releaseBlock(), storeX, otherBranchBeacon.getHash()));
+        // The local confirmation index names a beacon on another branch, but
+        // the release branch itself has not decided the anchor yet. Both a
+        // node with and a node without that local index must defer (item 4).
+        Block release = releaseBlock();
+        SolidityState onX = handler.checkFull(ctx(release, storeX, otherBranchBeacon.getHash()));
+        SolidityState onY = handler.checkFull(ctx(release, storeY, otherBranchBeacon.getHash()));
+        assertEquals(SolidityState.State.MissingCalculation, onX.getState(),
+                "a node whose local index points at another branch must defer, not invalidate");
+        assertEquals(onX.getState(), onY.getState(),
+                "nodes with and without the later local confirming beacon must agree");
+
+        // Once the release branch itself confirms the anchor, the same release
+        // succeeds on both stores.
+        Block laterBeacon = BranchFactTestSupport.beacon(params, otherBranchBeacon,
+                otherBranchBeacon.getHash(), 101L, List.of(anchorBlock.getHash()));
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            put(store, laterBeacon, 101L);
+            BranchFactTestSupport.materializeSummary(laterBeacon, store);
+        }
+        SolidityState advancedX = handler.checkFull(ctx(release, storeX, laterBeacon.getHash()));
+        SolidityState advancedY = handler.checkFull(ctx(release, storeY, laterBeacon.getHash()));
+        assertEquals(SolidityState.State.Success, advancedX.getState(),
+                "the release succeeds once the branch confirms the anchor");
+        assertEquals(SolidityState.State.Success, advancedY.getState());
+    }
+
+    @Test
+    public void anchorRecordedVetoedOnTheReleaseBranchIsInvalid() throws Exception {
+        Block vetoBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 100L,
+                List.of());
+        for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
+            installBase(store);
+            put(store, vetoBeacon, 100L);
+            store.savePosState(
+                    net.bigtai.server.service.base.ReferenceVerdicts.OUTCOME_SERVICE,
+                    "sum|" + Utils.HEX.encode(vetoBeacon.getHash().getBytes()),
+                    net.bigtai.server.service.base.ReferenceVerdicts.frameSummary(
+                            "B|1\nL|" + anchorBlock.getHash() + "\n"));
+        }
+        SolidityState state = handler.checkFull(ctx(releaseBlock(), storeX, vetoBeacon.getHash()));
         assertEquals(SolidityState.State.Invalid, state.getState(),
-                "an anchor confirmed only on an incompatible branch is deterministically rejected");
+                "a branch that recorded the anchor as vetoed rejects the release deterministically");
+    }
+
+    @Test
+    public void prunedBeaconBodiesDoNotChangeTheReleaseVerdict() throws Exception {
+        Block confirmingBeacon = BranchFactTestSupport.beacon(params, genesis, genesis.getHash(), 100L,
+                List.of(anchorBlock.getHash()));
+        installBase(storeX);
+        put(storeX, confirmingBeacon, 100L);
+        BranchFactTestSupport.materializeSummary(confirmingBeacon, storeX);
+        // Simulate a fullpruned node: the old beacon body is gone, but the
+        // branch outcome summary and the anchor body remain readable.
+        BlockStoreInterface pruned = nullOnGet(storeX, confirmingBeacon.getHash());
+        SolidityState state = handler.checkFull(ctx(releaseBlock(), pruned,
+                confirmingBeacon.getHash()));
+        assertEquals(SolidityState.State.Success, state.getState(),
+                "a pruned beacon body must not defer or invalidate a release whose branch summary "
+                        + "accepted the anchor");
     }
 
     @Test
@@ -202,7 +258,8 @@ public class VaultReleaseAnchorConfirmDeterminismDbTest {
                 List.of(anchorBlock.getHash()));
         installBase(storeX);
         put(storeX, confirmingBeacon, 100L);
-        BranchFactTestSupport.materializeSummary(confirmingBeacon, storeX);
+        // No materialized summary: resolving the branch outcome must read the
+        // confirming beacon's reward ancestry, which fails here.
         BlockStoreInterface flaky = flakyOnGet(storeX, confirmingBeacon.getHash());
         SolidityState state = handler.checkFull(ctx(releaseBlock(), flaky, confirmingBeacon.getHash()));
         assertEquals(SolidityState.State.MissingCalculation, state.getState(),

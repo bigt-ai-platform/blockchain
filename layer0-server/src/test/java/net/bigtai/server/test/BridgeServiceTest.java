@@ -474,8 +474,11 @@ public class BridgeServiceTest extends AbstractIntegrationTest {
         AnchorRecord row = store.getAnchorByChainIdAndHeight(L1_CHAIN_ID, height);
         assertNotNull(row);
         assertTrue(row.isConfirmed());
-        assertThrows(Exception.class, () -> bridgeService.processPegOut(row, store),
-                "L0 consensus must reject a vault release whose burn anchor block is unconfirmed");
+        // Item 1/4 (2026-12-26 review): an anchor not yet accepted on the
+        // release branch is undecided there (retryable deferral), not proven
+        // invalid by a node-local confirming index. No release may spend the
+        // vault while the anchor is unconfirmed.
+        bridgeService.processPegOut(row, store);
 
         List<VaultRecord> unspent = store.getVaultUTXOsByChainId(L1_CHAIN_ID, false);
         assertEquals(1, unspent.size(), "the vault must remain locked");

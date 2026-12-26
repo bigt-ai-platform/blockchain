@@ -15,6 +15,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
+import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.UTXO;
 import net.bigtai.exception.VerificationException.InvalidTransactionException;
 import net.bigtai.params.NetworkParameters;
@@ -56,6 +57,28 @@ class VaultSpendPolicyEnforcementTest {
                 f.utxoCache(), null));
     }
 
+    @Test
+    void vaultPayingOutputOutsideAnAuthorizedLockIsRejected() throws Exception {
+        TestParams params = new TestParams();
+        VaultSpendPolicyRegistry.register(new FakeOutputPolicy(false));
+        ServiceBaseCheck check = new ServiceBaseCheck(null, params, null, null);
+        Fixture f = fixture(params, BlockType.BLOCKTYPE_TRANSFER);
+        assertThrows(InvalidTransactionException.class,
+                () -> check.enforceVaultSpendPolicy(f.block(), List.of(f.tx()),
+                        f.utxoCache(), null),
+                "a plain transfer paying the vault script must be rejected");
+    }
+
+    @Test
+    void authorizedVaultPayingLockOutputPasses() throws Exception {
+        TestParams params = new TestParams();
+        VaultSpendPolicyRegistry.register(new FakeOutputPolicy(true));
+        ServiceBaseCheck check = new ServiceBaseCheck(null, params, null, null);
+        Fixture f = fixture(params, BlockType.BLOCKTYPE_CROSSTANGLE);
+        assertDoesNotThrow(() -> check.enforceVaultSpendPolicy(f.block(), List.of(f.tx()),
+                f.utxoCache(), null));
+    }
+
     private record Fixture(Block block, Transaction tx, Map<String, UTXO> utxoCache) {
     }
 
@@ -66,6 +89,9 @@ class VaultSpendPolicyEnforcementTest {
         Sha256Hash vaultBlock = Sha256Hash.of("vault-block".getBytes());
         Sha256Hash vaultTx = Sha256Hash.of("vault-tx".getBytes());
         tx.addInput(vaultBlock, vaultTx, 0, new net.bigtai.script.Script(new byte[] { 0x51 }));
+        tx.addOutput(new TransactionOutput(params, tx,
+                net.bigtai.core.Coin.valueOf(10L, NetworkParameters.BIGT_AI_TOKENID),
+                new byte[] { 0x51 }));
         block.addTransaction(tx);
         UTXO utxo = new UTXO();
         utxo.setScriptHex("51");
@@ -90,6 +116,38 @@ class VaultSpendPolicyEnforcementTest {
         public boolean allowsVaultSpend(Block block, Transaction tx, TransactionInput input,
                 UTXO spentOutput, NetworkParameters params) {
             return allow;
+        }
+    }
+
+    private static final class FakeOutputPolicy implements VaultSpendPolicy {
+        private final boolean allow;
+
+        FakeOutputPolicy(boolean allow) {
+            this.allow = allow;
+        }
+
+        @Override
+        public boolean isVaultOutput(UTXO spentOutput, NetworkParameters params) {
+            return false;
+        }
+
+        @Override
+        public boolean isVaultOutput(TransactionOutput output, NetworkParameters params) {
+            return output != null && output.getScriptPubKey() != null
+                    && java.util.Arrays.equals(new byte[] { 0x51 },
+                            output.getScriptPubKey().getProgram());
+        }
+
+        @Override
+        public boolean allowsVaultOutput(Block block, Transaction tx, TransactionOutput output,
+                NetworkParameters params) {
+            return allow;
+        }
+
+        @Override
+        public boolean allowsVaultSpend(Block block, Transaction tx, TransactionInput input,
+                UTXO spentOutput, NetworkParameters params) {
+            return false;
         }
     }
 }

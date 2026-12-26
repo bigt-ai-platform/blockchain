@@ -1292,6 +1292,32 @@ public interface BlockStoreInterface {
 	Map<String, byte[]> getPosStateByServicePrefix(String service, String keyPrefix) throws BlockStoreException;
 
 	/**
+	 * Bounded-prefix read: at most {@code limit} rows of {@code service} whose
+	 * key starts with {@code keyPrefix}, ordered by key for a deterministic
+	 * page. Implementations push the limit into the query so a caller never
+	 * materializes an unbounded service map (for example the bridge link
+	 * certificate table) to inspect one page.
+	 */
+	default Map<String, byte[]> getPosStateByServicePrefixLimit(String service, String keyPrefix,
+			int limit) throws BlockStoreException {
+		Map<String, byte[]> all = getPosStateByServicePrefix(service, keyPrefix);
+		if (all == null) {
+			return null;
+		}
+		int cap = Math.max(0, limit);
+		java.util.List<String> keys = new java.util.ArrayList<>(all.keySet());
+		keys.sort(java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder()));
+		Map<String, byte[]> out = new java.util.LinkedHashMap<>();
+		for (String key : keys) {
+			if (out.size() >= cap) {
+				break;
+			}
+			out.put(key, all.get(key));
+		}
+		return out;
+	}
+
+	/**
 	 * Keys-only variant of {@link #getPosStateByServicePrefix}: returns just the
 	 * matching keys and never the (often multi-KB) values. The epoch prune only
 	 * needs the keys, and materializing the values cost tens of MB per service

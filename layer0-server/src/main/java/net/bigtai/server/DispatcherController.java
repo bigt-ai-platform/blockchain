@@ -120,6 +120,43 @@ public class DispatcherController extends BaseDispatcherController {
 	private final java.util.concurrent.atomic.AtomicLong processPegOutLastRunMs =
 			new java.util.concurrent.atomic.AtomicLong();
 
+	/**
+	 * Item 2 (2026-12-26 review): getBridgeProof and getBridgeUpdate build
+	 * certificate chains from local chain data. Bound them to one in-flight
+	 * request each with a short minimum interval so repeated calls cannot
+	 * exhaust a node's memory or CPU; excess calls get the same 429 envelope
+	 * processPegOut uses.
+	 */
+	static final long BRIDGE_PROOF_MIN_INTERVAL_MS = 250L;
+	private final java.util.concurrent.atomic.AtomicBoolean getBridgeProofRunning =
+			new java.util.concurrent.atomic.AtomicBoolean();
+	private final java.util.concurrent.atomic.AtomicLong getBridgeProofLastRunMs =
+			new java.util.concurrent.atomic.AtomicLong();
+	private final java.util.concurrent.atomic.AtomicBoolean getBridgeUpdateRunning =
+			new java.util.concurrent.atomic.AtomicBoolean();
+	private final java.util.concurrent.atomic.AtomicLong getBridgeUpdateLastRunMs =
+			new java.util.concurrent.atomic.AtomicLong();
+
+	private boolean bridgeReadThrottled(java.util.concurrent.atomic.AtomicBoolean running,
+			java.util.concurrent.atomic.AtomicLong lastRunMs, HttpServletResponse response,
+			Stopwatch watch, String reqCmdName) throws Exception {
+		long now = System.currentTimeMillis();
+		if (now - lastRunMs.get() < BRIDGE_PROOF_MIN_INTERVAL_MS
+				|| !running.compareAndSet(false, true)) {
+			net.bigtai.response.AbstractResponse throttled = ErrorResponse.create(429);
+			throttled.setMessage(reqCmdName + " is rate-limited; retry later");
+			this.outPrintJSONString(response, throttled, watch, reqCmdName);
+			return true;
+		}
+		return false;
+	}
+
+	private void endBridgeRead(java.util.concurrent.atomic.AtomicBoolean running,
+			java.util.concurrent.atomic.AtomicLong lastRunMs) {
+		lastRunMs.set(System.currentTimeMillis());
+		running.set(false);
+	}
+
 	static int clampAnchorQueryLimit(Object requested) {
 		if (requested == null) {
 			return DEFAULT_ANCHOR_QUERY_LIMIT;
@@ -296,6 +333,11 @@ public class DispatcherController extends BaseDispatcherController {
 			return true;
 		}
 		case getBridgeProof: {
+			if (bridgeReadThrottled(getBridgeProofRunning, getBridgeProofLastRunMs,
+					httpServletResponse, watch, reqCmdName)) {
+				return true;
+			}
+			try {
 			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 			try {
@@ -335,9 +377,17 @@ public class DispatcherController extends BaseDispatcherController {
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
 			}
+			} finally {
+				endBridgeRead(getBridgeProofRunning, getBridgeProofLastRunMs);
+			}
 			return true;
 		}
 		case getBridgeUpdate: {
+			if (bridgeReadThrottled(getBridgeUpdateRunning, getBridgeUpdateLastRunMs,
+					httpServletResponse, watch, reqCmdName)) {
+				return true;
+			}
+			try {
 			String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 			try {
@@ -369,6 +419,9 @@ public class DispatcherController extends BaseDispatcherController {
 				logger.warn("getBridgeUpdate failed: {}", e.getMessage());
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.ErrorResponse.create(404), watch, reqCmdName);
+			}
+			} finally {
+				endBridgeRead(getBridgeUpdateRunning, getBridgeUpdateLastRunMs);
 			}
 			return true;
 		}

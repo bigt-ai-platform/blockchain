@@ -367,3 +367,40 @@ ORDER/SOCIAL images and databases so all chains are on the same image as their
 restored data, or pause ORDER's bridge polling/L0 URLs until a build that
 supports the restored L0 chain is rolled. The L0 old-chain database cannot run
 under 0.6.126 as-is.
+
+## Eleventh pass (2026-12-26): review follow-up items 1-7
+
+Baseline was `8d57339e8` (F2-F6) with `869d989c0` (unknown `ReqCmd` 404) as the
+then-tip. No production deployment, fresh-genesis cut or multi-node drill was
+run from agent work.
+
+| Item | Fix | Tests / evidence |
+|---|---|---|
+| **1 and 4** vault release confirmation re-walked the whole ancestry and failed on pruned nodes or when the confirming beacon body was missing locally | `L0AnchorHandler.requireAnchorConfirmedOnReleaseBranch` now reads `ReferenceVerdicts.recordedOnBranch`: accepted is success, a recorded branch veto is a deterministic `BlockInvalidException`, and undecided is a retryable `MissingDependencyException`. The verdict is independent of this node's local confirming-beacon body. | `VaultReleaseAnchorConfirmDeterminismDbTest` (incompatible branch deferral, recorded veto, pruned confirming body, store read failure), existing `VaultReleaseCustodyTest` |
+| **2** proof and certificate reads materialized the whole certificate table and had no request bound | `BridgeProofService` pages certificate rows (`CERTIFICATE_PAGE_SIZE = 4`, `MAX_CERTIFICATE_ROWS_PER_REQUEST = 256`), checks existence exactly and prunes saved certificates while retaining the furthest-advancing path from recent trusted states (cap 512, newest-512 fallback). `BlockStoreInterface.getPosStateByServicePrefixLimit` pushes `ORDER BY key LIMIT ?` into SQL. `DispatcherController` throttles bridge proof and update requests to one in flight per 250 ms and returns HTTP 429 inside the interval. | `BridgeCertificateRetentionTest`, `BridgeProofThrottleTest`, existing light-client and bridge proof tests |
+| **3** L1 crosstangle conflict keys missed empty anchors, burn anchors and light-client updates, allowing branch replay | conflict keys cover all three forms. `L1CrosstangleHandler.rejectBranchReplay` uses `ReferenceVerdicts.branchConflictWinner` and `checkFull` passes the branch anchor explicitly. | `L1AnchorUpdateConflictKeyTest`, existing crosstangle lock and branch tests |
+| **5** vault-paying outputs were not a policy boundary and a peg-in lock could carry arbitrary shape | `VaultSpendPolicy` exposes vault-output detection and allowance checks. `ServiceBaseCheck.enforceVaultSpendPolicy` rejects any output paying the vault unless a policy allows it. `BridgeVaultSpendPolicy` allows only a CROSSTANGLE `PegInInfo` lock with one input and one output, a 20-byte beneficiary, a positive `long`-representable amount, a non-empty chain id and the chain's genesis-fixed vault script. `L0AnchorHandler.validatePegInLockShape` enforces the same shape. | `BridgeVaultSpendPolicyTest`, `VaultSpendPolicyEnforcementTest`, existing vault spend and peg-in tests |
+| **6** the anchor burn index was rebuilt by an unbounded scan on every request | `AnchorService` keeps a durable `anchor_burn_index` pos-state cursor with reorg checks, indexed burn candidates and proof reconstruction. L0 anchor fetch resumes from the smaller of the source chainlength and latest anchor height. | `BurnIndexIncrementalScanTest` (bootstrap then one-block incremental scan, durable cursor across restart), existing anchor and burn tests |
+| **7** one vault configuration was shared by every destination chain | `BridgeConfiguration.vaults` adds an optional per-chain map (`vaultPubKeyHex`, `vaultPriKeyHex`, key lists, `vaultM` where 0 inherits the global threshold, operator URLs). An absent entry inherits the legacy global configuration. `BridgeService` resolves `VaultSettings` per chain and the co-located-key guard names the offending chain. | `PerChainVaultConfigTest`, existing bridge vault tests |
+
+The two layer0 finality integration tests, `FinalitySurvivesRestartIT` and
+`ReorgFinalityGuardIT`, were adapted to the chain-derived finality contract
+introduced in `8d57339e8`. The persisted `ckpt_<epoch>` ledger is still asserted
+after a restart through the in-memory checkpoint accessor, while consensus
+finality assertions now seed a durable ancestry checkpoint snapshot and check
+the chain-derived accessor. This removes the baseline test failures caused by
+the older tests asserting that a node-local checkpoint map decided consensus
+finality.
+
+### Eleventh-pass verification
+
+- `mvn -B -Pcontract verify` with PostgreSQL -> `BUILD SUCCESS` in 32:30.
+  Test results: `bigt-ai-core` 548 (8 skipped), `bigt-ai-servercore` 1353 + 16,
+  `bigt-ai-bridge` 236, `layer0-server` 255 (10 skipped) + 98 (1 skipped),
+  `l1-order-server` 243 (8 skipped) + 3, `l1-payment-server` 4,
+  `l1-social-server` 62, `bigt-ai-evm` 27, `l1-contract-server` 7. No failures
+  or errors.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- No production deployment, fresh-genesis cut or multi-node drill was run from
+  agent work.

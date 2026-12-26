@@ -65,6 +65,58 @@ public class BridgeConfiguration {
     private List<String> vaultOperatorUrls = new ArrayList<>();
 
     /**
+     * Item 7 (2026-12-26 review): optional per-chain vault custody. Each entry
+     * is keyed by the bridge destination chain id and may override the public
+     * vault script material, private signing keys, threshold and operator URLs.
+     * An absent entry falls back to the legacy single/key-list configuration
+     * above, so existing single-chain deployments keep working unchanged.
+     */
+    private java.util.Map<String, ChainVault> vaults = new java.util.LinkedHashMap<>();
+
+    /** Per-chain vault custody configuration (keys, threshold, operators). */
+    public static class ChainVault {
+        private String vaultPubKeyHex;
+        private String vaultPriKeyHex;
+        private List<String> vaultPubKeyHexList = new ArrayList<>();
+        private List<String> vaultPriKeyHexList = new ArrayList<>();
+        /** 0 = inherit the global vaultM. */
+        private int vaultM = 0;
+        private List<String> vaultOperatorUrls = new ArrayList<>();
+
+        public String getVaultPubKeyHex() { return vaultPubKeyHex; }
+        public void setVaultPubKeyHex(String vaultPubKeyHex) { this.vaultPubKeyHex = vaultPubKeyHex; }
+
+        public String getVaultPriKeyHex() { return vaultPriKeyHex; }
+        public void setVaultPriKeyHex(String vaultPriKeyHex) { this.vaultPriKeyHex = vaultPriKeyHex; }
+
+        public List<String> getVaultPubKeyHexList() { return vaultPubKeyHexList; }
+        public void setVaultPubKeyHexList(List<String> value) {
+            this.vaultPubKeyHexList = value != null ? value : new ArrayList<>();
+        }
+
+        public List<String> getVaultPriKeyHexList() { return vaultPriKeyHexList; }
+        public void setVaultPriKeyHexList(List<String> value) {
+            this.vaultPriKeyHexList = value != null ? value : new ArrayList<>();
+        }
+
+        public int getVaultM() { return vaultM; }
+        public void setVaultM(int vaultM) { this.vaultM = vaultM; }
+
+        public List<String> getVaultOperatorUrls() { return vaultOperatorUrls; }
+        public void setVaultOperatorUrls(List<String> value) {
+            this.vaultOperatorUrls = value != null ? value : new ArrayList<>();
+        }
+
+        public boolean isConfigured() {
+            return (vaultPubKeyHex != null && !vaultPubKeyHex.isEmpty())
+                    || (vaultPriKeyHex != null && !vaultPriKeyHex.isEmpty())
+                    || (vaultPubKeyHexList != null && !vaultPubKeyHexList.isEmpty())
+                    || (vaultPriKeyHexList != null && !vaultPriKeyHexList.isEmpty())
+                    || (vaultOperatorUrls != null && !vaultOperatorUrls.isEmpty());
+        }
+    }
+
+    /**
      * C4 development/test opt-out: by default an active M-of-N vault refuses to
      * start when this node holds {@code >= vaultM} matching vault private keys
      * (a single host could release alone). Single-node drills/tests may set
@@ -174,6 +226,11 @@ public class BridgeConfiguration {
     public List<String> getVaultOperatorUrls() { return vaultOperatorUrls; }
     public void setVaultOperatorUrls(List<String> vaultOperatorUrls) {
         this.vaultOperatorUrls = vaultOperatorUrls != null ? vaultOperatorUrls : new ArrayList<>();
+    }
+
+    public java.util.Map<String, ChainVault> getVaults() { return vaults; }
+    public void setVaults(java.util.Map<String, ChainVault> vaults) {
+        this.vaults = vaults != null ? vaults : new java.util.LinkedHashMap<>();
     }
 
     public boolean isAllowColocatedVaultKeys() { return allowColocatedVaultKeys; }
