@@ -651,6 +651,40 @@ upgrade_order() {
     for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
 }
 
+# Validate UPGRADE_ORDER before restarting or resetting anything.
+upgrade_order_preflight() {
+    upgrade_order >/dev/null || die "bad UPGRADE_ORDER: aborting before any restart"
+}
+
+notify_node_selected() {
+    local n i
+    for n in $(printf '%s' "${NOTIFY_NODES:-0}" | tr ',' ' '); do
+        for i in "${!HOSTS[@]}"; do
+            if [ "$n" = "$i" ] || [ "$n" = "${ADVS[$i]}" ] || [ "$n" = "${ADVS[$i]%%.*}" ]; then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Mirror start_one's notifier validation before any destructive step.
+notify_preflight() {
+    local enabled="${NOTIFY_ENABLED:-false}"
+    [ -n "$enabled" ] || enabled=false
+    local key="${NOTIFY_HMAC_KEY:-}"
+    if [ -z "$key" ] && [ -n "${NOTIFY_HMAC_KEY_FILE:-}" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] \
+            || die "NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$enabled" = "true" ] && notify_node_selected \
+        && [ "${NOTIFY_REQUIRE_SIGNATURE:-false}" = "true" ]; then
+        [ "${#key}" -ge 32 ] \
+            || die "NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+    fi
+}
+
 # Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
 # anything restarts (parallel pulls; any failure aborts while everything
 # still serves the old version).
@@ -1420,10 +1454,24 @@ reset_db() { # $1=host-index — drop the node's SOCIAL database
 
 SOCIAL_KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS:-SOCIAL}"
 
+kafka_purge_preflight() {
+    if [ "${RUN_KAFKA:-true}" != "true" ]; then
+        if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
+            die "Kafka purge skipped (RUN_KAFKA=${RUN_KAFKA}): refusing reset: stale pre-reset blocks would replay forever. Set ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+        fi
+        log "WARN: Kafka purge skipped by explicit operator opt-out (RUN_KAFKA=${RUN_KAFKA}, ALLOW_KAFKA_PURGE_SKIP=true): stale blocks may replay"
+        return 0
+    fi
+    local script="${KAFKA_PURGE_SCRIPT:-$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh}"
+    [ -x "$script" ] || die "Kafka purge helper ${script} not found or not executable: refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+    return 0
+}
+
 purge_kafka() { # chain topics only; dai's social.v1 is a different topic and is kept
     local script
-    script="$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh"
-    [ -x "$script" ] || die "Kafka purge helper ${script} not found — refusing reset (pre-reset blocks would replay)"
+    kafka_purge_preflight
+    [ "${RUN_KAFKA:-true}" = "true" ] || return 0
+    script="${KAFKA_PURGE_SCRIPT:-$(cd "$(dirname "$0")" && pwd)/kafka/prod-kafka.sh}"
     log "purging Kafka topics for chain ${SOCIAL_KAFKA_CHAINS}"
     KAFKA_CHAINS="${SOCIAL_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" "$script" purge \
         || die "Kafka purge failed — refusing reset"
@@ -1497,6 +1545,9 @@ cmd_reset() {
         && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "true" ] && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "false" ]; then
         die "reset refused: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
     fi
+    upgrade_order_preflight
+    notify_preflight
+    kafka_purge_preflight
     capture_live_genesis_bootstrap
     # Pull the pinned image on every host before anything is destroyed: a
     # failed pull must not leave the databases dropped with no image to boot.

@@ -688,14 +688,34 @@ ensure_genesis() { # $1=host
     log "${host}: staged ${GENESIS_CSV##*/} -> ${L0_GENESIS_REMOTE} (sha256=${local_sum})"
 }
 
+# Validate the local GENESIS_CSV before any remote file is touched. Reset uses
+# this as its pre-down check: a missing file or checksum mismatch must abort
+# while the old chain still serves, without overwriting the live mounted CSV.
+validate_genesis_local() {
+    if [ -z "${GENESIS_CSV:-}" ]; then
+        if [ -n "${GENESIS_EXPECTED_SHA256:-}" ]; then
+            genesis_agreement_scan check
+        fi
+        return 0
+    fi
+    [ -f "$GENESIS_CSV" ] \
+        || die "GENESIS_CSV is set but file not found: ${GENESIS_CSV}: refusing to start with code-default genesis (peers would derive a different genesis hash). Unset GENESIS_CSV for ceremony genesis, or fix the path"
+    local local_sum
+    local_sum="$(sha256sum "$GENESIS_CSV" | awk '{print $1}')"
+    if [ -n "${GENESIS_EXPECTED_SHA256:-}" ] && [ "$local_sum" != "$GENESIS_EXPECTED_SHA256" ]; then
+        die "local genesis CSV sha256=${local_sum} != GENESIS_EXPECTED_SHA256=${GENESIS_EXPECTED_SHA256}: refusing to stage a divergent genesis"
+    fi
+}
+
 # Every host that mounts a genesis CSV must mount the SAME bytes: collect the
 # staged-file checksum (or MISSING) per host and refuse a divergent layout.
 # Partial presence (some hosts mount, others mint code-default) is also fatal.
-check_genesis_agreement() {
-    local i host sums=() s
+# stage mode copies GENESIS_CSV first; check mode only reads (safe while live).
+genesis_agreement_scan() { # $1=stage|check
+    local mode="$1" i host sums=() s
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}"
-        if [ -n "${GENESIS_CSV:-}" ]; then
+        if [ "$mode" = "stage" ] && [ -n "${GENESIS_CSV:-}" ]; then
             ensure_genesis "$host"
         fi
         s="$(remote "$host" "sha256sum ${L0_GENESIS_REMOTE} 2>/dev/null | awk '{print \$1}'" 2>/dev/null || true)"
@@ -714,6 +734,51 @@ check_genesis_agreement() {
     fi
     if [ "$first" = "MISSING" ] && [ -n "${GENESIS_EXPECTED_SHA256:-}" ]; then
         die "GENESIS_EXPECTED_SHA256 is set but no host stages ${L0_GENESIS_REMOTE} — refusing deploy with code-default genesis"
+    fi
+}
+
+# Stage GENESIS_CSV on every host and verify identical bytes. Reset calls this
+# only after cmd_down so a live container never sees the new file mid-run.
+stage_genesis_agreement() {
+    genesis_agreement_scan stage
+}
+
+check_genesis_agreement() {
+    validate_genesis_local
+    stage_genesis_agreement
+}
+
+# Validate UPGRADE_ORDER before restarting or resetting anything.
+upgrade_order_preflight() {
+    upgrade_order >/dev/null || die "bad UPGRADE_ORDER: aborting before any restart"
+}
+
+notify_node_selected() {
+    local n i
+    for n in $(printf '%s' "${NOTIFY_NODES:-0}" | tr ',' ' '); do
+        for i in "${!HOSTS[@]}"; do
+            if [ "$n" = "$i" ] || [ "$n" = "${ADVS[$i]}" ] || [ "$n" = "${ADVS[$i]%%.*}" ]; then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Mirror start_one's notifier validation before any destructive step.
+notify_preflight() {
+    local enabled="${NOTIFY_ENABLED:-false}"
+    [ -n "$enabled" ] || enabled=false
+    local key="${NOTIFY_HMAC_KEY:-}"
+    if [ -z "$key" ] && [ -n "${NOTIFY_HMAC_KEY_FILE:-}" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] \
+            || die "NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$enabled" = "true" ] && notify_node_selected \
+        && [ "${NOTIFY_REQUIRE_SIGNATURE:-false}" = "true" ]; then
+        [ "${#key}" -ge 32 ] \
+            || die "NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
     fi
 }
 
@@ -1778,19 +1843,25 @@ cmd_reset() {
             fi
         done
     fi
+    upgrade_order_preflight
+    notify_preflight
     has_bridge_vault_config \
         || die "reset refused: no bridge vault configuration is available (BRIDGE_VAULT_PUBKEYS/BRIDGE_VAULT_M, BRIDGE_VAULT_PUBKEY or BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEX/LIST). Export it or keep the live containers running so reset can capture it; the L0 light-client bridge needs its vault keys after the cut."
     # Finding 1 (latest review): every fatal image, quorum, genesis and Kafka
     # preflight must complete while the old chain is still intact. cmd_up
     # repeats none of these checks when cmd_reset has already passed them.
+    validate_genesis_local
     check_quorum_layout
     L0_QUORUM_CHECKED=true
-    check_genesis_agreement
-    L0_GENESIS_CHECKED=true
     pull_all
     L0_IMAGE_PULLED=true
     kafka_purge_preflight
     cmd_down
+    # Stage the new genesis CSV only after the containers are stopped: the
+    # running nodes bind-mount it and re-read it at runtime, so writing it
+    # before the pull/Kafka checks passed could poison the old chain.
+    stage_genesis_agreement
+    L0_GENESIS_CHECKED=true
     for i in "${!HOSTS[@]}"; do
         host="${HOSTS[$i]}"
         dbn="${DBNS[$i]}"

@@ -38,13 +38,20 @@ Per node (`prod.sh` `cmd_reset`):
   is never carried into the fresh genesis: an exported
   `POS_WEAKSUBJECTIVITYCHECKPOINT` is refused (an unknown pin would install an
   old block as finalized, or block startup at epoch 0);
+- validates `UPGRADE_ORDER`, notifier key settings (`NOTIFY_HMAC_KEY_FILE`,
+  `NOTIFY_REQUIRE_SIGNATURE`), the Kafka purge helper (or the explicit
+  `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` opt-out) and the local
+  `GENESIS_CSV` path and `GENESIS_EXPECTED_SHA256` before `cmd_down`;
 - refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
   from the running mesh). A fresh PoS chain cannot author its first beacon
   without the bootstrap list, and the list is part of the genesis hash. The
   old `L0_GENESIS_VALIDATORS` name is still accepted as an alias;
 - refuses a stale staged `/data/l0-genesis.csv` when `GENESIS_CSV` is empty —
   that file would silently become the new genesis. Remove it on every host,
-  or set `ALLOW_STALE_GENESIS=true` to keep it deliberately;
+  or set `ALLOW_STALE_GENESIS=true` to keep it deliberately. A configured
+  `GENESIS_CSV` is copied to `/data/l0-genesis.csv` on every host only after
+  `cmd_down` and its checksum verified there, so a failed preflight or image
+  pull leaves the live mounted CSV unchanged;
 - stops + removes the `l0-server` container;
 - `DROP DATABASE ... WITH (FORCE)` for each node's L0 database
   (`DB_NAME`, or the per-node `L0_DB_NAMES`). The dedicated postgres container

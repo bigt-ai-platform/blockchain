@@ -640,7 +640,8 @@ Retired during this migration (data volumes kept for rollback):
 
 ### Social servers (`helper/prod/prod-social.sh`)
 
-`l1-social-server:0.6.20` (latest versioned GH tag; never deploy `latest`),
+`l1-social-server` with an explicit versioned tag (`IMAGE_TAG=<version>`,
+e.g. `0.6.126`; never deploy `latest`),
 one `--network host` container per host on `:8091` (`Mainnet`,
 `--server.requester=http://127.0.0.1:8081`,
 `--kafka.bootstrapServers=kafkaeu1,kafkaeu2,kafkahk1:9092`):
@@ -652,9 +653,10 @@ one `--network host` container per host on `:8091` (`Mainnet`,
 
 - s1001 has 8 app-specific postgres containers and none on
   `localhost:5432`, hence the dedicated `social-pg`. The script pins the
-  container per host — always deploy with
-  `PG_CONTAINERS="social-pg,l0-pg"` (positional, parallel to
-  `SOCIAL_HOSTS`); auto-detect picks the wrong DB on shared hosts.
+  container per host through the default `PG_CONTAINER_MAP` (s1001 and
+  hk1001: `social-pg`, s2001: `l0-pg`); auto-detect would pick the wrong DB on
+  shared hosts. Override `PG_CONTAINERS` only with a list matching the full
+  `SOCIAL_HOSTS` (three entries by default).
 - `SOCIAL_ADVERTISED="socialeu1.bigtangle.org,socialeu2.bigtangle.org"`
   (positional, parallel to `SOCIAL_HOSTS`) names each instance.
 - s2001's docker needed a GHCR login first
@@ -662,10 +664,9 @@ one `--network host` container per host on `:8091` (`Mainnet`,
   `read:packages`).
 
 ```bash
-export PG_CONTAINERS="social-pg,l0-pg"
-IMAGE_TAG=0.6.20 helper/prod/prod-social.sh up  # pull pinned 0.6.20, ensure DB, start, verify API
+IMAGE_TAG=<version> helper/prod/prod-social.sh up  # pull the pinned tag, ensure DB, start, verify API
 helper/prod/prod-social.sh status  # container + API health per host/domain
-helper/prod/prod-social.sh logs 50 # tail logs on both hosts
+helper/prod/prod-social.sh logs 50 # tail logs on every host
 ```
 
 Verify: `curl http://socialeu1.bigtangle.org:8091/` and `socialeu2` → `200`.

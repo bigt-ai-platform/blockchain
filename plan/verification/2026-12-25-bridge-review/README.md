@@ -699,3 +699,53 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   opt-in `RemoteBridgeDrillIT` against a real L0/L1 stack were not run here.
   The deployed-stack C2 drill remains the operator gate before opening the
   bridge.
+
+## Eighteenth pass (2026-12-26): latest review findings 1-5 addressed
+
+Baseline: `82d27ebaf` plus the eighteenth-pass working tree. No production
+deployment, fresh-genesis cut or multi-node drill was run from agent work.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** `RemoteBridgeDrillIT` asserted a signer signature on an unsigned light-client anchor and did not prove the hostile anchor was untrusted | Removed the signature assertion; the accepted anchor is identified by its certificate chain starting at a checkpoint in L0's trusted state list (`getBridgeStates`) and containing the anchor's finality link. The C2 hostile anchor now also asserts `anchorEpoch > L0 trusted epoch` before the hostile chain is built. |
+| **2** `prod.sh` genesis preflight overwrote the live mounted `/data/l0-genesis.csv` before the reset committed | Split `validate_genesis_local` (local file + `GENESIS_EXPECTED_SHA256` only, no host writes) from `stage_genesis_agreement` (copy + identical-checksum scan). `cmd_reset` validates locally before `pull_all`/`kafka_purge_preflight` and stages only after `cmd_down` and before any database drop. `check_genesis_agreement` for rolling upgrades keeps both steps. Fixtures cover stage-after-down, a stage failure leaving databases/topics untouched, a failed image pull leaving the remote CSV unchanged, and a local checksum mismatch refused before any host work. |
+| **3** fatal checks still ran after databases were dropped | SOCIAL now implements `kafka_purge_preflight` before `cmd_down` and honors `RUN_KAFKA=false` with `ALLOW_KAFKA_PURGE_SKIP=true` in the reset; ORDER validates configured keystore/password files before `cmd_down` (and `node_has_validator_key`/resync no longer trust missing paths); all three reset scripts run `upgrade_order_preflight` and `notify_preflight` (missing `NOTIFY_HMAC_KEY_FILE`, short key under `NOTIFY_REQUIRE_SIGNATURE=true`) before `cmd_down`. Fixtures cover every case and assert no container/database work on refusal. |
+| **4** drill returned at the first balance/supply match and could miss a second release | `verifyRelease` now waits for two further L0 finalized epochs and rechecks the wallet balance bound, vault collateral stability, and the count of confirmed `VaultReleaseInfo` transactions for the `vaultRef` (scanned from the pre-lock chainlength). `verifyWrappedSupplyMatchesVault` likewise waits for further finality and requires supply and vault collateral to stay equal and unchanged. |
+| **5** corrected SOCIAL documentation example pinned `0.6.20` and a two-entry `PG_CONTAINERS` | `prod.md` now uses `IMAGE_TAG=<version>` (example `0.6.126`), removes the two-entry `PG_CONTAINERS` override, and documents the default per-host `PG_CONTAINER_MAP` plus the full-list `PG_CONTAINERS` requirement. |
+
+### Verification (this pass)
+
+- `helper/prod/reset-guards-test.sh` -> **58 passed, 0 failed** (17 new
+  fixtures: genesis staging/checksum, SOCIAL Kafka preflight/opt-out/helper,
+  ORDER keystore/password, and UPGRADE_ORDER/notifier preflights in all three
+  reset scripts).
+- `mvn -B -Pcontract verify` with PostgreSQL (`DB_HOSTNAME=localhost
+  DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234`) -> **BUILD SUCCESS**,
+  32:26 min:
+  - bigt-ai-core: 555 tests, 0 failures, 0 errors, 8 skipped
+  - bigt-ai-servercore: 1370 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-bridge: 267 tests, 0 failures, 0 errors, 0 skipped
+  - layer0-server: 360 tests, 0 failures, 0 errors, 10 skipped
+  - l1-order-server: 246 tests, 0 failures, 0 errors, 8 skipped
+  - l1-payment-server: 4 tests, 0 failures, 0 errors, 0 skipped
+  - l1-social-server: 62 tests, 0 failures, 0 errors, 0 skipped
+  - bigt-ai-evm: 27 tests, 0 failures, 0 errors, 0 skipped
+  - l1-contract-server: 7 tests, 0 failures, 0 errors, 0 skipped
+  - **Total: 2898 tests, 0 failures, 0 errors, 26 skipped.**
+- `mvn -q -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh` and
+  `reset-guards-test.sh` -> OK; `git diff --check` -> clean.
+- **Not run (operator gate):** `RemoteBridgeDrillIT` with the C2 attack still
+  requires a deployed L0/L1 stack; no production deployment or fresh-genesis
+  cut was performed.
+
+### Approval record and remaining gaps
+
+- No separate item-specific approval was given in this session beyond the
+  owner instruction to implement the plan and address every outstanding review
+  finding; no production deployment or fresh-genesis cut was performed.
+- **Phase 4 (per-L1-generation bootstrap replay):** still unimplemented and
+  approval-gated; L1-only resets remain refused.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  remains required before opening the bridge.

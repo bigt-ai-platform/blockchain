@@ -830,6 +830,40 @@ upgrade_order() {
     for (( i=n-1; i>=0; i-- )); do printf '%s\n' "$i"; done
 }
 
+# Validate UPGRADE_ORDER before restarting or resetting anything.
+upgrade_order_preflight() {
+    upgrade_order >/dev/null || die "bad UPGRADE_ORDER: aborting before any restart"
+}
+
+notify_node_selected() {
+    local n i
+    for n in $(printf '%s' "${NOTIFY_NODES:-0}" | tr ',' ' '); do
+        for i in "${!HOSTS[@]}"; do
+            if [ "$n" = "$i" ] || [ "$n" = "${ADVS[$i]}" ] || [ "$n" = "${ADVS[$i]%%.*}" ]; then
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Mirror start_one's notifier validation before any destructive step.
+notify_preflight() {
+    local enabled="${NOTIFY_ENABLED:-false}"
+    [ -n "$enabled" ] || enabled=false
+    local key="${NOTIFY_HMAC_KEY:-}"
+    if [ -z "$key" ] && [ -n "${NOTIFY_HMAC_KEY_FILE:-}" ]; then
+        [ -f "$NOTIFY_HMAC_KEY_FILE" ] \
+            || die "NOTIFY_HMAC_KEY_FILE not found: ${NOTIFY_HMAC_KEY_FILE}"
+        key="$(tr -d '\n' < "$NOTIFY_HMAC_KEY_FILE")"
+    fi
+    if [ "$enabled" = "true" ] && notify_node_selected \
+        && [ "${NOTIFY_REQUIRE_SIGNATURE:-false}" = "true" ]; then
+        [ "${#key}" -ge 32 ] \
+            || die "NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
+    fi
+}
+
 # Always ask the registry, and only fall back to the cached image when the
 # registry is unreachable and the tag is already present. Reset pulls before
 # cmd_down, so a later registry outage must not strand a freshly cut DB.
@@ -2395,17 +2429,29 @@ capture_live_node_config() { # $1=node-index
 
 # True when this node has a validator key from any source start_one can replay.
 node_has_validator_key() { # $1=node-index
-    local idx="$1"
+    local idx="$1" kf="" kpf=""
     [ -n "${PKEYS[$idx]:-}" ] && return 0
-    [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ] && return 0
-    [ -n "${POS_VALIDATOR_KEYFILE:-}" ] && return 0
     [ -n "${POS_VALIDATOR_KEY:-}" ] && return 0
+    if [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ]; then
+        kf="${KEYFILES[$idx]}"
+    else
+        kf="${POS_VALIDATOR_KEYFILE:-}"
+    fi
+    if [ -n "$kf" ]; then
+        if [ "${#KEYPASSFILES[@]}" -gt 0 ] && [ -n "${KEYPASSFILES[$idx]:-}" ]; then
+            kpf="${KEYPASSFILES[$idx]}"
+        else
+            kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"
+        fi
+        [ -n "$kpf" ] && [ -f "$kf" ] && [ -f "$kpf" ]
+        return $?
+    fi
     remote "${HOSTS[$idx]}" "test -s /data/${CNAMES[$idx]}-keystore.json && test -s /data/${CNAMES[$idx]}-keystore.pass" >/dev/null 2>&1 && return 0
     return 1
 }
 
 cmd_resync() { # $1 = node selector
-    local sel="${1:-}" idx=-1 i
+    local sel="${1:-}" idx=-1 i kf kpf
     [ -n "$sel" ] || die "resync requires a node selector (advertised label, preferred because db/container names repeat across hosts)"
     # ORDER_DB_NAMES / ORDER_CONTAINERS are identical on every host, so those
     # selectors match all nodes. Silently taking the first match resynced the
@@ -2429,8 +2475,15 @@ cmd_resync() { # $1 = node selector
     # operator explicitly says this node is not a validator. Key resolution
     # mirrors start_one: keystore file → live-mount reuse → hex env → live hex.
     local pk="" has_key=false
-    if [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ]; then has_key=true; fi
-    if [ -n "${POS_VALIDATOR_KEYFILE:-}" ]; then has_key=true; fi
+    if [ "${#KEYFILES[@]}" -gt 0 ] && [ -n "${KEYFILES[$idx]:-}" ]; then
+        kf="${KEYFILES[$idx]}"
+        if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then kpf="${KEYPASSFILES[$idx]:-}"; else kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+        [ -n "$kpf" ] && [ -f "$kf" ] && [ -f "$kpf" ] && has_key=true
+    elif [ -n "${POS_VALIDATOR_KEYFILE:-}" ]; then
+        kf="${POS_VALIDATOR_KEYFILE}"
+        kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"
+        [ -n "$kpf" ] && [ -f "$kf" ] && [ -f "$kpf" ] && has_key=true
+    fi
     if [ "${#PKEYS[@]}" -gt 0 ]; then pk="${PKEYS[$idx]}"; else pk="${POS_VALIDATOR_KEY:-}"; fi
     if [ -n "$pk" ]; then has_key=true; fi
     if [ "$has_key" = false ]; then
@@ -2569,8 +2622,15 @@ cmd_reset() {
     capture_live_genesis_bootstrap
     init_setup_preflight
     init_setup_require_bootstrap
-    local ri
+    local ri kf kpf
     for ri in "${!HOSTS[@]}"; do
+        if [ "${#KEYFILES[@]}" -gt 0 ]; then kf="${KEYFILES[$ri]:-}"; else kf="${POS_VALIDATOR_KEYFILE:-}"; fi
+        if [ "${#KEYPASSFILES[@]}" -gt 0 ]; then kpf="${KEYPASSFILES[$ri]:-}"; else kpf="${POS_VALIDATOR_KEY_PASSWORD_FILE:-}"; fi
+        if [ -n "$kf" ]; then
+            [ -n "$kpf" ] || die "reset refused: ${ADVS[$ri]} has a validator keystore file without a password file"
+            [ -f "$kf" ] || die "reset refused: validator keystore file not found: ${kf}"
+            [ -f "$kpf" ] || die "reset refused: validator keystore password file not found: ${kpf}"
+        fi
         capture_live_node_config "$ri"
         pull_image "${HOSTS[$ri]}"
         if [ "${ALLOW_NO_VALIDATOR:-false}" != "true" ] && ! node_has_validator_key "$ri"; then
@@ -2590,6 +2650,8 @@ cmd_reset() {
         && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "true" ] && [ "$BRIDGE_TRUSTED_L0_SOURCE" != "false" ]; then
         die "refusing reset: BRIDGE_TRUSTED_L0_SOURCE must be true or false (got '${BRIDGE_TRUSTED_L0_SOURCE}')"
     fi
+    upgrade_order_preflight
+    notify_preflight
     # Every fatal image, quorum and Kafka preflight must complete while the old
     # chain is still serving: cmd_up skips none of them after the drop.
     ORDER_IMAGE_PULLED=true

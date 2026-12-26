@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 
 import net.bigtai.bridge.BridgeBurnInfo;
 import net.bigtai.bridge.LayerAnchor;
+import net.bigtai.bridge.VaultReleaseInfo;
 import net.bigtai.bridge.lightclient.BridgeBlockProof;
 import net.bigtai.bridge.lightclient.BridgeCheckpointCertificate;
 import net.bigtai.bridge.lightclient.BridgeLightClientState;
@@ -39,6 +40,7 @@ import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.ReqCmd;
 import net.bigtai.response.GetBalancesResponse;
+import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
@@ -139,9 +141,11 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         BridgeLightClientState l1OfL0 = bridgeState(l1Url, "L0");
         BridgeLightClientState l0OfL1 = bridgeState(contextRoot, CHAIN_ID);
         long l0FinalizedBefore = finalizedEpoch(contextRoot);
+        long l0ChainLengthBeforeLock = chainLength(contextRoot);
         log.info("preconditions: L1 light-client(L0) epoch={} L0 light-client({}) epoch={} "
                         + "L0 finalizedEpoch={} chainLength={}",
-                l1OfL0.getEpoch(), CHAIN_ID, l0OfL1.getEpoch(), l0FinalizedBefore, chainLength(contextRoot));
+                l1OfL0.getEpoch(), CHAIN_ID, l0OfL1.getEpoch(), l0FinalizedBefore,
+                l0ChainLengthBeforeLock);
         assertTrue(l0FinalizedBefore >= 1, "L0 has no finalized epoch yet (epoch " + l0FinalizedBefore + ")");
 
         BigInteger l0Before = confirmedBig(contextRoot, key);
@@ -348,6 +352,9 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             BridgeProofBundle burnBundle = waitForBurnProofOnL1(burnBlockHash,
                     l0OfL1BeforeAttack, RELEASE_TIMEOUT_SEC);
             long anchorEpoch = burnBundle.getCheckpointEpoch();
+            assertTrue(anchorEpoch > l0OfL1BeforeAttack.getEpoch(),
+                    "C2: hostile anchor chain must start above L0's trusted epoch "
+                            + l0OfL1BeforeAttack.getEpoch() + " (got " + anchorEpoch + ")");
             BridgeProofBundle headBundle = requestL1BridgeProof(l0OfL1BeforeAttack,
                     anchorEpoch, burnBundle.getCheckpointHash().toString());
             assertEquals(burnBundle.getCheckpointHash(), headBundle.getCheckpointHash(),
@@ -402,11 +409,39 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 String.valueOf(anchor.get("blockHash")));
         assertFalse(Arrays.equals(acceptedAnchor.toByteArray(), hostileAnchor.toByteArray()),
                 "C2: L0 accepted the hostile L1 self-anchor instead of a different valid anchor");
-        assertNotNull(acceptedAnchor.getSignature(),
-                "C2: the valid anchor accepted by L0 must carry its signer signature");
+        List<BridgeCheckpointCertificate> acceptedCerts = acceptedAnchor.getCertificates();
+        assertFalse(acceptedCerts == null || acceptedCerts.isEmpty(),
+                "C2: the valid anchor accepted by L0 must carry a certificate chain");
+        BridgeCheckpointCertificate acceptedFirst = acceptedCerts.get(0);
+        boolean hasAnchorFinalityLink = false;
+        for (BridgeCheckpointCertificate cert : acceptedCerts) {
+            if (cert.getPreviousEpoch() == acceptedAnchor.getCheckpointEpoch()
+                    && cert.getEpoch() == acceptedAnchor.getCheckpointEpoch() + 1
+                    && cert.getPreviousCheckpointHash()
+                            .equals(acceptedAnchor.getL1RewardHeadHash())) {
+                hasAnchorFinalityLink = true;
+                break;
+            }
+        }
+        assertTrue(hasAnchorFinalityLink,
+                "C2: valid anchor certificate chain must include the finality link for "
+                        + "checkpoint " + acceptedAnchor.getCheckpointEpoch());
+        boolean acceptedStartsAtTrustedCheckpoint = false;
+        for (BridgeLightClientState trusted : bridgeStates(contextRoot, CHAIN_ID)) {
+            if (trusted.getEpoch() == acceptedFirst.getPreviousEpoch()
+                    && trusted.getCheckpointHash().equals(acceptedFirst.getPreviousCheckpointHash())) {
+                acceptedStartsAtTrustedCheckpoint = true;
+                break;
+            }
+        }
+        assertTrue(acceptedStartsAtTrustedCheckpoint,
+                "C2: valid anchor chain must start at a checkpoint L0 already trusts "
+                        + "(epoch " + acceptedFirst.getPreviousEpoch() + ", checkpoint "
+                        + acceptedFirst.getPreviousCheckpointHash() + ")");
         assertEquals(1, confirmedBurnAnchorCount(CHAIN_ID, vaultRef),
                 "C2: exactly one confirmed anchor may carry this burn");
-        BigInteger l0After = verifyRelease(key, l0Before);
+        BigInteger l0After = verifyRelease(key, l0Before, vaultAddress, vaultRef,
+                l0ChainLengthBeforeLock);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
                 l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
@@ -438,10 +473,16 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         BridgeLightClientState l0OfL1 = bridgeState(contextRoot, CHAIN_ID);
         log.info("resume: vaultRef={} L0 balance={} L0 light-client({}) epoch={}",
                 vaultRef, l0Before, CHAIN_ID, l0OfL1.getEpoch());
+        Map<?, ?> info = json(post(contextRoot + ReqCmd.getBridgeInfo.name(), Map.of()));
+        Object vaultAddressRaw = info.get("vaultAddress");
+        assertTrue(vaultAddressRaw != null && !vaultAddressRaw.toString().isBlank(),
+                "no vaultAddress in bridge info: " + info);
+        String vaultAddress = vaultAddressRaw.toString();
         Map<?, ?> anchor = waitForBurnAnchor(CHAIN_ID, vaultRef, RELEASE_TIMEOUT_SEC);
         log.info("resume: anchor confirmed on L0: block={} l1Height={} burnJson={}",
                 anchor.get("blockHash"), anchor.get("l1Height"), anchor.get("burnJson"));
-        BigInteger l0After = verifyRelease(key, l0Before.add(AMOUNT));
+        BigInteger l0After = verifyRelease(key, l0Before.add(AMOUNT), vaultAddress, vaultRef,
+                0L);
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("resume: L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
                 l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.get("l1Height"));
@@ -449,8 +490,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 vaultRef, anchor.get("blockHash"), l0Before, l0After);
     }
 
-    /** The released amount must confirm back at the wallet key on L0. */
-    private BigInteger verifyRelease(PQKey key, BigInteger expectedAtLeast) throws Exception {
+    /**
+     * The released amount must confirm back at the wallet key on L0 exactly
+     * once: after the balance target is reached, wait for further L0 finality
+     * and recheck the balance, the vault collateral and the number of confirmed
+     * {@code VaultReleaseInfo} transactions for this vaultRef.
+     */
+    private BigInteger verifyRelease(PQKey key, BigInteger expectedAtLeast, String vaultAddress,
+            String vaultRef, long scanFromChainLength) throws Exception {
         BigInteger l0After = waitForBig(contextRoot, key, expectedAtLeast, RELEASE_TIMEOUT_SEC,
                 "L0 release");
         log.info("L0 balance after release: {} (expected >= {})", l0After, expectedAtLeast);
@@ -459,6 +506,36 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         assertTrue(l0After.compareTo(expectedAtLeast.add(AMOUNT)) < 0,
                 "C2: the burn was released more than once on L0: " + l0After
                         + " >= " + expectedAtLeast + " + " + AMOUNT);
+        String vaultHash160 = Utils.HEX.encode(
+                Address.fromBase58(networkParameters, vaultAddress).getHash160());
+        BigInteger collateralAfter = confirmedTokenBalance(contextRoot, vaultHash160);
+        int releasesAfter = confirmedReleaseCount(vaultRef, scanFromChainLength,
+                chainLength(contextRoot));
+        assertEquals(1, releasesAfter,
+                "C2: expected exactly one confirmed release for vaultRef " + vaultRef
+                        + " on L0, got " + releasesAfter);
+        long releaseFinalized = finalizedEpoch(contextRoot);
+        long stableFinalized = waitForFinalizedEpoch(contextRoot, releaseFinalized + 2);
+        BigInteger l0Stable = confirmedBig(contextRoot, key);
+        assertTrue(l0Stable.compareTo(expectedAtLeast) >= 0,
+                "C2: L0 balance fell after further finality (epoch " + stableFinalized
+                        + "): " + l0Stable + " < " + expectedAtLeast);
+        assertTrue(l0Stable.compareTo(expectedAtLeast.add(AMOUNT)) < 0,
+                "C2: L0 balance gained a duplicate release after further finality (epoch "
+                        + stableFinalized + "): " + l0Stable + " >= " + expectedAtLeast
+                        + " + " + AMOUNT);
+        BigInteger collateralStable = confirmedTokenBalance(contextRoot, vaultHash160);
+        assertEquals(collateralAfter, collateralStable,
+                "C2: vault collateral changed after further finality (epoch " + stableFinalized
+                        + "): a duplicate release was confirmed");
+        int releasesStable = confirmedReleaseCount(vaultRef, scanFromChainLength,
+                chainLength(contextRoot));
+        assertEquals(1, releasesStable,
+                "C2: expected exactly one confirmed release for vaultRef " + vaultRef
+                        + " after further finality, got " + releasesStable);
+        log.info("L0 release stable after finalized epoch {}: balance={} vaultCollateral={} "
+                        + "confirmedReleases={}",
+                stableFinalized, l0Stable, collateralStable, releasesStable);
         return l0After;
     }
 
@@ -491,6 +568,19 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         return BridgeLightClientStore.decode(Utils.HEX.decode(hex.toString()));
     }
 
+    private List<BridgeLightClientState> bridgeStates(String baseUrl, String sourceChainId)
+            throws Exception {
+        byte[] raw = post(baseUrl + ReqCmd.getBridgeStates.name(),
+                Map.of("sourceChainId", sourceChainId));
+        Map<?, ?> resp = json(raw);
+        Object hex = resp.get("dataHex");
+        if (hex == null) {
+            throw new IllegalStateException("no bridge state list from " + baseUrl + " for "
+                    + sourceChainId + ": " + new String(raw, StandardCharsets.UTF_8));
+        }
+        return BridgeLightClientStore.decodeStateList(Utils.HEX.decode(hex.toString()));
+    }
+
     private long finalizedEpoch(String baseUrl) throws Exception {
         Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
         Object epoch = resp.get("finalizedEpoch");
@@ -501,6 +591,23 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
         Object cl = resp.get("chainLength");
         return cl instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private long waitForFinalizedEpoch(String baseUrl, long targetEpoch) throws Exception {
+        long last = 0;
+        for (int i = 0; i < RELEASE_TIMEOUT_SEC; i += 3) {
+            last = finalizedEpoch(baseUrl);
+            if (last >= targetEpoch) {
+                return last;
+            }
+            if (i > 0 && i % 30 == 0) {
+                log.info("still waiting for L0 finalized epoch {}: {} ({}s)",
+                        targetEpoch, last, i);
+            }
+            Thread.sleep(3000);
+        }
+        throw new IllegalStateException("L0 finalized epoch did not reach " + targetEpoch
+                + " after " + RELEASE_TIMEOUT_SEC + "s (last " + last + ")");
     }
 
     private List<UTXO> utxos(String baseUrl, PQKey key, boolean confirmedOnly) throws Exception {
@@ -569,21 +676,94 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
             throws Exception {
         BigInteger supply = BigInteger.ZERO;
         BigInteger locked = BigInteger.ZERO;
+        String vaultHash160 = Utils.HEX.encode(
+                Address.fromBase58(networkParameters, vaultAddress).getHash160());
         long deadline = System.currentTimeMillis() + 120_000L;
         do {
             supply = openTokenSupply(l1Url, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
-            String vaultHash160 = Utils.HEX.encode(
-                    Address.fromBase58(networkParameters, vaultAddress).getHash160());
             locked = confirmedTokenBalance(contextRoot, vaultHash160);
             if (supply.equals(locked)) {
-                log.info("C2 supply check: wrapped L1 supply {} == L0 vault collateral {}",
-                        supply, locked);
-                return;
+                break;
             }
             Thread.sleep(2000);
         } while (System.currentTimeMillis() < deadline);
         assertEquals(locked, supply,
                 "C2: wrapped L1 supply must equal locked L0 vault collateral");
+        long matchedFinalized = finalizedEpoch(contextRoot);
+        long stableFinalized = waitForFinalizedEpoch(contextRoot, matchedFinalized + 2);
+        BigInteger supplyAfter = openTokenSupply(l1Url,
+                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
+        BigInteger lockedAfter = confirmedTokenBalance(contextRoot, vaultHash160);
+        assertEquals(supplyAfter, lockedAfter,
+                "C2: wrapped L1 supply must still equal locked L0 vault collateral after "
+                        + "further finality (epoch " + stableFinalized + ")");
+        assertEquals(supply, supplyAfter,
+                "C2: wrapped L1 supply changed after the release settled");
+        assertEquals(locked, lockedAfter,
+                "C2: L0 vault collateral changed after the release settled");
+        log.info("C2 supply check stable after finalized epoch {}: wrapped L1 supply {} == "
+                        + "L0 vault collateral {}",
+                stableFinalized, supplyAfter, lockedAfter);
+    }
+
+    /**
+     * Counts confirmed VaultReleaseInfo transactions naming {@code vaultRef} in
+     * the canonical chain across the chainlength window.
+     */
+    private int confirmedReleaseCount(String vaultRef, long fromChainLength,
+            long toChainLength) throws Exception {
+        long from = Math.max(0L, Math.min(fromChainLength, toChainLength));
+        long to = Math.max(from, toChainLength);
+        Set<String> releaseTransactions = new HashSet<>();
+        for (long chunkStart = from; chunkStart <= to; chunkStart += 2000L) {
+            long chunkEnd = Math.min(to, chunkStart + 1999L);
+            long afterHeight = -1L;
+            String afterHash = "";
+            while (true) {
+                Map<String, Object> request = new HashMap<>();
+                request.put("start", Long.toString(chunkStart));
+                request.put("end", Long.toString(chunkEnd));
+                request.put("afterHeight", Long.toString(afterHeight));
+                request.put("afterHash", afterHash);
+                request.put("limit", "2000");
+                byte[] raw = post(contextRoot + ReqCmd.blocksFromChainLength.name(), request);
+                GetBlockListResponse page = Json.jsonmapper().readValue(raw,
+                        GetBlockListResponse.class);
+                List<byte[]> blocks = page == null ? null : page.getBlockbytelist();
+                if (blocks == null || blocks.isEmpty()) {
+                    break;
+                }
+                Block last = null;
+                for (byte[] blockBytes : blocks) {
+                    Block block = networkParameters.getDefaultSerializer().makeBlock(blockBytes);
+                    last = block;
+                    if (block.getTransactions() == null) {
+                        continue;
+                    }
+                    for (Transaction tx : block.getTransactions()) {
+                        if (tx == null || tx.getData() == null
+                                || !VaultReleaseInfo.DATA_CLASS.equals(tx.getDataClassName())) {
+                            continue;
+                        }
+                        VaultReleaseInfo info = VaultReleaseInfo.fromBytes(tx.getData());
+                        if (vaultRef.equals(info.getVaultRef())) {
+                            releaseTransactions.add(tx.getHashAsString());
+                        }
+                    }
+                }
+                if (last == null) {
+                    break;
+                }
+                long nextHeight = last.getHeight();
+                String nextHash = Utils.HEX.encode(last.getHash().getBytes());
+                if (nextHeight == afterHeight && nextHash.equals(afterHash)) {
+                    break;
+                }
+                afterHeight = nextHeight;
+                afterHash = nextHash;
+            }
+        }
+        return releaseTransactions.size();
     }
 
     private BigInteger confirmedTokenBalance(String baseUrl, String hash160Hex) throws Exception {
