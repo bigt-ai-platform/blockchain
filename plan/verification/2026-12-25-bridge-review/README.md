@@ -38,7 +38,7 @@ selection or schema of any running chain.
 - `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
 - `git diff --check` -> clean.
 
-## Pending explicit operator decisions (not implemented)
+## Pending explicit operator decisions at the fifth pass (superseded below)
 
 1. **Decision 1 — Phase 1 L0 storage: H3.** Per-chain L0 vault resolution from
    the genesis map by chain id in `BridgeService.validatePegIn` /
@@ -57,7 +57,7 @@ selection or schema of any running chain.
 3. **C4 implementation** (slices 1-4, including the production startup guard)
    after the design is reviewed.
 
-## Not run
+## Not run at the fifth pass (historical; current gaps are recorded in the fourteenth pass)
 
 - No production deployment (as required by `AGENTS.md`).
 - No coordinated multi-node bridge drill; it needs the deployment harness and
@@ -459,8 +459,8 @@ fresh-genesis cut or multi-node drill was run from agent work.
 |---|---|---|
 | **C2** hostile or dropped L1 anchor blocked withdrawals | fixed (Phase 1, L1 producer only) | Light-client `AnchorService` skips saving self-anchors on L1, skips the L1 branch-winner/repost precheck and never writes or trusts `anchor_post_pending`; each pass rebuilds from fresh L0 state and posts every plan to each L0 endpoint until the burn is `VERIFIED`. Legacy pending rows are retired. Tests: `AnchorLightClientRebuildTest` (hostile confirmed L1 anchor not reposted; HTTP 200 then drop retried with a fresh block still carrying the burn; lying + honest endpoint), updated `AnchorL0StateFailoverTest`. |
 | **C2/C3 reset guard** | fixed (Phase 2 scripts/docs, no consensus change) | `helper/prod/prod-order.sh`, `prod-order-reset.sh` and `prod-social.sh` refuse an L1-only reset before any container, database or topic work (a coordinated L0+L1 cut acknowledges with `ORDER_RESET_WITH_L0=true` / `SOCIAL_RESET_WITH_L0=true`); `reset-order.md` and `reset.md` require L0+ORDER to be re-cut together and warn against changing L0's stored L1 bootstrap on a running chain. |
-| **C1** carried/consumed locks mint again; carried BIG cannot burn | pending approval | Needs a consensus-committed lock list at L1 genesis (Phase 3) and a new L1 genesis. Not implemented; no failing test left in the tree. |
-| **C3** changing L1 bootstrap on a running L0 forks/rejects anchors | pending approval | Phase 2's L0 startup refusal and Phase 4 per-generation bootstraps both need explicit approval. Not implemented; L1-only resets are refused by the scripts in the meantime. |
+| **C1** carried/consumed locks mint again; carried BIG cannot burn | fixed in `6034664f3`, verified here | Consensus-committed lock list at L1 genesis (`BridgeGenesisLock`, `BIGT_AI_GENESIS_L1_BRIDGE_LOCKS`), mint rejection, one exact carried burn, non-BIG lock guard and previous-list merge. Tests: `BridgeGenesisLockGenesisTest`, `C1GenesisLockConsensusTest`. |
+| **C3** changing L1 bootstrap on a running L0 forks/rejects anchors | fixed in `8545fb761`, verified here | L0/L1 startup refusal for changed bootstrap; per-generation replay (Phase 4) remains approval-gated and not implemented; L1-only resets stay refused. Tests: `BridgeBootstrapStartupTest` (8). |
 
 ### Thirteenth-pass verification
 
@@ -476,5 +476,76 @@ fresh-genesis cut or multi-node drill was run from agent work.
   -> clean.
 - Full `mvn -q -DskipTests package` and `mvn -q -Pcontract -DskipTests package`
   -> exit 0.
-- PostgreSQL is not available in this environment, so `mvn -B -Pcontract verify`
-  was not run; the bridge test suite was run against the unit/fixture stores.
+- PostgreSQL was not available in the thirteenth-pass environment, so
+  `mvn -B -Pcontract verify` was not run there; the bridge suite ran against
+  the unit/fixture stores. See the fourteenth-pass verification below for the
+  current recorded results.
+
+## Fourteenth pass (2026-12-26): outstanding findings 1-7 closed
+
+Final implementation commit: `042508080` (`fix(bridge): close fourteenth-pass
+review findings 1-7`). No production deployment, fresh-genesis cut or
+multi-node drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1** stale bootstrap pinned by a coordinated reset | `prod.sh reset` refuses a non-empty `BRIDGE_BOOTSTRAP_STATES` before destructive work; a fresh L0 starts empty and receives L1 specs after the L1 cuts. `reset.md` (section 1 and coordinated sequence) and `reset-order.md` record the old hash and unset the stale variable. |
+| **2** ORDER re-cut check used `BRIDGE_BOOTSTRAP_STATES` as the old spec | `ORDER_PREVIOUS_L0_GENESIS` (or the live container) supplies the old hash; `l0_live_bootstrap_spec` reads L0's live `0:<hash>:<set>` and `cmd_reset` refuses while its hash equals the old one, then passes exactly that fresh spec to the fresh ORDER nodes. |
+| **3** missing/partial bootstrap bypassed the guard; missing bootstrap rejected valid mints | `assertStoredBootstrapMatches` scans persisted `bridge_light_client` keys and refuses a stored source chain with no configured bootstrap (empty or partial specs); `prod.sh`/`prod-order.sh`/`prod-social.sh` inherit `BRIDGE_BOOTSTRAP_STATES` from the live container (then a peer) on restart; `branchStatesInternal` throws `MissingDependencyException` so validation defers. Tests: `BridgeBootstrapStartupTest` (8) and `L1CrosstangleLightClientProofTest` (5, missing-bootstrap valid mint defers). |
+| **4** unsound `ORDER_L0_COLLATERAL_PRESERVED` and incomplete lock list | override removed from `prod-order.sh`, `prod-order-reset.sh` and docs; coordinated resets require `ORDER_RESET_KEEP_BIG=0`. `snapshot_big` merges the prior staged genesis lock list with current `vault` rows and confirmed burns, and refuses non-BIG carried locks unless `ORDER_RESET_TOKENS_CARRIED=true` (set by `prod-order-reset.sh` after token snapshot). |
+| **5** SOCIAL reset guard was only an assertion | `prod-social.sh reset` reads L0's live spec, compares its genesis hash with `SOCIAL_PREVIOUS_L0_GENESIS` (or live container), refuses an unchanged L0, then passes the fresh `L0=<spec>`. |
+| **6** verification record contradicted the implementation | thirteenth-pass C1/C3 status and PostgreSQL note corrected above; this section records the current commit, commands, counts, mutations and approval basis. |
+| **7** `reset-order.md` mixed coordinated and legacy procedures | rewrote into a coordinated section and a separate legacy carry-over/token-recreation section; coordinated sequence has no untaken snapshot or optional carryover, and `big-report` is required only for legacy carry-over. |
+
+### Verification (this pass)
+
+- `mvn -q -DskipTests install` -> exit 0 (full reactor, all modules).
+- `mvn -q -pl bigt-ai-bridge test` -> **265 tests, 0 failures, 0 errors,
+  0 skipped** (includes `BridgeBootstrapStartupTest` 8 and
+  `L1CrosstangleLightClientProofTest` 5).
+- `mvn -q -Pcontract -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh` and
+  `prod-order-reset.sh` -> OK; `git diff --check` -> clean.
+- Script guards run before any destructive side effect:
+  - `prod-order.sh reset --yes` (L1-only), `prod-social.sh reset --yes`, and
+    `prod.sh reset --yes` -> exit 1 with the guard message.
+  - `L0_RESET_WITH_L1=true BRIDGE_BOOTSTRAP_STATES=... prod.sh reset --yes`
+    -> exit 1, stale bootstrap refused.
+  - `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=1` with and without the
+    removed `ORDER_L0_COLLATERAL_PRESERVED=true` -> exit 1.
+  - `prod-order-reset.sh reset --yes` with `ORDER_RESET_WITH_L0=true` -> exit 1
+    (carry-over + L0 re-cut refused unconditionally).
+  - `prod-order.sh` and `prod-social.sh` coordinated resets against a fake L0
+    endpoint serving the old genesis -> exit 1 with the old-genesis refusal.
+- Lock-list merge awk program exercised on a synthetic fixture: prior carried
+  lock kept, prior consumed lock kept, prior carried lock with a new burn
+  marker became consumed, a new vault lock was added, and a non-BIG carried
+  lock was detected for the carry check.
+- Mutation checks:
+  - reverting the missing-bootstrap `MissingDependencyException` makes
+    `BridgeBootstrapStartupTest#missingBootstrapDefersBranchReplayInsteadOfPermanentlyFailing`
+    and `L1CrosstangleLightClientProofTest#validLightClientProofAuthorizesIssuanceAndTamperingFails`
+    fail (observed reports);
+  - disabling the stored-chain/config scan makes
+    `missingBootstrapForStoredSnapshotIsRefused` and
+    `partlyMissingBootstrapForStoredMarkerIsRefused` fail.
+
+### Approval record and remaining gaps
+
+- **Owner approval:** the 2026-12-26 operator instruction for this working-tree
+  session directed implementing the goal and addressing every outstanding
+  review finding (including the already-committed C1/C3 implementation). No
+  production deployment was authorised or performed. The fresh-genesis cut
+  and the deployed-stack drill remain operator work under `AGENTS.md`.
+- **Not run (environment gap):** PostgreSQL is not available in this
+  environment (`psql`/`pg_isready` absent, `DB_HOSTNAME`/`DB_PORT` unset), so
+  `mvn -B -Pcontract verify` and PostgreSQL-backed ITs were not run. Only the
+  bridge module suite plus compile/package, layer-dependency guard, script
+  syntax and script guard checks were verified here.
+- **Finding 8 owner actions (open):** Phase 4 per-generation bootstrap replay
+  bound to the L1 genesis hash remains approval-gated and unimplemented; L1-only
+  resets remain refused. `RemoteBridgeDrillIT` with the C2 attack must still be
+  run on a deployed stack before the bridge opens.
