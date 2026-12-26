@@ -945,6 +945,64 @@ its EUR account. Stablecoins add value only when the company wants the token,
 programmable settlement or on-chain auditability. Do not force a two-issuer
 redeem-and-mint cycle when one EUR bank transfer is enough.
 
+### 10.8 Why normal EUR bank transfers do not have this problem
+
+Today, a EUR transfer from a customer at Bank Atlas to a company at MeridianPay
+is a normal interbank payment, not a swap between two assets. The payer bank
+debits the customer, sends a SEPA credit transfer or an RTGS payment, and the
+beneficiary bank credits the company. SEPA Instant settles through the euro
+settlement infrastructure, and standard SEPA or large-value payments settle
+through clearing and central bank money. EUR deposits at different banks are
+fungible claims denominated in the same euro unit.
+
+Traditional EUR payments still have real friction:
+
+- cut-off times, bank holidays and settlement calendars;
+- SEPA standard versus instant fees and limits;
+- sanctions and AML screening holds and rejected or returned payments;
+- IBAN, BIC and beneficiary-data errors;
+- correspondent-bank fees and delays for non-SEPA or cross-border routes;
+- bank credit risk and settlement timing in the interbank process.
+
+But they do not have the token-identity problem. There is no `ATL-EUR` versus
+`MER-EUR` choice. The euro is the unit of account and banks settle through a
+common central bank/clearing system under scheme rules. A EUR balance at Bank
+Atlas can pay a EUR balance at another bank because the payment system moves
+the same currency claim.
+
+In this plan, each issuer token is a separate liability of a separate legal
+entity with a separate reserve. `ATL-EUR` and `MER-EUR` are not the same token
+and Bank Atlas does not guarantee MeridianPay's redemption. That is why a
+cross-issuer payment needs a clearing layer. The options are:
+
+1. **Use the bank rail for the cross-issuer leg.** Redeem `ATL-EUR` to EUR,
+   send SEPA or RTGS to the company's bank or virtual account, then mint
+   `MER-EUR`. This is reliable but has two legs and the bank-rail delays above.
+2. **Use a common settlement bank or clearing house.** If Meridian keeps its
+   reserve at Bank Atlas, Bank Atlas can agree a programme-level clearing
+   instruction that debits Atlas's reserve and credits Meridian's reserve after
+   both issuers authorize their ledger entries. This can be fast, but it still
+   needs legal agreements, separate reserve accounting and Meridian's signature.
+   Bank Atlas still cannot mint Meridian's token on its own.
+3. **Settle in central bank money or wholesale CBDC.** If the participating
+   banks can settle token obligations in central bank reserves, the stablecoin
+   layer gains a common settlement asset. This reduces interbank credit and
+   settlement risk but is centralized at the central bank.
+4. **Interbank swap or clearing network.** Banks and market makers provide
+   bilateral or multilateral `ATL-EUR`/`MER-EUR` swaps, netting and liquidity.
+   This restores user-level interchangeability at par minus fees, but adds
+   counterparty credit risk and requires swap contracts or DvP settlement.
+5. **One shared consortium token.** If every bank must use exactly the same EUR
+   token, a single issuer or consortium issues one token with shared governance
+   and a shared reserve. That removes token fragmentation but also removes the
+   per-issuer isolation that this plan is trying to preserve.
+
+So the answer is: the problem already has a working market solution in the
+banking system, but only because banks share a currency settlement rail. A
+multi-issuer stablecoin does not inherit that rail automatically. Build or
+connect to a EUR clearing layer, or keep the normal SEPA/RTGS path as the
+cross-issuer fallback.
+
 ## 11. Chain changes by phase
 
 No change is made to L0. L0 keeps rejecting token creation and stablecoin
