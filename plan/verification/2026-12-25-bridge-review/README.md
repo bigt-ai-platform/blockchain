@@ -1504,3 +1504,63 @@ from agent work. No consensus acceptance rule or schema changed by this pass.
   `RemoteBridgeDrillIT -Dbridge.drill=true` drill, and vault M-of-N
   withholding liveness. No production cut, reset, image push or deployment
   was performed from agent work.
+
+## Triage of the 19:06 UTC chainscheck alert (2026-12-27, 1 FAIL / 19 WARN)
+
+Read-only production investigation; no production deployment, image push or
+node reset was run from agent work. Re-running
+`checkchains.sh --no-email --no-kafka --no-rate --since 1h` at 19:43 UTC showed
+the same critical condition plus the warnings below.
+
+### Critical: `orderhk1` API timeout, not a dead Caddy/TLS endpoint
+
+`curl https://orderhk1.bigtangle.org/` succeeded (HTTP 200) and hk1004's Caddy
+was active with both sites loaded, while `POST /getChainNumber` took 9-15 s
+and Caddy logged client-aborted `499` responses at ~9.5 s. `checkchains.sh`
+uses a 10 s curl deadline, so it reported `000 (connect/TLS failed)` and then
+`ORDER orderhk1: no chain head reported`. The ORDER container was healthy and
+its store accepted connections.
+
+The real cause is ORDER CPU/GC saturation in the deployed `0.6.128` image:
+`jstack` on s1001 showed `pos-epoch-1` and `pos-chain-driver` both inside
+`SettlementReferences.rewardStep` walking reward ancestry by reading and
+parsing full beacon blocks from PostgreSQL. GC ran ~8 young pauses/s
+(~700 MiB allocated per 120 ms), keeping 2-3 cores busy and delaying
+`getChainNumber` to 7-13 s on all ORDER nodes. The memoization fix
+`7ae2acb44 perf(pos): memoize immutable reward-chain ancestry steps` is on
+`main` but was authored after the running `0.6.128` images were built, so it
+is not deployed. A new ORDER image with that commit (rolled one node at a
+time) removes the blocking walks.
+
+### Warnings
+
+- **`eu1`/`eu2 api: 1866 failed requests >= 100`**: counts on L0 `0.6.125`
+  were 1380/h `getBridgeUpdate` + 486/h `getBalances`. L0 `0.6.125` is the
+  old branch (no `ReqCmd.getBridgeUpdate`; returns errorcode 100 with a stack
+  trace) while ORDER `0.6.128` sends the new paged `getBalances` map body,
+  which the old L0 rejects with `MismatchedInputException` (errorcode 100).
+  `eu3.bigtangle.org` (also in `ANCHOR_L0URLS`) points at s2001 where Caddy
+  answers 502; it is not a monitored L0 node, so its failures are not in this
+  warning.
+- **Fixed on `main`**: `BridgeService.getRemoteBalances` now falls back once
+  from the paged map body to the legacy JSON-array body when an endpoint
+  answers with an unsupported-request errorcode; the legacy response branch
+  (no `hasMore`) was already present. New test:
+  `BridgeBalanceEndpointMergeTest#legacyArrayOnlyL0FallsBackFromPagedBodyAndMints`.
+  The remaining `getBridgeUpdate` errors are inherent to old L0 lacking the
+  command; they stop when L0 runs an image with the RPC (`0.6.126+`, which
+  returns 404 at DEBUG for unknown commands) or after the coordinated reset.
+- **API latency (`ordereu1`/2 ~7 s, social ~3-4 s, hk1)**: same ORDER
+  GC/CPU pressure above; SOCIAL is bumped on the shared hosts.
+- **ORDER forks ~48-50 sibling chainlengths in last 100** on all three nodes:
+  consistent across nodes, no `>=2 confirmed` row at one height; tracked as
+  the existing fork-metric warning, not a divergence.
+- **`hk1003` / `hk1004` root disk 80% / 82%**: operator cleanup item.
+
+### Verification (this pass)
+
+- `mvn -q -pl bigt-ai-bridge -am -Dtest=BridgeBalanceEndpointMergeTest
+  -Dsurefire.failIfNoSpecifiedTests=false test` -> 14 tests, 0 failures,
+  0 errors (includes the new legacy-L0 fallback test).
+- `git diff --check` -> clean.
+- No production deployment, image push or node reset was performed.
