@@ -67,7 +67,7 @@ KEEP_VERSIONS="${KEEP_VERSIONS:-2}"
 
 # ── Read current version from the root pom ────────────────────────────────
 read_version() {
-    awk '/<artifactId>bigtangle<\/artifactId>/{f=1} f && /<version>[0-9]+\.[0-9]+\.[0-9]+<\/version>/{gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml
+    awk '/<artifactId>(bigtangle|bigt-ai)<\/artifactId>/{f=1} f && /<version>[0-9]+\.[0-9]+\.[0-9]+<\/version>/{gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml
 }
 
 semver_valid() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }

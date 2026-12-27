@@ -692,12 +692,16 @@ public class PredictionContractExecutor implements ContractExecutor {
                 : BigInteger.ZERO;
     }
 
-    /** True when {@code netBurn} cannot cover {@code declared} BIG collateral plus FEE_DEFAULT. */
+    /** True when {@code netBurn} cannot cover {@code declared} BIG collateral plus the chain fee. */
     /** The chain fee; a manual/test store without params keeps the historical default. */
     private static long chainFee(BlockStoreInterface store) {
-        return store != null && store.getParams() != null
-                ? store.getParams().getDefaultFee()
-                : net.bigtai.core.Coin.FEE_DEFAULT.getValue().longValue();
+        if (store != null && store.getParams() != null) {
+            net.bigtai.params.NetworkParameters p = store.getParams();
+            return p.isFeeScheduleActive()
+                    ? p.getFeeSchedule().getBaseFee()
+                    : p.getDefaultFee();
+        }
+        return net.bigtai.core.Coin.FEE_DEFAULT.getValue().longValue();
     }
 
     static boolean bigCollateralUnderfunded(BigInteger declared, BigInteger netBurn, long fee) {

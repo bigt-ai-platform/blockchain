@@ -494,6 +494,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				return SolidityState.getFailState();
 			}
 		}
+		if (!validateFeeScheduleCaps(block, throwExceptions)) {
+			return SolidityState.getFailState();
+		}
 
 		// C-5 (partial): batch blocks still take the producer shortcut for the
 		// expensive UTXO/script pass (intra-batch ordering needs it), but they
@@ -528,6 +531,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 								"batch block exceeds the consensus sigop limit: " + batchSigOps);
 					return SolidityState.getFailState();
 				}
+			}
+			if (!enforceFeeScheduleBatchFees(block, store, throwExceptions)) {
+				return SolidityState.getFailState();
 			}
 			block.verifyTransactions();
 			// C2: a genesis bridge vault output may only be spent by the
@@ -701,34 +707,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			for (Transaction tx : block.getTransactions()) {
 				sigOps += tx.getSigOpCount();
 			}
-			// pro block check fee
+			// pro block check fee (legacy flat-fee path; the v1 fee schedule
+			// below enforces every non-exempt transaction individually).
 			boolean checkFee = false;
 			// M7/V3 (2026-12-17 review): CROSSTANGLE is fee-exempt ONLY for a
 			// protocol message: a block carrying exactly one verified LayerAnchor
 			// (peg-in) or a bridge peg-out that spends a vault output. Anything
 			// else is an ordinary value transfer and must pay the normal fee, or
 			// it becomes free spam that fills beacon reference slots.
-			boolean crosstangleFeeExempt = false;
-			if (block.getBlockType().equals(BlockType.BLOCKTYPE_CROSSTANGLE)) {
-				// 2026-12-19 review (item 14): an anchor exempts the whole block
-				// only while the block is EXACTLY that protocol message. A block
-				// with an anchor plus any value transaction used the anchor as a
-				// blanket fee waiver.
-				// A wrapped-token issuance is also a protocol mint: a single
-				// zero-input transaction (authorised by its issuance signature
-				// and lock declaration, not by inputs). It has no input to pay
-				// a fee from and must be fee-exempt like the mintTx path below.
-				boolean crossChainMintBlock = false;
-				if (block.getTransactions() != null && block.getTransactions().size() == 1) {
-					Transaction only = block.getTransactions().get(0);
-					crossChainMintBlock = only != null && !only.isCoinBase()
-							&& only.getInputs().isEmpty() && !only.getOutputs().isEmpty();
-				}
-				crosstangleFeeExempt = (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
-						|| isVaultSpend(block, networkParameters, store)
-						|| isSoleBridgeUpdateMessage(block)
-						|| crossChainMintBlock;
-			}
+			boolean crosstangleFeeExempt = computeCrosstangleFeeExempt(block, store);
 			if (block.getBlockType().equals(BlockType.BLOCKTYPE_BEACON)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_SLASHING)
 					|| block.getBlockType().equals(BlockType.BLOCKTYPE_EXIT)
@@ -738,6 +725,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Reward minting is ONLY valid in the first beacon of an epoch
 			// (slot-in-epoch 0), so an arbitrary node cannot mint in any beacon.
 			boolean beaconAtEpochStart = isBeaconAtEpochStart(block);
+			net.bigtai.core.FeeSchedule feeSchedule = networkParameters != null
+					&& networkParameters.isFeeScheduleActive() ? networkParameters.getFeeSchedule() : null;
+			long feeSettlementChainlength = feeSchedule == null ? 0L
+					: Math.max(0L, authoritativeChainlength(block, store));
 			for (final Transaction tx : block.getTransactions()) {
 				boolean isCoinBase = tx.isCoinBase();
 				Map<String, Coin> valueIn = new HashMap<String, Coin>();
@@ -810,7 +801,14 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (isCoinBase) {
 					// coinbaseValue = valueOut;
 				} else if (!mintTx) {
-					if (checkTxInputOutput(tx, valueIn, valueOut, block)) {
+					if (feeSchedule != null) {
+						boolean exempt = net.bigtai.server.fee.FeeExemption.isProtocolExempt(
+								block, tx, false, false, crosstangleFeeExempt);
+						if (!exempt && !checkScheduledFee(block, tx, valueIn, valueOut,
+								feeSchedule, feeSettlementChainlength, throwExceptions)) {
+							return SolidityState.getFailState();
+						}
+					} else if (checkTxInputOutput(tx, valueIn, valueOut, block)) {
 						checkFee = true;
 					}
 				}
@@ -828,7 +826,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// node-local bigtangle.fee.default property — two nodes could
 			// accept different blocks. The fee is a chain parameter now.
 			long chainFee = networkParameters.getDefaultFee();
-			if (!checkFee && chainFee > 0)
+			if (feeSchedule == null && !checkFee && chainFee > 0)
 				throw new VerificationException.NoFeeException(
 						new Coin(chainFee, NetworkParameters.BIGT_AI_TOKENID).toString());
 
@@ -3072,6 +3070,175 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return SolidityState.getSuccessState();
 	}
 
+	/**
+	 * Exact-shaped CROSSTANGLE protocol exemption shared by the legacy block
+	 * gate and the per-transaction v1 fee market.
+	 */
+	private boolean computeCrosstangleFeeExempt(Block block, BlockStoreInterface store)
+			throws BlockStoreException {
+		if (block == null || !BlockType.BLOCKTYPE_CROSSTANGLE.equals(block.getBlockType())) {
+			return false;
+		}
+		// 2026-12-19 review item 14: an anchor exempts the block only while the
+		// block is exactly that protocol message.
+		boolean crossChainMintBlock = false;
+		if (block.getTransactions() != null && block.getTransactions().size() == 1) {
+			Transaction only = block.getTransactions().get(0);
+			crossChainMintBlock = only != null && !only.isCoinBase()
+					&& only.getInputs().isEmpty() && !only.getOutputs().isEmpty();
+		}
+		return (countLayerAnchors(block) == 1 && isSoleAnchorMessage(block))
+				|| isVaultSpend(block, networkParameters, store)
+				|| isSoleBridgeUpdateMessage(block)
+				|| crossChainMintBlock;
+	}
+
+	/**
+	 * v1 fee schedule per-transaction and per-block ceilings. Returns false
+	 * (or throws when throwExceptions) on any violation; legacy chains skip it.
+	 */
+	private boolean validateFeeScheduleCaps(Block block, boolean throwExceptions)
+			throws BlockStoreException {
+		if (networkParameters == null || !networkParameters.isFeeScheduleActive()) {
+			return true;
+		}
+		net.bigtai.core.FeeSchedule schedule = networkParameters.getFeeSchedule();
+		long totalWeight = 0L;
+		long totalPersistent = 0L;
+		for (Transaction tx : block.getTransactions()) {
+			try {
+				net.bigtai.core.TransactionFeePolicy.Breakdown b =
+						net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+				totalWeight = Math.addExact(totalWeight, b.weight());
+				totalPersistent = Math.addExact(totalPersistent, b.persistentPayloadBytes());
+			} catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction
+					| ArithmeticException e) {
+				if (throwExceptions)
+					throw new InvalidTransactionException("fee policy rejects transaction: " + e.getMessage());
+				return false;
+			}
+		}
+		long blockBytes = block.bitcoinSerialize().length;
+		if (blockBytes > schedule.getMaxBlockBytes()) {
+			if (throwExceptions)
+				throw new InvalidTransactionException("block exceeds maxBlockBytes: " + blockBytes
+						+ " > " + schedule.getMaxBlockBytes());
+			return false;
+		}
+		if (totalPersistent > schedule.getMaxBlockPersistentBytes()) {
+			if (throwExceptions)
+				throw new InvalidTransactionException("block exceeds maxBlockPersistentBytes: "
+						+ totalPersistent + " > " + schedule.getMaxBlockPersistentBytes());
+			return false;
+		}
+		if (totalWeight > schedule.getMaxBlockWeight()) {
+			if (throwExceptions)
+				throw new InvalidTransactionException("block exceeds maxBlockWeight: " + totalWeight
+						+ " > " + schedule.getMaxBlockWeight());
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Enforce one non-exempt transaction's own fee under the v1 schedule.
+	 * Returns false (or throws when throwExceptions) when the BIG surplus after
+	 * escrow/bridge-burn separation is below the policy's required fee.
+	 */
+	private boolean checkScheduledFee(Block block, Transaction tx,
+			Map<String, Coin> valueIn, Map<String, Coin> valueOut,
+			net.bigtai.core.FeeSchedule schedule, long settlementChainlength,
+			boolean throwExceptions) throws BlockStoreException {
+		net.bigtai.core.TransactionFeePolicy.Breakdown b;
+		try {
+			b = net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+		} catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
+			if (throwExceptions)
+				throw new InvalidTransactionException("fee policy rejects transaction "
+						+ tx.getHash() + ": " + e.getMessage());
+			return false;
+		}
+		Coin bigIn = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
+		Coin bigOut = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
+		java.math.BigInteger feeSurplus = net.bigtai.server.fee.TransactionFeeAccounting.feeSurplus(
+				tx,
+				bigIn == null ? java.math.BigInteger.ZERO : bigIn.getValue(),
+				bigOut == null ? java.math.BigInteger.ZERO : bigOut.getValue(),
+				networkParameters, settlementChainlength);
+		if (feeSurplus.compareTo(b.requiredFee()) < 0) {
+			String message = "insufficient fee for transaction " + tx.getHash()
+					+ ": required fee " + b.requiredFee() + " (base " + b.baseFee()
+					+ " + weight " + b.weightFee() + " for billableWeight "
+					+ b.billableWeight() + "), paid " + feeSurplus;
+			if (throwExceptions)
+				throw new VerificationException.NoFeeException(message);
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Batch producer shortcut parity: every non-exempt transaction in a batch
+	 * block pays its own fee and meets the same resource ceilings. The UTXO
+	 * values needed for the surplus are resolved from the store; the expensive
+	 * script pass remains on the full verifier path.
+	 */
+	private boolean enforceFeeScheduleBatchFees(Block block, BlockStoreInterface store,
+			boolean throwExceptions) throws BlockStoreException {
+		if (networkParameters == null || !networkParameters.isFeeScheduleActive()) {
+			return true;
+		}
+		net.bigtai.core.FeeSchedule schedule = networkParameters.getFeeSchedule();
+		long settlementChainlength = Math.max(0L, authoritativeChainlength(block, store));
+		boolean crosstangleFeeExempt = computeCrosstangleFeeExempt(block, store);
+		for (Transaction tx : block.getTransactions()) {
+			if (tx.isCoinBase()) {
+				continue;
+			}
+			boolean exempt = net.bigtai.server.fee.FeeExemption.isProtocolExempt(
+					block, tx, false, false, crosstangleFeeExempt);
+			if (exempt) {
+				continue;
+			}
+			Map<String, Coin> valueIn = new HashMap<>();
+			Map<String, Coin> valueOut = new HashMap<>();
+			if (tx.getInputs() != null) {
+				for (TransactionInput in : tx.getInputs()) {
+					Coin inValue = null;
+					TransactionOutput connected = in.getOutpoint().getConnectedOutput();
+					if (connected != null) {
+						inValue = connected.getValue();
+					} else {
+						UTXO utxo = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+								in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+						if (utxo == null) {
+							if (throwExceptions)
+								throw new InvalidTransactionException(
+										"batch fee check input UTXO missing: " + in.getOutpoint());
+							return false;
+						}
+						inValue = utxo.getValue();
+					}
+					if (inValue != null) {
+						String key = Utils.HEX.encode(inValue.getTokenid());
+						valueIn.merge(key, inValue, Coin::add);
+					}
+				}
+			}
+			if (tx.getOutputs() != null) {
+				for (TransactionOutput out : tx.getOutputs()) {
+					valueOut.merge(Utils.HEX.encode(out.getValue().getTokenid()),
+							out.getValue(), Coin::add);
+				}
+			}
+			if (!checkScheduledFee(block, tx, valueIn, valueOut, schedule,
+					settlementChainlength, throwExceptions)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/** 2026-12-21 item 15: the consensus per-transaction size ceiling. */
 	public static boolean transactionTooLarge(Transaction tx) {
 		if (tx == null) {
@@ -3682,6 +3849,13 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						return SolidityState.fromReferenced(feeCheck.missing, true);
 					}
 					expectedFromBlocks = expectedFromBlocks.add(feeCheck.total);
+				if (expectedFromBlocks.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+					if (throwExceptions)
+						throw new InvalidTransactionException(
+								"Epoch fee pool exceeds the bounded SlotData.feePool value: "
+										+ expectedFromBlocks);
+					return SolidityState.getFailState();
+				}
 				if (rewardTotal.compareTo(expectedFromBlocks) != 0) {
 					if (throwExceptions)
 						throw new InvalidTransactionException(
@@ -3696,6 +3870,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				if (rsd == null) {
 					if (throwExceptions)
 						throw new InvalidTransactionException("Epoch reward beacon carries no SlotData");
+					return SolidityState.getFailState();
+				}
+				if (networkParameters.isFeeScheduleActive()
+						&& java.math.BigInteger.valueOf(rsd.getFeePool())
+								.compareTo(expectedFromBlocks) != 0) {
+					if (throwExceptions)
+						throw new InvalidTransactionException(
+								"SlotData feePool does not match the recomputed epoch fee total: "
+										+ rsd.getFeePool() + " != " + expectedFromBlocks);
 					return SolidityState.getFailState();
 				}
 				// C8: mirror the proposer exactly — the voter set is keyed by the

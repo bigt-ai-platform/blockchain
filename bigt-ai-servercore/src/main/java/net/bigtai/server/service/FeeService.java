@@ -7,6 +7,14 @@ import org.springframework.stereotype.Service;
 import net.bigtai.core.Coin;
 import net.bigtai.params.NetworkParameters;
 
+/**
+ * LEGACY NON-CONSENSUS DIAGNOSTIC. This mutable gas-style base fee is kept
+ * only for the historical getBaseFee diagnostic; it is not read by mempool,
+ * block validation or reward accounting. Consensus fees come exclusively from
+ * the pure, genesis-defined {@link net.bigtai.core.TransactionFeePolicy} and
+ * {@link net.bigtai.core.FeeSchedule}.
+ */
+@Deprecated
 @Service
 public class FeeService {
 

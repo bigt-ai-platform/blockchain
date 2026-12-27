@@ -36,6 +36,16 @@ class Layer0ParamsTest {
     }
 
     @Test
+    void productionLayer0UsesV1FeeScheduleButLegacyTestHarnessStaysFlat() {
+        Layer0Params params = new Layer0Params();
+        assertTrue(params.isFeeScheduleActive());
+        assertEquals(500_000L, params.getFeeSchedule().getBaseFee());
+        assertEquals(10_000L, params.getFeeSchedule().getFeeRatePerKb());
+        assertFalse(new Layer0TestParams().isFeeScheduleActive(),
+                "legacy unit-test chains keep flat 1000-unit acceptance");
+    }
+
+    @Test
     void testHarnessMatchesProductionL0() {
         // The test harness must not widen L0's consensus surface: tests that
         // need L1-only block types run against the L1 chain instead.

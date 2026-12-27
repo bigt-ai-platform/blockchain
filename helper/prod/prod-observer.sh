@@ -46,6 +46,11 @@
 #     (default: the tag the source prod container runs now),
 #   OBSERVER_GENESIS_CSV (local CSV override; verified against the source when
 #     reachable), OBSERVER_GENESIS_SHA256 (optional pin),
+#   OBSERVER_GENESIS_VALIDATORS (bootstrap <pubkey>:<amountRaw> list; defaults
+#     to the source container's GENESIS_VALIDATORS — part of the genesis hash),
+#   OBSERVER_ALLOW_GENESIS_MISMATCH (1 = keep an explicit OBSERVER_GENESIS_CSV
+#     even when the source's mounted CSV differs, e.g. a source file refreshed
+#     ahead of a chain re-cut),
 #   OBSERVER_XMX (2g), OBSERVER_READINESS_MIN (180),
 #   OBSERVER_API_KEY / OBSERVER_API_KEY_FILE (generated once, mode 600; the
 #     observer guards write endpoints with X-Api-Key even on loopback),
@@ -77,6 +82,8 @@ OBSERVER_DATA_DIR="${OBSERVER_DATA_DIR:-${HOME}/.local/share/bigtangle/l0-observ
 OBSERVER_IMAGE="${OBSERVER_IMAGE:-ghcr.io/bigt-ai-platform/layer0-server}"
 OBSERVER_GENESIS_CSV="${OBSERVER_GENESIS_CSV:-}"
 OBSERVER_GENESIS_SHA256="${OBSERVER_GENESIS_SHA256:-}"
+OBSERVER_GENESIS_VALIDATORS="${OBSERVER_GENESIS_VALIDATORS:-${GENESIS_VALIDATORS:-}}"
+OBSERVER_ALLOW_GENESIS_MISMATCH="${OBSERVER_ALLOW_GENESIS_MISMATCH:-0}"
 OBSERVER_XMX="${OBSERVER_XMX:-2g}"
 OBSERVER_READINESS_MIN="${OBSERVER_READINESS_MIN:-180}"
 OBSERVER_API_KEY="${OBSERVER_API_KEY:-}"
@@ -94,6 +101,7 @@ GENESIS_FILE="${OBSERVER_DATA_DIR}/genesis.csv"
 GENESIS_ACTIVE=0
 SOURCE_IMAGE_TAG=""
 SOURCE_GENESIS_PATH=""
+SOURCE_GENESIS_VALIDATORS=""
 SOURCE_INSPECTED=0
 
 SSH_USER="${SSH_USER:-root}"
@@ -181,7 +189,7 @@ resolve_source_defaults() {
 }
 
 inspect_source() {
-    local img
+    local img envs
     SOURCE_INSPECTED=0
     img="$(remote "$OBSERVER_SOURCE_HOST" \
         "docker inspect -f '{{.Config.Image}}' '${OBSERVER_SOURCE_CONTAINER}'" 2>/dev/null || true)"
@@ -196,6 +204,20 @@ inspect_source() {
     SOURCE_IMAGE_TAG="${img##*:}"
     SOURCE_GENESIS_PATH="$(remote "$OBSERVER_SOURCE_HOST" \
         "docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/genesis.csv\"}}{{.Source}}{{end}}{{end}}' '${OBSERVER_SOURCE_CONTAINER}'" 2>/dev/null || true)"
+    envs="$(remote "$OBSERVER_SOURCE_HOST" \
+        "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' '${OBSERVER_SOURCE_CONTAINER}'" 2>/dev/null || true)"
+    SOURCE_GENESIS_VALIDATORS="$(printf '%s\n' "$envs" | sed -n 's/^GENESIS_VALIDATORS=//p' | head -n 1)"
+    [ -n "$SOURCE_GENESIS_VALIDATORS" ] \
+        || SOURCE_GENESIS_VALIDATORS="$(printf '%s\n' "$envs" | sed -n 's/^L0_GENESIS_VALIDATORS=//p' | head -n 1)"
+    if [ -n "$SOURCE_GENESIS_VALIDATORS" ]; then
+        if [ -n "$OBSERVER_GENESIS_VALIDATORS" ] && [ "$OBSERVER_GENESIS_VALIDATORS" != "$SOURCE_GENESIS_VALIDATORS" ]; then
+            die "GENESIS_VALIDATORS differs from source ${OBSERVER_SOURCE_HOST}/${OBSERVER_SOURCE_CONTAINER} — that is a different genesis hash. Unset OBSERVER_GENESIS_VALIDATORS to inherit the source list."
+        fi
+        OBSERVER_GENESIS_VALIDATORS="$SOURCE_GENESIS_VALIDATORS"
+        log "source GENESIS_VALIDATORS inherited (${#OBSERVER_GENESIS_VALIDATORS} bytes; part of the genesis hash)"
+    else
+        log "source has no GENESIS_VALIDATORS env"
+    fi
     [ -n "$IMAGE_TAG" ] || IMAGE_TAG="$SOURCE_IMAGE_TAG"
     log "source ${OBSERVER_SOURCE_HOST}/${OBSERVER_SOURCE_CONTAINER}: image ${OBSERVER_IMAGE}:${IMAGE_TAG}"
     if [ -n "$SOURCE_GENESIS_PATH" ]; then
@@ -217,8 +239,13 @@ stage_genesis() {
         if [ "$SOURCE_INSPECTED" = 1 ] && [ -n "$SOURCE_GENESIS_PATH" ]; then
             rsum="$(remote "$OBSERVER_SOURCE_HOST" "sha256sum '${SOURCE_GENESIS_PATH}'" 2>/dev/null | awk '{print $1}')"
             lsum="$(sha256sum "$tmp" | awk '{print $1}')"
-            [ "$rsum" = "$lsum" ] \
-                || die "genesis disagreement: OBSERVER_GENESIS_CSV sha256=${lsum} != source ${rsum:-unreadable}"
+            if [ "$rsum" != "$lsum" ]; then
+                if [ "$OBSERVER_ALLOW_GENESIS_MISMATCH" = 1 ]; then
+                    log "WARN: OBSERVER_GENESIS_CSV differs from source mount (local=${lsum}, source=${rsum:-unreadable}); keeping local override"
+                else
+                    die "genesis disagreement: OBSERVER_GENESIS_CSV sha256=${lsum} != source ${rsum:-unreadable} (set OBSERVER_ALLOW_GENESIS_MISMATCH=1 to keep an explicit override)"
+                fi
+            fi
         fi
     elif [ "$SOURCE_INSPECTED" = 1 ] && [ -n "$SOURCE_GENESIS_PATH" ]; then
         log "staging genesis from ${OBSERVER_SOURCE_HOST}:${SOURCE_GENESIS_PATH}"
@@ -319,10 +346,13 @@ ensure_api_key() {
 }
 
 start_observer() {
-    local -a mounts=() genesis_arg=() jvm=()
+    local -a mounts=() genesis_arg=() genesis_env=() jvm=()
     if [ "$GENESIS_ACTIVE" = 1 ]; then
         mounts=(-v "${GENESIS_FILE}:/genesis.csv:ro")
         genesis_arg=(-Dbigtangle.genesis.csv=/genesis.csv)
+    fi
+    if [ -n "$OBSERVER_GENESIS_VALIDATORS" ]; then
+        genesis_env=(-e "GENESIS_VALIDATORS=${OBSERVER_GENESIS_VALIDATORS}")
     fi
     jvm=("-Xmx${OBSERVER_XMX}" "-Xlog:gc:stdout:time,uptime,level,tags")
 
@@ -335,6 +365,7 @@ start_observer() {
         -e "SERVER_APIKEY=${OBSERVER_API_KEY}" \
         -e "DB_PASSWORD=${OBSERVER_DB_PASSWORD}" \
         -e "CONSUMERIDSUFFIX=observer-${OBSERVER_API_PORT}" \
+        "${genesis_env[@]}" \
         "${mounts[@]}" \
         --entrypoint java "${OBSERVER_IMAGE}:${IMAGE_TAG}" \
         "${jvm[@]}" -XX:+ExitOnOutOfMemoryError -Dhazelcast.socket.bind.any=false \

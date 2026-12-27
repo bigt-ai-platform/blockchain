@@ -139,6 +139,32 @@ public class MempoolService {
      */
     private final AtomicInteger mempoolSize = new AtomicInteger(0);
 
+    /** Per-transaction fee-market priority metadata captured at admission. */
+    private record FeeInfo(java.math.BigInteger feeSurplus, long weight) {
+    }
+
+    private final ConcurrentHashMap<Sha256Hash, FeeInfo> feeInfos = new ConcurrentHashMap<>();
+
+    /** Lightweight fee-market observability counters (non-consensus). */
+    private final java.util.concurrent.atomic.LongAdder feeAcceptedCount =
+            new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder feeRejectedCount =
+            new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder feeEvictedCount =
+            new java.util.concurrent.atomic.LongAdder();
+
+    public long getFeeAcceptedCount() {
+        return feeAcceptedCount.sum();
+    }
+
+    public long getFeeRejectedCount() {
+        return feeRejectedCount.sum();
+    }
+
+    public long getFeeEvictedCount() {
+        return feeEvictedCount.sum();
+    }
+
     @Autowired
     private net.bigtai.server.config.ServerConfiguration serverConfiguration;
 
@@ -149,6 +175,177 @@ public class MempoolService {
         int max = serverConfiguration.getMempoolMaxTx();
         if (max > 0 && mempoolSize.get() >= max) {
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+    }
+
+    private boolean feeMarketActive() {
+        return networkParameters != null && networkParameters.isFeeScheduleActive();
+    }
+
+    /**
+     * Fee-market admission when full: admit a higher-fee-rate transaction by
+     * evicting the lowest-fee-rate pending transaction, never a parent of
+     * another pending transaction. Legacy chains keep reject-when-full.
+     */
+    private void checkCapacity(Transaction incoming) {
+        if (serverConfiguration == null) {
+            return;
+        }
+        int max = serverConfiguration.getMempoolMaxTx();
+        if (max <= 0 || mempoolSize.get() < max) {
+            return;
+        }
+        if (!feeMarketActive()) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        if (incoming == null || isDuplicateResubmission(incoming)) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        // Never evict a valid pending transaction for an incoming transaction
+        // that would fail admission. Validate the incoming tx first (full
+        // pool is the rare path, so the extra verification is acceptable).
+        try {
+            checkBlockTypeAllowed(incoming);
+            checkMempoolConflicts(incoming);
+            verifyTransaction(incoming);
+        } catch (RuntimeException invalidIncoming) {
+            feeInfos.remove(incoming.getHash());
+            throw invalidIncoming;
+        }
+        FeeInfo incomingInfo = computeFeeInfoForAdmission(incoming);
+        if (incomingInfo == null) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        Transaction victim = lowestFeeRateEvictable();
+        if (victim == null) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        FeeInfo victimInfo = feeInfos.get(victim.getHash());
+        if (victimInfo == null) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        int cmp = net.bigtai.core.TransactionFeePolicy.compareFeeRate(
+                incomingInfo.feeSurplus(), incomingInfo.weight(), incoming.getHash(),
+                victimInfo.feeSurplus(), victimInfo.weight(), victim.getHash());
+        if (cmp <= 0) {
+            throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
+        }
+        evictPendingForFee(victim);
+        feeEvictedCount.increment();
+        log.debug("mempool full: evicted low-fee tx {} for higher-fee tx {}",
+                victim.getHash(), incoming.getHash());
+    }
+
+    private FeeInfo computeFeeInfoForAdmission(Transaction tx) {
+        if (tx == null || !feeMarketActive()) {
+            return null;
+        }
+        BlockStoreInterface store = null;
+        try {
+            store = storeService == null ? null : storeService.getStore();
+            if (store == null) {
+                return null;
+            }
+            java.math.BigInteger bigIn = java.math.BigInteger.ZERO;
+            java.math.BigInteger bigOut = java.math.BigInteger.ZERO;
+            if (tx.getInputs() != null) {
+                for (TransactionInput in : tx.getInputs()) {
+                    net.bigtai.core.Coin inValue = null;
+                    TransactionOutput connected = in.getOutpoint().getConnectedOutput();
+                    if (connected != null) {
+                        inValue = connected.getValue();
+                    } else {
+                        UTXO utxo = store.getTransactionOutput(in.getOutpoint().getBlockHash(),
+                                in.getOutpoint().getTxHash(), in.getOutpoint().getIndex());
+                        if (utxo == null) {
+                            return null;
+                        }
+                        inValue = utxo.getValue();
+                    }
+                    if (inValue != null && inValue.isBIG()) {
+                        bigIn = bigIn.add(inValue.getValue());
+                    }
+                }
+            }
+            if (tx.getOutputs() != null) {
+                for (TransactionOutput out : tx.getOutputs()) {
+                    if (out.getValue().isBIG()) {
+                        bigOut = bigOut.add(out.getValue().getValue());
+                    }
+                }
+            }
+            net.bigtai.core.TransactionFeePolicy.Breakdown b =
+                    net.bigtai.core.TransactionFeePolicy.analyze(tx, networkParameters.getFeeSchedule());
+            long nextChainlength = confirmedChainlength(store) + 1L;
+            java.math.BigInteger surplus = net.bigtai.server.fee.TransactionFeeAccounting.feeSurplus(
+                    tx, bigIn, bigOut, networkParameters, nextChainlength);
+            return new FeeInfo(surplus, b.weight());
+        } catch (Exception unavailable) {
+            return null;
+        } finally {
+            closeQuietly(store);
+        }
+    }
+
+    private boolean pendingChildDependsOn(Transaction parent) {
+        Sha256Hash parentHash = parent.getHash();
+        for (Transaction other : pendingTxns) {
+            if (other == parent || other.getInputs() == null) {
+                continue;
+            }
+            for (TransactionInput in : other.getInputs()) {
+                TransactionOutPoint op = in.getOutpoint();
+                if (op != null && parentHash.equals(op.getTxHash())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private Transaction lowestFeeRateEvictable() {
+        Transaction lowest = null;
+        FeeInfo lowestInfo = null;
+        for (Transaction pending : pendingTxns) {
+            if (pendingChildDependsOn(pending)) {
+                continue;
+            }
+            FeeInfo info = feeInfos.get(pending.getHash());
+            if (info == null) {
+                continue;
+            }
+            if (lowest == null || net.bigtai.core.TransactionFeePolicy.compareFeeRate(
+                    info.feeSurplus(), info.weight(), pending.getHash(),
+                    lowestInfo.feeSurplus(), lowestInfo.weight(), lowest.getHash()) < 0) {
+                lowest = pending;
+                lowestInfo = info;
+            }
+        }
+        return lowest;
+    }
+
+    private void evictPendingForFee(Transaction victim) {
+        Sha256Hash hash = victim.getHash();
+        if (!removeFromQueues(victim)) {
+            return;
+        }
+        // Make the evicted transaction retryable and remove its pending guards.
+        seenTxIds.remove(hash);
+        feeInfos.remove(hash);
+        releaseOutpoints(victim);
+        DurableAdmissionStore durable = null;
+        try {
+            durable = durableAdmissionStore();
+            if (durable != null) {
+                releaseReservations(durable, reservationsFor(victim, durable), victim);
+                releaseMicroClaim(durable, victim);
+            }
+        } catch (RuntimeException ignore) {
+            // best-effort durable cleanup; eviction still frees the in-memory slot
+        } finally {
+            if (durable != null) {
+                closeQuietly(durable);
+            }
         }
     }
 
@@ -254,6 +451,13 @@ public class MempoolService {
         if (size > MAX_TRANSACTION_BYTES) {
             throw new VerificationException("Transaction too large: " + size
                     + " bytes (max " + MAX_TRANSACTION_BYTES + ")");
+        }
+        if (feeMarketActive()) {
+            try {
+                net.bigtai.core.TransactionFeePolicy.analyze(tx, networkParameters.getFeeSchedule());
+            } catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
+                throw new VerificationException.InvalidTransactionException(e.getMessage());
+            }
         }
     }
 
@@ -405,7 +609,7 @@ public class MempoolService {
     public void submitTransaction(Transaction tx) {
         rejectCoinbase(tx);
         checkTransactionSize(tx);
-        checkCapacity();
+        checkCapacity(tx);
         // checkAndAdd returns false for a duplicate resubmission (already seen
         // this run, e.g. a client retry or a self-delivered gossip/kafka copy).
         // Only a FRESH tx must be queued: queueing the duplicate would let the
@@ -600,7 +804,7 @@ public class MempoolService {
             }
             for (Transaction tx : txs) {
                 checkTransactionSize(tx);
-                checkCapacity();
+                checkCapacity(tx);
                 // Only fresh transactions are queued (see submitTransaction);
                 // a duplicate in the batch must not be drained twice. Stage
                 // the accepted prefix instead of publishing it immediately:
@@ -659,6 +863,7 @@ public class MempoolService {
         if (typeQueue != null) {
             typeQueue.remove(tx);
         }
+        feeInfos.remove(tx.getHash());
         mempoolSize.decrementAndGet();
         releaseOutpoints(tx);
         return true;
@@ -793,6 +998,7 @@ public class MempoolService {
         if (typeQueue != null) {
             typeQueue.remove(tx);
         }
+        feeInfos.remove(tx.getHash());
         mempoolSize.decrementAndGet();
         return true;
     }
@@ -926,6 +1132,12 @@ public class MempoolService {
             pendingTxnsByType.computeIfAbsent(getTransactionType(tx),
                     k -> new ConcurrentLinkedQueue<>()).add(tx);
             pendingTxns.add(tx);
+            if (feeMarketActive()) {
+                FeeInfo info = computeFeeInfoForAdmission(tx);
+                if (info != null) {
+                    feeInfos.put(tx.getHash(), info);
+                }
+            }
             mempoolSize.incrementAndGet();
             Set<TransactionOutPoint> ops = new HashSet<>();
             if (tx.getInputs() != null) {
@@ -953,6 +1165,9 @@ public class MempoolService {
         typeQueue.add(tx);
         mempoolSize.incrementAndGet();
         totalSubmitted.incrementAndGet();
+        if (feeMarketActive()) {
+            feeAcceptedCount.increment();
+        }
     }
 
     /**
@@ -1403,6 +1618,7 @@ public class MempoolService {
 
     private void abandonSeen(Transaction tx) {
         inFlightTxIds.remove(tx.getHash());
+        feeInfos.remove(tx.getHash());
     }
 
     /**
@@ -1713,7 +1929,7 @@ public class MempoolService {
                 throw new VerificationException.InvalidTransactionException(
                         "Transaction input and output values do not match");
             }
-            if (entry.getValue().isBIG() && !feePaid) {
+            if (!feeMarketActive() && entry.getValue().isBIG() && !feePaid) {
                 if (inVal.compareTo(entry.getValue().add(new net.bigtai.core.Coin(
                         defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID))) >= 0) {
                     feePaid = true;
@@ -1724,21 +1940,55 @@ public class MempoolService {
                         "Transaction input and output values do not match");
             }
         }
-        if (!feePaid) {
+        if (feeMarketActive()) {
+            net.bigtai.core.FeeSchedule schedule = networkParameters.getFeeSchedule();
+            net.bigtai.core.TransactionFeePolicy.Breakdown breakdown;
+            try {
+                breakdown = net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+            } catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
+                throw new VerificationException.InvalidTransactionException(e.getMessage());
+            }
             net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
             net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
-            if (bigOutput == null && bigInput != null
-                    && bigInput.compareTo(new net.bigtai.core.Coin(
-                            defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
-                feePaid = true;
+            long settlementChainlength = sharedStore == null ? 0L
+                    : Math.max(0L, confirmedChainlength(sharedStore) + 1L);
+            java.math.BigInteger feeSurplus = net.bigtai.server.fee.TransactionFeeAccounting.feeSurplus(
+                    tx,
+                    bigInput == null ? java.math.BigInteger.ZERO : bigInput.getValue(),
+                    bigOutput == null ? java.math.BigInteger.ZERO : bigOutput.getValue(),
+                    networkParameters, settlementChainlength);
+            feeInfos.put(tx.getHash(), new FeeInfo(feeSurplus, breakdown.weight()));
+            boolean protocolExempt = net.bigtai.server.fee.FeeExemption
+                    .isProtocolDataClass(tx.getDataClassName());
+            if (requireFee && !protocolExempt
+                    && feeSurplus.compareTo(breakdown.requiredFee()) < 0) {
+                feeRejectedCount.increment();
+                log.debug("fee-market reject: tx={} required={} paid={} weight={}",
+                        tx.getHash(), breakdown.requiredFee(), feeSurplus, breakdown.weight());
+                throw new VerificationException.NoFeeException(
+                        "required fee " + breakdown.requiredFee() + " (base "
+                                + breakdown.baseFee() + " + weight " + breakdown.weightFee()
+                                + " for billableWeight " + breakdown.billableWeight()
+                                + "), paid " + feeSurplus + " tx " + tx.getHash());
             }
-        }
-        verifyPredictionFeeSplit(tx, valueIn, valueOut, sharedStore);
-        if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
-            log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
-                    tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
-            throw new VerificationException.NoFeeException(new net.bigtai.core.Coin(
-                    defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID).toString());
+
+        } else {
+            if (!feePaid) {
+                net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
+                net.bigtai.core.Coin bigOutput = valueOut.get(NetworkParameters.BIGT_AI_TOKENID_STRING);
+                if (bigOutput == null && bigInput != null
+                        && bigInput.compareTo(new net.bigtai.core.Coin(
+                                defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID)) >= 0) {
+                    feePaid = true;
+                }
+            }
+            verifyPredictionFeeSplit(tx, valueIn, valueOut, sharedStore);
+            if (requireFee && !feePaid && valueIn.containsKey(NetworkParameters.BIGT_AI_TOKENID_STRING)) {
+                log.debug("NoFeeException reject: tx={} inputs={} valueIn={} valueOut={}",
+                        tx.getHash(), inputs == null ? 0 : inputs.size(), valueIn, valueOut);
+                throw new VerificationException.NoFeeException(new net.bigtai.core.Coin(
+                        defaultFee(), net.bigtai.params.NetworkParameters.BIGT_AI_TOKENID).toString());
+            }
         }
 
         // Type-specific data validation mirroring the block-level
@@ -1913,6 +2163,9 @@ public class MempoolService {
      * drain spike at batch.minTx=50000).
      */
     public Map<BlockType, List<Transaction>> drainAllByType(int maxTotal) {
+        if (feeMarketActive()) {
+            return drainAllByTypeFeeOrdered(maxTotal);
+        }
         Map<BlockType, List<Transaction>> result = new EnumMap<>(BlockType.class);
         java.util.Set<Transaction> drained = java.util.Collections
                 .newSetFromMap(new java.util.IdentityHashMap<>());
@@ -1936,6 +2189,49 @@ public class MempoolService {
         if (!drained.isEmpty()) {
             pendingTxns.removeIf(drained::contains);
             mempoolSize.addAndGet(-drained.size());
+        }
+        return result;
+    }
+
+    /**
+     * Fee-market selection: pending transactions are ordered by fee surplus
+     * per weight (integer cross-multiplication, txid tie-break) and drained
+     * highest-rate first. Results remain grouped by block type so later
+     * per-type grouping and policy checks are unchanged.
+     */
+    private Map<BlockType, List<Transaction>> drainAllByTypeFeeOrdered(int maxTotal) {
+        Map<BlockType, List<Transaction>> result = new EnumMap<>(BlockType.class);
+        List<Transaction> candidates = new ArrayList<>(pendingTxns);
+        candidates.sort((a, b) -> {
+            FeeInfo ai = feeInfos.get(a.getHash());
+            FeeInfo bi = feeInfos.get(b.getHash());
+            long aw = ai == null ? 1L : ai.weight();
+            long bw = bi == null ? 1L : bi.weight();
+            java.math.BigInteger as = ai == null ? java.math.BigInteger.ZERO : ai.feeSurplus();
+            java.math.BigInteger bs = bi == null ? java.math.BigInteger.ZERO : bi.feeSurplus();
+            // compareFeeRate > 0 means a has higher priority; List.sort expects
+            // a negative result to place a before b.
+            return -net.bigtai.core.TransactionFeePolicy.compareFeeRate(
+                    as, aw, a.getHash(), bs, bw, b.getHash());
+        });
+        int total = 0;
+        for (Transaction tx : candidates) {
+            if (total >= maxTotal) {
+                break;
+            }
+            BlockType type = getTransactionType(tx);
+            ConcurrentLinkedQueue<Transaction> typeQueue = pendingTxnsByType.get(type);
+            if (!pendingTxns.remove(tx)) {
+                continue;
+            }
+            if (typeQueue != null) {
+                typeQueue.remove(tx);
+            }
+            feeInfos.remove(tx.getHash());
+            removeOutpoints(tx);
+            result.computeIfAbsent(type, k -> new ArrayList<>()).add(tx);
+            mempoolSize.decrementAndGet();
+            total++;
         }
         return result;
     }
@@ -2008,6 +2304,7 @@ public class MempoolService {
     public void clear() {
         pendingTxns.clear();
         pendingTxnsByType.clear();
+        feeInfos.clear();
         spentOutpoints.clear();
         txOutpoints.clear();
         // A full reset must also forget the dedup set: otherwise a deterministic

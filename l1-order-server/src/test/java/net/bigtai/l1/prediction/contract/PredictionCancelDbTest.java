@@ -164,7 +164,8 @@ class PredictionCancelDbTest {
                 Sha256Hash.of("funding-anchor-tx".getBytes(StandardCharsets.UTF_8)), 0, new Script(new byte[] {}));
         // The split declares COLLATERAL, so the BIG funding must also cover
         // the attached native fee under the hardened settlement rule.
-        fundingTx.addOutput(new Coin(COLLATERAL.add(Coin.FEE_DEFAULT.getValue()), Utils.HEX.decode(BIG)),
+        fundingTx.addOutput(new Coin(COLLATERAL.add(
+                java.math.BigInteger.valueOf(PARAMS.getDefaultFee())), Utils.HEX.decode(BIG)),
                 ownerScript);
         funding.addTransaction(fundingTx);
         store.put(funding);

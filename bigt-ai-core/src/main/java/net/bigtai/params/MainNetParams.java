@@ -66,6 +66,13 @@ public class MainNetParams extends NetworkParameters {
         // parameter: every node must ship this same value in the same release.
         setSlotsPerEpoch(8);
 
+        // New production chains use the v1 resource-weighted fee schedule
+        // (0.5 BIG base + 10,000 units per 1000 weight). Legacy TestParams keep
+        // the flat 1000-unit rule unless a test explicitly opts in. Fee-free
+        // chains clear defaultFee to 0, which disables the schedule.
+        setDefaultFee(net.bigtai.core.FeeSchedule.V1_BASE_FEE);
+        setFeeSchedule(net.bigtai.core.FeeSchedule.v1());
+
         // No DNS bootstrap placeholder: operators configure peer.dnsSeeds when
         // DNS discovery is deployed; the HTTP registry seeds below are real.
         dnsSeeds = new String[0];

@@ -35,8 +35,12 @@ public class OrderMatchL1ParamsTest {
         OrderMatchL1Params params = new OrderMatchL1Params();
         assertFalse(params.isSingleProposer());
         assertEquals(12_000L, params.getSlotIntervalMs());
-        assertEquals(1_000L, params.getDefaultFee(),
-                "the ORDER chain's consensus fee is the code's 1000-unit default");
+        assertTrue(params.isFeeScheduleActive(),
+                "ORDER is a paid chain with the v1 fee schedule active");
+        assertEquals(500_000L, params.getDefaultFee(),
+                "the ORDER chain's consensus base fee is 0.5 BIG in smallest units");
+        assertEquals(500_000L, params.getFeeSchedule().getBaseFee());
+        assertEquals(10_000L, params.getFeeSchedule().getFeeRatePerKb());
     }
 
     @Test

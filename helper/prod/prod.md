@@ -455,6 +455,13 @@ Defaults: API `127.0.0.1:18082`, source = first two L0 advertised hosts from
 Override ports, DB, image, source or wait budgets with the `OBSERVER_*` env
 vars documented at the top of the script. `IMAGE_TAG` can be pinned explicitly;
 otherwise the script reads the tag the source prod container currently runs.
+The source container's `GENESIS_VALIDATORS` is inherited automatically (it is
+part of the genesis hash); set `OBSERVER_GENESIS_VALIDATORS` only to match a
+source whose list cannot be inspected — a mismatch with an inspected source is
+rejected. The source's mounted genesis CSV is verified by sha256; if that file
+was refreshed ahead of a chain re-cut and no longer matches the running chain,
+pass the CSV that produced the live genesis with `OBSERVER_GENESIS_CSV=...`
+and `OBSERVER_ALLOW_GENESIS_MISMATCH=1`.
 
 ## 8. Config reference
 

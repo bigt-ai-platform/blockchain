@@ -437,6 +437,7 @@ public class BlockSaveService {
 		if (block.getTransactions() == null) return;
 
 		String chainId = networkParameters.getChainId();
+		long feeSettlementChainlength = nextSettlementChainlength(store);
 		java.math.BigInteger feeSurplus = java.math.BigInteger.ZERO;
 		for (Transaction tx : block.getTransactions()) {
 			if (tx.isCoinBase() || tx.getInputs() == null) continue;
@@ -485,14 +486,10 @@ public class BlockSaveService {
 					txIn = txIn.add(inValue.getValue());
 				}
 			}
-			java.math.BigInteger surplus = txIn.subtract(txOut);
-			// A BIG-denominated contract event deposits its declared offer as
-			// contract collateral; only the remainder is fee revenue.
-			surplus = surplus.subtract(declaredBigOffer(tx, store, surplus));
-			// C2 (latest review): burned wrapped BIG is not fee revenue.
-			surplus = surplus.subtract(
-					net.bigtai.server.service.BridgeBurnFeePolicyRegistry
-							.burnedBigAmount(tx, networkParameters));
+			// One canonical surplus rule shared with validation and reward:
+			// declared escrow and bridge burn are never fee revenue.
+			java.math.BigInteger surplus = net.bigtai.server.fee.TransactionFeeAccounting
+					.feeSurplus(tx, txIn, txOut, networkParameters, feeSettlementChainlength);
 			if (surplus.compareTo(java.math.BigInteger.ZERO) > 0) {
 				feeSurplus = feeSurplus.add(surplus);
 			}
@@ -508,78 +505,19 @@ public class BlockSaveService {
 		store.savePosState("fee", chainId, updated.toByteArray());
 	}
 
-	private java.math.BigInteger declaredBigOffer(Transaction tx, BlockStoreInterface store,
-			java.math.BigInteger netBurn) {
-		// Only the L1 order chain treats a declared offer as escrow rather than
-		// fee. L0's fee accounting (and its settlement results) must not change.
-		if (!networkParameters.orderSettlementChain() || tx.getData() == null) {
-			return java.math.BigInteger.ZERO;
-		}
+	/** Next settlement chainlength used by the escrow/fee split (same as hardening rule). */
+	private long nextSettlementChainlength(BlockStoreInterface store) {
 		try {
-			String className = tx.getDataClassName();
-			if ("ContractEventInfo".equals(className)) {
-				// Prediction settlement only separates the fee from BIG
-				// collateral under the hardened rule. Below activation the
-				// executor treats the verified net burn as collateral, so
-				// subtracting the declaration here would book the same value
-				// twice (collateral + fee). Keep the historical fee result.
-				if (!hardenedPredictionFeeRule(store)) {
-					return java.math.BigInteger.ZERO;
-				}
-				net.bigtai.core.ContractEventInfo info = new net.bigtai.core.ContractEventInfo()
-						.parseChecked(tx.getData());
-				if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
-						&& info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
-					return info.getOfferValue();
-				}
-			} else if ("OrderOpen".equals(className)) {
-				// A funded order escrows its offer for the matcher: the net burn
-				// is escrow + fee, and only the fee is revenue. Replaying a
-				// pre-activation block must keep its historical whole-burn fee,
-				// so the escrow split only applies once hardening is active.
-				if (!hardenedPredictionFeeRule(store)) {
-					return java.math.BigInteger.ZERO;
-				}
-				net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
-						.parseChecked(tx.getData());
-				if (info.getVersion() == 1) {
-					// 2026-12-22 item 9: v1 has no offer field; escrow is the
-					// net burn minus the attached fee.
-					return netBurn.subtract(java.math.BigInteger.valueOf(
-							networkParameters.getDefaultFee())).max(java.math.BigInteger.ZERO);
-				}
-				if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
-						&& info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
-					return info.getOfferValue();
-				}
-			}
-		} catch (Exception ignore) {
-			// Malformed actions are rejected by their handler; fee accounting
-			// must not guess a collateral/escrow amount.
-		}
-		return java.math.BigInteger.ZERO;
-	}
-
-	/**
-	 * Whether the hardened fee accounting applies at the next settlement
-	 * height. The prediction executor splits an attached BIG fee from the
-	 * declared collateral; the order escrow split activates at the same height.
-	 * Mirrors the executor's beacon chainlength rule so fee accounting and
-	 * settlement use the same split.
-	 */
-	private boolean hardenedPredictionFeeRule(BlockStoreInterface store) {
-		try {
-			long nextChainlength = 0;
 			if (store != null) {
 				net.bigtai.core.TXReward head = store.getMaxConfirmedReward();
 				if (head != null) {
-					nextChainlength = Math.max(0, head.getChainLength() + 1);
+					return Math.max(0, head.getChainLength() + 1);
 				}
 			}
-			return networkParameters.isHardeningActive(nextChainlength);
 		} catch (Exception unavailable) {
-			return networkParameters.isHardeningActive(0);
+			// fall through to genesis settlement height
 		}
+		return 0L;
 	}
 
 	public void broadcastBlock(Block block) {
@@ -877,9 +815,9 @@ public class BlockSaveService {
 				}
 				window += txns.size();
 			}
-			if (feeService != null) {
-				feeService.updateBaseFee(totalBatched);
-			}
+			// FeeService is a non-consensus diagnostic only. Consensus fees are
+			// fixed by NetworkParameters' versioned FeeSchedule; a mutable
+			// count-driven base fee must never influence block production.
 			if (window < chunk) {
 				break;
 			}
@@ -905,20 +843,53 @@ public class BlockSaveService {
 	 * on the creating node alone and the mesh forks permanently.
 	 */
 	static List<List<Transaction>> groupBySize(List<Transaction> txns) {
+		return groupBySize(txns, null);
+	}
+
+	/**
+	 * Split transactions into batch blocks bounded by count, serialized bytes
+	 * and — when the v1 fee schedule is active — consensus block byte,
+	 * persistent-byte and weight ceilings. Producer grouping uses the same
+	 * policy a verifier enforces, so no published batch block is rejected.
+	 */
+	static List<List<Transaction>> groupBySize(List<Transaction> txns, net.bigtai.core.FeeSchedule schedule) {
 		List<List<Transaction>> groups = new ArrayList<>();
 		List<Transaction> current = new ArrayList<>();
 		long bytes = 0;
+		long weight = 0;
+		long persistent = 0;
+		boolean active = schedule != null && schedule.isEnabled();
+		long maxBytes = Math.min(MAX_BATCH_BLOCK_BYTES,
+				active ? schedule.getMaxBlockBytes() : Integer.MAX_VALUE);
 		for (Transaction tx : txns) {
 			int sz = tx.getOptimalEncodingMessageSize();
-			if (!current.isEmpty() && (current.size() >= BATCH_TX_PER_BLOCK || bytes + sz > MAX_BATCH_BLOCK_BYTES)) {
+			long txWeight = 0;
+			long txPersistent = 0;
+			if (active) {
+				net.bigtai.core.TransactionFeePolicy.Breakdown b =
+						net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+				sz = Math.toIntExact(b.canonicalTxBytes());
+				txWeight = b.weight();
+				txPersistent = b.persistentPayloadBytes();
+			}
+			boolean exceeds = !current.isEmpty() && (current.size() >= BATCH_TX_PER_BLOCK
+					|| bytes + sz > maxBytes
+					|| (active && (weight + txWeight > schedule.getMaxBlockWeight()
+							|| persistent + txPersistent > schedule.getMaxBlockPersistentBytes())));
+			if (exceeds) {
 				groups.add(current);
 				current = new ArrayList<>();
 				bytes = 0;
+				weight = 0;
+				persistent = 0;
 			}
 			// A single transaction over the cap still goes in its own group —
 			// it cannot be split, and dropping it would strand its UTXO.
+			// Admission/consensus rejects transactions above the per-tx caps.
 			current.add(tx);
 			bytes += sz;
+			weight += txWeight;
+			persistent += txPersistent;
 		}
 		if (!current.isEmpty()) {
 			groups.add(current);
@@ -1006,7 +977,9 @@ public class BlockSaveService {
 		// permanently. Cap every group by serialized size (with margin for the
 		// block header + kafka envelope) so every published block is
 		// transportable.
-		List<List<Transaction>> groups = groupBySize(txns);
+		List<List<Transaction>> groups = groupBySize(txns,
+				networkParameters != null && networkParameters.isFeeScheduleActive()
+						? networkParameters.getFeeSchedule() : null);
 		if (groups.size() == 1) {
 			BlockStoreInterface store = storeService.getStore();
 			try {

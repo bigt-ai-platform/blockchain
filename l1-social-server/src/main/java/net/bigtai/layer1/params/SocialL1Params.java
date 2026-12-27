@@ -23,6 +23,7 @@ public class SocialL1Params extends MainNetParams {
         // L1-SOCIAL is fee-free. 2026-12-20 review item 13: this is a CHAIN
         // parameter, not the node-local bigtangle.fee.default property.
         setDefaultFee(0L);
+        setFeeSchedule(net.bigtai.core.FeeSchedule.disabled());
         setBridgeLightClientEnabled(true);
         String bridgeVault = net.bigtai.layer0.params.Layer0Params.BRIDGE_VAULT_SCRIPTS.get(chainId);
         if (bridgeVault != null) {

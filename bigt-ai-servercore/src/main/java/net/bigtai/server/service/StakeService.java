@@ -791,7 +791,11 @@ public class StakeService {
             script = new Script(new byte[0]);
         }
         TransactionInput input = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
-        Coin stakeOutput = utxo.getValue().subtract(Coin.FEE_DEFAULT);
+        // With the v1 fee schedule a STAKE protocol message is fee-exempt and
+        // must not silently burn the legacy flat fee. Legacy chains keep the
+        // historical stake-output amount.
+        Coin stakeOutput = networkParameters != null && networkParameters.isFeeScheduleActive()
+                ? utxo.getValue() : utxo.getValue().subtract(Coin.FEE_DEFAULT);
         tx.addOutput(stakeOutput, depositKey);
 
         // H6: prove possession of the validator key over the credentials AND
@@ -7660,27 +7664,70 @@ public class StakeService {
             processWithdrawals(currentEpoch, confirmingBeacon, store);
             return;
         }
-        // Catch up every scheduled tranche between the earliest still-pending
-        // release epoch and currentEpoch in order. Each epoch keeps its own
-        // churn-capped branch marker, so a skipped/finality-jumped node never
-        // releases several epochs' tranches in one epoch while still converging
-        // with a node that advanced every epoch.
-        long start = currentEpoch;
-        List<StakeRecord> pending = foldWithdrawalCandidates(confirmingBeacon, currentEpoch, store);
-        if (pending != null) {
-            for (StakeRecord candidate : pending) {
-                if (candidate != null && candidate.getWithdrawableEpoch() >= 0) {
-                    start = Math.min(start, candidate.getWithdrawableEpoch());
-                }
+        processWithdrawalsUpTo(currentEpoch, confirmingBeacon, store);
+    }
+
+    /**
+     * Catch up every scheduled tranche between the earliest still-pending
+     * release epoch and {@code safeEpoch} in order. Each epoch keeps its own
+     * churn-capped branch marker, so a skipped/finality-jumped node never
+     * releases several epochs' tranches in one epoch while still converging
+     * with a node that advanced every epoch.
+     *
+     * <p>The branch fold is computed ONCE per call and epochs with no pending
+     * candidates are skipped. The previous implementation walked every epoch
+     * from 0 and rebuilt the full ancestry fold per epoch on every beacon,
+     * which made confirmation O(epochs × ancestry) — minutes per block once a
+     * chain reached a few hundred epochs, while also writing empty per-beacon
+     * markers for every epoch. Skipping an empty epoch is consensus-neutral:
+     * its deterministic release set is empty and recomputes to empty on replay.
+     */
+    private void processWithdrawalsUpTo(long safeEpoch, Block confirmingBeacon,
+            BlockStoreInterface store) throws Exception {
+        if (safeEpoch < 0) {
+            return;
+        }
+        AncestryFold fold = branchFold(confirmingBeacon, store);
+        AncestryFold.Derived derived = fold.derive(store);
+        List<StakeRecord> pending = foldWithdrawalCandidates(fold, derived, confirmingBeacon, safeEpoch, store);
+        if (pending == null || pending.isEmpty()) {
+            ensureEmptyWithdrawalEpochMarker(safeEpoch, confirmingBeacon, store);
+            return;
+        }
+        long start = safeEpoch;
+        for (StakeRecord candidate : pending) {
+            if (candidate != null && candidate.getWithdrawableEpoch() >= 0) {
+                start = Math.min(start, candidate.getWithdrawableEpoch());
             }
         }
-        for (long epoch = Math.max(0L, start); epoch <= currentEpoch; epoch++) {
-            processWithdrawals(epoch, confirmingBeacon, store);
+        long remaining = pending.size();
+        for (long epoch = Math.max(0L, start); epoch <= safeEpoch && remaining > 0; epoch++) {
+            remaining -= processWithdrawals(epoch, confirmingBeacon, store, fold, derived);
+        }
+        ensureEmptyWithdrawalEpochMarker(safeEpoch, confirmingBeacon, store);
+    }
+
+    /** Record the epoch's deterministic empty release set if no tranche ran there. */
+    private static void ensureEmptyWithdrawalEpochMarker(long epoch, Block confirmingBeacon,
+            BlockStoreInterface store) throws Exception {
+        String key = "relb_" + confirmingBeacon.getHash() + "_" + epoch;
+        if (store.getPosState(WITHDRAW_SERVICE, key) == null) {
+            store.savePosState(WITHDRAW_SERVICE, key, new byte[0]);
         }
     }
 
     private void processWithdrawals(long currentEpoch, Block confirmingBeacon,
             BlockStoreInterface store) throws Exception {
+        if (confirmingBeacon == null || confirmingBeacon.getHash() == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "withdrawal release requires a confirming beacon branch context");
+        }
+        AncestryFold fold = branchFold(confirmingBeacon, store);
+        processWithdrawals(currentEpoch, confirmingBeacon, store, fold, fold.derive(store));
+    }
+
+    private int processWithdrawals(long currentEpoch, Block confirmingBeacon,
+            BlockStoreInterface store, AncestryFold fold, AncestryFold.Derived derived) throws Exception {
         if (confirmingBeacon == null || confirmingBeacon.getHash() == null) {
             throw new net.bigtai.server.data.TransientCheckException(
                     "withdrawal release requires a confirming beacon branch context");
@@ -7694,7 +7741,11 @@ public class StakeService {
         // rows a node has applied (including ones no branch confirmed) and is
         // missing rows it never replayed, so two nodes could release different
         // tranches for the same epoch.
-        List<StakeRecord> releaseCandidates = foldWithdrawalCandidates(confirmingBeacon, currentEpoch, store);
+        List<StakeRecord> releaseCandidates = foldWithdrawalCandidates(fold, derived, confirmingBeacon,
+                currentEpoch, store);
+        if (releaseCandidates.isEmpty()) {
+            return 0;
+        }
         long churn = churnLimit(withdrawalActiveCount(confirmingBeacon, currentEpoch, store));
         String branchKey = confirmingBeacon.getHash().toString();
         List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store,
@@ -7747,6 +7798,7 @@ public class StakeService {
             log.info("Stake withdrawal processed: pubkey={}, amount={}",
                     Utils.HEX.encode(stake.getPubkey()), stake.getAmount());
         }
+        return released;
     }
 
     /**
@@ -7842,9 +7894,7 @@ public class StakeService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "withdrawal release requires a confirming beacon branch context");
         }
-        for (long epoch = 0; epoch <= safeEpoch; epoch++) {
-            processWithdrawals(epoch, confirmingBeacon, store);
-        }
+        processWithdrawalsUpTo(safeEpoch, confirmingBeacon, store);
     }
 
     private static String withdrawalEpochKey(Sha256Hash beaconHash, long epoch) {
@@ -7905,7 +7955,11 @@ public class StakeService {
     private List<StakeRecord> foldWithdrawalCandidates(Block confirmingBeacon, long currentEpoch,
             BlockStoreInterface store) throws Exception {
         AncestryFold fold = branchFold(confirmingBeacon, store);
-        AncestryFold.Derived derived = fold.derive(store);
+        return foldWithdrawalCandidates(fold, fold.derive(store), confirmingBeacon, currentEpoch, store);
+    }
+
+    private List<StakeRecord> foldWithdrawalCandidates(AncestryFold fold, AncestryFold.Derived derived,
+            Block confirmingBeacon, long currentEpoch, BlockStoreInterface store) throws Exception {
         List<AncestryFold.Beacon> branchBeacons = fold.beacons();
         Map<String, AncestryFold.BranchGeneration> latest = new java.util.LinkedHashMap<>();
         for (AncestryFold.BranchGeneration g : derived.generations()) {

@@ -283,7 +283,8 @@ class OrderBeaconRestartDbTest {
         predictionFundingTx.addOutput(new Coin(PRED_SUPPLY, Utils.HEX.decode(PRED_NO)), marketScript);
         // The split declares PRED_COLLATERAL, so its BIG funding also covers
         // the attached native fee.
-        predictionFundingTx.addOutput(new Coin(PRED_COLLATERAL.add(Coin.FEE_DEFAULT.getValue()),
+        predictionFundingTx.addOutput(new Coin(PRED_COLLATERAL.add(
+                java.math.BigInteger.valueOf(PARAMS.getDefaultFee())),
                 Utils.HEX.decode(BIG)), marketScript);
         predictionFunding.addTransaction(predictionFundingTx);
         store.put(predictionFunding);

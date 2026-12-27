@@ -1274,6 +1274,7 @@ public class SlotService {
         private final boolean orderSettlementChain;
         private final boolean hardeningActive;
         private final long defaultFee;
+        private final String feeSchedule;
         private final NetworkParameters paramsIdentity;
 
         private FeeSurplusKey(Sha256Hash blockHash, long settlementChainlength, NetworkParameters params) {
@@ -1283,6 +1284,8 @@ public class SlotService {
             this.orderSettlementChain = params != null && params.orderSettlementChain();
             this.hardeningActive = params != null && params.isHardeningActive(settlementChainlength);
             this.defaultFee = params != null ? params.getDefaultFee() : 0L;
+            this.feeSchedule = params != null && params.isFeeScheduleActive()
+                    ? params.getFeeSchedule().canonicalString() : "";
         }
 
         @Override
@@ -1297,6 +1300,7 @@ public class SlotService {
                     && orderSettlementChain == other.orderSettlementChain
                     && hardeningActive == other.hardeningActive
                     && defaultFee == other.defaultFee
+                    && java.util.Objects.equals(feeSchedule, other.feeSchedule)
                     && paramsIdentity == other.paramsIdentity
                     && java.util.Objects.equals(blockHash, other.blockHash);
         }
@@ -1304,7 +1308,7 @@ public class SlotService {
         @Override
         public int hashCode() {
             return java.util.Objects.hash(blockHash, settlementChainlength,
-                    orderSettlementChain, hardeningActive, defaultFee,
+                    orderSettlementChain, hardeningActive, defaultFee, feeSchedule,
                     System.identityHashCode(paramsIdentity));
         }
     }
@@ -1395,18 +1399,11 @@ public class SlotService {
                     txIn = txIn.add(inValue.getValue());
                 }
             }
-            java.math.BigInteger s = txIn.subtract(txOut);
-            // 2026-12-21 review item 4: an ORDER_OPEN (or BIG-collateral
-            // CONTRACT_EVENT) burns escrow + fee. The escrow is not fee revenue;
-            // counting it minted the offer to validators and let a validator
-            // self-fund by opening and cancelling orders. BlockSaveService
-            // already splits it out of its fee accumulator; the reward pool must
-            // use the same rule.
-            s = s.subtract(declaredBigEscrow(tx, params, settlementChainlength, s));
-            // C2 (latest review): a bridge burn destroys wrapped BIG; it is
-            // collateral released on L0, never validator fee revenue.
-            s = s.subtract(net.bigtai.server.service.BridgeBurnFeePolicyRegistry
-                    .burnedBigAmount(tx, params));
+            // One canonical surplus rule shared with block validation, mempool
+            // admission and BlockSaveService: subtract declared escrow and
+            // bridge burn before treating the remainder as fee revenue.
+            java.math.BigInteger s = net.bigtai.server.fee.TransactionFeeAccounting
+                    .feeSurplus(tx, txIn, txOut, params, settlementChainlength);
             if (s.signum() > 0) {
                 surplus = surplus.add(s);
             }
@@ -1416,50 +1413,6 @@ public class SlotService {
         }
         FEE_SURPLUS_CACHE.put(key, surplus);
         return surplus;
-    }
-
-    /**
-     * The BIG-denominated escrow a transaction declares: an ORDER_OPEN offer or
-     * a BIG-collateral contract event. Zero on chains/blocks where the hardened
-     * split is not active (the historical whole-burn fee result is kept).
-     */
-    private static java.math.BigInteger declaredBigEscrow(Transaction tx, NetworkParameters params,
-            long settlementChainlength, java.math.BigInteger netBurn) {
-        if (tx == null || tx.getData() == null || params == null || !params.orderSettlementChain()) {
-            return java.math.BigInteger.ZERO;
-        }
-        if (!params.isHardeningActive(settlementChainlength)) {
-            return java.math.BigInteger.ZERO;
-        }
-        try {
-            String className = tx.getDataClassName();
-            if ("OrderOpen".equals(className)) {
-                net.bigtai.core.OrderOpenInfo info = new net.bigtai.core.OrderOpenInfo()
-                        .parseChecked(tx.getData());
-                if (info.getVersion() == 1) {
-                    // 2026-12-22 review item 9: a v1 payload has no offer field.
-                    // The wallet attached the native fee to a BIG burn, so the
-                    // escrow is the net burn minus that fee; otherwise the whole
-                    // burn is booked as escrow and the fee pool must not count it.
-                    java.math.BigInteger fee = java.math.BigInteger.valueOf(params.getDefaultFee());
-                    return netBurn.subtract(fee).max(java.math.BigInteger.ZERO);
-                }
-                if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
-                        && info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
-                    return info.getOfferValue();
-                }
-            } else if ("ContractEventInfo".equals(className)) {
-                net.bigtai.core.ContractEventInfo info = new net.bigtai.core.ContractEventInfo()
-                        .parseChecked(tx.getData());
-                if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(info.getOfferTokenid())
-                        && info.getOfferValue() != null && info.getOfferValue().signum() > 0) {
-                    return info.getOfferValue();
-                }
-            }
-        } catch (Exception ignore) {
-            return java.math.BigInteger.ZERO;
-        }
-        return java.math.BigInteger.ZERO;
     }
 
     /**
@@ -1869,6 +1822,10 @@ public class SlotService {
                 }
                 epochFeePool = epochFeePool.add(fee);
             }
+            if (epochFeePool.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+                throw new net.bigtai.exception.VerificationException.InvalidTransactionException(
+                        "Epoch fee pool exceeds the bounded SlotData.feePool value: " + epochFeePool);
+            }
             if (epochFeePool.compareTo(java.math.BigInteger.ZERO) > 0) {
                 // The split is computed over the epoch's SELECTION SNAPSHOT,
                 // restricted to the validators that actually attested the
@@ -1945,6 +1902,10 @@ public class SlotService {
         if (getSlotInEpoch(slot) == 0) {
             // Snapshot the fee pool that funded the reward outputs so validators
             // can recompute the exact expected payout deterministically.
+            if (epochFeePool.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
+                throw new net.bigtai.exception.VerificationException.InvalidTransactionException(
+                        "Epoch fee pool exceeds SlotData.feePool bound: " + epochFeePool);
+            }
             slotData.setFeePool(epochFeePool.longValue());
         }
         // Commit the slot data on-chain so validators can scope minting to

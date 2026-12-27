@@ -60,6 +60,8 @@ public class SocialL1ParamsTest {
         assertEquals(12_000L, params.getSlotIntervalMs());
         assertEquals(0L, params.getDefaultFee());
         assertEquals(0L, new SocialL1TestParams().getDefaultFee());
+        assertFalse(params.isFeeScheduleActive(), "SOCIAL stays explicitly fee-free");
+        assertFalse(new SocialL1TestParams().isFeeScheduleActive());
     }
 
     @Test

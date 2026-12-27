@@ -83,11 +83,46 @@ public final class ConsensusHistoryPreflight {
                         "current block parser rejects stored bytes: " + e.getMessage()));
                 continue;
             }
-            for (Transaction tx : parsed.getTransactions()) {
-                if (ServiceBaseCheck.transactionTooLarge(tx)) {
+            boolean feeScheduleFailure = false;
+            if (params.isFeeScheduleActive()) {
+                net.bigtai.core.FeeSchedule schedule = params.getFeeSchedule();
+                if (raw.length > schedule.getMaxBlockBytes()) {
                     offending.add(new OffendingBlock(hash,
-                            "transaction exceeds MAX_TX_BYTES: " + tx.getMessageSize()));
-                    break;
+                            "block exceeds fee schedule maxBlockBytes: " + raw.length));
+                    feeScheduleFailure = true;
+                }
+                long totalWeight = 0L;
+                long totalPersistent = 0L;
+                for (Transaction tx : parsed.getTransactions()) {
+                    try {
+                        net.bigtai.core.TransactionFeePolicy.Breakdown b =
+                                net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+                        totalWeight += b.weight();
+                        totalPersistent += b.persistentPayloadBytes();
+                    } catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
+                        offending.add(new OffendingBlock(hash, "fee policy rejects transaction: "
+                                + e.getMessage()));
+                        feeScheduleFailure = true;
+                        break;
+                    }
+                }
+                if (!feeScheduleFailure && totalPersistent > schedule.getMaxBlockPersistentBytes()) {
+                    offending.add(new OffendingBlock(hash,
+                            "block exceeds fee schedule maxBlockPersistentBytes: " + totalPersistent));
+                    feeScheduleFailure = true;
+                }
+                if (!feeScheduleFailure && totalWeight > schedule.getMaxBlockWeight()) {
+                    offending.add(new OffendingBlock(hash,
+                            "block exceeds fee schedule maxBlockWeight: " + totalWeight));
+                    feeScheduleFailure = true;
+                }
+            } else {
+                for (Transaction tx : parsed.getTransactions()) {
+                    if (ServiceBaseCheck.transactionTooLarge(tx)) {
+                        offending.add(new OffendingBlock(hash,
+                                "transaction exceeds MAX_TX_BYTES: " + tx.getMessageSize()));
+                        break;
+                    }
                 }
             }
             long sigOps = 0;
