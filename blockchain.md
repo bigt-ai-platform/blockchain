@@ -187,7 +187,8 @@ the network evaluates which blocks have received enough validator support:
 ### Fee pool and validator rewards
 
 The system has **zero inflation** — no new tokens are minted as block
-subsidies. The total supply of BIG is fixed at genesis and never increases.
+subsidies. The total supply of BIG is fixed at 100,000,000,000 and never
+increases.
 
 On fee-enabled chains, every transaction pays a fee. Fees accumulate
 throughout each epoch and are distributed at the epoch boundary to the
@@ -196,7 +197,9 @@ Effective balance is capped at 32,000,000 BIG per validator, so staking more
 than that does not increase weight or rewards. The entire reward pool comes
 from network usage (on fee-enabled chains, the v1 base fee is 0.5 BIG) rather
 than monetary expansion; BIG supply remains fixed at 100,000,000,000 and no
-rule mints new supply after genesis.
+rule mints new supply after genesis. Slashed bonds and inactivity-leak
+penalties are transferred to a deterministic protocol security reserve rather
+than burned, so penalties do not change total outstanding supply either.
 
 ---
 

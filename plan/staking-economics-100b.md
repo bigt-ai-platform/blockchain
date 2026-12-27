@@ -857,11 +857,18 @@ list for this plan.
   verifier over that root (leaf interval, claimed points, ML-DSA signature,
   distinct-point quorum, duplicate/fail-closed checks).
   `BridgeProofService` stays fail-closed at 64 full-list signers.
-- **Fee base.** The fee-market work already in the tree sets `MainNetParams` to
-  `FeeSchedule.V1_BASE_FEE` (0.5 BIG) with the v1 schedule active, so no new
-  fee base change is needed here. V1 rewards remain 100% to attesting voters
-  (the plan explicitly allows voter-only v1); the optional 85/15 proposer
-  split and the penalty sink/reserve decision remain operator choices.
+- **Fee base and fixed-supply penalty sink.** The fee-market work already in
+  the tree sets `MainNetParams` to `FeeSchedule.V1_BASE_FEE` (0.5 BIG) with the
+  v1 schedule active, so no new fee base change is needed here. V1 rewards
+  remain 100% to attesting voters (the plan explicitly allows voter-only v1);
+  the optional 85/15 proposer split remains an operator choice.
+  `PenaltySink` derives a deterministic protocol-reserve address from the
+  chain identity. Slashing now mints the refund, whistleblower share and
+  penalty remainder separately, with the remainder sent to the reserve;
+  inactivity leaks mint the reduced replacement bond plus the leaked
+  reduction to the reserve (`v4` leak intent records, with legacy `v3` records
+  still readable). Neither path burns value, so the 100B total supply is
+  unchanged; releasing the reserve later requires a fresh-genesis policy.
 - **Public documentation.** `blockchain.md` describes the 1M BIG bond, 1024
   seats, 32M BIG effective cap, lease/hysteresis, correlated slashing, fixed
   supply, the balanced attestation schedule and the 0.5 BIG v1 fee target.
@@ -881,9 +888,10 @@ before activation:
    format. `BridgeValidatorSetTree` and `BridgeCommitteeCertificate` are
    primitives only until that format is replaced and every node is upgraded
    together; certificate budget/`K` remains an operator decision.
-3. The optional 85/15 voter/proposer split and the fixed-supply penalty sink
-   (burn vs reserve/honest-pool) are not implemented; the current
-   `EpochRewardService` remains fee-pool-to-attesters.
+3. The optional 85/15 voter/proposer split is not implemented; the current
+   `EpochRewardService` remains fee-pool-to-attesters. The fixed-supply
+   penalty sink is implemented as a deterministic protocol-reserve transfer
+   for slashing and inactivity leaks.
 4. Delegation and pools (`plan/staking-delegation-design.md`) are not
    implemented.
 5. Production activation still requires operator approval, coordinated image

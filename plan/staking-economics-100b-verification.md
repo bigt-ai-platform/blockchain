@@ -29,6 +29,18 @@ Core economics and scheduling (`bigt-ai-core`):
   fail-closed behavior for missing points, duplicate signers, wrong points,
   tampered proofs, and bad ML-DSA signatures.
 
+Fixed-supply penalty transfer (`bigt-ai-servercore` / `bigt-ai-store`):
+- `PenaltySinkTest`: deterministic chain-derived reserve address and P2PKH
+  script.
+- `ValueRealLeakExitTest`: the reduced replacement bond plus the protocol
+  reserve output equal the burned bond value, and the reserve receives exactly
+  the leaked weight reduction.
+- `SlashConfirmingPositionTwoStoreDbTest`: refund, whistleblower reward and
+  reserve remainder sum to the seized bond value.
+- `SpentBondNotConfiscatedDbTest` and `UnwindAncestryReadFailureDbTest`:
+  no reserve output is minted for a zero seizure, and unwind removes the
+  reserve output alongside the refund and reporter rows.
+
 Server integration (`bigt-ai-servercore`):
 
 - `ActivationChurnLimitTest`, `AncestryChurnReplayTest`,
@@ -125,6 +137,18 @@ Result: passed (1,388 tests, 0 failures, 0 errors). The suite includes
 slot/chain epoch lag, the GHOST fork-choice weight read from that frozen
 snapshot, and the slashing-denominator immunity to local exit columns.
 
+Targeted fixed-supply penalty sink run:
+
+```bash
+DB_HOSTNAME=127.0.0.1 DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 \
+  mvn -q -pl bigt-ai-servercore -am \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dtest=PenaltySinkTest,ValueRealLeakExitTest,LeakRevertRestoresBondTest,LeakRecordDomainTest,SlashConfirmingPositionTwoStoreDbTest,SpentBondNotConfiscatedDbTest,UnwindAncestryReadFailureDbTest,SlashRefundClampTest,LeakBondHistoricalWeightTest \
+  test
+```
+
+Result: passed.
+
 Targeted server/core run after the balanced-schedule integration and bridge
 certificate addition:
 
@@ -159,7 +183,13 @@ PostgreSQL instance and distinct gossip/P2P ports isolated this run from other
 verification jobs sharing the host; the default ports and database names are
 unchanged for the committed tree. The same command was rerun after the
 frozen-seat consumer migration: **1,388 servercore tests, 0 failures, 0
-errors** and all reactor modules passed (18:04 min).
+errors** and all reactor modules passed (18:04 min). It was rerun again after
+the fixed-supply penalty-sink transfer: **1,389 servercore unit tests plus 16
+servercore integration tests, 0 failures, 0 errors**; all eight reactor
+modules succeeded (22:39 min; `bigt-ai-core` 590 tests with 8 skipped,
+`bigt-ai-bridge` 294, `layer0-server` 287 unit with 10 skipped plus 98
+integration with 1 skipped, `l1-order-server` 245 unit with 8 skipped plus 3
+integration, `l1-payment-server` 4, `l1-social-server` 62).
 
 ## 3. Not verified / intentionally deferred
 
@@ -173,9 +203,11 @@ errors** and all reactor modules passed (18:04 min).
 - Bridge full-list certificate wire/light-client integration is not switched
   to `BridgeCommitteeCertificate` yet; the certificate budget and `K` choice
   remain operator decisions.
-- The 0.5 BIG base fee is already in `MainNetParams`; the optional 85/15
-  voter/proposer split and the fixed-supply penalty sink (burn vs reserve or
-  honest-pool routing) are not activated.
+- The 0.5 BIG base fee is already in `MainNetParams`; the fixed-supply
+  penalty sink is implemented as a deterministic protocol-reserve transfer for
+  slashing and inactivity leaks. The optional 85/15 voter/proposer split is
+  still not implemented. Penalty-sink and fee-base changes still require
+  operator approval and a fresh genesis before production activation.
 - Delegation and pools are not implemented.
 - Fresh-genesis and production rollout procedures are operator work and were
   not exercised.
