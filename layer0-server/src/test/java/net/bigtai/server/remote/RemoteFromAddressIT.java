@@ -37,8 +37,8 @@ public class RemoteFromAddressIT extends RemoteTestBase {
 	protected static final Logger log = LoggerFactory.getLogger(RemoteFromAddressIT.class);
 
 	public RemoteFromAddressIT() {
-		// Token issuance is only allowed on token-enabled chains; L0 now rejects
-		// TOKEN_CREATION even on the test chain (see Layer0Params).
+		// This live address test targets the L1-order chain. L0 and L1-order
+		// both allow TOKEN_CREATION; the test continues to use the L1 harness.
 		contextRoot = l1Url;
 	}
 

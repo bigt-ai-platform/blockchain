@@ -4109,10 +4109,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 
 		// A stablecoin token is only valid on a chain that accepts the
-		// stablecoin policy block type (Track B: L1-order, plus the L0 test
-		// chain that mirrors its handlers). Production L0 and every other L1
-		// reject the creation itself; without this the "L0 does not allow
-		// stablecoin issuance" rule would exist only in documentation.
+		// stablecoin policy block type (Track B: L0 and L1-order). Chains
+		// without the policy block type reject the creation itself; without
+		// this capability gate the restriction would exist only in docs.
 		if (!StablecoinPolicySupport.stablecoinCreationAllowed(networkParameters, currentToken.getToken())) {
 			if (throwExceptions)
 				throw new InvalidTransactionDataException(
@@ -5051,10 +5050,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			return SolidityState.getFailState();
 
 		// A stablecoin token is only valid on a chain that accepts the
-		// stablecoin policy block type (Track B: L1-order, plus the L0 test
-		// chain that mirrors its handlers). Production L0 and every other L1
-		// reject the creation itself; without this the "L0 does not allow
-		// stablecoin issuance" rule would exist only in documentation.
+		// stablecoin policy block type (Track B: L0 and L1-order). Chains
+		// without the policy block type reject the creation itself; without
+		// this capability gate the restriction would exist only in docs.
 		if (!StablecoinPolicySupport.stablecoinCreationAllowed(networkParameters, currentToken.getToken())) {
 			if (throwExceptions)
 				throw new InvalidTransactionDataException(

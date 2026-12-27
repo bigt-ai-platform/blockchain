@@ -56,10 +56,10 @@ public class Layer0HandlerConfiguration {
 		register(BlockType.BLOCKTYPE_TOKEN_CREATION,
 				TokenCreationHandler::new);
 		register(BlockType.BLOCKTYPE_BEACON, RewardHandler::new);
-		// Stablecoin code is only consensus-relevant on a chain that accepts
-		// the policy block type (today Layer0TestParams; production L0 does
-		// not). Every other L0 keeps the original no-op TRANSFER handler and
-		// never registers the policy handler or pays for policy lookups.
+		// Stablecoin code is consensus-relevant on a chain that accepts the
+		// policy block type (production and test L0 both do). A parameter set
+		// without the policy type keeps the original no-op TRANSFER handler
+		// and never registers the policy handler or pays for policy lookups.
 		boolean stablecoinPolicy =
 				networkParameters.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STABLECOIN_POLICY);
 		if (stablecoinPolicy) {

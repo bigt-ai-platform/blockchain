@@ -36,8 +36,8 @@ public class RemoteTokenIT extends RemoteTestBase {
 	protected static final Logger log = LoggerFactory.getLogger(RemoteTokenIT.class);
 
 	public RemoteTokenIT() {
-		// Token creation is only allowed on token-enabled chains; L0 now rejects
-		// TOKEN_CREATION even on the test chain (see Layer0Params).
+		// Token creation is enabled on both L0 and L1-order; this live e2e
+		// uses the L1 harness for issuance and L0 for the token-list queries.
 		contextRoot = l1Url;
 	}
 

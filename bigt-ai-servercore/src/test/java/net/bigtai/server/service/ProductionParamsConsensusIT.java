@@ -2,7 +2,6 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -123,8 +122,10 @@ public class ProductionParamsConsensusIT {
         assertEquals(branchA.getHash(), reloaded.getHash(),
                 "production-parameter beacon identity round-trips after storage/reload");
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_BEACON));
-        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_TOKEN_CREATION),
-                "production L0 parameters prohibit L1 token creation");
+        assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_TOKEN_CREATION),
+                "production L0 parameters allow stablecoin token creation");
+        assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STABLECOIN_POLICY),
+                "production L0 parameters allow stablecoin policies");
     }
 
     private Block extend(Block from, long fromCl, long toCl, int salt) throws Exception {

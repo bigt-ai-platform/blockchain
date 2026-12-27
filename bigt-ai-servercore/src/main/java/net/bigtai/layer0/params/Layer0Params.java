@@ -7,16 +7,19 @@ import net.bigtai.params.MainNetParams;
 
 /**
  * Layer 0 {@link net.bigtai.params.NetworkParameters}: the minimal
- * settlement chain (payments, beacons, cross-tangle anchors, PoS lifecycle).
+ * settlement chain (payments, beacons, cross-tangle anchors, PoS lifecycle,
+ * and stablecoin issuance/policy).
  * A Layer 0 node (layer0-server) uses these parameters so
  * {@code ServiceBaseCheck.checkBlockBeforeSave} rejects every application or
- * Layer 1 block type (orders, contracts, user data/files/governance, token
- * issuance). See {@code LAYERING-PLAN.md}.
+ * L1-only block type (orders, contracts, user data/files/governance).
+ * See {@code LAYERING-PLAN.md}.
  *
- * <p>L0 no longer issues tokens: {@code BLOCKTYPE_TOKEN_CREATION} is removed
- * from the allowed set, so {@code signToken}, gossip/sync and local save all
- * reject it. Issuer assets live on the L1 chain that hosts them (for example
- * {@code OrderMatchL1Params}); L0 only carries BIG and wrapped/bridged value.
+ * <p>L0 accepts token creation and stablecoin policy blocks so stablecoins
+ * can be issued and governed on the settlement chain. The token capability
+ * gate in {@code ServiceBaseCheck} still requires the stablecoin policy block
+ * type for any token declaring {@code asset.class=stablecoin}; other L1-only
+ * asset classes (for example security tokens) remain unavailable because
+ * their typed block types are not in this allow-set.
  *
  * <p>Extends {@link MainNetParams} so genesis, address headers and difficulty
  * are identical to the main chain - only the allowed block-type set is
@@ -130,9 +133,10 @@ public class Layer0Params extends MainNetParams {
     }
 
     /**
-     * Minimal settlement set: genesis, payments, consensus, cross-chain
-     * anchors and PoS lifecycle. Application payload types (USERDATA, FILE,
-     * GOVERNANCE), asset issuance and stablecoin policy belong to L1 chains.
+     * Settlement plus stablecoin issuance: genesis, payments, consensus,
+     * cross-chain anchors, PoS lifecycle, token creation and stablecoin policy.
+     * Other application payload types (USERDATA, FILE, GOVERNANCE) and
+     * L1-only action types remain outside L0.
      */
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
@@ -143,6 +147,8 @@ public class Layer0Params extends MainNetParams {
                 BlockType.BLOCKTYPE_CROSSTANGLE,
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
-                BlockType.BLOCKTYPE_EXIT);
+                BlockType.BLOCKTYPE_EXIT,
+                BlockType.BLOCKTYPE_TOKEN_CREATION,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY);
     }
 }

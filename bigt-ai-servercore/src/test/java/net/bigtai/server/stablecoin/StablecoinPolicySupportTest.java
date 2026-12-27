@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.util.EnumSet;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ import net.bigtai.core.TXReward;
 import net.bigtai.core.UserData;
 import net.bigtai.layer0.params.Layer0Params;
 import net.bigtai.layer0.params.Layer0TestParams;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.base.ReferenceVerdicts;
 import net.bigtai.store.BlockStoreInterface;
@@ -63,19 +65,27 @@ class StablecoinPolicySupportTest {
     }
 
     @Test
-    void l0RejectsStablecoinCreationOnProductionAndTestParams() {
+    void l0AcceptsStablecoinCreationOnProductionAndTestParams() {
         Token stablecoin = tokenWithClass(StablecoinPolicySupport.ASSET_CLASS_STABLECOIN);
         Token utility = tokenWithClass("utility");
 
-        // Neither production L0 nor the L0 test chain lists
+        // Production L0 and the L0 test chain both list TOKEN_CREATION and
         // BLOCKTYPE_STABLECOIN_POLICY.
-        assertFalse(StablecoinPolicySupport.stablecoinCreationAllowed(new Layer0Params(), stablecoin));
-        assertFalse(StablecoinPolicySupport.stablecoinCreationAllowed(new Layer0TestParams(), stablecoin));
+        assertTrue(StablecoinPolicySupport.stablecoinCreationAllowed(new Layer0Params(), stablecoin));
+        assertTrue(StablecoinPolicySupport.stablecoinCreationAllowed(new Layer0TestParams(), stablecoin));
         // Default/test params accept every block type (L1-order uses the same
         // policy type explicitly).
         assertTrue(StablecoinPolicySupport.stablecoinCreationAllowed(new TestParams(), stablecoin));
         // A non-stablecoin token is unaffected on every chain.
         assertTrue(StablecoinPolicySupport.stablecoinCreationAllowed(new Layer0Params(), utility));
+        // A chain without the stablecoin policy block type still rejects it.
+        NetworkParameters noPolicy = new TestParams() {
+            @Override
+            public EnumSet<BlockType> getAllowedBlockTypes() {
+                return EnumSet.of(BlockType.BLOCKTYPE_TRANSFER);
+            }
+        };
+        assertFalse(StablecoinPolicySupport.stablecoinCreationAllowed(noPolicy, stablecoin));
     }
 
     private Token tokenWithClass(String assetClass) {

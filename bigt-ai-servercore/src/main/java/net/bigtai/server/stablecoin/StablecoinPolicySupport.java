@@ -68,8 +68,9 @@ public final class StablecoinPolicySupport {
 
     /**
      * A stablecoin token may only be created on a chain that accepts the
-     * stablecoin policy block type. Production L0 and every L1 except
-     * L1-order exclude that type, so they reject the creation itself.
+     * stablecoin policy block type. L0 and L1-order include that type, so
+     * stablecoin issuance and policy are available there; chains without it
+     * reject the creation itself.
      */
     public static boolean stablecoinCreationAllowed(NetworkParameters params, Token token) {
         if (!isStablecoinToken(token)) {

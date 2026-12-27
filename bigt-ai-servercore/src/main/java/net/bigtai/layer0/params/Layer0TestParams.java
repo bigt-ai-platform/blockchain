@@ -83,9 +83,9 @@ public class Layer0TestParams extends TestParams {
     }
 
     /**
-     * Same minimal settlement set as production L0. Tests that need token
-     * creation, user data or stablecoin policies must run against the L1 chain
-     * that hosts those block types, not against the L0 test harness.
+     * Same allow-set as production L0, including token creation and stablecoin
+     * policy. Tests that need user data or other L1-only application types must
+     * run against the L1 chain that hosts those block types.
      */
     @Override
     public EnumSet<BlockType> getAllowedBlockTypes() {
@@ -96,6 +96,8 @@ public class Layer0TestParams extends TestParams {
                 BlockType.BLOCKTYPE_CROSSTANGLE,
                 BlockType.BLOCKTYPE_STAKE,
                 BlockType.BLOCKTYPE_SLASHING,
-                BlockType.BLOCKTYPE_EXIT);
+                BlockType.BLOCKTYPE_EXIT,
+                BlockType.BLOCKTYPE_TOKEN_CREATION,
+                BlockType.BLOCKTYPE_STABLECOIN_POLICY);
     }
 }

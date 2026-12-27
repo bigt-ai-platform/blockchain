@@ -29,6 +29,7 @@ import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.service.base.ServiceBaseConfirmation;
 import net.bigtai.server.service.base.handler.BlockTypeHandler;
 import net.bigtai.server.service.base.handler.SolidityContext;
+import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.store.BlockStoreInterface;
 
 public class L0AnchorHandler implements BlockTypeHandler {
@@ -185,6 +186,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                     }
                 }
                 Coin coin = prevOut.getValue();
+                rejectStablecoinValue(coin.getTokenid(), store, branchAnchor);
                 valueIn.merge(Utils.HEX.encode(coin.getTokenid()), coin, Coin::add);
             }
             for (TransactionOutput out : tx.getOutputs()) {
@@ -192,6 +194,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 if (coin.signum() < 0) {
                     throw new BlockInvalidException("CROSSTANGLE output value is negative");
                 }
+                rejectStablecoinValue(coin.getTokenid(), store, branchAnchor);
                 valueOut.merge(Utils.HEX.encode(coin.getTokenid()), coin, Coin::add);
             }
             // No zero-input value creation (the unauthenticated arbitrary-mint vector).
@@ -263,6 +266,26 @@ public class L0AnchorHandler implements BlockTypeHandler {
                 // against the confirming beacon's reward ancestry, so every
                 // node reaches the same verdict with different local rows.
             }
+        }
+    }
+
+    /**
+     * The v1 L0/L1 bridge carries BIG only. L0 can now host stablecoin token
+     * creation, so reject a stablecoin on either side of a CROSSTANGLE message
+     * here as well as in the L1 handler. Classification uses the confirmed
+     * first issuance on the branch so a later reissue cannot strip the label.
+     */
+    private void rejectStablecoinValue(byte[] tokenid, BlockStoreInterface store, Sha256Hash branchAnchor)
+            throws BlockStoreException {
+        if (tokenid == null || store == null) {
+            return;
+        }
+        String hex = Utils.HEX.encode(tokenid);
+        if (NetworkParameters.BIGT_AI_TOKENID_STRING.equals(hex)) {
+            return;
+        }
+        if (StablecoinPolicySupport.isStablecoinTokenIdOnAncestry(store, hex, branchAnchor)) {
+            throw new BlockInvalidException("Track B stablecoin cannot cross the bridge: " + hex);
         }
     }
 

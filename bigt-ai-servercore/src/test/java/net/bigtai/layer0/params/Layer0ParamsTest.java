@@ -16,9 +16,9 @@ import net.bigtai.core.BlockType;
 class Layer0ParamsTest {
 
     @Test
-    void layer0IsMinimalSettlementOnly() {
+    void layer0AllowsSettlementAndStablecoinIssuanceOnly() {
         Layer0Params params = new Layer0Params();
-        // Core settlement types.
+        // Core settlement types plus stablecoin issuance/policy.
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_INITIAL));
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_TRANSFER));
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_BEACON));
@@ -26,13 +26,16 @@ class Layer0ParamsTest {
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STAKE));
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_SLASHING));
         assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_EXIT));
+        assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_TOKEN_CREATION));
+        assertTrue(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STABLECOIN_POLICY));
         // Application payload types are L1 concerns.
         assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_USERDATA));
         assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_FILE));
         assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_GOVERNANCE));
-        // No asset issuance / stablecoin policy on production L0.
-        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_TOKEN_CREATION));
-        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_STABLECOIN_POLICY));
+        // L1-only action types stay outside the settlement allow-set.
+        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_ORDER_OPEN));
+        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_EVM_DEPLOY));
+        assertFalse(params.getAllowedBlockTypes().contains(BlockType.BLOCKTYPE_SECURITY_ACTION));
     }
 
     @Test

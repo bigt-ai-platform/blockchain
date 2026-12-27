@@ -48,9 +48,9 @@ import net.bigtai.wallet.Wallet;
  * transfer from the issuer is rejected and never credits the recipient, then
  * verifies the allowed holder can still transfer.</p>
  *
- * <p>Runs against the live <b>L1-order</b> chain: Track B tokens and policies
- * are only valid there; L0 (production and test) allows neither token
- * creation nor the policy block type. Run through the remote harness:</p>
+ * <p>Runs against the live <b>L1-order</b> chain. Track B tokens and policies
+ * are valid on L0 and L1-order; this existing live e2e keeps using the
+ * L1-order harness. Run through the remote harness:</p>
  * <pre>
  * STABLECOIN_E2E=true SKIP_PREDICTION=1 \
  *   helper/fulltest/remote.sh net.bigtai.server.remote.RemoteStablecoinIT
@@ -62,8 +62,8 @@ public class RemoteStablecoinIT extends RemoteTestBase {
     private static final Logger log = LoggerFactory.getLogger(RemoteStablecoinIT.class);
 
     public RemoteStablecoinIT() {
-        // Track B tokens live on L1-order; L0 no longer allows token creation
-        // or stablecoin policies (not even on the L0 test chain).
+        // This existing live e2e targets L1-order; L0 also allows Track B
+        // token creation and stablecoin policies.
         contextRoot = l1Url;
     }
 
