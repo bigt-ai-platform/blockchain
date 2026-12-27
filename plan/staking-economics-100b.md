@@ -830,6 +830,18 @@ list for this plan.
   below a slot epoch. The read path's lazy derivation now applies the same
   lease-aware bootstrap/transition instead of returning an unseated active
   list.
+- **Consensus consumers.** `SlotService.seatValidatorsForEpoch` resolves the
+  frozen seat snapshot for a chain epoch from the branch's last beacon at or
+  below the epoch end, using the writer's slot-keyed boundary row (with lazy
+  lease derivation when the row is absent). Finality and inactivity weights
+  (`CasperService`), reward recipients and the reward stake cap
+  (`ServiceBaseCheck`), the slashing correlation denominator (`StakeService`),
+  withdrawal/activation churn counts (`StakeService`, `AncestryFold`,
+  `PosTransitionService`) and GHOST/fork-choice weights and validator counts
+  (`GhostService`, `ServiceVerifyReward`, `BlockStoreService`) now read that
+  one seat set instead of the stake-ranked active set. Branch-derived
+  membership is copied with local mutable exit/slash flags cleared so a node's
+  own apply position cannot shrink a frozen seat set.
 - **Balanced attestation scheduling.** `AttestationSchedule` assigns seats to
   slots round-robin with a deterministic permutation, giving exact balance
   when `seats % slotsPerEpoch == 0`, with a hash-per-key legacy slot for
@@ -859,11 +871,11 @@ list for this plan.
 These items remain deliberately out of the current change and are required
 before activation:
 
-1. `SlotService` consumers, reorg/branch paths, and snapshot-based seat
-   evolution need end-to-end verification against a real store. Older
-   finality/slashing/reward paths that read the store's stake-ranked active
-   set directly should be migrated to the same seat snapshot before
-   activation.
+1. Real-store end-to-end reorg/branch verification of seat evolution remains
+   before activation. The finality, inactivity, reward, slashing-denominator,
+   churn-count and fork-choice consumers now read the frozen seat snapshot
+   through `SlotService.seatValidatorsForEpoch`; unit tests cover chain-vs-slot
+   epoch resolution and a frozen-snapshot consumer read.
 2. `BridgeLightClientCommitments` / `BridgeBootstrapSupport` and light-client
    certificate verification still use the legacy full-list certificate
    format. `BridgeValidatorSetTree` and `BridgeCommitteeCertificate` are

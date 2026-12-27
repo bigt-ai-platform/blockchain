@@ -111,6 +111,20 @@ mvn -q -pl bigt-ai-core test
 
 Result: passed.
 
+Full servercore suite after migrating finality, leak, reward, slashing,
+churn-count and fork-choice consumers to `SlotService.seatValidatorsForEpoch`:
+
+```bash
+DB_HOSTNAME=127.0.0.1 DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 \
+  mvn -B -pl bigt-ai-servercore \
+  -Dgossip.port=29193 -Dpeer.udpPort=29403 -Dpeer.tcpPort=29404 test
+```
+
+Result: passed (1,388 tests, 0 failures, 0 errors). The suite includes
+`ElectionSnapshotReadPathTest` cases proving frozen-seat lookup across a
+slot/chain epoch lag, the GHOST fork-choice weight read from that frozen
+snapshot, and the slashing-denominator immunity to local exit columns.
+
 Targeted server/core run after the balanced-schedule integration and bridge
 certificate addition:
 
@@ -143,15 +157,19 @@ Result: passed. All reactor modules succeeded (`bigt-ai-core`,
 `l1-order-server`, `l1-payment-server`, `l1-social-server`). A dedicated
 PostgreSQL instance and distinct gossip/P2P ports isolated this run from other
 verification jobs sharing the host; the default ports and database names are
-unchanged for the committed tree.
+unchanged for the committed tree. The same command was rerun after the
+frozen-seat consumer migration: **1,388 servercore tests, 0 failures, 0
+errors** and all reactor modules passed (18:04 min).
 
 ## 3. Not verified / intentionally deferred
 
 - Live consensus paths use the balanced schedule; a multi-node network test
   and activation drill are still required before any production cut.
-- Reorg/branch behavior of seat snapshots against a real store is not yet
-  covered end to end, and older finality/slashing/reward store reads still
-  use the stake-ranked active set rather than the frozen seat snapshot.
+- Real-store end-to-end reorg/branch verification of seat-snapshot evolution
+  is still required before activation. Finality, inactivity, reward,
+  slashing-denominator, churn-count and fork-choice consumers now read the
+  frozen seat snapshot (unit tests cover chain-vs-slot epoch lookup, the
+  GHOST consumer, and local-exit immunity of the slashing denominator).
 - Bridge full-list certificate wire/light-client integration is not switched
   to `BridgeCommitteeCertificate` yet; the certificate budget and `K` choice
   remain operator decisions.
