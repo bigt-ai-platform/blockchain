@@ -827,37 +827,52 @@ list for this plan.
 - **Seat snapshots.** `SlotService` validator snapshots carry
   `leaseEndEpoch` as a fifth field and derive seat snapshots from the prior
   branch-keyed seat list. `RandaoService` can locate the boundary beacon at or
-  below a slot epoch.
+  below a slot epoch. The read path's lazy derivation now applies the same
+  lease-aware bootstrap/transition instead of returning an unseated active
+  list.
 - **Balanced attestation scheduling.** `AttestationSchedule` assigns seats to
   slots round-robin with a deterministic permutation, giving exact balance
-  when `seats % slotsPerEpoch == 0`, plus `AttestationData` overloads.
+  when `seats % slotsPerEpoch == 0`, with a hash-per-key legacy slot for
+  sparse sets below one full round, plus `AttestationData` overloads.
+  `AttestationScheduleService` resolves the cached epoch view from the frozen
+  seat snapshot and the boundary-hash epoch seed; duty signing, P2P relay,
+  `CasperService.processVote`, embedded-attestation validation and proposer
+  embedding, and slashing-evidence checks all validate against that view.
 - **Bridge full-set commitment.** `BridgeValidatorSetCommitment.MAX_VALIDATORS`
   is raised to 1024. `BridgeValidatorSetTree` provides Merkle-sum full-set
   leaves, quorum/recommended `k` constants, and weighted point sortition.
+  `BridgeCommitteeCertificate` adds the bounded header/entry certificate
+  verifier over that root (leaf interval, claimed points, ML-DSA signature,
+  distinct-point quorum, duplicate/fail-closed checks).
   `BridgeProofService` stays fail-closed at 64 full-list signers.
+- **Fee base.** The fee-market work already in the tree sets `MainNetParams` to
+  `FeeSchedule.V1_BASE_FEE` (0.5 BIG) with the v1 schedule active, so no new
+  fee base change is needed here. V1 rewards remain 100% to attesting voters
+  (the plan explicitly allows voter-only v1); the optional 85/15 proposer
+  split and the penalty sink/reserve decision remain operator choices.
 - **Public documentation.** `blockchain.md` describes the 1M BIG bond, 1024
   seats, 32M BIG effective cap, lease/hysteresis, correlated slashing, fixed
-  supply and the 0.5 BIG v1 fee target.
+  supply, the balanced attestation schedule and the 0.5 BIG v1 fee target.
 
-### 11.2 Not yet wired into live consensus paths
+### 11.2 Remaining work before activation
 
 These items remain deliberately out of the current change and are required
 before activation:
 
-1. Production proposer/duty/relay/Casper paths still call the legacy
-   `AttestationData.assignedSlot(pubkey, epoch, slotsPerEpoch)` hash rule.
-   Accepting the balanced schedule is a consensus rule change and needs the
-   matching validation update in `CasperService` plus all duty consumers.
-2. `SlotService` consumers, reorg/branch paths, and snapshot-based seat
-   evolution need end-to-end verification against a real store.
-3. `BridgeLightClientCommitments` / `BridgeBootstrapSupport` and light-client
+1. `SlotService` consumers, reorg/branch paths, and snapshot-based seat
+   evolution need end-to-end verification against a real store. Older
+   finality/slashing/reward paths that read the store's stake-ranked active
+   set directly should be migrated to the same seat snapshot before
+   activation.
+2. `BridgeLightClientCommitments` / `BridgeBootstrapSupport` and light-client
    certificate verification still use the legacy full-list certificate
-   format. `BridgeValidatorSetTree` is a primitive only until that format is
-   replaced and every node is upgraded together.
-4. Reward policy changes (0.5 BIG base fee, 85/15 voter/proposer split, fee
-   sink and recipient cap) are not implemented. The current
+   format. `BridgeValidatorSetTree` and `BridgeCommitteeCertificate` are
+   primitives only until that format is replaced and every node is upgraded
+   together; certificate budget/`K` remains an operator decision.
+3. The optional 85/15 voter/proposer split and the fixed-supply penalty sink
+   (burn vs reserve/honest-pool) are not implemented; the current
    `EpochRewardService` remains fee-pool-to-attesters.
-5. Delegation and pools (`plan/staking-delegation-design.md`) are not
+4. Delegation and pools (`plan/staking-delegation-design.md`) are not
    implemented.
-6. Production activation still requires operator approval, coordinated image
+5. Production activation still requires operator approval, coordinated image
    rollout, and a fresh genesis.

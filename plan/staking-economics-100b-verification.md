@@ -18,9 +18,16 @@ Core economics and scheduling (`bigt-ai-core`):
   transitions.
 - `ActiveValidatorCapTest`: cap selection and ordering.
 - `AttestationScheduleTest`: exact round-robin balance when seats are a
-  multiple of slots per epoch, deterministic permutation, and edge cases.
+  multiple of slots per epoch, deterministic permutation, sparse-set
+  compatibility, and edge cases.
+- `AttestationScheduleServiceTest`: server resolver uses the frozen seat view,
+  balances a full 8-seat/8-slot set exactly, binds authenticity to the
+  scheduled slot, and derives deterministic boundary/epoch seeds.
 - `BridgeValidatorSetTreeTest`: full-set Merkle-sum root, quorum/recommended
   `k` constants, and weighted point sortition.
+- `BridgeCommitteeCertificateTest`: quorum certificate verification and
+  fail-closed behavior for missing points, duplicate signers, wrong points,
+  tampered proofs, and bad ML-DSA signatures.
 
 Server integration (`bigt-ai-servercore`):
 
@@ -29,11 +36,43 @@ Server integration (`bigt-ai-servercore`):
   correlation windows.
 - `ElectionSnapshotDomainTest`, `ElectionSnapshotReadPathTest`,
   `ValidatorSnapshotRevealCommitmentTest`: snapshot fields including
-  `leaseEndEpoch` and seat snapshots.
+  `leaseEndEpoch`, seat snapshots, and lazy derived snapshots with lease
+  state.
 - `BridgeBootstrapSupportTest`: genesis validator weights and bridge bootstrap
   fixtures.
+- Vote intake, embedded-attestation, duty, and slashing paths:
+  `AttestationByteBoundsPathsTest`, `BridgeSidecarVoteIntakeTest`,
+  `CasperFutureSlotVoteTest`, `CasperVoteFloodTest`, `P2PRelayVoteKeyTest`,
+  `EmbeddableAttestationsTest`, `EmbeddedAttestationAgeTest`,
+  `EmbeddedAttestationCacheTest`, `EmbeddedAttestationListCollisionTest`,
+  `BeaconBridgeSidecarVoteValidationTest`, `BlockInvalidVerdictEndToEndTest`,
+  `BridgeSidecarLifecycleTest`, `BridgeSidecarSlashAnchorParityTest`,
+  `ChainEquivocatorBranchScopeTest`, `IntraBeaconLifecycleConflictTest`,
+  `NoopSlashLifecycleFactTest`, `PrunedAnchorSeedWeightTest`,
+  `StoreReadFailureDefersSolidityTest`, `TransitionRetryDurabilityTest`,
+  `VerificationCacheContextIsolationTest`.
 - `ActiveValidatorCapFinalityDbTest`, `ActiveValidatorCapDbTest`,
-  `BootstrapProposerCapDbTest`: database-backed admission and finality checks.
+  `BootstrapProposerCapDbTest`, `SlashConfirmingPositionTwoStoreDbTest`,
+  `SlashRefundClampTest`, `RefundPayeeTest`, `SpentBondNotConfiscatedDbTest`,
+  `TwoNodeConvergenceDbTest`: database-backed admission, finality, slashing,
+  refund and convergence checks with the new minimum bond.
+
+The database fixtures were rebased from legacy small amounts to
+`StakeWeights.MIN_STAKE` (and from the old one-join/one-exit churn cap to the
+shared minimum churn of 4) so the tests exercise the implemented 100B seat
+economics instead of silently producing empty active sets.
+
+Layer 0 integration fixtures (`layer0-server`) were rebased to the same seat
+rules:
+
+- `GenesisGateMatrixIT`: epoch-0 joins are bounded by the minimum churn limit
+  of 4, so all four real STAKE blocks apply immediately alongside the genesis
+  seed and none is deferred.
+- `AttestationStallReproIT` and the shared test harness
+  `RewardService.ensureTestProposer`: the 10-epoch, no-attestation chains run
+  the inactivity leak, so bootstrap and test validators are funded at
+  `StakeWeights.MAX_EFFECTIVE_BALANCE`; a minimum-sized deposit is leaked
+  below the active-set minimum and loses the only proposer mid-test.
 
 Bridge fail-closed behavior (`bigt-ai-bridge`):
 
@@ -72,6 +111,17 @@ mvn -q -pl bigt-ai-core test
 
 Result: passed.
 
+Targeted server/core run after the balanced-schedule integration and bridge
+certificate addition:
+
+```bash
+mvn -q -Dsurefire.failIfNoSpecifiedTests=false \
+  -pl bigt-ai-servercore -am test \
+  -Dtest=BridgeCommitteeCertificateTest,BridgeValidatorSetTreeTest,AttestationScheduleTest,AttestationScheduleServiceTest,ElectionSnapshotReadPathTest,BridgeSidecarVoteIntakeTest,EmbeddedAttestationCacheTest,EmbeddableAttestationsTest
+```
+
+Result: passed.
+
 Repo guards:
 
 ```bash
@@ -81,19 +131,33 @@ mvn -q -DskipTests package
 
 Result: passed.
 
-`mvn -B verify` with PostgreSQL-backed tests is not claimed here; it requires
-the database environment described in `AGENTS.md` and must be run before any
-activation decision.
+Full `mvn -B verify` with PostgreSQL-backed tests:
+
+```bash
+DB_HOSTNAME=127.0.0.1 DB_PORT=55432 DB_USERNAME=root DB_PASSWORD=test1234 \
+  mvn -B -Dgossip.port=29093 -Dpeer.udpPort=29303 -Dpeer.tcpPort=29304 verify
+```
+
+Result: passed. All reactor modules succeeded (`bigt-ai-core`,
+`bigt-ai-servercore`, `bigt-ai-bridge`, `layer0-server`,
+`l1-order-server`, `l1-payment-server`, `l1-social-server`). A dedicated
+PostgreSQL instance and distinct gossip/P2P ports isolated this run from other
+verification jobs sharing the host; the default ports and database names are
+unchanged for the committed tree.
 
 ## 3. Not verified / intentionally deferred
 
-- Live consensus paths still use the legacy assigned-slot rule and legacy
-  full-list bridge certificates. Their balanced-schedule and full-set-tree
-  integrations have no end-to-end network test yet.
+- Live consensus paths use the balanced schedule; a multi-node network test
+  and activation drill are still required before any production cut.
 - Reorg/branch behavior of seat snapshots against a real store is not yet
-  covered end to end.
-- Fee/reward policy changes (0.5 BIG base fee, 85/15 split, sink behavior)
-  are not implemented, so there is nothing to verify for them.
+  covered end to end, and older finality/slashing/reward store reads still
+  use the stake-ranked active set rather than the frozen seat snapshot.
+- Bridge full-list certificate wire/light-client integration is not switched
+  to `BridgeCommitteeCertificate` yet; the certificate budget and `K` choice
+  remain operator decisions.
+- The 0.5 BIG base fee is already in `MainNetParams`; the optional 85/15
+  voter/proposer split and the fixed-supply penalty sink (burn vs reserve or
+  honest-pool routing) are not activated.
 - Delegation and pools are not implemented.
 - Fresh-genesis and production rollout procedures are operator work and were
   not exercised.

@@ -165,6 +165,9 @@ Eligible validators are selected by stake rank with a 256-epoch seat lease,
 5% incumbent hysteresis and bounded per-epoch churn rather than first-come
 admission. Validators can be penalized if they misbehave (e.g., signing
 conflicting blocks); correlated slashing spans the full withdrawal delay.
+Attestation duties use a deterministic, epoch-seeded round-robin schedule
+over the frozen seat set, so the active validators spread evenly across an
+epoch's slots instead of overflowing the per-beacon attestation cap.
 
 ### How finality works
 

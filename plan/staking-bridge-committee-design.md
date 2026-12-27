@@ -1,7 +1,13 @@
 # Bridge Full-Set Commitment and Committee Design
 
-Companion to `plan/staking-economics-100b.md` section 6. Status: **design only;
-no code, consensus or deployment change.**
+Companion to `plan/staking-economics-100b.md` section 6. Status: **core
+primitives implemented in the tree; not activated.** The commitment cap is
+1,024, `BridgeValidatorSetTree` provides the Merkle-sum full-set root and
+weighted point sortition, and `BridgeCommitteeCertificate` verifies a bounded
+point-sortition certificate against that root. Still pending: replacing the
+bridge light-client/sidecar certificate wire format (the legacy full-list
+path stays fail-closed at 64 signers), the proof-budget/`K` operator choice,
+and any optional bridge double-sign slashing rule.
 
 The 1,024-validator consensus set cannot keep the current
 `BridgeValidatorSetCommitment.MAX_VALIDATORS = 64`; that constant is the

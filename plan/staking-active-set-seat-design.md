@@ -1,8 +1,14 @@
 # Active-Set Seat Selection Design
 
-Companion to `plan/staking-economics-100b.md`. Status: **design only; no code
-or consensus change.** This replaces the FIFO `StakeWeights.capActiveValidators`
-rule when the active set moves from 64 to 1,024 seats.
+Companion to `plan/staking-economics-100b.md`. Status: **core state machine
+implemented in the tree; not activated.** `StakeWeights` now has the 1,024-seat
+constants, stake-ranked admission and deterministic lease/churn transition;
+`SlotService` freezes lease-bearing seat snapshots and its lazy read path
+derives seats. Still pending before activation: migrating the remaining
+finality/slashing/reward store reads to the same frozen seat snapshot and
+end-to-end reorg verification. This replaces the FIFO
+`StakeWeights.capActiveValidators` rule when the active set moves from 64 to
+1,024 seats.
 
 Parameters fixed by the parent plan:
 
