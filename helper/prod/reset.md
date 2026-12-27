@@ -377,6 +377,69 @@ fresh peg-in) before the bridge is reopened.
 
 ---
 
+### Token state on ORDER after the cut
+
+L0 cannot carry token creation blocks or token UTXOs: production
+`Layer0Params` excludes `BLOCKTYPE_TOKEN_CREATION`, and the L0 `GENESIS_CSV`
+path mints only BIG. ORDER genesis likewise mints only the BIG bootstrap
+distribution. Token creation blocks and their UTXOs are therefore **not**
+genesis init state; they must be recreated as normal `TOKEN_CREATION` blocks
+after the fresh ORDER chain is running.
+
+The existing snapshot helper can preserve the current non-BIG token state:
+
+1. Before destroying the old ORDER chain, take a peer-checked snapshot from
+   the old ORDER nodes:
+
+   ```bash
+   ORDER_RESET_SNAPSHOT_DIR=<dir> helper/prod/prod-order-reset.sh snapshot
+   ```
+
+   It records the latest confirmed token creation metadata, multisign sets,
+   all token block references needed for domain parents, and the exact
+   confirmed unspent non-BIG outputs (`tokens.tsv`, `token_blocks.tsv`,
+   `multisignaddress.tsv`, `token_utxos.tsv`). The snapshot must be retained
+   outside the databases that the reset drops.
+
+2. Run the coordinated L0+ORDER+SOCIAL cut, stake the fresh ORDER validators,
+   and make sure the fresh ORDER chain has a confirmed beacon and a fee wallet
+   with enough fresh BIG for the current v1 fee schedule. Do not carry old BIG
+   across the cut.
+
+3. Recreate the tokens on the fresh ORDER chain with the issuer tokenid keys,
+   domain authority keys and fee key:
+
+   ```bash
+   ORDER_RESET_SIGNER_KEYS='<wallet-or-keystore specs>' \
+   ORDER_RESET_FEE_KEY='<fee key spec>' \
+     helper/prod/prod-order-reset.sh carryover --snapshot-dir <dir>
+   ```
+
+   The tool submits one fresh index-0 `TOKEN_CREATION` block per token,
+   parents before children, with the exact unspent output scripts and amounts,
+   then verifies that the confirmed token id set and non-BIG UTXO multiset
+   match the snapshot.
+
+Caveats:
+
+- `prod-order-reset.sh reset` is still retired. Only `snapshot`, `carryover`
+  and `verify` are usable; the new coordinated reset still uses
+  `prod-order.sh reset --yes` with `ORDER_RESET_WITH_L0=true` and
+  `ORDER_RESET_KEEP_BIG=0`.
+- Recreating a token is not a genesis carry-over and does not preserve old BIG
+  or old bridge locks. The fee wallet must be funded from the fresh L0.
+- The snapshot carries the current token metadata and unspent outputs, not
+  every historical token creation block and not stablecoin policy blocks or
+  security-action history. If any token depends on `BLOCKTYPE_STABLECOIN_POLICY`,
+  snapshot and reapply those policies explicitly before reopening transfers.
+- A token block must fit the maximum block size; a token with too many UTXOs
+  cannot be recreated in one block and needs a different migration plan.
+- The tool requires the issuer tokenid key plus a domain authority key for
+  each token. Without those keys, token recreation cannot run; plan the
+  off-chain holder migration before resetting.
+
+---
+
 ## 6. Genesis payout ceremony (fresh L0 has no funded wallets)
 
 A key-mode reset mints the whole supply to the ceremony 2-of-3 multisig —
