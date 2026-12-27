@@ -1336,3 +1336,26 @@ from agent work. No consensus acceptance rule or schema changed.
   rerun; no production deployment, fresh-genesis cut or deployed-stack drill
   was performed. `BridgeLightClientDrillDbTest` ran against PostgreSQL and
   passed.
+
+## Thirtieth pass (2026-12-27): latest review findings 1-2 addressed
+
+Baseline: `71e4de2a4` plus unrelated working-tree changes and this pass's
+bridge edits. No production deployment, fresh-genesis cut, image push or
+deployed-stack drill was run from agent work. No consensus acceptance rule or
+schema changed.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** C1 light-client anchor verification could still be starved by promoting the last-checked row to the front (endpoint-controlled `l1Height` ordering + hash-reset rotation), and foreign-chain rows entered the budget | `AnchorWatcherService` filters rows to this chain before ordering/budgeting, drops the endpoint-height sort and hash-reset cursor, and schedules by its own per-candidate state: established identities first, then least-recently-attempted pass, first-seen pass and a stable per-row identity key. A promoted/replaced row is a new identity behind established rows. Tests: `AnchorWatcherLightClientTest` (7: promoted-last-checked-hash every pass, foreign-chain filter, plus bounded adoption for existing flood/changing-hash cases). Mutations: restoring `l1Height` ordering failed `promotingTheLastCheckedHashToTheFrontEveryPassCannotStarveTheHonestRow`; removing the chain filter failed `rowsForAnotherChainAreDroppedBeforeTheVerificationBudget`. |
+| **2 (medium)** C5 recovery bootstrap was only usable on a fresh store because `assertStoredBootstrapMatches` refused every changed marker/current/snapshot | `BridgeLightClientStore.storedBootstrapMismatch` now accepts a strictly newer recovery bootstrap on an existing store when no persisted state at its epoch conflicts and no proven state is ahead of it; same-epoch forks, backward moves after an advance and recovery epochs behind a proven state remain refused. The startup preflight then pins the new marker. Operator procedure documented in `helper/prod/reset.md` "Recovery bootstrap advance" and `helper/prod/reset-order.md`. Tests: `BridgeBootstrapStartupTest` (11: stale store starts with recovery epoch 5 and verifies a proof from it, same-epoch fork and backward advance refused, branch-state conflict refused, bootstrap behind proven state refused). Mutation: restoring the old marker refusal failed `staleStoreStartsWithNewerRecoveryBootstrapAndVerifiesAProofFromIt`. |
+
+### Verification (this pass)
+
+- `mvn -q -pl bigt-ai-bridge -Dtest='AnchorWatcherLightClientTest,BridgeBootstrapStartupTest' test` -> 18 tests, 0 failures (7 + 11).
+- Broader targeted run including all `AnchorWatcher*` tests, `BridgeBootstrapStartupDbTest` (real PostgreSQL), `BridgeCheckpointBootstrapRecoveryTest`, `BridgeLightClientStoreTest` and `BridgeLightClientProducerTest` -> 0 failures.
+- `mvn -q -pl bigt-ai-bridge test` -> 288 tests, 0 failures, 0 errors, 0 skipped (includes `BridgeBootstrapStartupDbTest` on PostgreSQL).
+- `mvn -q -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -B -Pcontract verify` with PostgreSQL: core 571 tests passed (8 skipped); the run then hit an unrelated `bigt-ai-servercore` failure in `LeakTopUpSlashTest#aClampedLeakRetriesAfterACrashWithoutOverRestoring` (the file is not touched by this review; it passes in isolation) before the bridge/later modules ran. A second full run was stopped when unrelated concurrent working-tree edits changed `bigt-ai-core`/`bigt-ai-servercore` sources and produced unrelated servercore failures (`OrderFillValueTest` missing `OrderBookEvents`, fee/order/sync tests). The bridge module suite above passed separately.
+- No script changed, so `helper/prod/reset-guards-test.sh` was not rerun. C6/C7/C8 remain open.

@@ -1522,27 +1522,41 @@ public final class BridgeLightClientStore {
         if (marker != null && marker.length > 0) {
             try {
                 BridgeLightClientState stored = decode(marker);
-                return sameBootstrap(stored, configured) ? null
-                        : describeBootstrap(stored);
+                if (sameBootstrap(stored, configured)) {
+                    return null;
+                }
+                if (stored.getEpoch() >= configured.getEpoch()) {
+                    return stored.getEpoch() == configured.getEpoch()
+                            ? describeBootstrap(stored)
+                            : describeBootstrap(stored)
+                                    + " (bootstrap epoch cannot move backwards)";
+                }
+                // C5 (latest review): configured epoch is strictly newer than
+                // the stored bootstrap marker. This is the controlled recovery
+                // path for a light client older than the withdrawal delay; the
+                // remaining checks below reject any conflict with proven state.
             } catch (Exception malformed) {
                 return "<unreadable stored bootstrap marker>";
             }
         }
+        StoredBootstrapCheck check = new StoredBootstrapCheck(configured);
         byte[] currentRaw = store.getPosState(SERVICE, currentKey(sourceChainId));
         if (currentRaw != null && currentRaw.length > 0) {
             try {
                 BridgeLightClientState current = decode(currentRaw);
-                if (current != null && current.getEpoch() == configured.getEpoch()
-                        && !sameBootstrap(current, configured)) {
-                    return describeBootstrap(current);
-                }
-                if (current != null && current.getEpoch() < configured.getEpoch()) {
-                    return "state at epoch " + current.getEpoch() + ":"
-                            + current.getCheckpointHash();
+                String conflict = check.inspect(current);
+                if (conflict != null) {
+                    return conflict;
                 }
             } catch (Exception ignoredMalformedCurrent) {
                 // malformed local state is not a clean preflight pass
                 return "<unreadable stored current state>";
+            }
+        }
+        for (BridgeLightClientState state : storedHistoryStates(sourceChainId, store)) {
+            String conflict = check.inspect(state);
+            if (conflict != null) {
+                return conflict;
             }
         }
         for (String prefix : new String[] {
@@ -1568,13 +1582,107 @@ public final class BridgeLightClientStore {
                 if (record.states == null || record.states.isEmpty()) {
                     continue;
                 }
-                BridgeLightClientState stored = record.states.get(0);
-                if (!sameBootstrap(stored, configured)) {
-                    return describeBootstrap(stored);
+                for (BridgeLightClientState stored : record.states) {
+                    String conflict = check.inspect(stored);
+                    if (conflict != null) {
+                        return conflict;
+                    }
                 }
             }
         }
-        return null;
+        return check.unresolvedConflict();
+    }
+
+    /**
+     * C5 (latest review): evaluates persisted proven states against the
+     * configured bootstrap. A state at the bootstrap's own epoch must match it
+     * (same checkpoint and validator set), which stops a same-epoch fork. A
+     * recovery bootstrap (epoch > 0) may only advance strictly beyond every
+     * proven state; moving it behind a proven branch state is refused. Genesis
+     * epoch-0 keeps its legacy behavior of being older than all later states.
+     */
+    private static final class StoredBootstrapCheck {
+        final BridgeLightClientState configured;
+        boolean matchingAtConfiguredEpoch;
+        BridgeLightClientState aheadState;
+
+        StoredBootstrapCheck(BridgeLightClientState configured) {
+            this.configured = configured;
+        }
+
+        String inspect(BridgeLightClientState state) {
+            if (state == null) {
+                return null;
+            }
+            if (state.getEpoch() == configured.getEpoch()) {
+                if (!sameBootstrap(state, configured)) {
+                    return describeBootstrap(state);
+                }
+                matchingAtConfiguredEpoch = true;
+            } else if (state.getEpoch() > configured.getEpoch()) {
+                if (aheadState == null || state.getEpoch() > aheadState.getEpoch()) {
+                    aheadState = state;
+                }
+            }
+            return null;
+        }
+
+        String unresolvedConflict() {
+            if (matchingAtConfiguredEpoch || aheadState == null
+                    || configured.getEpoch() <= 0) {
+                return null;
+            }
+            return "proven light-client state at epoch " + aheadState.getEpoch()
+                    + " (" + describeBootstrap(aheadState) + ") which is ahead of the "
+                    + "configured recovery bootstrap";
+        }
+    }
+
+    /** Persisted trusted history states for one source chain (malformed rows skipped). */
+    private static List<BridgeLightClientState> storedHistoryStates(String sourceChainId,
+            BlockStoreInterface store) {
+        List<BridgeLightClientState> states = new ArrayList<>();
+        String prefix = "history:" + sourceChainId + ":";
+        try {
+            java.util.Set<String> keys = store.getPosStateKeysByServicePrefix(SERVICE, prefix);
+            if (keys != null && !keys.isEmpty()) {
+                for (String key : keys) {
+                    byte[] raw = store.getPosState(SERVICE, key);
+                    if (raw == null || raw.length == 0) {
+                        continue;
+                    }
+                    try {
+                        BridgeLightClientState state = decode(raw);
+                        if (state != null && sourceChainId.equals(state.getChainId())) {
+                            states.add(state);
+                        }
+                    } catch (Exception ignoredMalformedHistory) {
+                        // malformed history row is not a proven checkpoint
+                    }
+                }
+            } else {
+                java.util.Map<String, byte[]> rows =
+                        store.getPosStateByServicePrefix(SERVICE, prefix);
+                if (rows != null) {
+                    for (byte[] raw : rows.values()) {
+                        if (raw == null || raw.length == 0) {
+                            continue;
+                        }
+                        try {
+                            BridgeLightClientState state = decode(raw);
+                            if (state != null && sourceChainId.equals(state.getChainId())) {
+                                states.add(state);
+                            }
+                        } catch (Exception ignoredMalformedHistory) {
+                            // malformed history row is not a proven checkpoint
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignoredHistory) {
+            // missing history does not hide current/snapshot conflicts
+        }
+        return states;
     }
 
     private static void rememberBootstrap(String sourceChainId,

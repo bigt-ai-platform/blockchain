@@ -60,14 +60,54 @@ public class AnchorWatcherService {
     static final int MAX_LIGHT_CLIENT_ANCHOR_CHECKS = 16;
 
     /**
-     * C1: rotation state for the bounded light-client verification budget.
-     * The hash lets the next pass resume after the last checked row; when a
-     * hostile endpoint changes row hashes every pass so that hash is absent,
-     * the monotonic sorted-position cursor advances the window instead of
-     * resetting to the newest rows forever.
+     * C1 (latest review): per-candidate scheduling state for the bounded
+     * light-client verification budget. The endpoint controls l1Height and can
+     * reorder or replace rows every pass, so the rotation must not depend on
+     * endpoint ordering or on a hash lookup that the endpoint can move to the
+     * front. Each candidate identity (a hash of all row fields) remembers when
+     * it first appeared and when it was last attempted:
+     *
+     * <ul>
+     *   <li>Rows seen in an earlier pass are established; brand-new identities
+     *       only consume budget after established rows, so a changing-hash
+     *       flood cannot displace a persistent honest row.</li>
+     *   <li>Established rows rotate by last-attempted pass then first-seen
+     *       pass; a stable set reaches every member in bounded passes and a
+     *       row promoted to the front of the response gets no special turn.</li>
+     * </ul>
      */
-    private volatile String lastLightClientAnchorHash;
-    private volatile long lightClientVerificationCursor;
+    private static final int MAX_LIGHT_CLIENT_ROW_STATES = 131_072;
+    private final java.util.Map<String, LightClientRowState> lightClientRowStates =
+            new java.util.LinkedHashMap<String, LightClientRowState>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, LightClientRowState> eldest) {
+                    return size() > MAX_LIGHT_CLIENT_ROW_STATES;
+                }
+            };
+    private volatile long lightClientOrderPass;
+
+    private static final class LightClientRowState {
+        long firstSeenPass;
+        long lastCheckedPass;
+    }
+
+    private static final class ScoredLightClientRow {
+        final AnchorRecord row;
+        final String key;
+        final boolean established;
+        final long firstSeenPass;
+        final long lastCheckedPass;
+
+        ScoredLightClientRow(AnchorRecord row, String key, boolean established,
+                long firstSeenPass, long lastCheckedPass) {
+            this.row = row;
+            this.key = key;
+            this.established = established;
+            this.firstSeenPass = firstSeenPass;
+            this.lastCheckedPass = lastCheckedPass;
+        }
+    }
 
     @Autowired
     private AnchorConfiguration anchorConfiguration;
@@ -145,6 +185,9 @@ public class AnchorWatcherService {
             // each fetched anchor is already covered.
 
             List<AnchorRecord> l0Anchors = fetchAnchorsFromL0Pages(l0Urls, fetchFromHeight);
+            // Latest review: rows for another chain must not enter the shared
+            // verification budget or influence the ordering.
+            l0Anchors = filterAnchorsForThisChain(l0Anchors);
             boolean downgradedLocalAnchor = false;
             java.util.Set<String> fetchedHashes = new java.util.HashSet<>();
             for (AnchorRecord row : l0Anchors) {
@@ -194,9 +237,7 @@ public class AnchorWatcherService {
                         break;
                     }
                     lightClientChecks++;
-                    lastLightClientAnchorHash = l0Anchor.getBlockHash() == null
-                            ? null : l0Anchor.getBlockHash().toString();
-                    lightClientVerificationCursor = verifyPlan.startPosition + lightClientChecks;
+                    markLightClientRowChecked(l0Anchor, verifyPlan.pass);
                 }
                 // Re-check even the fetch-floor height: a legacy confirmed row
                 // may not have been adopted, and a sibling at that height can
@@ -322,64 +363,118 @@ public class AnchorWatcherService {
                 networkParameters.getChainId(), sinceHeight, jsonmapper);
     }
 
-    /** One rotated light-client verification order plus where it starts. */
+    /** One rotated light-client verification order plus its pass number. */
     private static final class LightClientVerificationOrder {
         final List<AnchorRecord> rows;
-        final long startPosition;
+        final long pass;
 
-        LightClientVerificationOrder(List<AnchorRecord> rows, long startPosition) {
+        LightClientVerificationOrder(List<AnchorRecord> rows, long pass) {
             this.rows = rows;
-            this.startPosition = startPosition;
+            this.pass = pass;
         }
     }
 
     /**
-     * C1: one deterministic newest-first order over ALL rows regardless of the
-     * endpoint's confirmed flag, rotated past the previously checked row. When
-     * a hostile endpoint changes hashes every pass so the previous row is
-     * absent, the rotation advances by the saved sorted position instead of
-     * resetting to the newest rows.
+     * C1 (latest review): one deterministic order over ALL rows regardless of
+     * the endpoint's confirmed flag, l1Height or position in the response.
+     *
+     * <p>Rows that were already present in an earlier pass are established and
+     * share the budget before brand-new identities. Inside each group the
+     * least-recently-attempted row goes first (never attempted first), then
+     * the oldest first-seen identity, then the stable identity key. A hostile
+     * endpoint therefore cannot starve an honest row by promoting the last
+     * checked hash to the front: the resume position comes from our own
+     * attempt state, not from sorting the endpoint's reply.</p>
      */
     private LightClientVerificationOrder lightClientVerificationOrder(
             List<AnchorRecord> rows) {
-        List<AnchorRecord> sorted = new java.util.ArrayList<>();
-        if (rows != null) {
-            for (AnchorRecord row : rows) {
-                if (row != null) {
-                    sorted.add(row);
+        long pass = ++lightClientOrderPass;
+        List<ScoredLightClientRow> scored = new java.util.ArrayList<>();
+        synchronized (lightClientRowStates) {
+            if (rows != null) {
+                for (AnchorRecord row : rows) {
+                    if (row == null) {
+                        continue;
+                    }
+                    String key = lightClientRowKey(row);
+                    LightClientRowState state = lightClientRowStates.get(key);
+                    boolean established = state != null;
+                    if (state == null) {
+                        state = new LightClientRowState();
+                        state.firstSeenPass = pass;
+                        lightClientRowStates.put(key, state);
+                    }
+                    scored.add(new ScoredLightClientRow(row, key, established,
+                            state.firstSeenPass, state.lastCheckedPass));
                 }
             }
         }
-        sorted.sort(java.util.Comparator
-                .comparingLong(AnchorRecord::getL1Height).reversed()
-                .thenComparing(r -> r.getBlockHash() == null ? ""
-                        : r.getBlockHash().toString())
-                .thenComparing(r -> r.getChainId() == null ? "" : r.getChainId())
-                .thenComparing(r -> r.getL1RewardHeadHash() == null ? ""
-                        : r.getL1RewardHeadHash().toString())
-                .thenComparing(r -> r.isConfirmed() ? 1 : 0));
-        if (sorted.isEmpty()) {
-            return new LightClientVerificationOrder(List.of(), 0L);
+        if (scored.isEmpty()) {
+            return new LightClientVerificationOrder(List.of(), pass);
         }
-        int total = sorted.size();
-        int start = -1;
-        if (lastLightClientAnchorHash != null) {
-            for (int i = 0; i < total; i++) {
-                Sha256Hash hash = sorted.get(i).getBlockHash();
-                if (hash != null && lastLightClientAnchorHash.equals(hash.toString())) {
-                    start = (i + 1) % total;
-                    break;
-                }
+        scored.sort(java.util.Comparator
+                .comparingInt((ScoredLightClientRow row) -> row.established ? 0 : 1)
+                .thenComparingLong(row -> row.lastCheckedPass)
+                .thenComparingLong(row -> row.firstSeenPass)
+                .thenComparing(row -> row.key));
+        List<AnchorRecord> ordered = new java.util.ArrayList<>(scored.size());
+        for (ScoredLightClientRow row : scored) {
+            ordered.add(row.row);
+        }
+        return new LightClientVerificationOrder(ordered, pass);
+    }
+
+    /** Records that one light-client candidate consumed verification budget. */
+    private void markLightClientRowChecked(AnchorRecord row, long pass) {
+        if (row == null) {
+            return;
+        }
+        String key = lightClientRowKey(row);
+        synchronized (lightClientRowStates) {
+            LightClientRowState state = lightClientRowStates.get(key);
+            if (state == null) {
+                state = new LightClientRowState();
+                state.firstSeenPass = pass;
+                lightClientRowStates.put(key, state);
+            }
+            state.lastCheckedPass = pass;
+        }
+    }
+
+    /**
+     * Stable per-candidate identity. All row fields are included so conflicting
+     * copies of one block hash rotate separately, and a row whose endpoint
+     * fields change is a new identity (behind established rows) instead of an
+     * old one that could be promoted past the budget.
+     */
+    private static String lightClientRowKey(AnchorRecord row) {
+        String raw = String.valueOf(row.getChainId())
+                + "|" + row.getBlockHash()
+                + "|" + row.getL1Height()
+                + "|" + row.getL1RewardHeadHash()
+                + "|" + row.getConfirmedRoot()
+                + "|" + row.getSignatureHex()
+                + "|" + row.getSignatureHexList()
+                + "|" + row.getSpvProofHex()
+                + "|" + row.getBurnJson()
+                + "|" + row.isConfirmed()
+                + "|" + row.getEventId();
+        return Sha256Hash.of(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    /** Drops rows that do not target this chain before budgeting/ordering. */
+    private List<AnchorRecord> filterAnchorsForThisChain(List<AnchorRecord> rows) {
+        String chainId = networkParameters == null ? null : networkParameters.getChainId();
+        if (chainId == null || rows == null) {
+            return rows == null ? List.of() : rows;
+        }
+        List<AnchorRecord> filtered = new java.util.ArrayList<>(rows.size());
+        for (AnchorRecord row : rows) {
+            if (row != null && chainId.equals(row.getChainId())) {
+                filtered.add(row);
             }
         }
-        if (start < 0) {
-            start = (int) Math.floorMod(lightClientVerificationCursor, (long) total);
-        }
-        List<AnchorRecord> rotated = new java.util.ArrayList<>(total);
-        for (int i = 0; i < total; i++) {
-            rotated.add(sorted.get((start + i) % total));
-        }
-        return new LightClientVerificationOrder(rotated, start);
+        return filtered;
     }
 
     /**

@@ -234,6 +234,26 @@ Startup bootstrap guard (2026-12-26 review): every node refuses to start when
   bootstrap (missing or partly configured `BRIDGE_BOOTSTRAP_STATES`), or
 - a stored source chain is dropped from the configured bootstrap map.
 
+Recovery bootstrap advance (2026-12-27 review): a light client older than the
+validator withdrawal delay cannot verify new proofs from its old checkpoint. To
+recover without re-cutting either chain:
+
+1. On the SOURCE chain, read a recent finalized checkpoint spec with
+   `getBridgeBootstrapState` and body `{"latestFinalized":true}` (or
+   `{"epoch":N}` for a specific finalized epoch). The format stays
+   `epoch:checkpointHashHex:validatorSetHex`.
+2. Set that spec as the source chain's entry in `BRIDGE_BOOTSTRAP_STATES` on
+   **every** node of the destination chain, identically, and restart them
+   together. The startup preflight accepts it only when the configured epoch is
+   strictly newer than the persisted bootstrap marker and no checkpoint at or
+   beyond that epoch conflicts with the stored current/history/branch-snapshot
+   state. It then pins the new marker and the node verifies proofs starting at
+   the recovery checkpoint (a proof still must finalize a later epoch).
+3. Never downgrade the spec or give nodes different recovery specs: a
+   same-epoch change, a move behind a proven state, or an older epoch after an
+   advance is refused with `bridge bootstrap preflight FAILED`. Downgrading a
+   running store still requires a coordinated L0+L1 fresh-genesis reset.
+
 The node checks only its own configured value against the persisted state; it
 cannot see the live container and does not check whether a live container had
 a value. The reset/restart scripts inherit `BRIDGE_BOOTSTRAP_STATES` from the

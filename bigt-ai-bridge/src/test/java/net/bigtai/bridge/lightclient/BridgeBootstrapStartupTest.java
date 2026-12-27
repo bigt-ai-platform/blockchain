@@ -1,16 +1,20 @@
 package net.bigtai.bridge.lightclient;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.BridgeCheckpointDigest;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
@@ -116,12 +120,28 @@ class BridgeBootstrapStartupTest {
         BridgeLightClientState later = new BridgeLightClientState("L0", 1,
                 Sha256Hash.of(("later-" + checkpointHex).getBytes()),
                 Sha256Hash.of("later-root".getBytes()), set);
-        Sha256Hash anchor = Sha256Hash.of("c3-branch-anchor".getBytes());
+        seedFullSnapshotStates(store, Sha256Hash.of("c3-branch-anchor".getBytes()),
+                List.of(boot, later));
+    }
+
+    private static void seedFullSnapshotStates(BlockStoreInterface store, Sha256Hash anchor,
+            List<BridgeLightClientState> states) throws Exception {
         Method save = BridgeLightClientStore.class.getDeclaredMethod("saveSnapshot",
                 boolean.class, String.class, Sha256Hash.class, List.class,
                 BlockStoreInterface.class);
         save.setAccessible(true);
-        save.invoke(null, true, "L0", anchor, List.of(boot, later), store);
+        save.invoke(null, true, "L0", anchor, states, store);
+    }
+
+    private static BridgeCheckpointCertificate cert(String chainId, long prevEpoch,
+            Sha256Hash prevCheckpoint, long epoch, Sha256Hash checkpoint, Sha256Hash root,
+            ValidatorSetSnapshot set, PQKey signer) {
+        Sha256Hash digest = BridgeCheckpointDigest.signingDigest(chainId, prevEpoch,
+                prevCheckpoint, epoch, checkpoint, set.getHash(), root);
+        return new BridgeCheckpointCertificate(chainId, prevEpoch, prevCheckpoint, epoch,
+                checkpoint, set.getHash(), root, set,
+                List.of(new BridgeCheckpointCertificate.Signature(signer.getPubKey(),
+                        signer.sign(digest).serialize())));
     }
 
     @Test
@@ -269,5 +289,133 @@ class BridgeBootstrapStartupTest {
                 () -> BridgeLightClientStore.branchIssuanceStates("L0",
                         Sha256Hash.of("c3-anchor".getBytes()), params, store),
                 "a missing bootstrap at validation time must defer, not reject");
+    }
+
+    @Test
+    void staleStoreStartsWithNewerRecoveryBootstrapAndVerifiesAProofFromIt() throws Exception {
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash oldCheckpoint = Sha256Hash.of("c5-stale-old-bootstrap".getBytes());
+        TestParams oldParams = params(oldCheckpoint.toString(), set);
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                oldParams));
+
+        BridgeLightClientState stale = new BridgeLightClientState("L0", 3,
+                Sha256Hash.of("c5-stale-current".getBytes()),
+                Sha256Hash.of("c5-stale-root".getBytes()), set);
+        store.savePosState(BridgeLightClientStore.SERVICE,
+                BridgeLightClientStore.currentKey("L0"), BridgeLightClientStore.encode(stale));
+        store.savePosState(BridgeLightClientStore.SERVICE,
+                BridgeLightClientStore.historyKey("L0", stale.getEpoch(),
+                        stale.getCheckpointHash()), BridgeLightClientStore.encode(stale));
+        seedFullSnapshotStates(store, Sha256Hash.of("c5-old-branch-anchor".getBytes()),
+                List.of(new BridgeLightClientState("L0", 0, oldCheckpoint,
+                        Sha256Hash.ZERO_HASH, set), stale));
+
+        long recoveryEpoch = 5L;
+        Sha256Hash cp5 = Sha256Hash.of("c5-recovery-checkpoint-5".getBytes());
+        TestParams recovery = new TestParams();
+        recovery.setBridgeLightClientEnabled(true);
+        recovery.setBridgeBootstrapStates(Map.of("L0", recoveryEpoch + ":" + cp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                recovery),
+                "an existing stale store must accept a strictly newer recovery bootstrap");
+
+        Sha256Hash cp6 = Sha256Hash.of("c5-recovery-checkpoint-6".getBytes());
+        Sha256Hash cp7 = Sha256Hash.of("c5-recovery-checkpoint-7".getBytes());
+        Sha256Hash root6 = Sha256Hash.of("c5-recovery-root-6".getBytes());
+        Sha256Hash root7 = Sha256Hash.of("c5-recovery-root-7".getBytes());
+        BridgeCheckpointCertificate c56 = cert("L0", recoveryEpoch, cp5, 6, cp6, root6,
+                set, validator);
+        BridgeCheckpointCertificate c67 = cert("L0", 6, cp6, 7, cp7, root7, set, validator);
+
+        BridgeLightClientState target = BridgeLightClientStore.verifyFinalizedChain("L0",
+                List.of(c56, c67), 6, cp6, root6, recovery, store);
+        assertEquals(7, target.getEpoch());
+        assertEquals(cp7, target.getCheckpointHash(),
+                "the stale local current row must not block a proof starting at the recovery "
+                        + "bootstrap checkpoint");
+
+        Sha256Hash forkCp5 = Sha256Hash.of("c5-recovery-fork-5".getBytes());
+        TestParams forked = new TestParams();
+        forked.setBridgeLightClientEnabled(true);
+        forked.setBridgeBootstrapStates(Map.of("L0", recoveryEpoch + ":" + forkCp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        BlockStoreException sameEpochFork = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, forked),
+                "a conflicting recovery bootstrap at the pinned epoch must still be refused");
+        assertTrue(sameEpochFork.getMessage().contains("bridge bootstrap preflight FAILED"),
+                sameEpochFork.getMessage());
+        assertTrue(sameEpochFork.getMessage().contains(cp5.toString()),
+                sameEpochFork.getMessage());
+
+        BlockStoreException backwards = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, oldParams),
+                "moving the bootstrap epoch backwards after a recovery advance must be refused");
+        assertTrue(backwards.getMessage().contains("cannot move backwards"),
+                backwards.getMessage());
+    }
+
+    @Test
+    void recoveryBootstrapConflictingWithStoredBranchStateIsRefused() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        Sha256Hash oldCheckpoint = Sha256Hash.of("c5-conflict-old-bootstrap".getBytes());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                params(oldCheckpoint.toString(), set));
+        Sha256Hash storedCp5 = Sha256Hash.of("c5-conflict-stored-5".getBytes());
+        BridgeLightClientState proven5 = new BridgeLightClientState("L0", 5, storedCp5,
+                Sha256Hash.of("c5-conflict-stored-root".getBytes()), set);
+        seedFullSnapshotStates(store, Sha256Hash.of("c5-conflict-branch-anchor".getBytes()),
+                List.of(new BridgeLightClientState("L0", 0, oldCheckpoint,
+                        Sha256Hash.ZERO_HASH, set), proven5));
+
+        Sha256Hash forkCp5 = Sha256Hash.of("c5-conflict-fork-5".getBytes());
+        TestParams forked = new TestParams();
+        forked.setBridgeLightClientEnabled(true);
+        forked.setBridgeBootstrapStates(Map.of("L0", "5:" + forkCp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        BlockStoreException error = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, forked),
+                "a recovery bootstrap forking a checkpoint already proven on the branch is refused");
+        assertTrue(error.getMessage().contains("bridge bootstrap preflight FAILED"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains(forkCp5.toString())
+                        && error.getMessage().contains(storedCp5.toString()),
+                error.getMessage());
+    }
+
+    @Test
+    void recoveryBootstrapBehindStoredProvenStateIsRefused() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        Sha256Hash oldCheckpoint = Sha256Hash.of("c5-behind-old-bootstrap".getBytes());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                params(oldCheckpoint.toString(), set));
+        BridgeLightClientState proven6 = new BridgeLightClientState("L0", 6,
+                Sha256Hash.of("c5-behind-proven-6".getBytes()),
+                Sha256Hash.of("c5-behind-proven-root".getBytes()), set);
+        store.savePosState(BridgeLightClientStore.SERVICE,
+                BridgeLightClientStore.currentKey("L0"), BridgeLightClientStore.encode(proven6));
+
+        Sha256Hash cp5 = Sha256Hash.of("c5-behind-recovery-5".getBytes());
+        TestParams recovery = new TestParams();
+        recovery.setBridgeLightClientEnabled(true);
+        recovery.setBridgeBootstrapStates(Map.of("L0", "5:" + cp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        BlockStoreException error = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, recovery),
+                "a recovery bootstrap behind a locally proven state must be refused");
+        assertTrue(error.getMessage().contains("bridge bootstrap preflight FAILED"),
+                error.getMessage());
+        assertTrue(error.getMessage().contains("ahead of the configured recovery bootstrap"),
+                error.getMessage());
     }
 }

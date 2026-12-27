@@ -269,7 +269,13 @@ verifier/consensus layer).
   format with `{"latestFinalized":true}` or `{"epoch":N}`
   (`epoch:checkpointHash:validatorSetHex`). Receiver bootstrap root semantics
   are unchanged (`ZERO_HASH`): a proof starting at the bootstrap checkpoint
-  must finalize a later epoch, never the bootstrap epoch itself.
+  must finalize a later epoch, never the bootstrap epoch itself. Since the
+  thirtieth pass the startup preflight also accepts that strictly newer
+  recovery spec on an existing stale store when it conflicts with no stored
+  current/history/branch-snapshot state; same-epoch forks, backward moves and
+  recovery epochs behind a proven state remain refused. Operator procedure:
+  `helper/prod/reset.md` "Recovery bootstrap advance" (identical spec on every
+  node, restart together).
 
 ### Review fixes (2026-12-25, fifth pass — partial, pending decisions)
 
@@ -777,3 +783,23 @@ can still withhold releases (liveness limit; separate keyless vault design).
 
 Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
 (twenty-ninth pass).
+
+### Review fixes (2026-12-27, thirtieth pass: latest review findings 1-2)
+
+Baseline: `71e4de2a4` plus unrelated working-tree changes and this pass's
+bridge edits. No production deployment, fresh-genesis cut, image push or node
+reset was run from agent work. No consensus acceptance rule or schema changed.
+
+| Finding | Fix | Tests / mutation evidence |
+|---|---|---|
+| **1 (high)** C1 anchor starvation: promoting the last checked hash to the front each pass defeated the rotation and foreign-chain rows entered the budget | `AnchorWatcherService` no longer orders by the endpoint-controlled `l1Height` or resets rotation from a last-checked hash. Rows are filtered to this chain id, then scheduled by own attempt state: established identities before brand-new ones, then last-attempted pass, first-seen pass and a stable per-row identity key. A promoted/replaced row is a new identity behind established rows; a stable set rotates fairly. | `AnchorWatcherLightClientTest` (7: new promoted-last-checked-hash and foreign-chain filter regressions; existing flood/changing-hash cases now assert bounded adoption). Mutations: restoring l1Height ordering fails the promoted-hash test; dropping the chain filter fails the foreign-chain test. |
+| **2 (medium)** C5 recovery bootstrap was only usable on a fresh store because the startup preflight refused every changed bootstrap marker/current/snapshot | `BridgeLightClientStore.assertStoredBootstrapMatches` accepts a strictly newer recovery bootstrap on an existing store when no state at its epoch conflicts and no proven state is ahead of it; same-epoch forks, backward moves after an advance, and recovery epochs behind a proven state are refused. The new marker is pinned after startup. Operator procedure documented in `helper/prod/reset.md` "Recovery bootstrap advance" and `helper/prod/reset-order.md`. | `BridgeBootstrapStartupTest` (11: stale store starts with a newer recovery spec and verifies a proof from it; same-epoch fork/backward advance refused; branch-state conflict refused; bootstrap behind proven state refused). Mutation: restoring the old marker refusal fails the stale-store recovery test. |
+
+**C6/C7/C8 remain open (not changed in this pass):** Phase 4
+per-L1-generation bootstrap replay is still approval-gated and unimplemented;
+L1-only resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with
+the C2 attack has not been run (no agent deployment). Vault M-of-N operators
+can still withhold releases (liveness limit; separate keyless vault design).
+
+Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
+(thirtieth pass).

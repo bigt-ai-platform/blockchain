@@ -45,6 +45,7 @@ class AnchorWatcherLightClientTest {
     private static final class CountingAnchorService extends AnchorService {
         final Set<Sha256Hash> verified = new HashSet<>();
         final List<Sha256Hash> requests = new ArrayList<>();
+        volatile Sha256Hash lastRequested;
 
         CountingAnchorService(Sha256Hash... hashes) {
             this.verified.addAll(List.of(hashes));
@@ -57,6 +58,7 @@ class AnchorWatcherLightClientTest {
                 return L0AnchorVerdict.UNKNOWN;
             }
             requests.add(record.getBlockHash());
+            lastRequested = record.getBlockHash();
             return verified.contains(record.getBlockHash())
                     ? L0AnchorVerdict.VERIFIED : L0AnchorVerdict.UNKNOWN;
         }
@@ -138,19 +140,19 @@ class AnchorWatcherLightClientTest {
             CountingAnchorService anchorService = new CountingAnchorService(honestHash);
             AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
 
-            watcher.watchAnchors();
-            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
-                    anchorService.requests.size(),
-                    "one pass must bound verification attempts");
-            assertFalse(fake.anchors.containsKey(honestHash),
-                    "the honest row is reached on a later rotated pass, not starved forever");
-
-            watcher.watchAnchors();
+            for (int attempt = 0; attempt < 4 && !fake.anchors.containsKey(honestHash);
+                    attempt++) {
+                int before = anchorService.requests.size();
+                watcher.watchAnchors();
+                assertTrue(anchorService.requests.size() - before
+                                <= AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                        "every pass stays bounded");
+            }
             assertTrue(fake.anchors.containsKey(honestHash),
-                    "the rotated next pass reaches and adopts the honest unconfirmed anchor");
+                    "a later rotated pass reaches and adopts the honest unconfirmed anchor");
             assertTrue(fake.anchors.get(honestHash).isConfirmed());
             assertTrue(anchorService.requests.size()
-                    <= 2 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                    <= 4 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
                     "every pass stays bounded");
         } finally {
             server.stop(0);
@@ -174,19 +176,18 @@ class AnchorWatcherLightClientTest {
             CountingAnchorService anchorService = new CountingAnchorService(honestHash);
             AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
 
-            watcher.watchAnchors();
-            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
-                    anchorService.requests.size(),
-                    "a confirmed=true flood must not bypass the single verification budget");
-            assertFalse(fake.anchors.containsKey(honestHash),
-                    "the honest unconfirmed row is reached by rotation on a later pass");
-
-            watcher.watchAnchors();
+            for (int pass = 0; pass < 4 && !fake.anchors.containsKey(honestHash); pass++) {
+                int before = anchorService.requests.size();
+                watcher.watchAnchors();
+                assertTrue(anchorService.requests.size() - before
+                                <= AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                        "a confirmed=true flood must not bypass the single verification budget");
+            }
             assertTrue(fake.anchors.containsKey(honestHash),
                     "rotation reaches the honest row despite the confirmed-row flood");
             assertTrue(fake.anchors.get(honestHash).isConfirmed());
             assertTrue(anchorService.requests.size()
-                    <= 2 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                    <= 4 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
                     "every pass stays bounded");
         } finally {
             server.stop(0);
@@ -221,16 +222,105 @@ class AnchorWatcherLightClientTest {
             CountingAnchorService anchorService = new CountingAnchorService(honestHash);
             AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
 
-            watcher.watchAnchors();
-            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
-                    anchorService.requests.size());
-            assertFalse(fake.anchors.containsKey(honestHash),
-                    "the honest row is behind the first rotating window");
-
-            watcher.watchAnchors();
+            for (int attempt = 0; attempt < 4 && !fake.anchors.containsKey(honestHash);
+                    attempt++) {
+                int before = anchorService.requests.size();
+                watcher.watchAnchors();
+                assertTrue(anchorService.requests.size() - before
+                                <= AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                        "every pass stays bounded");
+            }
             assertTrue(fake.anchors.containsKey(honestHash),
                     "when the previous row hash changes every pass, the sorted-position cursor "
                             + "still advances and reaches the honest row");
+            assertTrue(fake.anchors.get(honestHash).isConfirmed());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void promotingTheLastCheckedHashToTheFrontEveryPassCannotStarveTheHonestRow()
+            throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        Sha256Hash honestHash = Sha256Hash.of("lc-honest-promoted-front".getBytes());
+        List<Sha256Hash> fakeHashes = new ArrayList<>();
+        java.util.Map<String, Long> heights = new java.util.HashMap<>();
+        for (int i = 0; i < 20; i++) {
+            Sha256Hash hash = Sha256Hash.of(("lc-promote-junk-" + i).getBytes());
+            fakeHashes.add(hash);
+            heights.put(hash.toString(), 10L + i);
+        }
+        heights.put(honestHash.toString(), 5L);
+        CountingAnchorService anchorService = new CountingAnchorService(honestHash);
+        AtomicInteger pass = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/getAnchors", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            int currentPass = pass.incrementAndGet();
+            Sha256Hash promoted = anchorService.lastRequested;
+            if (promoted != null && heights.containsKey(promoted.toString())) {
+                heights.put(promoted.toString(), 1000L + currentPass * 100L);
+            }
+            List<AnchorRecord> rows = new ArrayList<>();
+            rows.add(row(params, honestHash, heights.get(honestHash.toString()), false));
+            for (Sha256Hash fake : fakeHashes) {
+                rows.add(row(params, fake, heights.get(fake.toString()), false));
+            }
+            byte[] response = Json.jsonmapper().writeValueAsBytes(rows);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            TestBridgeStore fake = baseStore();
+            AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
+
+            for (int attempt = 0; attempt < 4 && !fake.anchors.containsKey(honestHash);
+                    attempt++) {
+                int before = anchorService.requests.size();
+                watcher.watchAnchors();
+                assertTrue(anchorService.requests.size() - before
+                                <= AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                        "every pass stays bounded");
+            }
+            assertTrue(fake.anchors.containsKey(honestHash),
+                    "promoting the last checked hash to the front every pass must not starve "
+                            + "the honest row");
+            assertTrue(fake.anchors.get(honestHash).isConfirmed());
+            assertEquals(1, watcher.reorgs.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rowsForAnotherChainAreDroppedBeforeTheVerificationBudget() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        Sha256Hash honestHash = Sha256Hash.of("lc-honest-chain-filter".getBytes());
+        List<AnchorRecord> rows = new ArrayList<>();
+        rows.add(row(params, honestHash, 5L, false));
+        for (int i = 0; i < 20; i++) {
+            Sha256Hash fakeHash = Sha256Hash.of(("lc-foreign-" + i).getBytes());
+            rows.add(new AnchorRecord("another-chain",
+                    Sha256Hash.of(("foreign-head-" + i).getBytes()), 50L + i,
+                    Sha256Hash.of(("foreign-root-" + i).getBytes()), "sig", fakeHash, true));
+        }
+        HttpServer server = anchorsServer(rows);
+        try {
+            TestBridgeStore fake = baseStore();
+            CountingAnchorService anchorService = new CountingAnchorService(honestHash);
+            AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
+
+            watcher.watchAnchors();
+
+            assertEquals(List.of(honestHash), anchorService.requests,
+                    "foreign-chain rows must not consume this chain's verification budget");
+            assertTrue(fake.anchors.containsKey(honestHash));
             assertTrue(fake.anchors.get(honestHash).isConfirmed());
         } finally {
             server.stop(0);

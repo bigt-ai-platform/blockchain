@@ -80,9 +80,13 @@ BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
 The fresh ORDER/SOCIAL nodes already received the fresh L0 spec from their
 reset command; verify that value matches `getBridgeBootstrapState` on L0 and is
 identical on every node. Never change a configured bootstrap on a running
-store: startup refuses it with `bridge bootstrap preflight FAILED` (the check
-compares the configured spec with the stored bootstrap marker, stored current
-state, history/journal rows or any full branch snapshot). A missing or partly
+store to a different genesis or older epoch: startup refuses it with
+`bridge bootstrap preflight FAILED` (the check compares the configured spec
+with the stored bootstrap marker, stored current state, history/journal rows or
+any full branch snapshot). A light client older than the withdrawal delay may
+advance to a strictly newer finalized recovery spec
+(`getBridgeBootstrapState` with `{"latestFinalized":true}`) set identically on
+every node; see `helper/prod/reset.md` "Recovery bootstrap advance". A missing or partly
 configured bootstrap on a store that already holds light-client state for a
 source chain is refused the same way, and a restart without the variable
 exported inherits it from the live container. Side-by-side old/new generations
