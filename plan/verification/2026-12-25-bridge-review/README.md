@@ -1564,3 +1564,38 @@ time) removes the blocking walks.
   0 errors (includes the new legacy-L0 fallback test).
 - `git diff --check` -> clean.
 - No production deployment, image push or node reset was performed.
+
+## Triage of the 21:05 UTC checkinfra `LOAD HIGH` on hk1004 (2026-12-27, read-only)
+
+`checkinfra.sh` paged `[LOAD HIGH] hk1004 (43.135.48.72): load1 4.37 > 2x2 cores`
+at 21:05 UTC. Read-only investigation ran 21:54-21:59 UTC; no deployment, image
+push or node reset was performed. This is the same root cause as the 19:06 UTC
+chainscheck triage above: the deployed ORDER `0.6.128` predates
+`7ae2acb44 perf(pos): memoize immutable reward-chain ancestry steps`.
+
+### Evidence
+
+- **hk1004 host (2 cores)**: load1 2.35-3.61 (15-min 3.3-3.4), CPU 60-70 %
+  user + 22-24 % system (~12 % idle), mem 2.94/3.72 GiB, MemAvailable
+  780-850 MiB, swap 1.32/4.03 GiB, root disk 82 % (54/69 G).
+- **Top processes**: `l1-order-server` (`0.6.128`, started 16:30:32Z, restarts
+  0) 88-96 % of one core and 651 MiB; `l1-social-server` ~2-6 % / 1.0 GiB;
+  `minio` ~4 % / 464 MiB; `social-pg` bursts up to ~31 % during the 5-min
+  checkpoints.
+- **Rising trend (`sar` daily averages)**: load1 0.93 (12-24) -> 1.50 (12-25)
+  -> 2.00 (12-26) -> 4.27 (12-27); CPU %user 13 -> 31 -> 45 -> 64. Growth
+  tracks the ORDER chain, matching the un-memoized reward-ancestry walks.
+- **ORDER nodes all under pressure**: ordereu1 142 % CPU / API 6.1 s,
+  ordereu2 206 % / 6.4 s, orderhk1 96 % / API timed out at the 10 s probe
+  deadline.
+- **No divergence/outage**: `checkchains.sh --chains ORDER,SOCIAL --no-kafka
+  --no-email --rate-window 30` (21:56-21:59 UTC, rate stage cut by the 180 s
+  timeout): ORDER cl 3648..3650 spread 2 <= 8, confirmed heads agree at
+  cl 3648; SOCIAL cl 367457..367459 spread 0; 0 mempool, 0 slashing, 0 log
+  errors, no container restarts.
+
+### Operator follow-up (not run from agent work)
+
+Build and push an ORDER image containing `7ae2acb44` (version bump plus
+`tag.sh`), then roll `IMAGE_TAG=<new> helper/prod/prod-order.sh up` one node at
+a time. hk1004 root disk at 82 % is a separate cleanup item.
