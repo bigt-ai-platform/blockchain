@@ -5,7 +5,10 @@ production change is made by this document. Every consensus-rule change below
 is `[BREAKING]` per `AGENTS.md`: it must be correct from genesis on a fresh
 chain, every node must run the same image, and production cuts are operator
 work, not agent work. All arithmetic is reproducible with
-`python3 plan/staking-economics-100b-model.py` (stdlib only).
+`python3 plan/staking-economics-100b-model.py` (stdlib only). Companion
+designs: `plan/staking-active-set-seat-design.md`,
+`plan/staking-delegation-design.md`, and
+`plan/staking-bridge-committee-design.md`.
 
 Goal: choose the staking rules that give the best validator set for BIG with
 
@@ -246,8 +249,9 @@ Without delegation, 1,024 validators at a 20B BIG target each need ~19.5M BIG
 of direct stake. That is not a broad validator set; it is 1,024 whales (and
 currently there is one genesis multisig). Delegation is the only way to let
 many small holders participate without lowering the bond threshold to dust.
-
-Minimum viable delegation design (separate consensus/store design required):
+The full bond ledger, slashing, reward-index and non-custodial claim design
+is in `plan/staking-delegation-design.md`. Minimum viable delegation outline
+(separate consensus/store design required):
 
 - A delegator bond names a validator pubkey; the validator's effective stake
   is the sum of its self-bond and delegated bonds, capped at `C` = 32M BIG.
@@ -582,29 +586,33 @@ certificate for 64 validators fits the 380 KiB proof budget. A 1,024-active
 validator set therefore needs a bridge redesign before or together with the
 consensus set change:
 
-- **Option A (recommended): full-set commitment + rotating committee.**
-  Commit to the full active validator set (root/weights) in the checkpoint;
-  deterministically sample a bridge signing committee of `K` validators by
-  stake for each certificate; require a 2/3 committee quorum. The light-client
-  proof stays bounded at `K` signatures.
-  With `K = 64`, a 1/3 adversary controls ≥43/64 with probability ~1.06e-8 per
-  checkpoint, which is ~0.35% per year at 900 epochs/day; at 40% adversarial
-  stake it is 5.0e-6 per checkpoint (~1.6 per year). `K = 64` is not enough
-  for a bridge that must resist a 1/3–40% adversary over time. `K = 128`
-  lowers the 1/3 probability to ~4.3e-17 per checkpoint (~1.4e-11/year) and
-  the 40% case to ~2.5e-11 per checkpoint; `K = 192` gets the 40% case to
-  ~2.1e-17 per checkpoint. The 380 KiB budget must either grow (128–192
-  ML-DSA signatures plus proof material) or the bridge must verify an
-  aggregated proof / require a checkpoint that is already finalized by the
-  full consensus set. Choose the committee size and proof budget explicitly;
-  do not ship a sampled-64 bridge on the 1/3 math alone.
-- **Option B: raise the single bridge set cap** to 1,024 and accept ~6 MB
+- **Option A (recommended): full-set commitment + weighted point sortition.**
+  The full active set is a Merkle-sum tree root (weights + total stake `E`)
+  in the checkpoint. For each certificate, `K` points in `[0, E)` are
+  derived from the finalized sortition seed; a point selects the validator
+  whose stake interval contains it. Signers prove leaf membership/interval
+  and sign the covered point indices; the light client verifies `q =
+  floor(2K/3)+1` covered points. No full list is needed. Details, tree
+  proofs and certificate format are in
+  `plan/staking-bridge-committee-design.md`.
+  With stake-weighted points and replacement, a 1/3 adversary controls
+  ≥43/64 with probability ~3.3e-8 per checkpoint (~1.1% per year at 900
+  epochs/day); at 40% stake it is ~1.0e-5 per checkpoint (~3.3 per year).
+  `K = 64` on the 380 KiB budget is not safe enough. `K = 128` (~641 KiB,
+  q=86) gives ~1.8e-9/year at 1/3 and ~1.6e-4/year at 40%; `K = 192`
+  (~961 KiB, q=129) gives ~3.6e-16/year at 1/3 and ~8.5e-9/year at 40%.
+  The 380 KiB budget must grow to ~650 KiB–1 MiB or the bridge must use a
+  separate bonded custodian set/aggregation. Choose the committee size and
+  proof budget explicitly; do not ship a sampled-64 bridge on the budget
+  alone.
+- **Option B: raise the single bridge set cap** to 1,024 and accept ~5–6 MB
   certificates. Rejected by the existing 380 KiB budget and light-client
-  constraints.
+  constraints; possible only with a much larger proof budget.
 - **Option C: keep bridge custodians separate from consensus validators.**
-  A separate fixed bridge custodian set (with its own security budget) avoids
-  the coupling but adds a second trust/economic system; not recommended in
-  the first pass.
+  A separate fixed bridge custodian set (for example 64 custodians each
+  bonding 100M BIG = 6.4B BIG, 1/3 attack cost 2.13B BIG = 2.13% of supply)
+  avoids the coupling and fits 380 KiB, but adds a second trust/economic
+  system. Use only if the certificate budget cannot grow.
 
 Also update the bridge bootstrap/light-client code that currently reads `MAX_VALIDATORS` and the capped active set (`BridgeBootstrapSupport`, `BridgeLightClientCommitments`, `SlashingService`, `CasperService` sidecar paths) so every consumer uses the same full-set root and committee rule. All of this is consensus-visible and fresh-genesis.
 
@@ -654,9 +662,10 @@ Also update the bridge bootstrap/light-client code that currently reads `MAX_VAL
    the operator-chosen value) in the same fresh-genesis release; confirm that
    fee accounting is transfer-only and the epoch pool is not burned.
 7. **Bridge:** decouple consensus set from bridge certificate; implement the
-   chosen full-set commitment + committee/aggregation design and prove the
-   security math in tests (committee selection determinism, quorum threshold,
-   light-client verification, bootstrap).
+   chosen full-set commitment + committee/aggregation design from
+   `plan/staking-bridge-committee-design.md` and prove the security math in
+   tests (committee selection determinism, quorum threshold, light-client
+   verification, bootstrap).
 8. **Parameters as consensus identity:** these constants currently live in
    static classes; if they become per-network, include them in canonical
    network parameters so two nodes with different values cannot share a
@@ -666,10 +675,12 @@ Also update the bridge bootstrap/light-client code that currently reads `MAX_VAL
 
 ### Phase 2 — delegation/pool subsystem
 
-Separate design document required (store schema, migrations, UTXO bond
-records, reward claims, commission cap, slashing pass-through, exit/withdraw
-queues, anti-spam minimum delegation, reorg/replay determinism). Must follow
-`AGENTS.md` store rules: new columns in `updateDatabse()` behind
+Follow `plan/staking-delegation-design.md` (separate design document and
+review required): bond ledger with per-bond owner credentials, reward-index
+claim accounting, commission cap, slashing pass-through, exit/withdraw
+queues, anti-spam minimum delegation, reorg/replay determinism, and either a
+trustless claim pool or an explicitly disclosed custodial payout model. Must
+follow `AGENTS.md` store rules: new columns in `updateDatabse()` behind
 `ensure*` probes, module store ownership, deterministic reward/refund
 accounting. Do not add validator-specific methods to `BlockStoreInterface`.
 

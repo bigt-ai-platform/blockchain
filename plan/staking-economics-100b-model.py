@@ -170,18 +170,36 @@ def wire_and_db_budget(n_active=1024, slots_per_epoch=SLOTS_PER_EPOCH):
 
 
 def bridge_committee():
-    section("Bridge 64-validator committee capture risk (hypergeometric, N=1024)")
-    n_total, n_draw = 1024, 64
+    section("Bridge committee security and certificate size (stake-weighted sortition, K points)")
+    n_total = 1024
+    epochs_per_year = SECONDS_PER_YEAR / EPOCH_SECONDS
 
-    def tail(k_adversarial, threshold):
-        num = sum(math.comb(k_adversarial, i) * math.comb(n_total - k_adversarial, n_draw - i)
-                  for i in range(threshold, min(k_adversarial, n_draw) + 1))
-        return num / math.comb(n_total, n_draw)
+    def hyper_tail(k_adv, threshold, k_draw):
+        num = sum(math.comb(k_adv, i) * math.comb(n_total - k_adv, k_draw - i)
+                  for i in range(threshold, min(k_adv, k_draw) + 1))
+        return num / math.comb(n_total, k_draw)
 
-    for frac in (1 / 3, 0.4, 0.5):
-        k = int(n_total * frac)
-        print(f"adversarial stake {frac:.1%}: P(committee >=43/64)={tail(k, 43):.3e}, "
-              f"P(>=22/64)={tail(k, 22):.3e}")
+    def binom_tail(k_draw, threshold, p):
+        return sum(math.comb(k_draw, i) * p ** i * (1 - p) ** (k_draw - i)
+                   for i in range(threshold, k_draw + 1))
+
+    print("| K points | quorum | cert KiB | adv 25% | adv 30% | adv 33% | adv 40% | 33%/yr | 40%/yr |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for k in (64, 80, 96, 128, 192):
+        q = math.floor(2 * k / 3) + 1
+        # One signer entry: ML-DSA pubkey 2592 + signature 4627 + ~12 SHA-256
+        # range-proof hashes (384) + framing (24), before small header overhead.
+        cert_kib = q * (2592 + 4627 + 32 * 12 + 24) / 1024
+        probs = [binom_tail(k, q, p) for p in (0.25, 0.30, 1 / 3, 0.40)]
+        print(f"| {k} | {q} | {cert_kib:.0f} | " +
+              " | ".join(f"{p:.2e}" for p in probs) +
+              f" | {probs[2] * epochs_per_year:.2e} | {probs[3] * epochs_per_year:.2e} |")
+    print("(probabilities are per checkpoint, Binomial(K, adversarial stake share); "
+          "without-replacement hypergeometric is slightly lower)")
+    for frac in (1 / 3, 0.4):
+        k_adv = int(n_total * frac)
+        print(f"hypergeometric K=64 adv={frac:.1%}: P(>=43)={hyper_tail(k_adv, 43, 64):.3e}, "
+              f"K=128 P(>=86)={hyper_tail(k_adv, 86, 128):.3e}")
 
 
 if __name__ == "__main__":
