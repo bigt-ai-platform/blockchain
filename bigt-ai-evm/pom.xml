@@ -5,7 +5,7 @@
 	<parent>
 		<artifactId>bigt-ai</artifactId>
 		<groupId>net.bigtai</groupId>
-		<version>0.6.127</version>
+		<version>0.6.128</version>
 	</parent>
 
 	<artifactId>bigt-ai-evm</artifactId>
