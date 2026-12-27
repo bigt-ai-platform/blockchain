@@ -6,7 +6,7 @@ client is enabled from genesis, an ORDER reset must be part of a coordinated
 L0+ORDER cut: the ORDER scripts refuse an L1-only reset, and they also refuse
 a coordinated reset that carries over old BIG because re-cutting L0 removes
 the matching vault collateral. Companion to `prod-order.sh`,
-`resync-order-node.md` and the L0 runbook `reset.md`.
+`resync-order-node.md` and the L0 runbook `l0-reset.md`.
 
 ## Coordinated L0 + ORDER cut (the supported path)
 
@@ -47,7 +47,7 @@ is a fresh cut: no old BIG, tokens, orders or predictions are carried over.
 #    the full per-node config (API key, vault/issuance keys, validator
 #    key/keystore, DB password, notifier) from them before cmd_down. Do NOT run
 #    `prod*.sh down` first; if containers are already gone, export every value
-#    listed in reset.md "Required configuration for the coordinated cut".
+#    listed in l0-reset.md "Required configuration for the coordinated cut".
 #    Do not keep any old BRIDGE_BOOTSTRAP_STATES exported (prod.sh reset
 #    refuses it; L0 must start empty and receive the new L1 specs only after
 #    the L1 cuts).
@@ -56,9 +56,10 @@ is a fresh cut: no old BIG, tokens, orders or predictions are carried over.
 #    unset BRIDGE_BOOTSTRAP_STATES
 
 # 2. Re-cut L0 and bring it up. L0 starts without L1 bootstrap specs.
-L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes
-#    Wait for L0 finality, run the genesis payout ceremony (reset.md §6), and
-#    stake the fresh L0 validators.
+L0_RESET_WITH_L1=true IMAGE_TAG=<tag> helper/prod/prod.sh reset --yes
+#    Wait for L0 finality, run the genesis payout ceremony (l0-reset.md §6), and
+#    verify the GENESIS_VALIDATORS seed set is attesting; stake any additional
+#    validators after finality.
 
 # 3. Re-cut ORDER on a fresh genesis. The script fetches L0's fresh bootstrap
 #    spec itself and verifies it differs from ORDER_PREVIOUS_L0_GENESIS.
@@ -66,7 +67,7 @@ ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0 \
 ORDER_PREVIOUS_L0_GENESIS=<old L0 genesis hash> \
 IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes
 
-# 4. Re-cut SOCIAL in the same window (see reset.md §3).
+# 4. Re-cut SOCIAL in the same window (see l0-reset.md §3).
 
 # 5. After every L1 chain is re-cut, read the new specs with
 #    getBridgeBootstrapState and add L0's source-chain specs to every L0 node:
@@ -79,14 +80,15 @@ BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
 
 The fresh ORDER/SOCIAL nodes already received the fresh L0 spec from their
 reset command; verify that value matches `getBridgeBootstrapState` on L0 and is
-identical on every node. Never change a configured bootstrap on a running
-store to a different genesis or older epoch: startup refuses it with
+identical on every node. Adding the fresh L0 source-chain specs on L0's first
+restart is the initial bootstrap pin. After that, never change an already
+pinned bootstrap to a different genesis or older epoch: startup refuses it with
 `bridge bootstrap preflight FAILED` (the check compares the configured spec
 with the stored bootstrap marker, stored current state, history/journal rows or
 any full branch snapshot). A light client older than the withdrawal delay may
 advance to a strictly newer finalized recovery spec
 (`getBridgeBootstrapState` with `{"latestFinalized":true}`) set identically on
-every node; see `helper/prod/reset.md` "Recovery bootstrap advance". The
+every node; see `helper/prod/l0-reset.md` "Recovery bootstrap advance". The
 advancing store keeps its pre-recovery bootstrap for historical replay. Fresh
 nodes (and, so the handshake digest matches, every node) must be given **every
 retained checkpoint, oldest first**: read the existing complete list with
@@ -168,16 +170,18 @@ starts at 0 BIG and is funded from the fresh L0.
       `unset BRIDGE_BOOTSTRAP_STATES`. Leave the live L0, ORDER and SOCIAL
       containers running so each reset script can capture the full per-node
       configuration before it stops them; if they are already gone, export the
-      values listed in `reset.md` "Required configuration for the coordinated
+      values listed in `l0-reset.md` "Required configuration for the coordinated
       cut". Every script refuses a missing bridge vault configuration before
       any destructive step.
-- [ ] Re-cut L0 first: `L0_RESET_WITH_L1=true helper/prod/prod.sh reset --yes`
-      (refuses a set `BRIDGE_BOOTSTRAP_STATES`), then run the genesis payout
-      ceremony and stake the fresh L0 validators.
+- [ ] Re-cut L0 first: `L0_RESET_WITH_L1=true IMAGE_TAG=<tag>
+      helper/prod/prod.sh reset --yes` (refuses a set
+      `BRIDGE_BOOTSTRAP_STATES`), then run the genesis payout ceremony and
+      verify the `GENESIS_VALIDATORS` seed set is attesting; stake any
+      additional validators after finality.
 - [ ] Re-cut ORDER on a fresh genesis, explicitly acknowledging the coordinated
       cut and refusing old BIG carry-over:
       `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0
-      ORDER_PREVIOUS_L0_GENESIS=<old L0 hash>
+      ORDER_PREVIOUS_L0_GENESIS=<old L0 hash> IMAGE_TAG=<tag>
       helper/prod/prod-order.sh reset --yes` (the script reads L0's live spec
       itself and verifies L0 really serves a new genesis). Old BIG is not
       carried over because there is no old L0 vault collateral; fund the fresh

@@ -1,6 +1,6 @@
 # Resync one ordermatch (L1 ORDER) node — targeted fork/wedge recovery
 
-Companion to `prod-order.sh` and `reset.md`. Use this when **one** ORDER node has
+Companion to `prod-order.sh` and `l0-reset.md`. Use this when **one** ORDER node has
 forked or wedged while its peers are healthy and on the canonical chain — e.g.
 the 2026-09-20 `ordereu3` incident (`bug.md`): confirmed head stuck at cl 37339
 while `ordereu1`/`ordereu2` advanced to cl 37706+/37717, finality frozen at
@@ -159,7 +159,7 @@ within a few epochs once eu3 attests again.
   `ordermatch`. The `resync` command drops only the selected database; never
   `DROP DATABASE social` or `ordermatch`.
 - **Kafka topics are not purged.** That is deliberate (a purge would reset the
-  whole chain — see `reset.md`). If the suspect node's fork block is itself in
+  whole chain — see `l0-reset.md`). If the suspect node's fork block is itself in
   the shared topic, it will replay and may re-wedge the node; if it does, this is
   a chain-level problem — escalate rather than loop the resync.
 - **Resource starvation is a co-factor.** On s1001 the node shares 8 cores with

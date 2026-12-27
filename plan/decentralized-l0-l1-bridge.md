@@ -280,7 +280,7 @@ verifier/consensus layer).
   first, and the store keeps all of them as trusted starts; an operator
   configures that complete list (never dropping an intermediate recovery
   checkpoint) identically on existing and fresh nodes. Operator procedure:
-  `helper/prod/reset.md` "Recovery bootstrap advance" (complete retained spec
+  `helper/prod/l0-reset.md` "Recovery bootstrap advance" (complete retained spec
   list on every node, restart together).
 
 ### Review fixes (2026-12-25, fifth pass — partial, pending decisions)
@@ -567,7 +567,7 @@ L1-only resets remain refused, so the coordinated cut is the supported path.
   L1-only reset double-mints carried-over locks and strands L0 anchors. A
   coordinated L0+L1 cut must explicitly acknowledge it with
   `ORDER_RESET_WITH_L0=true` or `SOCIAL_RESET_WITH_L0=true`.
-  `reset-order.md` and `reset.md` now state that L0's stored L1 bootstrap must
+  `reset-order.md` and `l0-reset.md` now state that L0's stored L1 bootstrap must
   never be changed on a running L0 and that both chains are reset together.
 - **C1 (implemented, L1 consensus and genesis):** `BridgeGenesisLock` plus
   `BIGT_AI_GENESIS_L1_BRIDGE_LOCKS` commits the pre-reset L1 lock list
@@ -605,7 +605,7 @@ agent work.
   added only after the L1 cuts. `prod-order.sh reset` and `prod-social.sh
   reset` fetch the fresh L0 spec from `getBridgeBootstrapState` and pass
   exactly that to every fresh L1 node (never an old exported value).
-  `reset.md` and `reset-order.md` now state the unset/record/clear sequence.
+  `l0-reset.md` and `reset-order.md` now state the unset/record/clear sequence.
 - **Finding 2 (ORDER old-genesis check when the container was gone):** the
   previous L0 hash now comes from `ORDER_PREVIOUS_L0_GENESIS` or the live
   container, never from `BRIDGE_BOOTSTRAP_STATES` (which carries the new
@@ -666,7 +666,7 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   containers, dropping databases or purging topics. `BRIDGE_BOOTSTRAP_STATES`
   is forwarded by `start_one` even when no vault is configured (social/order
   moved out of the `bridge_env` conditional and appends to the L1 bootstrap
-  env rather than overwriting it). `reset.md` says not to run `down` first and
+  env rather than overwriting it). `l0-reset.md` says not to run `down` first and
   lists required exports. Fixture: `helper/prod/reset-guards-test.sh`.
 - **Finding 2 (unknown-chain deferral):** `AnchorService.requireKnownBridgeSourceChain`
   rejects chains absent from the genesis-fixed `getBridgeVaultScripts()` map
@@ -688,7 +688,7 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   `mvn -B -Pcontract verify` passed with PostgreSQL 16.4 and `DB_NAME=layer0`:
   2898 tests, 0 failures, 0 errors, 27 skipped; package builds, layer guard,
   script syntax and `helper/prod/reset-guards-test.sh` (11 passed) also pass.
-- **Finding 6 (docs):** `reset.md` §3a states the node checks only its own
+- **Finding 6 (docs):** `l0-reset.md` §3a states the node checks only its own
   configured value against persisted state and cannot see the live container;
   the verification README records separate status for the L0 startup check
   and C1 genesis approval instead of treating a general instruction as
@@ -711,7 +711,7 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
 - **Finding 2 (old weak-subjectivity pin carried into a fresh L0 genesis):**
   `prod.sh reset` refuses an exported `POS_WEAKSUBJECTIVITYCHECKPOINT` before
   any container, database or topic work, and `capture_live_node_config` no
-  longer copies the live container's pin. `reset.md` records the pin as unset
+  longer copies the live container's pin. `l0-reset.md` records the pin as unset
   for a coordinated reset; the capture fixture expects an empty pin and the
   reset fixture proves the refusal.
 - **Finding 3 (documented SOCIAL reset deployed the old default image):**
@@ -719,7 +719,7 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   `reset` (the baked-in `0.6.87` default is gone) and pulls the pinned image on
   every host before `cmd_down`; `cmd_up`/`start_one` reuse that per-host pull
   and a later registry failure falls back to the cached pinned tag only when
-  present. `reset.md` and `reset-order.md` include `IMAGE_TAG` in the SOCIAL
+  present. `l0-reset.md` and `reset-order.md` include `IMAGE_TAG` in the SOCIAL
   reset commands.
 - **Finding 4 (SOCIAL reset lost a non-default DB password):**
   `prod-social.sh` passes `DB_PASSWORD` as `-e DB_PASSWORD` (env, never
@@ -799,7 +799,7 @@ reset was run from agent work. No consensus acceptance rule or schema changed.
 | Finding | Fix | Tests / mutation evidence |
 |---|---|---|
 | **1 (high)** C1 anchor starvation: promoting the last checked hash to the front each pass defeated the rotation and foreign-chain rows entered the budget | `AnchorWatcherService` no longer orders by the endpoint-controlled `l1Height` or resets rotation from a last-checked hash. Rows are filtered to this chain id, then scheduled by own attempt state: established identities before brand-new ones, then last-attempted pass, first-seen pass and a stable per-row identity key. A promoted/replaced row is a new identity behind established rows; a stable set rotates fairly. | `AnchorWatcherLightClientTest` (7: new promoted-last-checked-hash and foreign-chain filter regressions; existing flood/changing-hash cases now assert bounded adoption). Mutations: restoring l1Height ordering fails the promoted-hash test; dropping the chain filter fails the foreign-chain test. |
-| **2 (medium)** C5 recovery bootstrap was only usable on a fresh store because the startup preflight refused every changed bootstrap marker/current/snapshot | `BridgeLightClientStore.assertStoredBootstrapMatches` accepts a strictly newer recovery bootstrap on an existing store when no state at its epoch conflicts and no proven state is ahead of it; same-epoch forks, backward moves after an advance, and recovery epochs behind a proven state are refused. The new marker is pinned after startup. Operator procedure documented in `helper/prod/reset.md` "Recovery bootstrap advance" and `helper/prod/reset-order.md`. | `BridgeBootstrapStartupTest` (11: stale store starts with a newer recovery spec and verifies a proof from it; same-epoch fork/backward advance refused; branch-state conflict refused; bootstrap behind proven state refused). Mutation: restoring the old marker refusal fails the stale-store recovery test. |
+| **2 (medium)** C5 recovery bootstrap was only usable on a fresh store because the startup preflight refused every changed bootstrap marker/current/snapshot | `BridgeLightClientStore.assertStoredBootstrapMatches` accepts a strictly newer recovery bootstrap on an existing store when no state at its epoch conflicts and no proven state is ahead of it; same-epoch forks, backward moves after an advance, and recovery epochs behind a proven state are refused. The new marker is pinned after startup. Operator procedure documented in `helper/prod/l0-reset.md` "Recovery bootstrap advance" and `helper/prod/reset-order.md`. | `BridgeBootstrapStartupTest` (11: stale store starts with a newer recovery spec and verifies a proof from it; same-epoch fork/backward advance refused; branch-state conflict refused; bootstrap behind proven state refused). Mutation: restoring the old marker refusal fails the stale-store recovery test. |
 
 **C6/C7/C8 remain open (not changed in this pass):** Phase 4
 per-L1-generation bootstrap replay is still approval-gated and unimplemented;
@@ -818,7 +818,7 @@ reset was run from agent work. No consensus acceptance rule or schema changed.
 
 | Finding | Fix | Tests / mutation evidence |
 |---|---|---|
-| **1 (high)** C5 recovery-bootstrap advance discarded pre-recovery ancestry, so historical anchors, delayed `VaultReleaseInfo` releases and historical issuance blocks stopped validating | `BridgeLightClientStore` now keeps every trusted bootstrap: configured specs (pipe-separated `0:<hash>:<set>|N:<hash>:<set>`, oldest first), the persisted marker, and a `bootstrap_history:` row written before a recovery marker replaces the old one. `trustedBootstraps` merges them ascending by epoch and rejects conflicts. Replay starts from the earliest trusted checkpoint, snapshot loading keeps earlier trusted bootstraps in front of later snapshots, and `verifyFromStates`/`verifyChain`/`verifyFinalizedChain` search all trusted starts. `AnchorService`, `L0AnchorHandler`, `L1CrosstangleHandler` and `BridgeService` candidate starts pass the trusted set. The advance still refuses a recovery epoch behind any proven state. Operator guidance in `helper/prod/reset.md` and `helper/prod/reset-order.md`: existing stores retain the old bootstrap automatically; fresh nodes need both checkpoints in one entry. | `BridgeRecoveryHistoryReplayTest` (2: advance keeps epoch-0 base, historical anchors/issuance blocks replay, recovery proofs still verify, fresh node with multi-spec syncs), `BridgeBootstrapStartupTest#recoveryAdvancePreservesPreRecoveryBootstrapForHistoricalReplay`, `L0VaultReleaseRecoveryHistoryTest` (delayed vault release against a pre-recovery L0 anchor). Mutation: disabling `bootstrap_history:` persistence failed all 3 recovery tests (`BridgeRecoveryHistoryReplayTest` 2, `BridgeBootstrapStartupTest` 1). |
+| **1 (high)** C5 recovery-bootstrap advance discarded pre-recovery ancestry, so historical anchors, delayed `VaultReleaseInfo` releases and historical issuance blocks stopped validating | `BridgeLightClientStore` now keeps every trusted bootstrap: configured specs (pipe-separated `0:<hash>:<set>|N:<hash>:<set>`, oldest first), the persisted marker, and a `bootstrap_history:` row written before a recovery marker replaces the old one. `trustedBootstraps` merges them ascending by epoch and rejects conflicts. Replay starts from the earliest trusted checkpoint, snapshot loading keeps earlier trusted bootstraps in front of later snapshots, and `verifyFromStates`/`verifyChain`/`verifyFinalizedChain` search all trusted starts. `AnchorService`, `L0AnchorHandler`, `L1CrosstangleHandler` and `BridgeService` candidate starts pass the trusted set. The advance still refuses a recovery epoch behind any proven state. Operator guidance in `helper/prod/l0-reset.md` and `helper/prod/reset-order.md`: existing stores retain the old bootstrap automatically; fresh nodes need both checkpoints in one entry. | `BridgeRecoveryHistoryReplayTest` (2: advance keeps epoch-0 base, historical anchors/issuance blocks replay, recovery proofs still verify, fresh node with multi-spec syncs), `BridgeBootstrapStartupTest#recoveryAdvancePreservesPreRecoveryBootstrapForHistoricalReplay`, `L0VaultReleaseRecoveryHistoryTest` (delayed vault release against a pre-recovery L0 anchor). Mutation: disabling `bootstrap_history:` persistence failed all 3 recovery tests (`BridgeRecoveryHistoryReplayTest` 2, `BridgeBootstrapStartupTest` 1). |
 | **2 (medium)** `StoredBootstrapCheck.unresolvedConflict` let `matchingAtConfiguredEpoch` short-circuit the `aheadState` refusal | `unresolvedConflict` now refuses whenever the configured recovery epoch is greater than 0 and any proven state is ahead of it, regardless of a matching historical checkpoint. Genesis epoch 0 keeps its legacy behavior. | `BridgeBootstrapStartupTest#recoveryBootstrapBehindProvenStateWithMatchingHistoryIsRefused`. Mutation: restoring the `matchingAtConfiguredEpoch ||` short-circuit failed that test. |
 | **3 (medium)** global contract verification was not clean on this tree | `mvn -B -Pcontract verify` with PostgreSQL was rerun against the current tree. `bigt-ai-core` passed (590 tests, 8 skipped); `bigt-ai-servercore` then failed on unrelated concurrent staking work (`ConfirmSnapshotLeakDomainTest`, `SlashConfirmingPositionTwoStoreDbTest`, `AnchorStakeReadDbTest`, `LeakedSeedWeightStoreDbTest`, `ConfirmLeakEpochDomainDbTest`; the staking files changed while the run was active). `mvn -B -Pcontract -rf :bigt-ai-bridge verify` then passed `bigt-ai-bridge` (292 tests) before `layer0-server` hit unrelated staking slash failures in `PoSTest`. | See `plan/verification/2026-12-25-bridge-review/README.md` (thirty-first pass). The global 0-failure criterion remains open until the concurrent staking changes settle. |
 
@@ -840,7 +840,7 @@ reset was run from agent work. No consensus acceptance rule or schema changed.
 | Finding | Fix | Tests / mutation evidence |
 |---|---|---|
 | **1 (high)** global contract verification not cleanly recorded | Full `mvn -B -Pcontract verify` with isolated PostgreSQL rerun on this tree, together with `mvn -q -DskipTests package`, `helper/check-layer-deps.sh`, `git diff --check` and `helper/prod/reset-guards-test.sh`. The run completed all 10 modules (3019 tests, 2 failures, 1 error, 27 skipped, with `-Dmaven.test.failure.ignore=true` to reach downstream modules); the three failing tests are outside the bridge code and trace to the concurrent staking active-set/leak changes plus one l1-social full-run flake that passes in isolation. | See `plan/verification/2026-12-25-bridge-review/README.md` (thirty-second pass) for counts and results. The global all-green criterion remains open on the unrelated staking failures. |
-| **2 (medium)** repeated recovery advances left fresh nodes unable to reproduce the retained trusted-start list (`0\|10` missing epoch 5) | `BridgeLightClientStore.bootstrapSpecList` emits every retained bootstrap checkpoint (configured segments, pinned marker and `bootstrap_history`) pipe-separated oldest first; `recentTrustedStates` also includes every trusted bootstrap so the fallback proof builders see each trusted start. The bridge module registers a servercore `BridgeRetainedBootstrapProvider` so `getBridgeBootstrapState` with `{"sourceChainId":"<id>","retained":true}` returns that full list, and `BridgeBootstrapSupport.specForRequest` accepts that retained request only with a `sourceChainId` (rejecting epoch/latestFinalized combinations). `helper/prod/reset.md` and `helper/prod/reset-order.md` now require listing every retained checkpoint oldest first and setting the exact full value on every node. | `BridgeBootstrapStartupTest#repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof` (two advances, retained list `[0,5,10]`, endpoint output, fresh node configured from it verifies a proof starting at epoch 5, `0\|10` fails the same proof, recent trusted states carry epochs `[10,5,0]`) and `BridgeBootstrapSupportTest#retainedBootstrapRequestListsSegmentsAndValidatesArguments`. Mutation: emitting only the active bootstrap segment failed the new test. |
+| **2 (medium)** repeated recovery advances left fresh nodes unable to reproduce the retained trusted-start list (`0\|10` missing epoch 5) | `BridgeLightClientStore.bootstrapSpecList` emits every retained bootstrap checkpoint (configured segments, pinned marker and `bootstrap_history`) pipe-separated oldest first; `recentTrustedStates` also includes every trusted bootstrap so the fallback proof builders see each trusted start. The bridge module registers a servercore `BridgeRetainedBootstrapProvider` so `getBridgeBootstrapState` with `{"sourceChainId":"<id>","retained":true}` returns that full list, and `BridgeBootstrapSupport.specForRequest` accepts that retained request only with a `sourceChainId` (rejecting epoch/latestFinalized combinations). `helper/prod/l0-reset.md` and `helper/prod/reset-order.md` now require listing every retained checkpoint oldest first and setting the exact full value on every node. | `BridgeBootstrapStartupTest#repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof` (two advances, retained list `[0,5,10]`, endpoint output, fresh node configured from it verifies a proof starting at epoch 5, `0\|10` fails the same proof, recent trusted states carry epochs `[10,5,0]`) and `BridgeBootstrapSupportTest#retainedBootstrapRequestListsSegmentsAndValidatesArguments`. Mutation: emitting only the active bootstrap segment failed the new test. |
 | **3 (low)** `bootstrap()` returns the highest configured segment but L1 epoch-0 validation used it as the genesis set | Added `BridgeLightClientStore.genesisBootstrap` (explicit epoch-0 segment selector) and `L1CrosstangleHandler.chainValidatorSetAt` epoch 0 fallback uses it; `bootstrap()` is documented as the active (highest-epoch) trust anchor. | `L1SelfAnchorBranchCheckpointTest#epochZeroValidatorSetFallsBackToGenesisSegmentNotARecoveryCheckpoint`. Mutation: reverting to `bootstrap()` failed the new test. |
 
 **C6/C7/C8 remain open (not changed in this pass):** Phase 4

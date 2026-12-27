@@ -3,7 +3,7 @@
 **Status: plan only. No code, no running-chain change.**
 Date: 2026-12-23
 Related: `plan/fresh-reset-l0-order.md`, `plan/branch-derived-state-design-2026-12-13.md`,
-`helper/prod/prod-order-reset.sh`, `helper/prod/reset.md`, `helper/prod/reset-order.md`,
+`helper/prod/prod-order-reset.sh`, `helper/prod/l0-reset.md`, `helper/prod/reset-order.md`,
 `AGENTS.md` (L0/L1 separation, consensus confirmation rules).
 
 ## 1. Problem
@@ -313,7 +313,7 @@ State carryover can be:
 ### 6.3 External impact to solve before B
 
 - L0 vault locks, `BridgeService.processPegInFromL0`, L1 peg-out lookup by old
-  block/tx hashes (`reset.md` §4 shows pre-reset mints become unreleasable);
+  block/tx hashes (`l0-reset.md` §4 shows pre-reset mints become unreleasable);
 - L0 anchor/watcher heights, external indexers, wallets and APIs that assume
   monotonically growing chainlength/hashes;
 - contract/EVM addresses/storage references, order/prediction references,
@@ -443,7 +443,7 @@ Decide and record:
 5. **Chain identity and external references.** Any B transition changes
    genesis/era and old block/tx hashes; bridge peg-out, anchors, indexers and
    wallets need explicit migration (already a known reset limitation in
-   `reset.md` §4).
+   `l0-reset.md` §4).
 6. **Performance.** State root computation over the full UTXO/module sets per
    checkpoint must be incremental/bounded and benchmarked; snapshot chunk
    sizes and sync bandwidth need limits.

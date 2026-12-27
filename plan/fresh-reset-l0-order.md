@@ -35,7 +35,7 @@ Consequences that change earlier text below:
   §3's "keep G1/G4 at -1" describes the removed gates, not the shipped rules;
 - `L0_GENESIS_VALIDATORS` is an alias, not the primary name.
 
-Related: `helper/prod/reset.md` (L0 runbook), `helper/prod/reset-order.md`
+Related: `helper/prod/l0-reset.md` (L0 runbook), `helper/prod/reset-order.md`
 (ORDER runbook), `plan/l0-consensus-review-2026-11-29.md` (gate matrix),
 `plan/l0-consensus-redesign.md`.
 
@@ -73,7 +73,7 @@ same image and the same gate values.
 |---|---|---|
 | L0 (`layer0-server`) | fresh genesis, DB + Kafka topics wiped | code-default genesis to the ceremony 2-of-3 multisig, or `GENESIS_CSV` |
 | ORDER (`ordermatch`) | fresh genesis via `prod-order.sh reset` | carry-over decision in §4 |
-| social / payment / nft | untouched | per `reset.md`; they survive an L0 reset |
+| social / payment / nft | untouched | per `l0-reset.md`; they survive an L0 reset |
 | contract / evm | untouched, but they consume ORDER | re-check after ORDER is back |
 
 L0 re-staking is mandatory after the reset (all deposits die with the DB).
@@ -236,7 +236,7 @@ value-real leak exists.
 
 ## 6. Tooling gap to close first
 
-`helper/prod/reset.md` and `prod.md` still document `prod.sh reset --yes`, but
+`helper/prod/l0-reset.md` and `prod.md` still document `prod.sh reset --yes`, but
 `prod.sh` no longer has a `reset` subcommand (only `up|status|logs|down|up-one|
 key|nodes`). The L0 reset is therefore **manual today**:
 
@@ -250,11 +250,11 @@ key|nodes`). The L0 reset is therefore **manual today**:
 5. bring the mesh up with the §3 gate values in the environment.
 
 Decide whether to restore a `prod.sh reset` subcommand (wrapping steps 2–5,
-including the topic purge) or to extend `reset.md` with the manual sequence.
+including the topic purge) or to extend `l0-reset.md` with the manual sequence.
 Either way the docs and the script must agree before the cut.
 
 **Decision: deferred — to be planned separately.** Until then, the manual
-sequence above is the only supported path, and `reset.md` / `prod.md` must not
+sequence above is the only supported path, and `l0-reset.md` / `prod.md` must not
 be followed for `prod.sh reset` (the command does not exist).
 
 ## 7. Procedure

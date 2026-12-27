@@ -51,7 +51,7 @@ production chain and cannot wait for the next planned release. Even then:
 
 Everything else (re-cuts, consensus-rule changes, image bumps, bridge
 drills) is handed over as a written procedure plus the evidence that the
-tree is ready: see `helper/prod/reset.md`, `helper/prod/reset-order.md` and
+tree is ready: see `helper/prod/l0-reset.md`, `helper/prod/reset-order.md` and
 `helper/prod/upgrade.sh`.
 
 ## Ownership rules

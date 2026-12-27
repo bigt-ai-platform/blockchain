@@ -35,7 +35,7 @@
 # GENESIS_CSV is empty (the default). Set GENESIS_CSV to a distribution CSV
 # (staged byte-identical on every host) for prodsim-style per-address minting
 # instead. After a key-mode reset, fund wallets with
-# helper/prod/genesis-payout.sh (see reset.md §6).
+# helper/prod/genesis-payout.sh (see l0-reset.md §6).
 #
 # Usage:
 #   prod.sh up        rolling upgrade: ensure postgres, pull everywhere,
@@ -155,7 +155,7 @@
 #   NOTIFY_ALLOW_HTTP / NOTIFY_ALLOW_PRIVATE (default false; development only),
 #   GENESIS_CSV (default empty = code-default genesis to the ceremony 2-of-3
 #     multisig; set to a CSV path for prodsim-style per-address minting, then
-#     fund via helper/prod/genesis-payout.sh — see reset.md §6),
+#     fund via helper/prod/genesis-payout.sh — see l0-reset.md §6),
 #   L0_SEEDS (optional "ip:port,ip:port" requester list; default derived from
 #     L0_HOSTS by excluding each node's self), SERVER_APIKEY, JAVA_OPTS.
 #   Launch gates (fail-closed on Mainnet unless noted; each accepts an explicit
@@ -283,7 +283,7 @@ NOTIFY_ALLOW_PRIVATE="${NOTIFY_ALLOW_PRIVATE:-false}"
 # Genesis distribution CSV (columns: address,pubkey,value). Default empty: a
 # fresh DB mints the code-default genesis (total supply to the ceremony 2-of-3
 # multisig, MainNetParams.genesisPub); wallets are funded afterwards with
-# helper/prod/genesis-payout.sh (see reset.md §6). Set to a CSV path for
+# helper/prod/genesis-payout.sh (see l0-reset.md §6). Set to a CSV path for
 # prodsim-style per-address minting instead (see UtilGeneseBlock.createGenesis
 # / helper/prod/genesis.sh) — the file must then be byte-identical on every
 # node so all derive the same genesis hash. Staged per host at L0_GENESIS_REMOTE.
@@ -1780,7 +1780,7 @@ reset_pg_preflight() {
 # One-way: drops every node's L0 database, purges the L0 Kafka topics (which
 # also resets consumer offsets), refuses a stale staged genesis CSV, and
 # redeploys the SAME pinned image. The chain state is gone afterwards; see
-# reset.md for the pre-flight and the post-reset re-staking.
+# l0-reset.md for the pre-flight and the post-reset verification.
 cmd_reset() {
     local yes=false i host pgc dbn ans=""
     [ "${1:-}" = "--yes" ] && yes=true

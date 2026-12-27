@@ -155,7 +155,7 @@ and attestations. P2P gossip and the peer requester stay as sync/fallback only.
 - Chain topics keep data for 3 days (`retention.ms=259200000`): a DB-only reset
   lets recent pre-reset blocks replay. Always reset via `prod.sh reset` /
   `prod-order.sh reset`, which purge that chain's topics (`prod-kafka.sh purge`
-  with `KAFKA_CHAINS=<chain>`) — the purge is fail-closed. See `reset.md` §1.
+  with `KAFKA_CHAINS=<chain>`) — the purge is fail-closed. See `l0-reset.md` §1.
 
 ## Single-Instance Guarantee via DB Lock
 
@@ -991,7 +991,7 @@ ran a half-connected mesh (outbound P2P only) until 2026-11-20. Verify with
   If `prod.sh status` still shows `https=-` for eu3, it is a stale local
   negative-DNS cache; the record is live globally.
 - **L0 Kafka topics retain 3 days (`retention.ms=259200000`)** — a DB-only reset
-  leaves recent pre-reset blocks replaying (see `reset.md` §1). `prod.sh reset` now purges the
+  leaves recent pre-reset blocks replaying (see `l0-reset.md` §1). `prod.sh reset` now purges the
   L0 topics; a manual reset path must call
   `kafka/prod-kafka.sh purge` (with `KAFKA_CHAINS=L0`) itself.
 - `DB_PASSWORD` is still the default `test1234` on the live hosts — low
@@ -1055,7 +1055,7 @@ files at invocation time (example in the `prod-order.sh` header) and keep
 them out of shell history and logs.
 
 NOTE (stale path): `prod-social-fund.sh` (`WALLET`), `genesis-payout.sh` /
-`initprodtest.sh` (`GENESIS_KEYDIR` / `KEYDIR`) and `reset.md` still default
+`initprodtest.sh` (`GENESIS_KEYDIR` / `KEYDIR`) and `l0-reset.md` still default
 to `/home/jcui/validators`. Until updated, override per call, e.g.
 `WALLET=/home/jcui/keys/validators/v1.json` and
 `GENESIS_KEYDIR=/home/jcui/keys/validators`.

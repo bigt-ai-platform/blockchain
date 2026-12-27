@@ -8,7 +8,7 @@ edited.
 as the reset procedure.** It predates the removal of activation gates, the
 genesis-fixed light-client bridge, the 100B staking economics, and the restored
 `prod.sh reset` tooling. Several sections now contradict the code and the
-current `helper/prod/reset.md` runbook.
+current `helper/prod/l0-reset.md` runbook.
 
 ## Blockers
 
@@ -18,7 +18,7 @@ current `helper/prod/reset.md` runbook.
 contract/EVM are untouched (`plan/fresh-reset-l0-order.md:70-77`). The
 genesis-fixed light-client bridge now makes that impossible: an L0-only reset
 strands every L1 chain's stored L0 bootstrap, and a kept L1 chain rejects
-every new L0 proof (`helper/prod/reset.md:1-16`).
+every new L0 proof (`helper/prod/l0-reset.md:1-16`).
 
 Current code refuses the plan's procedure:
 
@@ -26,7 +26,7 @@ Current code refuses the plan's procedure:
   `BRIDGE_BOOTSTRAP_STATES` before touching anything (`helper/prod/prod.sh:1787-1804`).
 - `prod-order.sh` refuses an L1-only reset and requires
   `ORDER_RESET_WITH_L0=true`; `prod-social.sh` has the matching
-  `SOCIAL_RESET_WITH_L0=true` guard (`helper/prod/reset.md:12-16`,
+  `SOCIAL_RESET_WITH_L0=true` guard (`helper/prod/l0-reset.md:12-16`,
   `helper/prod/prod-order.sh:97-116`).
 - The supported sequence is L0 first, then ORDER and SOCIAL in the same
   window, then the new `BRIDGE_BOOTSTRAP_STATES` on every L0 node. The plan
@@ -89,7 +89,7 @@ Kafka-quorum, PostgreSQL preflight, and image checks before the destructive
 step (`helper/prod/prod.sh:1784-1923`). The manual sequence bypasses those
 guards and is not the supported path.
 
-Use `helper/prod/reset.md` and `helper/prod/reset-order.md`. The plan should
+Use `helper/prod/l0-reset.md` and `helper/prod/reset-order.md`. The plan should
 replace §6 with a pointer to those runbooks and record that the manual
 procedure is retired.
 
@@ -146,7 +146,7 @@ approved decision records and keep only the reset mechanics here.
 | §3: `L0_CONSENSUS_FIX_*` and `L1_TOKEN_CREATION_FIX_*` values | all those gates and env values were removed; rules are unconditional |
 | §3.1: G1 strict finality can be kept `-1` | strict finality is unconditional in `justificationThreshold` |
 | §5: G4 inactivity leak can be kept `-1` and is weight-only | leak is unconditional and value-real; penalties transfer to the protocol reserve |
-| §6: `prod.sh reset` missing, manual sequence required | `prod.sh reset --yes` exists and has preflight guards; use `reset.md` |
+| §6: `prod.sh reset` missing, manual sequence required | `prod.sh reset --yes` exists and has preflight guards; use `l0-reset.md` |
 | §7: ORDER reset then restart dependent services | includes SOCIAL reset and `BRIDGE_BOOTSTRAP_STATES` update after all L1 cuts |
 | §8: verify gate env values, strict finality off, `big-report` decision | verify coordinated cut, bootstrap specs, `SlotDataCodec` v5, bridge state/drill, current fulltest/drill evidence |
 | D6: L0 `prod.sh reset` still open | implemented; `helper/prodsim/genesis-all.sh` and real-host drill remain open |
@@ -184,7 +184,7 @@ attack on the deployed stack, and the current image/jar parity evidence. The
 
 Do not run the plan's §3, §6 or §7 sequence. Treat the plan as superseded by:
 
-- `helper/prod/reset.md` and `helper/prod/reset-order.md` for the coordinated
+- `helper/prod/l0-reset.md` and `helper/prod/reset-order.md` for the coordinated
   L0+ORDER+SOCIAL cut and bootstrap workflow;
 - `plan/staking-economics-100b.md` for the 100B genesis rules and open
   allocation/reserve decisions;
