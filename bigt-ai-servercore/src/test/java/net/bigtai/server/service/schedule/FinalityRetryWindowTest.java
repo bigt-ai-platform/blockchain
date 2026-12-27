@@ -48,6 +48,24 @@ class FinalityRetryWindowTest {
     }
 
     @Test
+    void theTickSkipsRetriesForAlreadyFinalizedEpochsButStillProcessesNewest() throws Exception {
+        net.bigtai.server.service.SlotService slot =
+                mock(net.bigtai.server.service.SlotService.class);
+        net.bigtai.store.BlockStoreInterface store =
+                mock(net.bigtai.store.BlockStoreInterface.class);
+        new SlotTickService().evaluateFinalityForTick(slot, 15, store, 10L);
+
+        InOrder order = inOrder(slot);
+        order.verify(slot).reevaluateFinality(11L, store);
+        order.verify(slot).reevaluateFinality(12L, store);
+        order.verify(slot).reevaluateFinality(13L, store);
+        order.verify(slot).processEpoch(14L, store);
+        for (long e = 4L; e <= 10L; e++) {
+            order.verify(slot, org.mockito.Mockito.never()).reevaluateFinality(e, store);
+        }
+    }
+
+    @Test
     void neverReturnsNegativeEpochs() {
         assertTrue(SlotTickService.finalityRetryEpochs(0).isEmpty());
         assertTrue(SlotTickService.finalityRetryEpochs(1).isEmpty());
