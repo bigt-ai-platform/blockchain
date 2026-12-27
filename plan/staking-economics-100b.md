@@ -1,10 +1,13 @@
 # Validator Staking Economics for a Fixed 100B BIG Supply
 
-Status: **Design plan only.** No chain code, schema, consensus constant, genesis or
-production change is made by this document. Every consensus-rule change below
-is `[BREAKING]` per `AGENTS.md`: it must be correct from genesis on a fresh
-chain, every node must run the same image, and production cuts are operator
-work, not agent work. All arithmetic is reproducible with
+Status: **Partially implemented in the tree; not activated.** The core
+economics, seat selection, lease/churn engine and bridge full-set primitives
+now exist in code and tests (see section 11 and
+`plan/staking-economics-100b-verification.md`). No genesis or production change
+is made by this document. Every consensus-rule change below is `[BREAKING]`
+per `AGENTS.md`: it must be correct from genesis on a fresh chain, every node
+must run the same image, and production cuts are operator work, not agent
+work. All arithmetic is reproducible with
 `python3 plan/staking-economics-100b-model.py` (stdlib only). Companion
 designs: `plan/staking-active-set-seat-design.md`,
 `plan/staking-delegation-design.md`, and
@@ -799,3 +802,62 @@ Selected constants to change in code when approved:
 
 This appendix is a touch-point map for a future implementation, not a change
 list for this plan.
+
+---
+
+## 11. Implementation status (working tree, not activated)
+
+### 11.1 Implemented primitives
+
+- **Economics constants.** `StakeWeights` now uses `MAX_ACTIVE_VALIDATORS =
+  1024`, `MIN_STAKE = 1_000_000 BIG`, `MAX_EFFECTIVE_BALANCE = 32_000_000 BIG`,
+  `SEAT_LEASE_EPOCHS = 256`, `HYSTERESIS_BPS = 500`, and churn limit
+  `max(4, active / 65536)` (4 at the 1024-seat target).
+- **Stake-ranked admission.** `StakeWeights.capActiveValidators` filters on the
+  minimum bond, canonicalises duplicate validator keys, ranks by effective
+  balance, and truncates to 1024. It is deterministic and chain-derived.
+- **Seat leases and churn.** `StakeWeights.bootstrapSeats` staggers initial
+  leases, and `StakeWeights.deriveSeats` runs the deterministic lease/churn
+  state machine with grace epochs, hysteresis-only ranking, and re-entry of
+  displaced incumbents. `StakeRecord.leaseEndEpoch` carries the lease bound.
+- **Unified churn and correlation windows.** `PosTransitionService.churnCap`
+  and `AncestryChurnReplay.cap` share `StakeService.churnLimit`; the slashing
+  correlation window is derived from `withdrawalDelayEpochs(slotsPerEpoch)`
+  instead of the fixed 64-epoch value.
+- **Seat snapshots.** `SlotService` validator snapshots carry
+  `leaseEndEpoch` as a fifth field and derive seat snapshots from the prior
+  branch-keyed seat list. `RandaoService` can locate the boundary beacon at or
+  below a slot epoch.
+- **Balanced attestation scheduling.** `AttestationSchedule` assigns seats to
+  slots round-robin with a deterministic permutation, giving exact balance
+  when `seats % slotsPerEpoch == 0`, plus `AttestationData` overloads.
+- **Bridge full-set commitment.** `BridgeValidatorSetCommitment.MAX_VALIDATORS`
+  is raised to 1024. `BridgeValidatorSetTree` provides Merkle-sum full-set
+  leaves, quorum/recommended `k` constants, and weighted point sortition.
+  `BridgeProofService` stays fail-closed at 64 full-list signers.
+- **Public documentation.** `blockchain.md` describes the 1M BIG bond, 1024
+  seats, 32M BIG effective cap, lease/hysteresis, correlated slashing, fixed
+  supply and the 0.5 BIG v1 fee target.
+
+### 11.2 Not yet wired into live consensus paths
+
+These items remain deliberately out of the current change and are required
+before activation:
+
+1. Production proposer/duty/relay/Casper paths still call the legacy
+   `AttestationData.assignedSlot(pubkey, epoch, slotsPerEpoch)` hash rule.
+   Accepting the balanced schedule is a consensus rule change and needs the
+   matching validation update in `CasperService` plus all duty consumers.
+2. `SlotService` consumers, reorg/branch paths, and snapshot-based seat
+   evolution need end-to-end verification against a real store.
+3. `BridgeLightClientCommitments` / `BridgeBootstrapSupport` and light-client
+   certificate verification still use the legacy full-list certificate
+   format. `BridgeValidatorSetTree` is a primitive only until that format is
+   replaced and every node is upgraded together.
+4. Reward policy changes (0.5 BIG base fee, 85/15 voter/proposer split, fee
+   sink and recipient cap) are not implemented. The current
+   `EpochRewardService` remains fee-pool-to-attesters.
+5. Delegation and pools (`plan/staking-delegation-design.md`) are not
+   implemented.
+6. Production activation still requires operator approval, coordinated image
+   rollout, and a fresh genesis.

@@ -157,9 +157,14 @@ Every 12 seconds, one validator is selected to produce a beacon block. The
 selection seed is derived from the last finalized checkpoint, so every node
 derives the same proposer and no single participant can bias the choice.
 
-Validators register by depositing at least 32,000 BIG (32,000,000,000 base
-units). They can be penalized if they misbehave (e.g., signing conflicting
-blocks). Penalties include loss of staked funds.
+Validators register by depositing at least **1,000,000 BIG** and compete for
+one of **1,024 active seats** under the 100B-supply staking plan. Each
+validator's effective weight and rewards are capped at **32,000,000 BIG**, so
+one key cannot accumulate a blocking share; the full bond remains slashable.
+Eligible validators are selected by stake rank with a 256-epoch seat lease,
+5% incumbent hysteresis and bounded per-epoch churn rather than first-come
+admission. Validators can be penalized if they misbehave (e.g., signing
+conflicting blocks); correlated slashing spans the full withdrawal delay.
 
 ### How finality works
 
@@ -182,9 +187,11 @@ subsidies. The total supply of BIG is fixed at genesis and never increases.
 On fee-enabled chains, every transaction pays a fee. Fees accumulate
 throughout each epoch and are distributed at the epoch boundary to the
 validators that attested, pro rata to their effective (capped) stake.
-Effective balance is capped at one minimum bond (32,000 BIG), so staking more
+Effective balance is capped at 32,000,000 BIG per validator, so staking more
 than that does not increase weight or rewards. The entire reward pool comes
-from network usage rather than monetary expansion.
+from network usage (on fee-enabled chains, the v1 base fee is 0.5 BIG) rather
+than monetary expansion; BIG supply remains fixed at 100,000,000,000 and no
+rule mints new supply after genesis.
 
 ---
 
