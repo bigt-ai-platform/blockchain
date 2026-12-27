@@ -89,14 +89,15 @@ advance to a strictly newer finalized recovery spec
 every node; see `helper/prod/reset.md` "Recovery bootstrap advance". The
 advancing store keeps its pre-recovery bootstrap for historical replay. Fresh
 nodes (and, so the handshake digest matches, every node) must be given **every
-retained checkpoint, oldest first**: read the complete list with
+retained checkpoint, oldest first**: read the existing complete list with
 `getBridgeBootstrapState` and body `{"sourceChainId":"L0","retained":true}`
-on a destination node (it returns `0:<genesis>:<set>|5:<checkpoint>:<set>|
-10:<checkpoint>:<set>` oldest first) and configure that exact pipe-separated
-value as `L0=...` identically on every node. Do not drop an intermediate
-checkpoint (for example `0|10` after two advances) because a proof accepted
-under the earlier recovery starting at epoch 5 needs that trusted start. A
-missing or partly
+on a destination node, append the new checkpoint segment oldest first (for
+example `0:<genesis>:<set>|5:<checkpoint>:<set>|10:<checkpoint>:<set>`), and
+configure that exact pipe-separated value as `L0=...` identically on every
+node. Do not drop an intermediate checkpoint (for example `0|10` after two
+advances) because a proof accepted under the earlier recovery starting at epoch
+5 needs that trusted start, and nodes with different strings break the
+handshake. A missing or partly
 configured bootstrap on a store that already holds light-client state for a
 source chain is refused the same way, and a restart without the variable
 exported inherits it from the live container. Full per-L1-generation

@@ -1403,3 +1403,65 @@ changed.
   590 tests, 0 failures, 0 errors, 8 skipped.
 - No production script changed, so `helper/prod/reset-guards-test.sh` was not
   rerun. C6/C7/C8 remain open.
+
+## Thirty-second pass (2026-12-27): latest review findings 1-3
+
+Baseline: `7791e5ebe` plus unrelated concurrent working-tree changes and this
+pass's bridge commits `f20e1b212` and `baa83e3d0`. No production deployment,
+fresh-genesis cut, image push or node reset was run from agent work. No
+consensus acceptance rule or schema changed.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** global contract verification not cleanly recorded | The complete `mvn -B -Pcontract verify` run was recorded below, including the unrelated failures that keep the global all-green criterion open. The bridge module and all earlier modules passed. |
+| **2 (medium)** repeated recovery advances left fresh nodes unable to reproduce the retained trusted-start list (`0\|10` missing epoch 5) | `BridgeLightClientStore.bootstrapSpecList` emits every retained bootstrap checkpoint (configured segments, pinned marker and `bootstrap_history`) pipe-separated oldest first; `recentTrustedStates` also includes every trusted bootstrap so the fallback proof builders see each trusted start. `BridgeBootstrapListProvider` registers a servercore `BridgeRetainedBootstrapProvider` so `getBridgeBootstrapState` with `{"sourceChainId":"<id>","retained":true}` returns that list, and `BridgeBootstrapSupport.specForRequest` accepts the retained request only with a `sourceChainId` (rejecting epoch/latestFinalized combinations). `helper/prod/reset.md` and `helper/prod/reset-order.md` now require listing every retained checkpoint oldest first and setting the exact full value on every node. |
+| **3 (low)** `bootstrap()` returns the highest configured segment but L1 epoch-0 validation used it as the genesis set | Added `BridgeLightClientStore.genesisBootstrap` (explicit epoch-0 segment selector); `L1CrosstangleHandler.chainValidatorSetAt` epoch-0 fallback uses it, and `bootstrap()` is documented as the active (highest-epoch) trust anchor. |
+
+### Verification (this pass)
+
+- Targeted bridge regressions:
+  `BridgeBootstrapSupportTest` 6 tests, `BridgeBootstrapStartupTest` 14 tests,
+  `L1SelfAnchorBranchCheckpointTest` 3 tests, `BridgeRecoveryHistoryReplayTest`
+  2 tests, `BridgeCheckpointBootstrapRecoveryTest` and
+  `BridgeLightClientStoreTest` passed, 0 failures/errors.
+- `BridgeBootstrapStartupTest#repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof`
+  advances twice (`0|5|10`), checks the retained-list endpoint output, has a
+  fresh node configured from that list verify a proof starting at epoch 5, and
+  confirms `0|10` fails the same proof; it also asserts `recentTrustedStates`
+  carries epochs `[10,5,0]`.
+  `BridgeBootstrapSupportTest#retainedBootstrapRequestListsSegmentsAndValidatesArguments`
+  covers the retained request validation.
+- Mutations: emitting only the active bootstrap segment failed the new
+  multi-advance test; reverting the epoch-0 fallback from `genesisBootstrap` to
+  `bootstrap()` failed
+  `L1SelfAnchorBranchCheckpointTest#epochZeroValidatorSetFallsBackToGenesisSegmentNotARecoveryCheckpoint`.
+- `mvn -q -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `helper/prod/reset-guards-test.sh` -> pass.
+- Full contract verification with an isolated PostgreSQL 16 instance:
+  `DB_HOSTNAME=127.0.0.1 DB_PORT=61543 DB_USERNAME=root DB_PASSWORD=test1234 DB_NAME=layer0v32 mvn -B -Pcontract -Dmaven.test.failure.ignore=true verify`
+  ran all 10 modules in 31:33 min. Totals **3019 tests, 2 failures, 1 error,
+  27 skipped**: bigt-ai-core 590 (8 skipped), bigt-ai-servercore 1386 + 16 IT,
+  bigt-ai-bridge 294, layer0-server 287 (10 skipped) + 98 IT (1 skipped),
+  l1-order-server 245 (8 skipped) + 3 IT, l1-payment-server 4,
+  l1-social-server 62, bigt-ai-evm 27, l1-contract-server 7.
+  `-Dmaven.test.failure.ignore=true` was required so the modules after
+  layer0-server would run; the run is therefore not a clean all-green verify.
+  The three failures are outside the bridge code:
+  - `AttestationStallReproIT#laggardVoteFarBelowChainEpochMustStillCount`
+    (`chain stalled before reaching cl 320`). It reproduces in isolation. At
+    chainlength 193 the inactivity leak applied at epoch 5 has lowered both
+    test validators' `stake_deposits.amount` from `MIN_STAKE` (1e12) to
+    719,101,123,595, below `MIN_STAKE`; `StakeWeights.capActiveValidators`
+    filters both out, so the bootstrap active set is empty and every following
+    beacon is rejected. This is in the concurrent staking seat/leak work, not
+    the bridge.
+  - `GenesisGateMatrixIT#theWholeMatrixIsGenesisCorrectAndConvergent`
+    (`one real STAKE applies at epoch 0 under the churn cap, plus the genesis
+    seed ==> expected: <2> but was: <5>`). It also reproduces in isolation; it
+    is in the concurrent staking genesis/active-set changes.
+  - `UserdataL1Test#testSaveUserDataWithECKey` (NPE `contactInfo1` is null)
+    passed when rerun alone (`mvn -B -Pcontract -pl l1-social-server -am
+    -Dtest=UserdataL1Test ... test`, 3 tests, 0 failures/errors), so it is a
+    full-run timing/ordering flake rather than a bridge regression.

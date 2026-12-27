@@ -242,33 +242,39 @@ recover without re-cutting either chain:
    `getBridgeBootstrapState` and body `{"latestFinalized":true}` (or
    `{"epoch":N}` for a specific finalized epoch). The format stays
    `epoch:checkpointHashHex:validatorSetHex`.
-2. Set that spec as the source chain's entry in `BRIDGE_BOOTSTRAP_STATES` on
-   **every** node of the destination chain, identically, and restart them
-   together. The startup preflight accepts it only when the configured epoch is
-   strictly newer than the persisted bootstrap marker, no persisted proven
-   state is ahead of that epoch, and no checkpoint at that epoch conflicts with
-   the stored current/history/branch-snapshot state. It then pins the new
-   marker and the node verifies proofs starting at the recovery checkpoint (a
-   proof still must finalize a later epoch).
+2. Build the complete spec list before restarting. On an existing destination
+   node, read the currently retained list with `getBridgeBootstrapState` and
+   body `{"sourceChainId":"L0","retained":true}` (use the source chain id
+   for that destination; on L0 use the source L1 chain id). The response is
+   the pipe-separated list `0:<genesisHash>:<oldSetHex>|N:<checkpointHash>:
+   <set>` oldest first, for example `0|5` after one advance. Append the new
+   checkpoint segment from step 1, oldest first, to get `0|5|10`. Set that
+   exact complete list as the source chain's entry in `BRIDGE_BOOTSTRAP_STATES`
+   on **every** node of the destination chain (existing and fresh),
+   identically, and restart them together. If a node was already advanced with
+   a single new segment, read its full retained list afterwards and switch
+   every node to that identical full value before adding any fresh node;
+   bootstrap states are part of the handshake digest, so a fresh node given
+   `0|5|10` will not handshake with an existing node configured only `10`.
+   The startup preflight accepts the advance only when the configured active
+   (highest) epoch is strictly newer than the persisted bootstrap marker, no
+   persisted proven state is ahead of that epoch, and no checkpoint at that
+   epoch conflicts with the stored current/history/branch-snapshot state. It
+   then pins the new marker and the node verifies proofs starting at the
+   recovery checkpoint (a proof still must finalize a later epoch).
    - An existing store **retains its pre-recovery bootstrap** (the original
      epoch-0 spec is kept in the store next to the new marker), so branch
      replay keeps the historical ancestry and previously confirmed anchors,
      their delayed `VaultReleaseInfo` releases, and historical issuance blocks
      continue to validate.
    - A **fresh node** joining after the advance has no stored history, so it
-     needs **every retained checkpoint, oldest first**. After each advance
-     (including repeated advances), read the complete retained list from a node
-     that holds the light-client store with `getBridgeBootstrapState` and body
-     `{"sourceChainId":"L0","retained":true}` (use the source chain id for
-     that destination; on L0 use the source L1 chain id). The response is the
-     pipe-separated list `0:<genesisHash>:<oldSetHex>|N:<checkpointHash>:<set>|
-     M:<checkpointHash>:<set>` oldest first. Set that exact value as the source
-     chain's entry in `BRIDGE_BOOTSTRAP_STATES` on **every** node (existing and
-     fresh) so the config is identical for the handshake digest and a fresh
-     node keeps the intermediate trusted starts from earlier recovery advances
-     (for example `0|5|10`, not just `0|10`). Single-spec values are still
-     accepted for an existing store (its marker/history retains the earlier
-     checkpoints), but the full retained list is what a newly synced node needs.
+     needs **every retained checkpoint, oldest first**. Always list every
+     retained checkpoint, never drop an intermediate one (`0|5|10`, not
+     `0|10` after two advances): a proof accepted under the earlier recovery
+     starting at epoch 5 needs that trusted start. Single-spec values remain
+     accepted for an existing store (its marker/history keeps the earlier
+     checkpoints), but the full retained list is what a newly synced node
+     needs.
 3. Never downgrade the spec or give nodes different recovery specs: a
    same-epoch change, a move behind **any** proven state (even when the
    history also contains a checkpoint matching the configured epoch), or an

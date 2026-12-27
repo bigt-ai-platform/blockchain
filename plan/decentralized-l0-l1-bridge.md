@@ -273,9 +273,15 @@ verifier/consensus layer).
   thirtieth pass the startup preflight also accepts that strictly newer
   recovery spec on an existing stale store when it conflicts with no stored
   current/history/branch-snapshot state; same-epoch forks, backward moves and
-  recovery epochs behind a proven state remain refused. Operator procedure:
-  `helper/prod/reset.md` "Recovery bootstrap advance" (identical spec on every
-  node, restart together).
+  recovery epochs behind a proven state remain refused. Since the thirty-second
+  pass `getBridgeBootstrapState` with
+  `{"sourceChainId":"<id>","retained":true}` returns every retained
+  bootstrap checkpoint pipe-separated oldest
+  first, and the store keeps all of them as trusted starts; an operator
+  configures that complete list (never dropping an intermediate recovery
+  checkpoint) identically on existing and fresh nodes. Operator procedure:
+  `helper/prod/reset.md` "Recovery bootstrap advance" (complete retained spec
+  list on every node, restart together).
 
 ### Review fixes (2026-12-25, fifth pass — partial, pending decisions)
 
@@ -833,8 +839,8 @@ reset was run from agent work. No consensus acceptance rule or schema changed.
 
 | Finding | Fix | Tests / mutation evidence |
 |---|---|---|
-| **1 (high)** global contract verification not cleanly recorded | Full `mvn -B -Pcontract verify` with PostgreSQL rerun on this tree, together with `mvn -q -DskipTests package`, `helper/check-layer-deps.sh`, `git diff --check` and `helper/prod/reset-guards-test.sh`. | See `plan/verification/2026-12-25-bridge-review/README.md` (thirty-second pass) for counts and results. |
-| **2 (medium)** repeated recovery advances left fresh nodes unable to reproduce the retained trusted-start list (`0\|10` missing epoch 5) | `BridgeLightClientStore.bootstrapSpecList` emits every retained bootstrap checkpoint (configured segments, pinned marker and `bootstrap_history`) pipe-separated oldest first; the bridge module registers a servercore `BridgeRetainedBootstrapProvider` so `getBridgeBootstrapState` with `{"sourceChainId":"<id>","retained":true}` returns that list. `helper/prod/reset.md` and `helper/prod/reset-order.md` now require listing every retained checkpoint oldest first and setting the exact full value on every node. | `BridgeBootstrapStartupTest#repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof` (two advances, retained list `[0,5,10]`, endpoint output, fresh node configured from it verifies a proof starting at epoch 5, `0\|10` fails the same proof) and `BridgeBootstrapSupportTest#retainedBootstrapRequestListsSegmentsAndValidatesArguments`. Mutation: emitting only the active bootstrap segment failed the new test. |
+| **1 (high)** global contract verification not cleanly recorded | Full `mvn -B -Pcontract verify` with isolated PostgreSQL rerun on this tree, together with `mvn -q -DskipTests package`, `helper/check-layer-deps.sh`, `git diff --check` and `helper/prod/reset-guards-test.sh`. The run completed all 10 modules (3019 tests, 2 failures, 1 error, 27 skipped, with `-Dmaven.test.failure.ignore=true` to reach downstream modules); the three failing tests are outside the bridge code and trace to the concurrent staking active-set/leak changes plus one l1-social full-run flake that passes in isolation. | See `plan/verification/2026-12-25-bridge-review/README.md` (thirty-second pass) for counts and results. The global all-green criterion remains open on the unrelated staking failures. |
+| **2 (medium)** repeated recovery advances left fresh nodes unable to reproduce the retained trusted-start list (`0\|10` missing epoch 5) | `BridgeLightClientStore.bootstrapSpecList` emits every retained bootstrap checkpoint (configured segments, pinned marker and `bootstrap_history`) pipe-separated oldest first; `recentTrustedStates` also includes every trusted bootstrap so the fallback proof builders see each trusted start. The bridge module registers a servercore `BridgeRetainedBootstrapProvider` so `getBridgeBootstrapState` with `{"sourceChainId":"<id>","retained":true}` returns that full list, and `BridgeBootstrapSupport.specForRequest` accepts that retained request only with a `sourceChainId` (rejecting epoch/latestFinalized combinations). `helper/prod/reset.md` and `helper/prod/reset-order.md` now require listing every retained checkpoint oldest first and setting the exact full value on every node. | `BridgeBootstrapStartupTest#repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof` (two advances, retained list `[0,5,10]`, endpoint output, fresh node configured from it verifies a proof starting at epoch 5, `0\|10` fails the same proof, recent trusted states carry epochs `[10,5,0]`) and `BridgeBootstrapSupportTest#retainedBootstrapRequestListsSegmentsAndValidatesArguments`. Mutation: emitting only the active bootstrap segment failed the new test. |
 | **3 (low)** `bootstrap()` returns the highest configured segment but L1 epoch-0 validation used it as the genesis set | Added `BridgeLightClientStore.genesisBootstrap` (explicit epoch-0 segment selector) and `L1CrosstangleHandler.chainValidatorSetAt` epoch 0 fallback uses it; `bootstrap()` is documented as the active (highest-epoch) trust anchor. | `L1SelfAnchorBranchCheckpointTest#epochZeroValidatorSetFallsBackToGenesisSegmentNotARecoveryCheckpoint`. Mutation: reverting to `bootstrap()` failed the new test. |
 
 **C6/C7/C8 remain open (not changed in this pass):** Phase 4
