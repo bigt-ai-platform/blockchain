@@ -3106,6 +3106,8 @@ public class BridgeService {
                 int processed = 0;
                 int pages = 0;
                 boolean endpointHadSuccess = false;
+                boolean legacyRequest = false;
+                byte[] legacyRequestBody = Json.jsonmapper().writeValueAsBytes(keyStrHex);
                 while (processed < MAX_BALANCE_OUTPUTS_PER_ENDPOINT
                         && pages < MAX_BALANCE_PAGES_PER_ENDPOINT) {
                     if (System.nanoTime() >= endpointDeadlineNanos) {
@@ -3131,8 +3133,28 @@ public class BridgeService {
                     long requestTimeoutMs = Math.min(L0_REQUEST_TIMEOUT_MS, remainingMs);
                     String balanceUrl = AnchorConfiguration.paths(java.util.List.of(base),
                             ReqCmd.getBalances.name())[0];
-                    byte[] response = OkHttp3Util.post(balanceUrl,
-                            Json.jsonmapper().writeValueAsBytes(pageRequest), requestTimeoutMs);
+                    byte[] response;
+                    if (legacyRequest) {
+                        response = OkHttp3Util.post(balanceUrl, legacyRequestBody, requestTimeoutMs);
+                    } else {
+                        try {
+                            response = OkHttp3Util.post(balanceUrl,
+                                    Json.jsonmapper().writeValueAsBytes(pageRequest),
+                                    requestTimeoutMs);
+                        } catch (RuntimeException pageError) {
+                            // A pre-paging L0 (0.6.125) deserializes getBalances
+                            // as a JSON array and answers the new map body with
+                            // errorcode 100. Fall back once to the legacy array
+                            // request; its response has no hasMore metadata and
+                            // is handled by the legacy branch below.
+                            if (pages != 1 || !isUnsupportedPagedBalanceError(pageError)) {
+                                throw pageError;
+                            }
+                            legacyRequest = true;
+                            response = OkHttp3Util.post(balanceUrl, legacyRequestBody,
+                                    requestTimeoutMs);
+                        }
+                    }
                     GetBalancesResponse r = jsonmapper.readValue(response,
                             GetBalancesResponse.class);
                     endpointHadSuccess = true;
@@ -3246,6 +3268,15 @@ public class BridgeService {
             throw lastFailure;
         }
         return interleaveBalanceCandidates(endpointCandidates);
+    }
+
+    /** A legacy L0 rejects the paged getBalances object before its handler runs. */
+    private static boolean isUnsupportedPagedBalanceError(Throwable error) {
+        if (error instanceof net.bigtai.exception.ServerErrorException server) {
+            int code = server.getCode();
+            return code == 100 || code == 400 || code == 404 || code == 405 || code == 415;
+        }
+        return false;
     }
 
     /** True only when {@code next} is a well-formed cursor strictly after {@code current}. */

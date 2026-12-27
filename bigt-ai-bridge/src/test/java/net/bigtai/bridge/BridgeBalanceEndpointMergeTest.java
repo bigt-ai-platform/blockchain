@@ -84,18 +84,35 @@ class BridgeBalanceEndpointMergeTest {
         final AtomicInteger blockRequests = new AtomicInteger();
 
         L0Endpoint(byte[] balancesJson, Block lockBlock) throws Exception {
+            this(balancesJson, lockBlock, false);
+        }
+
+        L0Endpoint(byte[] balancesJson, Block lockBlock, boolean arrayOnly) throws Exception {
             this(balancesJson, Json.jsonmapper().writeValueAsBytes(Map.of(
-                    "dataHex", Utils.HEX.encode(lockBlock.bitcoinSerialize()))));
+                    "dataHex", Utils.HEX.encode(lockBlock.bitcoinSerialize()))), arrayOnly);
         }
 
         L0Endpoint(byte[] balancesJson, byte[] blockResponseBody) throws Exception {
+            this(balancesJson, blockResponseBody, false);
+        }
+
+        L0Endpoint(byte[] balancesJson, byte[] blockResponseBody, boolean arrayOnly)
+                throws Exception {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/getBalances", exchange -> {
                 balanceRequests.incrementAndGet();
-                exchange.getRequestBody().readAllBytes();
+                byte[] request = exchange.getRequestBody().readAllBytes();
+                byte[] response = balancesJson;
+                if (arrayOnly && new String(request, java.nio.charset.StandardCharsets.UTF_8)
+                        .trim().startsWith("{")) {
+                    // Pre-paging L0: getBalances reads a JSON array and the
+                    // object body fails inside the handler with errorcode 100.
+                    response = Json.jsonmapper().writeValueAsBytes(
+                            Map.of("errorcode", 100, "message", "internal server error"));
+                }
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, balancesJson.length);
-                exchange.getResponseBody().write(balancesJson);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
                 exchange.close();
             });
             server.createContext("/getBlockByHash", exchange -> {
@@ -402,6 +419,22 @@ class BridgeBalanceEndpointMergeTest {
         @Override
         public void close() {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void legacyArrayOnlyL0FallsBackFromPagedBodyAndMints() throws Exception {
+        Fixture f = fixture();
+        try (L0Endpoint legacy = new L0Endpoint(f.lockBalancesJson(), f.lockBlock(), true)) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Url(legacy.base());
+
+            f.service().processPegInFromL0(f.fake().proxy());
+
+            assertEquals(1, f.saver().saved.size(),
+                    "a legacy L0 that rejects the paged body must still mint on the array request");
+            assertEquals(2, legacy.balanceRequests.get(),
+                    "one rejected paged request followed by one legacy array request");
         }
     }
 
