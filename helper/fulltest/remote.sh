@@ -434,7 +434,11 @@ echo "=== Step 4: Start L0 HTTP server (port $L0_PORT) ==="
 SERVER_PEER_ARGS="-Dpeer.udpPort=$L0_PEER_UDP -Dpeer.tcpPort=$L0_PEER_TCP -Dgossip.port=$L0_GOSSIP"
 # Bridge enabled with the vault key: the L1 chain is funded by vault peg-ins
 # (layers.md §5.2), so L0 must accept processPegIn and record VaultRecords.
-L0_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.vaultPriKeyHex=$VAULT_SEED"
+# The test chain commits distinct genesis vault scripts per chain (including
+# L0's own), so configure the harness vault as the ordermatch per-chain entry.
+# The legacy global bridge.vaultPubKeyHex would be checked against L0's own
+# genesis script and refuse startup with a mismatched vault.
+L0_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaults.ordermatch.vault-pub-key-hex=$VAULT_PUBKEY -Dbridge.vaults.ordermatch.vault-pri-key-hex=$VAULT_SEED"
 if [ "$BRIDGE_LIGHT_CLIENT" = "1" ]; then
     L0_BRIDGE_ARGS="$L0_BRIDGE_ARGS -Dbigtangle.test.bridgeLightClient=true"
     if [ -n "$L0_BRIDGE_BOOTSTRAP_STATES" ]; then
@@ -605,7 +609,7 @@ L1_POS_ARGS="-Dpos.validatorKey=$L1_VALIDATOR_KEY $POS_ARGS -Dpos.dutyEnabled=tr
 # requireFinality=false: the single-validator L0 does not reach Casper finality
 # (its attestations gossip to a production seed), so the issuance/peg-out
 # finality gate would stall the bootstrap. Production defaults the gate ON.
-L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaultPubKeyHex=$VAULT_PUBKEY -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.trustedL0Source=true -Dbridge.requireFinality=false -Dbridge.allowUnfinalizedIssuance=true -Dbridge.pegInPollMs=2000"
+L1_BRIDGE_ARGS="-Dbridge.active=true -Dbridge.vaults.ordermatch.vault-pub-key-hex=$VAULT_PUBKEY -Dbridge.vaults.ordermatch.vault-pri-key-hex=$VAULT_SEED -Dbridge.issuancePubKeyHex=$ISSUANCE_PUBKEY -Dbridge.issuancePriKeyHex=$ISSUANCE_SEED -Danchor.l0Url=$SERVER_BASE -Dbridge.trustedL0Source=true -Dbridge.requireFinality=false -Dbridge.allowUnfinalizedIssuance=true -Dbridge.pegInPollMs=2000"
 if [ "$BRIDGE_LIGHT_CLIENT" = "1" ]; then
     L1_BRIDGE_ARGS="$L1_BRIDGE_ARGS -Dbigtangle.test.bridgeLightClient=true -Danchor.active=true -Danchor.postInterval=${ANCHOR_POST_INTERVAL:-10}"
     if [ -n "$L1_BRIDGE_BOOTSTRAP_STATES" ]; then

@@ -4,12 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Field;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.PQKey;
 import net.bigtai.core.Utils;
+import net.bigtai.layer0.params.Layer0TestParams;
 import net.bigtai.params.TestParams;
 import net.bigtai.script.ScriptBuilder;
 
@@ -54,6 +56,48 @@ class VaultGenesisScriptMatchTest {
         set(service, "networkParameters", params);
         assertThrows(IllegalStateException.class, service::validateVaultConfiguration,
                 "a node must not start with another chain's vault script");
+    }
+
+    /**
+     * helper/fulltest/remote.sh configures the harness vault as the per-chain
+     * ordermatch entry. Layer0TestParams commits distinct scripts for L0,
+     * ordermatch and SOCIAL, so that entry must start against the harness L0.
+     */
+    @Test
+    void perChainOrdermatchVaultOnHarnessParamsStarts() throws Exception {
+        PQKey vault = PQKey.fromPrivateKeyHex(
+                "1111111111111111111111111111111111111111111111111111111111111111");
+        BridgeConfiguration configuration = new BridgeConfiguration();
+        configuration.setActive(true);
+        BridgeConfiguration.ChainVault ordermatch = new BridgeConfiguration.ChainVault();
+        ordermatch.setVaultPubKeyHex(Utils.HEX.encode(vault.getPubKey()));
+        Map<String, BridgeConfiguration.ChainVault> vaults = new LinkedHashMap<>();
+        vaults.put("ordermatch", ordermatch);
+        configuration.setVaults(vaults);
+
+        BridgeService service = new BridgeService();
+        set(service, "bridgeConfiguration", configuration);
+        set(service, "networkParameters", new Layer0TestParams());
+        assertDoesNotThrow(service::validateVaultConfiguration);
+    }
+
+    /**
+     * The legacy global vault config is checked against L0's own genesis
+     * script. The harness vault is ordermatch's script, so remote.sh must not
+     * use the legacy property on an L0 node with the current test params.
+     */
+    @Test
+    void legacyGlobalVaultOnHarnessParamsRefusesToStart() throws Exception {
+        PQKey vault = PQKey.fromPrivateKeyHex(
+                "1111111111111111111111111111111111111111111111111111111111111111");
+        BridgeConfiguration configuration = new BridgeConfiguration();
+        configuration.setActive(true);
+        configuration.setVaultPubKeyHex(Utils.HEX.encode(vault.getPubKey()));
+
+        BridgeService service = new BridgeService();
+        set(service, "bridgeConfiguration", configuration);
+        set(service, "networkParameters", new Layer0TestParams());
+        assertThrows(IllegalStateException.class, service::validateVaultConfiguration);
     }
 
     private BridgeService bridge(PQKey vault, String genesisScript) throws Exception {

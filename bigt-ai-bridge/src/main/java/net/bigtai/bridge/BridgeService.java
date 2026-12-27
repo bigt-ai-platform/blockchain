@@ -434,7 +434,8 @@ public class BridgeService {
         // Item 7: each configured vault (the per-chain entries plus the legacy
         // global default) must match a genesis-fixed bridge vault script. An
         // explicit per-chain entry must match THAT chain's script; the global
-        // default keeps the historical own-chain-or-any behavior.
+        // default is checked against this node's own chain script (all scripts
+        // only when the chain itself commits no vault).
         for (String chainId : configuredVaultChains()) {
             VaultSettings settings = vaultSettingsForChain(chainId);
             if (!settings.scriptConfigured()) {
