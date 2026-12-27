@@ -160,6 +160,17 @@ class L1EpochStartScanTest {
         block.addTransaction(rewardTx);
         SlotData slotData = new SlotData(slot, slot / params.getSlotsPerEpoch(), 0,
                 Sha256Hash.of(("slot-parent-" + salt).getBytes()));
+        // A confirmed beacon carries attester votes whose pubkeys are not in
+        // this test JVM's node-local index. The scan only needs the slot and
+        // must not fail on the missing index.
+        byte[] unindexedPubkey = new byte[2592];
+        java.util.Arrays.fill(unindexedPubkey,
+                (byte) (salt.hashCode() ^ 0x5a));
+        net.bigtai.core.AttestationData att = new net.bigtai.core.AttestationData();
+        att.setSlot(slot);
+        att.setEpoch(slot / params.getSlotsPerEpoch());
+        att.setValidatorPubkey(unindexedPubkey);
+        slotData.setAttestations(java.util.List.of(att));
         block.addTransaction(SlotDataCodec.toTransaction(params, slotData));
         block.invalidateTransactionHashes();
         return block;

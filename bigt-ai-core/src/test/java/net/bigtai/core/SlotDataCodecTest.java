@@ -101,6 +101,16 @@ public class SlotDataCodecTest {
     }
 
     @Test
+    public void slotOfReadsTheSlotWithoutResolvingAttesterKeys() throws IOException {
+        ValidatorPubkeyIndex.clear();
+        byte[] encoded = SlotDataCodec.encodeCompact(
+                slotData(List.of(attestation(bytes(2593)))));
+        assertThrows(PubkeyLookupException.class, () -> SlotDataCodec.decodeCompact(encoded));
+        assertEquals(21_656_544L, SlotDataCodec.slotOf(encoded),
+                "reading the slot must not depend on a node-local pubkey index");
+    }
+
+    @Test
     public void trailingBytesAreRejected() throws IOException {
         byte[] encoded = SlotDataCodec.encodeCompact(new SlotData(5, 0, 0, null));
         byte[] padded = java.util.Arrays.copyOf(encoded, encoded.length + 1);

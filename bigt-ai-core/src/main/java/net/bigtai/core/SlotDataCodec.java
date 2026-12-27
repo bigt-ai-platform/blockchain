@@ -125,6 +125,39 @@ public final class SlotDataCodec {
         return proposerReveal;
     }
 
+    /**
+     * Slot of the first compact SlotData carried by {@code block}, or -1 when
+     * the block carries none. Parses the complete frame structurally without
+     * resolving attester pubkeys, so callers that only need the slot (for
+     * example a confirmed-block epoch-boundary scan) do not depend on a
+     * node-local pubkey index.
+     */
+    public static long slotOf(Block block) throws IOException {
+        if (block == null || block.getTransactions() == null) {
+            return -1L;
+        }
+        for (Transaction tx : block.getTransactions()) {
+            if (isSlotData(tx.getDataClassName()) && tx.getData() != null) {
+                return slotOf(tx.getData());
+            }
+        }
+        return -1L;
+    }
+
+    /**
+     * Slot of a compact SlotData frame without any attester pubkey lookup.
+     * Validates the complete frame shape and trailing bytes first.
+     */
+    public static long slotOf(byte[] data) throws IOException {
+        proposerReveal(data);
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
+        int version = in.readUnsignedByte();
+        if (version != VERSION) {
+            throw new IOException("unsupported compact SlotData version " + version);
+        }
+        return in.readLong();
+    }
+
 
     /**
      * Canonical transaction hash of a compact SlotData payload with the

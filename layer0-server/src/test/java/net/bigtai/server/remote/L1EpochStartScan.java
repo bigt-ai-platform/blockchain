@@ -7,7 +7,6 @@ import java.util.Map;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
-import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.TXReward;
 import net.bigtai.response.GetTXRewardListResponse;
@@ -112,9 +111,8 @@ final class L1EpochStartScan {
                 if (chainLength == null) {
                     continue;
                 }
-                SlotData slotData = SlotDataCodec.of(block);
-                if (slotData != null && slotData.getSlot() >= 0
-                        && slotData.getSlot() % slotsPerEpoch == 0) {
+                long slot = SlotDataCodec.slotOf(block);
+                if (slot >= 0 && slot % slotsPerEpoch == 0) {
                     latestEpochStart = Math.max(latestEpochStart, chainLength);
                 }
             }
