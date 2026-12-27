@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.bridge.lightclient.ValidatorSetSnapshot;
@@ -36,6 +37,11 @@ import net.bigtai.store.BlockStoreInterface;
  * is rejected.
  */
 class L1SelfAnchorBranchCheckpointTest {
+
+    @BeforeEach
+    void clearRewardStepCache() {
+        net.bigtai.server.service.base.SettlementReferences.clearRewardStepCacheForTest();
+    }
 
     private static Block rewardBeacon(TestParams params, Sha256Hash prevReward, long chainlength) {
         Block beacon = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
