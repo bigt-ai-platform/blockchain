@@ -51,8 +51,10 @@
 #                     BEFORE cmd_down, refuse a missing vault/API/validator
 #                     config, drop every L0 database, purge the L0 Kafka topics
 #                     (resets consumer offsets), refuse a stale staged genesis
-#                     CSV, then redeploy the same pinned image. Requires
-#                     GENESIS_VALIDATORS and a bridge vault configuration.
+#                     CSV, prove the incoming image's genesis hash differs from
+#                     the live chain, then redeploy the same pinned image.
+#                     Requires GENESIS_VALIDATORS and a bridge vault
+#                     configuration.
 #   prod.sh up-one IDX  restart ONE node (ensure pg/db, pull image, verify
 #                     API; secrets unset locally are reused from the live
 #                     container) — rolling-upgrade step used by upgrade.sh
@@ -911,6 +913,52 @@ pull_all() {
     log "images pulled on all hosts"
 }
 
+# Resolve the genesis-validator list for one node without changing the
+# process environment. Explicit env wins, then the container's live value,
+# then a peer's live value. A deliberate re-cut sets ALLOW_GENESIS_CHANGE=true
+# to allow a changed list; otherwise a peer mismatch is fatal.
+resolve_genesis_validators() { # $1=node-index; sets RESOLVED_GENESIS_VALIDATORS
+    local idx="$1"
+    local host="${HOSTS[$idx]}" cname="${CNAMES[$idx]}" adv="${ADVS[$idx]:-${HOSTS[$idx]}}"
+    local gv="${GENESIS_VALIDATORS:-}" live_gv pi ph pc peer_gv
+    if [ -z "$gv" ]; then
+        live_gv="$(live_env_value "$host" "$cname" GENESIS_VALIDATORS)" || true
+        [ -n "$live_gv" ] || live_gv="$(live_env_value "$host" "$cname" L0_GENESIS_VALIDATORS)" || true
+        if [ -n "$live_gv" ]; then
+            gv="$live_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from live container"
+        fi
+    fi
+    if [ -z "$gv" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || peer_gv="$(live_env_value "$ph" "$pc" L0_GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            gv="$peer_gv"
+            log "${host} (${adv}): inherited GENESIS_VALIDATORS from ${pc} on ${ph} (must match the mesh's genesis hash)"
+            break
+        done
+    fi
+    if [ -n "$gv" ] && [ "${ALLOW_GENESIS_CHANGE:-false}" != "true" ]; then
+        for pi in "${!HOSTS[@]}"; do
+            [ "$pi" = "$idx" ] && continue
+            ph="${HOSTS[$pi]}"; pc="${CNAMES[$pi]}"
+            peer_gv="$(live_env_value "$ph" "$pc" GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || peer_gv="$(live_env_value "$ph" "$pc" L0_GENESIS_VALIDATORS)" || true
+            [ -n "$peer_gv" ] || continue
+            if [ "$peer_gv" != "$gv" ]; then
+                die "${host} (${adv}): GENESIS_VALIDATORS differs from ${pc} on ${ph} — that is a different genesis hash and would cut this node off P2P. Unset the local value to inherit the mesh's list, or set ALLOW_GENESIS_CHANGE=true for a deliberate chain reset."
+            fi
+        done
+    fi
+    if [ -z "$gv" ]; then
+        log "WARN ${host} (${adv}): GENESIS_VALIDATORS is empty — a fresh L0 chain cannot author its first beacon without it"
+    fi
+    RESOLVED_GENESIS_VALIDATORS="$gv"
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" pgc csfx
@@ -1007,6 +1055,8 @@ start_one() { # $1=host-index
         keyfile=/validator-keystore.json; keypassfile=/validator-keystore.pass
         log "${host} (${adv}): reusing keystore staged on the host (/data/${cname}-keystore.*)"
     fi
+    resolve_genesis_validators "$idx"
+    local gv="$RESOLVED_GENESIS_VALIDATORS"
     local validator_env=""
     if [ -n "$keyfile" ]; then
         validator_env="-e POS_VALIDATORKEYFILE='${keyfile}' -e POS_VALIDATORKEYPASSWORDFILE='${keypassfile}'"
@@ -1208,7 +1258,7 @@ start_one() { # $1=host-index
         "-e DB_PASSWORD='${db_pass}'" \
         "-e POS_WEAKSUBJECTIVITYCHECKPOINT='${wsc}'" \
         "-e HEALTHCHECK_PORT=${port}" \
-        "-e GENESIS_VALIDATORS='${GENESIS_VALIDATORS}'" \
+        "-e GENESIS_VALIDATORS='${gv}'" \
         "${bootstrap_env}" \
         "-e JAVA_OPTS='${L0_JAVA_OPTS}'" \
         "${bridge_env}" \
@@ -1756,6 +1806,49 @@ kafka_purge_preflight() {
     return 0
 }
 
+# Offline predictor of the genesis the incoming image will create. Override the
+# command only for tests (e.g. a stub printing EXPECTED_GENESIS=...).
+l0_genesis_hash_tool() { # [$1=genesis CSV override]
+    local tool="${L0_GENESIS_HASH_CMD:-${PROD_DIR}/genesis-hash.sh}"
+    local csv="${1:-${GENESIS_CSV:-}}"
+    L0_GENESIS_CSV="$csv" GENESIS_VALIDATORS="${GENESIS_VALIDATORS:-}" "$tool" 2>/dev/null \
+        | sed -n 's/^EXPECTED_GENESIS=//p' | head -n 1
+}
+
+# Reset must create a DIFFERENT genesis. The genesis time is a constant, so
+# re-running the same inputs reproduces the old hash: old blocks and old
+# signed payouts would be valid again, and ORDER/SOCIAL refuse the new spec
+# after L0 is already gone. Compare the predicted hash (from the incoming
+# image's classes, see genesis-hash.sh) with the first live L0 database.
+genesis_hash_preflight() {
+    local host="${HOSTS[0]}" pgc dbn old_hash new_hash
+    local csv_for_hash="${GENESIS_CSV:-}" kept_csv=""
+    pgc="$(pg_container_of 0)" || die "reset refused: cannot locate the postgres container on ${host} for the genesis hash check"
+    [ -n "$pgc" ] || die "reset refused: no postgres container found on ${host} for the genesis hash check"
+    dbn="${DBNS[0]:-${DB_NAME:-layer0}}"
+    old_hash="$(remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d '${dbn}' -tAc \"SELECT encode(hash,'hex') FROM blocks WHERE height=0\"" 2>/dev/null | tr -d '[:space:]')" || true
+    [ -n "$old_hash" ] || die "reset refused: cannot read the old L0 genesis hash from ${dbn} on ${host} — refusing to reset without proving the new genesis differs"
+    # A deliberately kept /data/l0-genesis.csv (ALLOW_STALE_GENESIS=true) is
+    # still mounted by start_one, so the predicted hash must include its bytes.
+    if [ -z "$csv_for_hash" ] && [ "${ALLOW_STALE_GENESIS:-false}" = "true" ] \
+        && remote "$host" "test -s '${L0_GENESIS_REMOTE}'" 2>/dev/null; then
+        kept_csv="$(mktemp "${TMPDIR:-/tmp}/l0-reset-kept-genesis.XXXXXX")"
+        remote "$host" "cat '${L0_GENESIS_REMOTE}'" > "$kept_csv" 2>/dev/null || true
+        if [ ! -s "$kept_csv" ]; then
+            rm -f "$kept_csv"
+            die "reset refused: cannot read kept ${L0_GENESIS_REMOTE} on ${host} for the genesis hash check"
+        fi
+        csv_for_hash="$kept_csv"
+    fi
+    new_hash="$(l0_genesis_hash_tool "$csv_for_hash" || true)"
+    [ -z "$kept_csv" ] || rm -f "$kept_csv"
+    [ -n "$new_hash" ] || die "reset refused: cannot predict the new L0 genesis hash (run helper/prod/genesis-hash.sh with the incoming image classes, or set L0_GENESIS_HASH_CMD for a deliberate override)"
+    if [ "$old_hash" = "$new_hash" ]; then
+        die "reset refused: the incoming image would create the SAME L0 genesis ${new_hash} — a reset must change the genesis hash (change genesisTag(), the validator list, vault/anchor config or GENESIS_CSV)"
+    fi
+    log "reset: new L0 genesis ${new_hash:0:16}… differs from old ${old_hash:0:16}…"
+}
+
 # Reset preflight (2026-12-26 review): every host's postgres must be running
 # and accept psql as DB_USERNAME BEFORE cmd_down/drop. A stopped, renamed or
 # unreachable postgres on a later host used to abort only after every node was
@@ -1889,6 +1982,7 @@ cmd_reset() {
     L0_IMAGE_PULLED=true
     kafka_purge_preflight
     reset_pg_preflight
+    genesis_hash_preflight
     cmd_down
     # Stage the new genesis CSV only after the containers are stopped: the
     # running nodes bind-mount it and re-read it at runtime, so writing it

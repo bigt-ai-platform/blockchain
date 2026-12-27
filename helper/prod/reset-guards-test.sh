@@ -24,6 +24,11 @@ load_funcs() { # $1=script $2=dest
     end="$(grep -n '^case "${1:-}" in' "$script" | head -n 1 | cut -d: -f1)"
     [ -n "$end" ] || { echo "cannot find dispatch in $script" >&2; return 1; }
     sed -n "1,$((end - 1))p" "$script" > "$dest"
+    # Genesis-hash preflight is covered by l0-reset-test.sh; keep this harness
+    # focused on the older reset guards and preflight ordering.
+    if [ "$(basename "$script")" = prod.sh ]; then
+        printf '\ngenesis_hash_preflight() { :; }\n' >> "$dest"
+    fi
 }
 
 # A Kafka purge helper that is executable but whose read-only broker check
