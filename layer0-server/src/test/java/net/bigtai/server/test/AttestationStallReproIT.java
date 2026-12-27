@@ -59,8 +59,12 @@ public class AttestationStallReproIT extends AbstractIntegrationTest {
     }
 
     private void registerValidator(PQKey key) throws Exception {
+        // Fund at the effective-balance cap: the test builds ten epochs with
+        // no attestations, so the inactivity leak keeps reducing the stake.
+        // A smaller deposit is leaked below the active-set minimum and the
+        // chain loses its proposer before the target epoch.
         store.saveStakeDeposit(new StakeRecord(
-                key.getPubKey(), StakeService.MIN_STAKE, key.getPubKeyHash()));
+                key.getPubKey(), StakeService.MAX_EFFECTIVE_BALANCE, key.getPubKeyHash()));
         stakeService.activateValidator(key.getPubKey(), 0, store);
     }
 

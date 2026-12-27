@@ -205,7 +205,8 @@ public class JustificationSeedDeterminismDbTest {
     }
 
     private void saveDeposit(PostgreSQLFullBlockStore store) throws Exception {
-        StakeRecord record = new StakeRecord(validator.getPubKey(), BigInteger.TEN, null);
+        StakeRecord record = new StakeRecord(validator.getPubKey(),
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
         record.setActivatedEpoch(0);
         store.saveStakeDeposit(record);
     }

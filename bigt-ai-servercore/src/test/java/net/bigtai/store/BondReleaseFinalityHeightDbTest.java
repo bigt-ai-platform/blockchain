@@ -114,7 +114,7 @@ public class BondReleaseFinalityHeightDbTest {
             exits.add(exit);
         }
         // C5: all five EXITs share one confirm position, so the per-epoch exit
-        // admission cap admits one per epoch in block-hash order. Pick the last
+        // admission cap admits churn per epoch in block-hash order. Pick the last
         // admitted EXIT: its original confirming-parent nominal epoch is 5, but
         // its branch-effective withdrawable epoch is the deferred boundary.
         exits.sort(Comparator.comparing(b -> b.getHash().toString()));
@@ -137,7 +137,9 @@ public class BondReleaseFinalityHeightDbTest {
         Sha256Hash depositTx = targetStake.getTransactions().get(0).getHash();
         BigInteger amount = StakeService.MIN_STAKE;
         long nominalWithdrawableEpoch = 5;
-        long actualWithdrawableEpoch = nominalWithdrawableEpoch + (exits.size() - 1L);
+        long churn = StakeService.churnLimit(exits.size());
+        long actualWithdrawableEpoch = nominalWithdrawableEpoch
+                + (exits.size() - 1L) / churn;
         assertTrue(actualWithdrawableEpoch > nominalWithdrawableEpoch,
                 "precondition: the last EXIT is churn-deferred past the nominal epoch");
 

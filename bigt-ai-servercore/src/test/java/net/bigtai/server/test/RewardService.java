@@ -373,12 +373,18 @@ public class RewardService {
 	 * {@code L0_GENESIS_VALIDATORS} does in production. The old helper kept it
 	 * inactive while other validators existed because the legacy gate-off
 	 * bootstrap accepted any known deposit.
+	 *
+	 * <p>The seed is funded at {@link StakeService#MAX_EFFECTIVE_BALANCE}: tests
+	 * that build many epochs without attestations run the inactivity leak, and a
+	 * minimum-sized bootstrap deposit would be leaked below {@code MIN_STAKE}
+	 * and leave the active set mid-test.
 	 */
 	public void ensureTestProposer(BlockStoreInterface store) throws BlockStoreException {
 		byte[] pub = TEST_PROPOSER.getPubKey();
 		StakeRecord existing = store.getStakeDeposit(pub);
 		if (existing == null) {
-			store.saveStakeDeposit(new StakeRecord(pub, StakeService.MIN_STAKE, TEST_PROPOSER.getPubKeyHash()));
+			store.saveStakeDeposit(new StakeRecord(pub, StakeService.MAX_EFFECTIVE_BALANCE,
+					TEST_PROPOSER.getPubKeyHash()));
 			existing = store.getStakeDeposit(pub);
 		}
 		if (existing.getActivatedEpoch() < 0) {

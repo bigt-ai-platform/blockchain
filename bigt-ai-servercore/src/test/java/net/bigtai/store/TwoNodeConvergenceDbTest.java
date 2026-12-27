@@ -133,8 +133,10 @@ public class TwoNodeConvergenceDbTest {
         // ---- The shared block set. Built once: both nodes see the same bytes.
         Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
         PQKey validator = PQKey.createNew();
-        Block deposit = stakeBlock(genesis, validator, 32_000_000_000L, 10);
-        Block topUp = stakeBlock(genesis, validator, 32_000_000_000L, 11); // >= MIN_STAKE
+        Block deposit = stakeBlock(genesis, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
+        Block topUp = stakeBlock(genesis, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 11);
         Block depositBeacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH,
                 java.util.Set.of(deposit.getHash(), topUp.getHash()));
         AttestationData a1 = signedAttestation(validator, "head-a");
@@ -227,8 +229,10 @@ public class TwoNodeConvergenceDbTest {
         PQKey validator = PQKey.createNew();
         byte[] oldCreds = Sha256Hash.of("c3-old-creds".getBytes()).getBytes();
         byte[] newCreds = Sha256Hash.of("c3-new-creds".getBytes()).getBytes();
-        Block s1 = stakeBlockWithCreds(beacon, validator, 32_000_000_000L, 10, oldCreds);
-        Block s2 = stakeBlockWithCreds(beacon, validator, 32_000_000_000L, 11, newCreds);
+        Block s1 = stakeBlockWithCreds(beacon, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10, oldCreds);
+        Block s2 = stakeBlockWithCreds(beacon, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 11, newCreds);
         for (PostgreSQLFullBlockStore store : List.of(storeX, storeY)) {
             seed(store, genesis, beacon, s1, s2);
         }
@@ -277,8 +281,8 @@ public class TwoNodeConvergenceDbTest {
         Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
         PQKey key = PQKey.createNew();
-        Block s1 = stakeBlock(beacon, key, 32_000_000_000L, 10);
-        Block s2 = stakeBlock(beacon, key, 32_000_000_000L, 11);
+        Block s1 = stakeBlock(beacon, key, net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
+        Block s2 = stakeBlock(beacon, key, net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 11);
         seed(storeX, genesis, beacon, s1, s2);
         stakeService.applyStakeBlock(s1, storeX);
         storeX.updateStakeSlashing(key.getPubKey(), 5L);
@@ -297,8 +301,8 @@ public class TwoNodeConvergenceDbTest {
         Block genesis = net.bigtai.core.UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, DEPOSIT_BEACON_CHAINLENGTH);
         PQKey key = PQKey.createNew();
-        Block s1 = stakeBlock(beacon, key, 32_000_000_000L, 10);
-        Block s2 = stakeBlock(beacon, key, 32_000_000_000L, 11);
+        Block s1 = stakeBlock(beacon, key, net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
+        Block s2 = stakeBlock(beacon, key, net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 11);
         seed(storeX, genesis, beacon, s1, s2);
         stakeService.applyStakeBlock(s1, storeX);
         storeX.updateStakeExit(key.getPubKey(), 5L);

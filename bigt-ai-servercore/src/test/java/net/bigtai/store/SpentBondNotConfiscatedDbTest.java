@@ -106,19 +106,21 @@ public class SpentBondNotConfiscatedDbTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, 640);
         PQKey validator = PQKey.createNew();
-        Block stakeBlock = stakeBlock(beacon, validator, 32_000_000_000L, 10);
+        Block stakeBlock = stakeBlock(beacon, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
         Sha256Hash txHash = stakeBlock.getTransactions().get(0).getHash();
 
         StakeRecord aggregate = new StakeRecord(validator.getPubKey(),
-                BigInteger.valueOf(32_000_000_000L), validator.getPubKeyHash());
+                net.bigtai.core.StakeWeights.MIN_STAKE, validator.getPubKeyHash());
         aggregate.setBlockHash(stakeBlock.getHash());
         aggregate.setTxHash(txHash);
         aggregate.setActivatedEpoch(0);
         aggregate.setWithdrawableEpoch(5); // releasable in this chain view
         store.saveStakeDeposit(aggregate);
         store.saveStakeBond(new StakeBond(stakeBlock.getHash(), txHash, 0,
-                validator.getPubKey(), BigInteger.valueOf(32_000_000_000L), 0));
-        saveBondedOutput(stakeBlock, validator, 0, 32_000_000_000L);
+                validator.getPubKey(), net.bigtai.core.StakeWeights.MIN_STAKE, 0));
+        saveBondedOutput(stakeBlock, validator, 0,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue());
 
         // The validator spends the bond in the withdrawable-but-not-yet-released
         // gap. This is a REAL spend, not a confiscation marker.

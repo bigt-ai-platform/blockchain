@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -42,8 +43,8 @@ import net.bigtai.server.service.StakeService;
  * node instead of recomputing the churn schedule from beacon bodies it no
  * longer has.
  *
- * <p>Drives the real {@link PosTransitionService} apply path with two same-epoch
- * joins (cap 1), so one is deferred.
+ * <p>Drives the real {@link PosTransitionService} apply path with five
+ * same-epoch joins (minimum churn cap 4), so one is deferred.
  */
 public class StakeActivationFactDbTest {
 
@@ -100,23 +101,40 @@ public class StakeActivationFactDbTest {
         put(genesis, 0);
         Block beacon = beacon(genesis, genesis.getHash(), 64L);
         put(beacon, 64);
-        PQKey a = PQKey.createNew();
-        PQKey b = PQKey.createNew();
-        Block stakeA = stakeBlock(beacon, a, 65L);
-        Block stakeB = stakeBlock(beacon, b, 66L);
+        List<PQKey> keys = new ArrayList<>();
+        List<Block> stakes = new ArrayList<>();
+        List<BlockWrap> batch = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            PQKey key = PQKey.createNew();
+            Block stake = stakeBlock(beacon, key, 65L + i);
+            keys.add(key);
+            stakes.add(stake);
+            batch.add(wrap(stake));
+        }
         long slots = params.getSlotsPerEpoch();
         long confirmEpoch = 64L / Math.max(1, slots);
 
-        PosTransitionService.applyConfirmed(stakeService,
-                List.of(wrap(stakeA), wrap(stakeB)), confirmEpoch, slots, -1L, beacon, store);
+        PosTransitionService.applyConfirmed(stakeService, batch, confirmEpoch, slots, -1L, beacon, store);
 
-        // Cap is max(1, active/32) = 1, so exactly one of the two joins applies.
-        long applied = countDeposits(a, b);
-        assertEquals(1, applied, "one join applies and the other is churn-deferred");
-        boolean aApplied = store.getStakeDeposit(a.getPubKey()) != null;
-        Block first = aApplied ? stakeA : stakeB;
-        Block second = aApplied ? stakeB : stakeA;
-        StakeRecord firstRow = store.getStakeDeposit(first == stakeA ? a.getPubKey() : b.getPubKey());
+        // The minimum churn cap is 4, so four joins apply and one is deferred.
+        int appliedIndex = -1;
+        int deferredIndex = -1;
+        int applied = 0;
+        for (int i = 0; i < keys.size(); i++) {
+            if (store.getStakeDeposit(keys.get(i).getPubKey()) != null) {
+                applied++;
+                if (appliedIndex < 0) {
+                    appliedIndex = i;
+                }
+            } else if (deferredIndex < 0) {
+                deferredIndex = i;
+            }
+        }
+        assertEquals(4, applied, "four joins apply at the minimum churn limit");
+        assertTrue(deferredIndex >= 0, "one join is churn-deferred");
+        Block first = stakes.get(appliedIndex);
+        Block second = stakes.get(deferredIndex);
+        StakeRecord firstRow = store.getStakeDeposit(keys.get(appliedIndex).getPubKey());
         assertNotNull(firstRow);
         assertEquals(confirmEpoch + 5, firstRow.getActivatedEpoch(), "non-deferred activation = depositEpoch + 5");
         assertEquals(firstRow.getActivatedEpoch(),
@@ -128,7 +146,7 @@ public class StakeActivationFactDbTest {
         // Drain the deferred queue at the next epoch.
         PosTransitionService.applyConfirmed(stakeService, List.of(), confirmEpoch + 1, slots, -1L, beacon, store);
 
-        StakeRecord secondRow = store.getStakeDeposit(second == stakeA ? a.getPubKey() : b.getPubKey());
+        StakeRecord secondRow = store.getStakeDeposit(keys.get(deferredIndex).getPubKey());
         assertNotNull(secondRow, "the deferred join applies on the drain");
         assertEquals(confirmEpoch + 6, secondRow.getActivatedEpoch(), "deferred activation = applyEpoch + 5");
         assertEquals(secondRow.getActivatedEpoch(),
@@ -137,20 +155,23 @@ public class StakeActivationFactDbTest {
 
         // The fold reads the fact for both, so a pruned node derives the same
         // churn-adjusted activations from the STAKE blocks alone.
-        Block confirming = beacon(beacon, beacon.getHash(), 65L,
-                java.util.Set.of(stakeA.getHash(), stakeB.getHash()));
+        java.util.Set<Sha256Hash> refs = new java.util.HashSet<>();
+        for (Block stake : stakes) {
+            refs.add(stake.getHash());
+        }
+        Block confirming = beacon(beacon, beacon.getHash(), 65L, refs);
         put(confirming, 65);
         net.bigtai.server.service.BranchFactTestSupport.recordConfirmed(confirming,
-                List.of(stakeA, stakeB), store);
+                stakes, store);
         net.bigtai.server.service.AncestryFold fold = net.bigtai.server.service.AncestryFold.walk(
                 confirming.getHash(), 65L, store, params);
         Map<String, StakeRecord> folded = fold.stakeDeposits(store, params);
         assertEquals(confirmEpoch + 5,
-                folded.get(net.bigtai.core.Utils.HEX.encode(first == stakeA ? a.getPubKey() : b.getPubKey()))
+                folded.get(net.bigtai.core.Utils.HEX.encode(keys.get(appliedIndex).getPubKey()))
                         .getActivatedEpoch(),
                 "the fold uses the recorded fact for the applied join");
         assertEquals(confirmEpoch + 6,
-                folded.get(net.bigtai.core.Utils.HEX.encode(second == stakeA ? a.getPubKey() : b.getPubKey()))
+                folded.get(net.bigtai.core.Utils.HEX.encode(keys.get(deferredIndex).getPubKey()))
                         .getActivatedEpoch(),
                 "the fold uses the recorded fact for the deferred join");
     }
@@ -180,17 +201,6 @@ public class StakeActivationFactDbTest {
         assertNotNull(row, "the deposit applies");
         assertEquals(confirmEpoch + 5, row.getActivatedEpoch(),
                 "SX-1: activation comes from the confirming beacon, not the submitter's prev=genesis");
-    }
-
-    private long countDeposits(PQKey a, PQKey b) throws Exception {
-        long n = 0;
-        if (store.getStakeDeposit(a.getPubKey()) != null) {
-            n++;
-        }
-        if (store.getStakeDeposit(b.getPubKey()) != null) {
-            n++;
-        }
-        return n;
     }
 
     private BlockWrap wrap(Block block) throws Exception {

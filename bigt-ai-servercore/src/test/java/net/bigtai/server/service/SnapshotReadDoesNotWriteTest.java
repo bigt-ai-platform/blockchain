@@ -58,7 +58,10 @@ class SnapshotReadDoesNotWriteTest {
 
         RecordingStore(NetworkParameters params) throws Exception {
             active = new ArrayList<>();
-            active.add(new StakeRecord(new byte[] { 9 }, BigInteger.TEN, null));
+            StakeRecord seeded = new StakeRecord(new byte[] { 9 },
+                    net.bigtai.core.StakeWeights.MIN_STAKE, null);
+            seeded.setActivatedEpoch(0L);
+            active.add(seeded);
             Block genesis = UtilGeneseBlock.createGenesis(params);
             boundary = Block.createBlock(params, genesis, genesis);
             boundary.setBlockType(BlockType.BLOCKTYPE_BEACON);

@@ -118,11 +118,12 @@ public class VoteFoldEpochStakeSnapshotDbTest {
         PQKey a = PQKey.createNew();
         PQKey b = PQKey.createNew();
         PQKey c = PQKey.createNew();
-        // Unequal effective balances: A = cap, B = cap, C = cap/2. Before the
-        // EXIT the total is 2.5 caps; after B exits it is 1.5 caps.
-        BigInteger amountA = StakeService.MIN_STAKE;
-        BigInteger amountB = StakeService.MIN_STAKE;
-        BigInteger amountC = StakeService.MIN_STAKE.divide(BigInteger.TWO);
+        // Unequal effective balances, all above the minimum: A = 2M, B = 2M,
+        // C = M. Before the EXIT A+C is 60% of the total; after B exits it is
+        // the whole remaining set.
+        BigInteger amountA = StakeService.MIN_STAKE.multiply(BigInteger.TWO);
+        BigInteger amountB = StakeService.MIN_STAKE.multiply(BigInteger.TWO);
+        BigInteger amountC = StakeService.MIN_STAKE;
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block boundary = beacon(genesis, slots, List.of());

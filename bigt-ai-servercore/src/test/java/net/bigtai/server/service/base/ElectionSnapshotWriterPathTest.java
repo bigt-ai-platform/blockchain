@@ -72,9 +72,12 @@ class ElectionSnapshotWriterPathTest {
     void theConfirmWriterFreezesTheChainDerivedBoundaryRow() throws Exception {
         // The boundary at chain epoch 2 feeds the first G2 epoch (3).
         store.activationEpoch = 10; // the only NEW deposit joins at chain epoch 10
-        StakeRecord base = new StakeRecord(new byte[] { 0x11 }, BigInteger.TEN, null);
+        StakeRecord base = new StakeRecord(new byte[] { 0x11 },
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
+        base.setActivatedEpoch(0L);
         byte[] future = new byte[] { 0x5A };
-        store.future = new StakeRecord(future, BigInteger.TEN, null);
+        store.future = new StakeRecord(future, net.bigtai.core.StakeWeights.MIN_STAKE, null);
+        store.future.setActivatedEpoch(0L);
         store.active.add(base);
         store.active.add(store.future);
 

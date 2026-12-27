@@ -253,8 +253,9 @@ public class AnchorStakeReadDbTest {
      */
     @Test
     public void aReStakedSeedKeepsItsGenesisIdentityOffTheConfirmationBranch() throws Exception {
-        java.math.BigInteger seedAmount = java.math.BigInteger.valueOf(100);
-        java.math.BigInteger realAmount = java.math.BigInteger.valueOf(200);
+        java.math.BigInteger seedAmount = net.bigtai.core.StakeWeights.MIN_STAKE;
+        java.math.BigInteger realAmount = net.bigtai.core.StakeWeights.MIN_STAKE
+                .multiply(java.math.BigInteger.TWO);
         PQKey seed = PQKey.createNew();
         System.setProperty(net.bigtai.store.GenesisValidatorSeeds.PROPERTY,
                 Utils.HEX.encode(seed.getPubKey()) + ":" + seedAmount);

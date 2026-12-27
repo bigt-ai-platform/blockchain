@@ -66,7 +66,7 @@ class BondSpendAncestryTest {
     private static StakeBond bond() {
         return new StakeBond(Sha256Hash.of("stake-block".getBytes()),
                 Sha256Hash.of("stake-tx".getBytes()), 0, new byte[] { 1, 2, 3 },
-                BigInteger.valueOf(32_000_000_000L), 0L);
+                net.bigtai.core.StakeWeights.MIN_STAKE, 0L);
     }
 
     private static UTXO spentUtxo(boolean spent) {

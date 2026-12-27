@@ -1846,13 +1846,17 @@ public class CasperService {
         long slotFloor = Math.max(0L, SlotService.slotUpperBound() - 2L * slotsPerEpoch);
         // A laggard's vote is authentic at its assigned slot even when that slot
         // is old. Only a below-floor slot that is NOT the assigned slot is spam.
-        boolean assignedSlot = false;
+        AttestationScheduleService.View schedule;
         try {
-            assignedSlot = att.getSlot() == net.bigtai.core.AttestationData.assignedSlot(
-                    att.getValidatorPubkey(), att.getEpoch(), slotsPerEpoch);
-        } catch (Exception ignored) {
-            assignedSlot = false;
+            schedule = AttestationScheduleService.forVote(att, store, networkParameters);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            schedule = null;
         }
+        boolean assignedSlot = schedule != null
+                && schedule.epoch() == att.getEpoch()
+                && schedule.assignedSlot(att.getValidatorPubkey()) == att.getSlot();
         if (att.getSlot() < 0 || (att.getSlot() < slotFloor && !assignedSlot)) {
             log.warn("Rejecting long-past slot attestation from pubkey={} slot={} floor={}",
                     vkey, att.getSlot(), slotFloor);
@@ -1869,7 +1873,7 @@ public class CasperService {
         }
 
         // Authenticate the attestation before it influences any state.
-        if (!verifyAttestation(att)) {
+        if (schedule == null || !schedule.authentic(att, networkParameters)) {
             log.warn("Rejecting unauthenticated attestation from pubkey={} slot={}", vkey, att.getSlot());
             return false;
         }
@@ -2625,11 +2629,6 @@ public class CasperService {
         }
     }
 
-    /** Verifies the attestation signature against the declared validator pubkey. */
-    public boolean verifyAttestation(AttestationData att) {
-        return att != null && att.authentic(networkParameters);
-    }
-
     /** Chain policy for the static embedded-attestation walks; unset outside Spring (plain signature check). */
     private static volatile NetworkParameters attestationPolicy;
 
@@ -2651,7 +2650,19 @@ public class CasperService {
         NetworkParameters p = attestationPolicy;
         // L0-2: the signature is chain-bound, so it cannot be checked without
         // the chain parameters. No policy means no verdict: fail closed.
-        return p != null && att.authentic(p);
+        // Slot assignment is validated against the frozen seat schedule on the
+        // connect/intake paths; this signature-only gate keeps balanced votes
+        // from being dropped from chain walks.
+        return p != null && att != null && att.verifySignature(p);
+    }
+
+    /**
+     * Verifies the attestation signature against its declared validator key.
+     * Duty-slot assignment is validated separately against the frozen seat
+     * schedule on the consensus and slashing-apply paths.
+     */
+    public boolean verifyAttestation(AttestationData att) {
+        return att != null && att.verifySignature(networkParameters);
     }
 
     /**
@@ -2839,7 +2850,7 @@ public class CasperService {
             if (!seen.add(a.getMessageHash())) {
                 continue;
             }
-            if (!a.authentic(params)) {
+            if (!a.verifySignature(params)) {
                 continue;
             }
             out.add(a);

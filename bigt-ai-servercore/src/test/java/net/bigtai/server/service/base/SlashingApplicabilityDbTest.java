@@ -66,7 +66,7 @@ public class SlashingApplicabilityDbTest {
         store.create();
         genesis = UtilGeneseBlock.createGenesis(params);
         store.put(genesis);
-        StakeRecord record = new StakeRecord(pubkey, BigInteger.valueOf(1_000_000), null);
+        StakeRecord record = new StakeRecord(pubkey, StakeService.MIN_STAKE, null);
         record.setActivatedEpoch(0);
         store.saveStakeDeposit(record);
     }

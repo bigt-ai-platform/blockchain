@@ -55,6 +55,7 @@ public class LeakBranchVisibilityDbTest {
     private PostgreSQLFullBlockStore storeY;
     private Block shared;
     private byte[] pubkey;
+    private BigInteger seedAmount;
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -80,7 +81,7 @@ public class LeakBranchVisibilityDbTest {
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         pubkey = Sha256Hash.of("fin-n1-seed".getBytes()).getBytes();
-        BigInteger seedAmount = BigInteger.valueOf(40);
+        seedAmount = net.bigtai.core.StakeWeights.MIN_STAKE;
         System.setProperty(GenesisValidatorSeeds.PROPERTY,
                 Utils.HEX.encode(pubkey) + ":" + seedAmount);
         StakeRecord seed = new StakeRecord(pubkey, seedAmount, null);
@@ -107,7 +108,7 @@ public class LeakBranchVisibilityDbTest {
                 "leakb_" + 5L, losingBranch.getHash().getBytes());
         storeX.savePosState(CasperService.LEAK_SERVICE,
                 "delta_" + 5L + "_" + Utils.HEX.encode(pubkey),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                ("v2:" + seedAmount + ":0:" + seedAmount).getBytes(StandardCharsets.UTF_8));
     }
 
     @AfterEach
@@ -123,7 +124,7 @@ public class LeakBranchVisibilityDbTest {
 
     @Test
     public void anOffBranchLeakDoesNotReduceTheSharedAnchorWeight() throws Exception {
-        assertEquals(0, weight(storeY, 5L).compareTo(BigInteger.valueOf(40)),
+        assertEquals(0, weight(storeY, 5L).compareTo(seedAmount),
                 "the node that never saw the losing branch starts at full weight");
         assertEquals(0, weight(storeX, 5L).compareTo(weight(storeY, 5L)),
                 "a leak recorded on another branch must not reduce this anchor's weight");
@@ -148,7 +149,7 @@ public class LeakBranchVisibilityDbTest {
             store.updateBlockEvaluationConfirmed(sharedAnchor.getHash(), true);
             store.savePosState(CasperService.LEAK_SERVICE,
                     "delta_" + 5L + "_" + Utils.HEX.encode(pubkey),
-                    "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                    ("v2:" + seedAmount + ":0:" + seedAmount).getBytes(StandardCharsets.UTF_8));
             store.savePosState(CasperService.LEAK_SERVICE,
                     "leakb_" + 5L, boundary.getHash().getBytes());
         }

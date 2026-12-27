@@ -40,6 +40,9 @@ import net.bigtai.server.service.StakeService;
  */
 public class ReStakeHistoricalWeightStoreDbTest {
 
+    private static final BigInteger SEED_AMOUNT = net.bigtai.core.StakeWeights.MIN_STAKE;
+    private static final BigInteger NEW_BOND = SEED_AMOUNT.multiply(BigInteger.TWO);
+
     private static final String DB = "bigtangle_restake_weight_it";
     private static final String HOST = System.getenv().getOrDefault("DB_HOSTNAME", "localhost");
     private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
@@ -92,12 +95,12 @@ public class ReStakeHistoricalWeightStoreDbTest {
         store.updateBlockEvaluationConfirmed(stake.getHash(), true);
 
         // The row now holds the NEW bond; the seed identity remembers 40.
-        StakeRecord row = new StakeRecord(pubkey, BigInteger.valueOf(1_000), null);
+        StakeRecord row = new StakeRecord(pubkey, NEW_BOND, null);
         row.setActivatedEpoch(0);
         row.setBlockHash(stake.getHash());
         row.setTxHash(stake.getTransactions().get(0).getHash());
         store.saveStakeDeposit(row);
-        StakeService.recordSeedReplacement(stake, pubkey, BigInteger.valueOf(40), store);
+        StakeService.recordSeedReplacement(stake, pubkey, SEED_AMOUNT, store);
         StakeService.recordStakeConfirmation(stake, anchor, 320, store);
     }
 
@@ -112,7 +115,7 @@ public class ReStakeHistoricalWeightStoreDbTest {
     public void aReStakedSeedKeepsItsOldWeightBeforeTheReStake() throws Exception {
         List<StakeRecord> before = store.getActiveStakeDepositsOnAncestry(5L, anchor.getHash());
         StakeRecord seed = find(before);
-        assertEquals(0, seed.getAmount().compareTo(BigInteger.valueOf(40)),
+        assertEquals(0, seed.getAmount().compareTo(SEED_AMOUNT),
                 "before the re-stake epoch the seed still weighs its genesis amount");
     }
 
@@ -120,7 +123,7 @@ public class ReStakeHistoricalWeightStoreDbTest {
     public void aReStakedSeedUsesTheNewBondFromTheReStakeEpoch() throws Exception {
         List<StakeRecord> after = store.getActiveStakeDepositsOnAncestry(12L, anchor.getHash());
         StakeRecord seed = find(after);
-        assertEquals(0, seed.getAmount().compareTo(BigInteger.valueOf(1_000)),
+        assertEquals(0, seed.getAmount().compareTo(NEW_BOND),
                 "from the re-stake epoch the row's new bond is the weight; actual=" + seed.getAmount());
     }
 
@@ -162,7 +165,7 @@ public class ReStakeHistoricalWeightStoreDbTest {
             }
         }
         tx.setData(bytes.toByteArray());
-        tx.addOutput(new Coin(BigInteger.valueOf(1_000), NetworkParameters.BIGT_AI_TOKENID), depositor);
+        tx.addOutput(new Coin(NEW_BOND, NetworkParameters.BIGT_AI_TOKENID), depositor);
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         return block;

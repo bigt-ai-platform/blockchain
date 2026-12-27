@@ -92,7 +92,10 @@ public class BondlessLeakOnceDbTest {
         pubkey = Sha256Hash.of("bondless-nonseed".getBytes()).getBytes();
         assertNull(GenesisValidatorSeeds.configuredSeed(pubkey),
                 "fixture precondition: not a configured genesis seed");
-        loweredAmount = BigInteger.valueOf(600);
+        BigInteger originalAmount = net.bigtai.core.StakeWeights.MIN_STAKE
+                .multiply(BigInteger.TEN);
+        loweredAmount = originalAmount.multiply(BigInteger.valueOf(6))
+                .divide(BigInteger.TEN);
         StakeRecord row = new StakeRecord(pubkey, loweredAmount, null);
         row.setActivatedEpoch(0);
         store.saveStakeDeposit(row);
@@ -112,7 +115,10 @@ public class BondlessLeakOnceDbTest {
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L,
                 leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:1000:600:400".getBytes(StandardCharsets.UTF_8));
+                ("v2:" + net.bigtai.core.StakeWeights.MIN_STAKE.multiply(BigInteger.TEN)
+                        + ":" + loweredAmount + ":"
+                        + net.bigtai.core.StakeWeights.MIN_STAKE.multiply(BigInteger.valueOf(4)))
+                        .getBytes(StandardCharsets.UTF_8));
 
         List<StakeRecord> set = store.getActiveStakeDepositsOnAncestry(5L, anchor.getHash());
         StakeRecord found = null;

@@ -667,21 +667,13 @@ public class P2PRelayService {
                     return false;
                 }
                 evictSeenVotes(System.currentTimeMillis());
-                long slotsPerEpoch = Math.max(1, networkParameters.getSlotsPerEpoch());
-                // Assigned slot is relative to the SLOT epoch (att.epoch), not
-                // the target epoch: they can differ during finality catch-up.
-                if (attestation.getSlot() != AttestationData.assignedSlot(
-                        attestation.getValidatorPubkey(), attestation.getEpoch(),
-                        slotsPerEpoch)) {
-                    seenVotes.remove(voteKey);
-                    return false;
-                }
                 store = storeService.getStore();
                 // processVote now reports acceptance: a garbage/unauthenticated
                 // vote used to be cached and relayed as if it were valid.
-                // No node-local membership or chain-tip window gate here: a
-                // relay whose stake/tip view lags must not drop a valid vote
-                // that a peer will accept; processVote owns the validation.
+                // No node-local membership, schedule or chain-tip window gate
+                // here: a relay whose stake/tip view lags must not drop a valid
+                // vote that a peer will accept; processVote owns the balanced
+                // schedule and chain-context validation.
                 if (!casperServiceProvider.getObject().processVote(attestation, store)) {
                     seenVotes.remove(voteKey);
                     return false;

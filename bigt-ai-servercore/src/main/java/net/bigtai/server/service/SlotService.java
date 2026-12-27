@@ -1165,12 +1165,36 @@ public class SlotService {
             // confirmed-tip view. getActiveStakeDeposits would exclude deposits
             // whose STAKE block this node has not marked confirmed yet and then
             // fall back to the unconfirmed rows when the filter empties the set.
-            List<StakeRecord> active = activeStakeDepositsAtAnchor(boundaryChainEpoch, beacon, store);
-            if (active == null || active.isEmpty()) {
+            List<StakeRecord> eligible;
+            if (store instanceof net.bigtai.store.StakeEligibilityReader reader) {
+                eligible = reader.getEligibleStakeDepositsOnAncestry(boundaryChainEpoch, boundary);
+            } else {
+                eligible = activeStakeDepositsAtAnchor(boundaryChainEpoch, beacon, store);
+            }
+            if (eligible == null || eligible.isEmpty()) {
+                return null;
+            }
+            // The derived read must produce the SAME seat state the writer
+            // would freeze: a lease-aware transition from the prior epoch's
+            // branch-keyed snapshot, or a staggered-lease bootstrap when there
+            // is no prior snapshot (cold start/tests). Returning the raw
+            // eligible list here dropped leaseEndEpoch and let a missing row
+            // silently change the active set/proposer order.
+            Sha256Hash previousBoundary = RandaoService.boundaryHashAtOrBelowSlotEpoch(beacon, epoch,
+                    slotsPerEpoch, store);
+            List<StakeRecord> previousSeats = previousBoundary == null ? null
+                    : readFrozenSeatSnapshot(epoch - 1, previousBoundary, store);
+            List<StakeRecord> seated;
+            if (epoch <= 0 || previousSeats == null || previousSeats.isEmpty()) {
+                seated = net.bigtai.core.StakeWeights.bootstrapSeats(epoch, eligible);
+            } else {
+                seated = net.bigtai.core.StakeWeights.deriveSeats(epoch, previousSeats, eligible);
+            }
+            if (seated.isEmpty()) {
                 return null;
             }
             // Deliberately no savePosState here: see this method's javadoc (H-12).
-            return active;
+            return seated;
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;
         } catch (Exception e) {
@@ -1947,6 +1971,22 @@ public class SlotService {
         List<AttestationData> includedAttestations = CasperService.embeddableAttestations(
                 notEmbedded, slot, beaconBlock.getLastMiningRewardBlock(), attestationChainEpoch,
                 attestationElectionSet, networkParameters);
+        if (attestationParent != null && !includedAttestations.isEmpty()) {
+            java.util.Map<Long, AttestationScheduleService.View> schedules = new java.util.HashMap<>();
+            java.util.Iterator<AttestationData> it = includedAttestations.iterator();
+            while (it.hasNext()) {
+                AttestationData candidate = it.next();
+                AttestationScheduleService.View view = schedules.get(candidate.getEpoch());
+                if (view == null) {
+                    view = AttestationScheduleService.forSlot(candidate.getSlot(), attestationParent,
+                            store, slotsPerEpoch());
+                    schedules.put(candidate.getEpoch(), view);
+                }
+                if (!view.authentic(candidate, networkParameters)) {
+                    it.remove();
+                }
+            }
+        }
         // 2026-12-23 review item 2: the proposer must respect the same
         // transaction byte cap the verifier enforces. Drop the newest votes
         // (the list is oldest-first) until the SlotData transaction fits, with

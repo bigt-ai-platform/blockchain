@@ -104,8 +104,14 @@ class EvidenceSeedFromContainerTest {
             localTip = a3;
             container = b3;
             tip = new TXReward(a3.getHash(), true, false, genesis.getHash(), null, 1L);
-            validators.add(new StakeRecord(new byte[] { 1, 1 }, BigInteger.TEN, null));
-            validators.add(new StakeRecord(new byte[] { 2, 2 }, BigInteger.TEN, null));
+            StakeRecord first = new StakeRecord(new byte[] { 1, 1 },
+                    net.bigtai.core.StakeWeights.MIN_STAKE, null);
+            first.setActivatedEpoch(0L);
+            validators.add(first);
+            StakeRecord second = new StakeRecord(new byte[] { 2, 2 },
+                    net.bigtai.core.StakeWeights.MIN_STAKE, null);
+            second.setActivatedEpoch(0L);
+            validators.add(second);
         }
 
         private Block beacon(NetworkParameters params, Block parent, int proposerIndex, long slot)

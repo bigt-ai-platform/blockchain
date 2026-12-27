@@ -48,7 +48,7 @@ public class LeakTopUpSlashDbTest {
     private CasperService casper;
     private NetworkParameters params;
     private final byte[] pubkey = new byte[] { 9, 9, 9 };
-    private final BigInteger pre = BigInteger.valueOf(1_000_000);
+    private final BigInteger pre = net.bigtai.core.StakeWeights.MIN_STAKE;
 
     @BeforeEach
     public void setUp() throws Exception {

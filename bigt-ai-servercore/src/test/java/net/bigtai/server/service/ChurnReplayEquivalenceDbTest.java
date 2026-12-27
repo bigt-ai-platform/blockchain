@@ -97,41 +97,49 @@ public class ChurnReplayEquivalenceDbTest {
         put(genesis, 0);
         Block depositParent = beacon(genesis, genesis.getHash(), 64L, Set.of());
         put(depositParent, 64);
-        PQKey a = PQKey.createNew();
-        PQKey b = PQKey.createNew();
-        PQKey c = PQKey.createNew();
-        Block sa = stakeBlock(depositParent, a, 65L);
-        Block sb = stakeBlock(depositParent, b, 66L);
-        Block sc = stakeBlock(depositParent, c, 67L);
+        List<Block> stakes = new ArrayList<>();
+        List<Sha256Hash> stakeHashes = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            Block stake = stakeBlock(depositParent, PQKey.createNew(), 65L + i);
+            stakes.add(stake);
+            stakeHashes.add(stake.getHash());
+        }
         // A confirmed block's stored chainlength is the CONFIRMING beacon's
         // position, so the apply order is (100, hash) — the same key the replay
         // uses. The deposit epoch still comes from the stake's DAG parent (64).
         Block confirming = beacon(depositParent, depositParent.getHash(), 100L,
-                Set.of(sa.getHash(), sb.getHash(), sc.getHash()));
+                new HashSet<>(stakeHashes));
         put(confirming, 100);
-        for (Block block : List.of(sa, sb, sc)) {
+        for (Block block : stakes) {
             store.updateBlockEvaluationChainlength(block.getHash(), 100L);
         }
         // Confirmation provenance: each STAKE was confirmed by this beacon, so
         // canonical confirmation is derived from durable facts, not a local flag.
         store.updateBlockEvaluationConfirmedBatch(
-                List.of(sa.getHash(), sb.getHash(), sc.getHash()),
-                List.of(100L, 100L, 100L),
-                List.of(confirming.getHash(), confirming.getHash(), confirming.getHash()));
+                stakeHashes,
+                List.of(100L, 100L, 100L, 100L, 100L),
+                List.of(confirming.getHash(), confirming.getHash(), confirming.getHash(),
+                        confirming.getHash(), confirming.getHash()));
         long slots = params.getSlotsPerEpoch();
         // 2026-12-21 item 5: the live path buckets at the CONFIRMING beacon's
         // epoch (chainlength 100), not the STAKE parent's 64.
         long applyEpoch = 100L / Math.max(1, slots);
 
         PosTransitionService.applyConfirmed(stakeService,
-                List.of(wrap(sa), wrap(sb), wrap(sc)), applyEpoch, slots, -1L, confirming, store);
-        // Drain the two deferred joins, one per following epoch (cap 1).
+                stakes.stream().map(block -> {
+                    try {
+                        return wrap(block);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }).toList(), applyEpoch, slots, -1L, confirming, store);
+        // Drain the deferred join at the following epoch (minimum churn cap 4).
         PosTransitionService.applyConfirmed(stakeService, List.of(), applyEpoch + 1, slots, -1L, confirming, store);
-        PosTransitionService.applyConfirmed(stakeService, List.of(), applyEpoch + 2, slots, -1L, confirming, store);
 
-        assertEquals(3, count(sa, sb, sc), "all three joins apply across the deferral chain");
+        assertEquals(5, count(stakes.toArray(new Block[0])),
+                "all five joins apply across the deferral chain");
         List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
-        for (Block block : List.of(sa, sb, sc)) {
+        for (Block block : stakes) {
             StakeRecord decoded = StakeService.stakeRecordFromBlock(block, store, params);
             assertNotNull(decoded);
             // The replay uses the confirming epoch and the APPLIED base, the
@@ -143,15 +151,15 @@ public class ChurnReplayEquivalenceDbTest {
         Map<Sha256Hash, Long> replay = AncestryChurnReplay.stakeActivations(transitions);
 
         Set<Long> activations = new HashSet<>();
-        for (Block block : List.of(sa, sb, sc)) {
+        for (Block block : stakes) {
             long applied = StakeService.stakeActivationOf(block.getHash(), store);
             assertTrue(applied >= 0, "the apply path recorded an activation for " + block.getHash());
             assertEquals(applied, replay.get(block.getHash()),
                     "the replay must match the apply path for " + block.getHash());
             activations.add(applied);
         }
-        assertEquals(Set.of(applyEpoch + 5, applyEpoch + 6, applyEpoch + 7), activations,
-                "cap 1 defers the three joins into three consecutive epochs");
+        assertEquals(Set.of(applyEpoch + 5, applyEpoch + 6), activations,
+                "the minimum churn cap defers the fifth join to the next epoch");
     }
 
     private long count(Block... blocks) throws Exception {

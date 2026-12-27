@@ -100,7 +100,8 @@ public class TransitionRetryDurabilityTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, 64);
         PQKey validator = PQKey.createNew();
-        Block deposit = stakeBlock(beacon, validator, 32_000_000_000L, 10);
+        Block deposit = stakeBlock(beacon, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
 
         // The first attempt fails inside the transition. Before the fix this
         // failure lived only in the log line: no durable trace, no retry.
@@ -137,7 +138,7 @@ public class TransitionRetryDurabilityTest {
         assertNotNull(store.getStakeDeposit(validator.getPubKey()),
                 "M5: the retried transition completes after the restart");
         assertEquals(0, store.getStakeDeposit(validator.getPubKey()).getAmount()
-                .compareTo(BigInteger.valueOf(32_000_000_000L)),
+                .compareTo(net.bigtai.core.StakeWeights.MIN_STAKE),
                 "M5: the deposit applied once, at its recorded amount");
         assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
                 "M5: the retry must not duplicate the bond");
@@ -154,7 +155,7 @@ public class TransitionRetryDurabilityTest {
         assertNotNull(store.getPosState(PosTransitionService.SERVICE, appliedKey),
                 "M5: the applied marker stays written across repeated drains");
         assertEquals(0, store.getStakeDeposit(validator.getPubKey()).getAmount()
-                .compareTo(BigInteger.valueOf(32_000_000_000L)),
+                .compareTo(net.bigtai.core.StakeWeights.MIN_STAKE),
                 "M5: a repeated drain must not apply the deposit twice");
         assertEquals(1, store.getStakeBonds(validator.getPubKey()).size(),
                 "M5: a repeated drain must not duplicate the bond");

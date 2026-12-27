@@ -46,15 +46,17 @@ class BootstrapElectionSetTest {
         s.deterministicTimes = true;
         long spe = s.spe;
 
-        // 1025 validators active at anchor chain epoch 2, plus one extra
+        // 1023 validators active at anchor chain epoch 2, plus one extra
         // validator that activates at epoch 3 and is only in the snapshot set.
-        // The extra key sorts last, past the deterministic 1024-entry cap.
+        // The resulting 1024-seat set fits the deterministic cap.
+        int fitting = 1023;
         List<StakeRecord> records = new ArrayList<>();
         List<PQKey> signers = new ArrayList<>();
-        for (int i = 0; i < VALIDATORS + 1; i++) {
+        for (int i = 0; i < fitting + 1; i++) {
             PQKey key = s.deterministicKey(i + 1);
             ValidatorPubkeyIndex.register(key.getPubKey());
-            StakeRecord r = new StakeRecord(key.getPubKey(), BigInteger.valueOf(1000),
+            StakeRecord r = new StakeRecord(key.getPubKey(),
+                    net.bigtai.core.StakeWeights.MIN_STAKE,
                     key.getPubKeyHash());
             r.setActivatedEpoch(0L);
             records.add(r);
@@ -81,13 +83,13 @@ class BootstrapElectionSetTest {
         Block anchor = s.beacon(s.genesis, 2L * spe, 2L * spe, 41);
         List<StakeRecord> anchorEligible = s.store().getActiveStakeDepositsOnAncestry(2L,
                 anchor.getHash());
-        assertEquals(VALIDATORS, anchorEligible.size(),
-                "precondition: anchor active set is larger than the cap and excludes the extra key");
+        assertEquals(fitting, anchorEligible.size(),
+                "precondition: anchor active set excludes the epoch-3 extra key");
 
         List<StakeRecord> snapshotSet = new ArrayList<>();
         snapshotSet.addAll(anchorEligible);
         snapshotSet.add(extra);
-        assertEquals(VALIDATORS + 1, snapshotSet.size());
+        assertEquals(fitting + 1, snapshotSet.size());
 
         // Find a slot whose snapshot election picks the extra (last sorted) key
         // and whose anchor-active election picks someone else.
@@ -117,7 +119,7 @@ class BootstrapElectionSetTest {
         ServiceBaseCheck check = s.check();
         assertTrue(check.verifyProposerSignature(beacon, s.store()),
                 "the snapshot-elected proposer must authenticate even though its key is only "
-                        + "in the boundary snapshot and sorts past the 1024 cap");
+                        + "in the boundary snapshot");
         assertTrue(check.verifyBeaconSlotData(beacon, s.store()),
                 "the full SlotData verifier must accept the same snapshot-elected beacon");
     }
@@ -133,7 +135,8 @@ class BootstrapElectionSetTest {
         for (int i = 0; i < VALIDATORS; i++) {
             PQKey key = s.deterministicKey(i + 1);
             ValidatorPubkeyIndex.register(key.getPubKey());
-            StakeRecord r = new StakeRecord(key.getPubKey(), BigInteger.valueOf(1000),
+            StakeRecord r = new StakeRecord(key.getPubKey(),
+                    net.bigtai.core.StakeWeights.MIN_STAKE,
                     key.getPubKeyHash());
             r.setActivatedEpoch(0L);
             records.add(r);

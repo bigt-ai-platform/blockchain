@@ -72,7 +72,10 @@ final class BootstrapWindowTestSupport {
     /** Adds a genesis-seed validator (no STAKE block) to the ancestry set. */
     StakeRecord addSeed(PQKey key, long amount) {
         ValidatorPubkeyIndex.register(key.getPubKey());
-        StakeRecord r = new StakeRecord(key.getPubKey(), BigInteger.valueOf(amount), key.getPubKeyHash());
+        BigInteger actualAmount = net.bigtai.core.StakeWeights.MIN_STAKE
+                .multiply(BigInteger.valueOf(amount))
+                .divide(BigInteger.valueOf(1_000));
+        StakeRecord r = new StakeRecord(key.getPubKey(), actualAmount, key.getPubKeyHash());
         r.setActivatedEpoch(0);
         activeSet.add(r);
         // C2: the bootstrap seed set is derived from the immutable genesis
@@ -87,7 +90,7 @@ final class BootstrapWindowTestSupport {
             }
             expected.append(Utils.HEX.encode(seed.pubkey)).append(':').append(seed.amount);
         }
-        String entry = Utils.HEX.encode(key.getPubKey()) + ":" + amount;
+        String entry = Utils.HEX.encode(key.getPubKey()) + ":" + actualAmount;
         if (!expected.toString().contains(entry)) {
             String configured = net.bigtai.store.GenesisValidatorSeeds.configuredRaw();
             String combined = configured == null || configured.trim().isEmpty()

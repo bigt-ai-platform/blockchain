@@ -911,12 +911,14 @@ public class ValidatorDutyService {
     }
 
     private void attest(long slot, long epoch) throws Exception {
-        if (slot != AttestationData.assignedSlot(
-                validatorKey.getPubKey(), epoch, networkParameters.getSlotsPerEpoch())) {
-            return;
-        }
         BlockStoreInterface store = storeService.getStore();
         try {
+            AttestationScheduleService.View schedule = AttestationScheduleService.forSlot(slot,
+                    null, store, networkParameters.getSlotsPerEpoch());
+            if (schedule.epoch() != epoch
+                    || schedule.assignedSlot(validatorKey.getPubKey()) != slot) {
+                return;
+            }
             // Do not attest before this validator's deposit is ACTIVE (the
             // MAX_SEED_LOOKAHEAD+1 activation delay): every receiver rejects
             // such votes as non-validator (CasperService.processVote), so

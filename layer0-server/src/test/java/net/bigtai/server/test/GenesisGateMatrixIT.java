@@ -187,15 +187,14 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
             wraps.add(blockService.getBlockWrap(stake.getHash(), store));
         }
         PosTransitionService.applyConfirmed(stakeService, wraps, 0, spe, -1L, first, store);
-        // The epoch-0 join churn cap is one validator on a one-validator chain,
-        // so exactly one real STAKE applies now; the other three are recorded as
-        // pending transitions (a chain fact) and apply in later epochs. Nothing
-        // is dropped, and the seed stays.
-        assertEquals(2, store.getAllStakeDeposits().size(),
-                "one real STAKE applies at epoch 0 under the churn cap, plus the genesis seed");
-        assertEquals(REAL_STAKERS - 1,
+        // The epoch-0 join churn cap is at least MIN_PER_EPOCH_CHURN_LIMIT (4),
+        // so all four real STAKE blocks apply at epoch 0 alongside the seed; none
+        // is deferred to a later epoch.
+        assertEquals(REAL_STAKERS + 1, store.getAllStakeDeposits().size(),
+                "all real STAKE blocks apply at epoch 0 under the churn cap, plus the genesis seed");
+        assertEquals(0,
                 store.getPosStateByServicePrefix("postx", "p_").size(),
-                "the churn-deferred STAKE blocks are queued, not dropped");
+                "no STAKE blocks are churn-deferred at epoch 0");
 
         // --- A real beacon chain from genesis, confirming those blocks ----
         Block tip = first;
@@ -565,10 +564,8 @@ public class GenesisGateMatrixIT extends AbstractIntegrationTest {
             if (singleBatches) {
                 // The batch path orders transitions by (chainlength, block hash).
                 // Mirror that canonical order here so "one batch" and "N single
-                // batches" confirm the SAME first join when the churn cap lets
-                // only one apply; otherwise the two shapes pick different
-                // stakers and the digest differs for an ordering reason, not a
-                // convergence defect.
+                // batches" confirm the joins in the same order; both shapes must
+                // produce the same stake state.
                 List<BlockWrap> ordered = new ArrayList<>(wraps);
                 ordered.sort(java.util.Comparator
                         .comparing((BlockWrap w) -> w.getBlock().getHash().toString()));

@@ -64,7 +64,7 @@ public class LeakRevertMissingStakeRowDbTest {
     private byte[] pubkey;
     private String hex;
     private long slotsPerEpoch;
-    private final BigInteger pre = BigInteger.valueOf(1_000_000);
+    private final BigInteger pre = net.bigtai.core.StakeWeights.MIN_STAKE;
 
     @BeforeEach
     public void setUp() throws Exception {

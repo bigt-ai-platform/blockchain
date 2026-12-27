@@ -50,6 +50,7 @@ public class LeakedSeedWeightStoreDbTest {
     private Block anchor;
     private Block leakBoundary;
     private byte[] pubkey;
+    private BigInteger seedAmount;
 
     @BeforeEach
     public void setUp() throws Exception {
@@ -92,7 +93,7 @@ public class LeakedSeedWeightStoreDbTest {
         store.updateBlockEvaluationConfirmed(anchor.getHash(), true);
 
         pubkey = Sha256Hash.of("h3-seed".getBytes()).getBytes();
-        BigInteger seedAmount = BigInteger.valueOf(40);
+        seedAmount = net.bigtai.core.StakeWeights.MIN_STAKE;
         System.setProperty(GenesisValidatorSeeds.PROPERTY,
                 Utils.HEX.encode(pubkey) + ":" + seedAmount);
         StakeRecord seed = new StakeRecord(pubkey, seedAmount, null);
@@ -112,7 +113,7 @@ public class LeakedSeedWeightStoreDbTest {
     public void aWeightOnlyLeakIsSubtractedFromTheAncestryRead() throws Exception {
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                weightOnlyDelta().getBytes(StandardCharsets.UTF_8));
 
         assertEquals(0, seedAmount(5L).compareTo(BigInteger.ZERO),
                 "the weight-only leak must reduce the chain-derived weight");
@@ -128,7 +129,7 @@ public class LeakedSeedWeightStoreDbTest {
     public void anEarlierEpochLeakReducesALaterCheckpointWeight() throws Exception {
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                weightOnlyDelta().getBytes(StandardCharsets.UTF_8));
 
         assertEquals(0, seedAmount(10L).compareTo(BigInteger.ZERO),
                 "a leak from an earlier epoch is part of a later checkpoint's stake set");
@@ -138,9 +139,9 @@ public class LeakedSeedWeightStoreDbTest {
     public void aLeakAfterTheReadEpochIsNotApplied() throws Exception {
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                weightOnlyDelta().getBytes(StandardCharsets.UTF_8));
 
-        assertEquals(0, seedAmount(4L).compareTo(BigInteger.valueOf(40)),
+        assertEquals(0, seedAmount(4L).compareTo(seedAmount),
                 "a later leak is not part of an earlier epoch's set");
     }
 
@@ -148,9 +149,10 @@ public class LeakedSeedWeightStoreDbTest {
     public void aValueRealLeakIsNotSubtractedAgain() throws Exception {
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, leakBoundary.getHash().getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v3:40:0:40:aa:bb:0:0:cc:dd:0".getBytes(StandardCharsets.UTF_8));
+                ("v3:" + seedAmount + ":0:" + seedAmount + ":aa:bb:0:0:cc:dd:0")
+                        .getBytes(StandardCharsets.UTF_8));
 
-        assertEquals(0, seedAmount(5L).compareTo(BigInteger.valueOf(40)),
+        assertEquals(0, seedAmount(5L).compareTo(seedAmount),
                 "a value-real leak already reduced the bonds; do not subtract again");
     }
 
@@ -162,9 +164,9 @@ public class LeakedSeedWeightStoreDbTest {
     @Test
     public void aDeltaWithoutItsBoundaryMarkerIsNotVisible() throws Exception {
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                weightOnlyDelta().getBytes(StandardCharsets.UTF_8));
 
-        assertEquals(0, seedAmount(5L).compareTo(BigInteger.valueOf(40)),
+        assertEquals(0, seedAmount(5L).compareTo(seedAmount),
                 "no boundary marker: the reduction is not attributable to this anchor");
     }
 
@@ -178,7 +180,7 @@ public class LeakedSeedWeightStoreDbTest {
         Sha256Hash unsynced = Sha256Hash.of("unsynced-leak-boundary".getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, "leakb_" + 5L, unsynced.getBytes());
         store.savePosState(CasperService.LEAK_SERVICE, deltaKey(5L),
-                "v2:40:0:40".getBytes(StandardCharsets.UTF_8));
+                weightOnlyDelta().getBytes(StandardCharsets.UTF_8));
 
         org.junit.jupiter.api.Assertions.assertThrows(
                 net.bigtai.server.data.TransientCheckException.class, () -> seedAmount(5L),
@@ -215,6 +217,10 @@ public class LeakedSeedWeightStoreDbTest {
 
     private String deltaKey(long epoch) {
         return "delta_" + epoch + "_" + Utils.HEX.encode(pubkey);
+    }
+
+    private String weightOnlyDelta() {
+        return "v2:" + seedAmount + ":0:" + seedAmount;
     }
 
     private Block beacon(Block parent, long chainlength) throws Exception {

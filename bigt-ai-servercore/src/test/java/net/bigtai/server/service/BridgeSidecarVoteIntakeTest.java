@@ -55,7 +55,7 @@ class BridgeSidecarVoteIntakeTest {
     @Test
     void unknownTargetVotesAreStoredAndConflictingTargetsBecomeEvidence() throws Exception {
         Fixture f = new Fixture();
-        PQKey voter = PQKey.createNewMLDSA();
+        PQKey voter = f.voter;
         Sha256Hash targetA = Sha256Hash.of("invented-target-a".getBytes());
         Sha256Hash targetB = Sha256Hash.of("invented-target-b".getBytes());
 

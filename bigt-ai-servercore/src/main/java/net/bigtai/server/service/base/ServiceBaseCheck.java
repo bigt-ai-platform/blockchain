@@ -19,6 +19,7 @@ import java.util.concurrent.FutureTask;
 
 import jakarta.annotation.Nullable;
 
+import net.bigtai.server.service.AttestationScheduleService;
 import net.bigtai.server.service.base.handler.SolidityContext;
 import net.bigtai.server.service.base.handler.TokenCreationPolicy;
 import net.bigtai.server.service.base.handler.TokenCreationPolicyRegistry;
@@ -1332,6 +1333,38 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 		return checkSlashingSolidity(block, throwExceptions, null);
 	}
 
+	private boolean attestationPairAuthentic(AttestationData first, AttestationData second,
+			BlockStoreInterface store) {
+		if (first == null || second == null) {
+			return false;
+		}
+		if (store == null) {
+			// Storeless standalone validation has no chain anchor from which to
+			// rebuild the frozen active set; production validation always
+			// supplies the store and therefore takes the balanced-schedule path.
+			return first.authentic(networkParameters) && second.authentic(networkParameters);
+		}
+		try {
+			AttestationScheduleService.View firstView =
+					AttestationScheduleService.forVote(first, store, networkParameters);
+			AttestationScheduleService.View secondView =
+					AttestationScheduleService.forVote(second, store, networkParameters);
+			if (firstView.validators().isEmpty() || secondView.validators().isEmpty()
+					|| firstView.assignedSlot(first.getValidatorPubkey()) < 0
+					|| secondView.assignedSlot(second.getValidatorPubkey()) < 0) {
+				// No election set on this node/branch yet: the slashing
+				// applicability check later in the pipeline owns the deferral.
+				return first.authentic(networkParameters) && second.authentic(networkParameters);
+			}
+			return firstView.authentic(first, networkParameters)
+					&& secondView.authentic(second, networkParameters);
+		} catch (TransientCheckException e) {
+			throw e;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
 	private SolidityState checkSlashingSolidity(Block block, boolean throwExceptions, BlockStoreInterface store)
 			throws BlockStoreException {
 		if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
@@ -1463,7 +1496,7 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// Both attestations must be AUTHENTICATED, otherwise anyone could
 			// forge two unsigned attestations with a victim's pubkey and slash
 			// the victim on every node.
-			if (!att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
+			if (!attestationPairAuthentic(att1, att2, store)) {
 				throw new BlockInvalidException("SLASHING proof attestations are not authenticated");
 			}
 			// K1 (2026-12-04 review): strict epoch containment is NOT a safe
@@ -2135,14 +2168,16 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// chainlength (what the justification fold reads), never the parent
 			// epoch. Reading the header here also keeps the rule active when the
 			// reward parent is not local yet (chainEpoch == -1).
-			long embeddingChainlength = declaredRewardChainlength(block);
-			java.util.Set<String> active = new java.util.HashSet<>();
-			try {
-				Block parent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
-				if (parent != null) {
-					chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(parent, store,
-							slotsPerEpoch);
-				}
+            long embeddingChainlength = declaredRewardChainlength(block);
+            java.util.Set<String> active = new java.util.HashSet<>();
+            Block rewardParent = null;
+            java.util.Map<Long, AttestationScheduleService.View> schedules = new java.util.HashMap<>();
+            try {
+                rewardParent = net.bigtai.server.service.SlotService.storedRewardParent(block, store);
+                if (rewardParent != null) {
+                    chainEpoch = net.bigtai.server.service.SlotService.chainEpochOfAnchor(rewardParent, store,
+                            slotsPerEpoch);
+                }
 				long laggedEpoch = networkParameters.getEpochForSlot(sd.getSlot()) - 2;
 				for (StakeRecord record : validatorsForEpoch(laggedEpoch, sd.getSlot(), block, store)) {
 					if (record != null && record.getPubkey() != null) {
@@ -2224,12 +2259,33 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 						&& !active.contains(Utils.HEX.encode(a.getValidatorPubkey()))) {
 					return false;
 				}
-				if (!seenMessages.add(a.getMessageHash())) {
-					return false; // duplicate embedded copy: payload DoS / double count
-				}
-				if (!a.authentic(networkParameters)) {
-					return false;
-				}
+                if (!seenMessages.add(a.getMessageHash())) {
+                    return false; // duplicate embedded copy: payload DoS / double count
+                }
+                AttestationScheduleService.View schedule = schedules.get(a.getEpoch());
+                if (schedule == null) {
+                    try {
+                        schedule = AttestationScheduleService.forSlot(a.getSlot(), rewardParent, store,
+                                slotsPerEpoch);
+                    } catch (TransientCheckException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new TransientCheckException(
+                                "embedded attestation schedule is not derivable", e);
+                    }
+                    schedules.put(a.getEpoch(), schedule);
+                }
+                if (schedule.validators().isEmpty()) {
+                    // Election state is genuinely undecidable on this node
+                    // (pre-anchor). Keep the C-5 signature-only pass, which is
+                    // never cached because electionStateComplete is false; once
+                    // the set is derivable the balanced schedule is mandatory.
+                    if (!a.verifySignature(networkParameters)) {
+                        return false;
+                    }
+                } else if (!schedule.authentic(a, networkParameters)) {
+                    return false;
+                }
 			}
 			return true;
 		}, () -> electionStateComplete[0]);

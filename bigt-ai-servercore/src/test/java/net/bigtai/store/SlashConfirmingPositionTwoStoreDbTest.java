@@ -66,7 +66,7 @@ public class SlashConfirmingPositionTwoStoreDbTest {
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
     private static final long CONFIRMING_CHAINLENGTH = 641L;
-    private static final long BOND = 32_000_000_000L;
+    private static final long BOND = net.bigtai.core.StakeWeights.MIN_STAKE.longValue();
 
     private NetworkParameters params;
     private PostgreSQLFullBlockStore storeX;
@@ -284,8 +284,8 @@ public class SlashConfirmingPositionTwoStoreDbTest {
         Transaction tx = new Transaction(params);
         tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
         tx.setData(Json.jsonmapper().writeValueAsBytes(Map.of(
-                "attestation1", signedAttestation(validator, "stk-n2-a"),
-                "attestation2", signedAttestation(validator, "stk-n2-b"),
+                "attestation1", signedAttestation(store, validator, "stk-n2-a"),
+                "attestation2", signedAttestation(store, validator, "stk-n2-b"),
                 "reporter", net.bigtai.core.Utils.HEX.encode(reporter.getPubKey()))));
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
@@ -294,11 +294,16 @@ public class SlashConfirmingPositionTwoStoreDbTest {
         return block;
     }
 
-    private AttestationData signedAttestation(PQKey key, String head) throws Exception {
+    private AttestationData signedAttestation(PostgreSQLFullBlockStore store, PQKey key,
+            String head) throws Exception {
         long slots = params.getSlotsPerEpoch();
         AttestationData a = new AttestationData();
         a.setValidatorPubkey(key.getPubKey());
-        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), 0, slots));
+        net.bigtai.server.service.AttestationScheduleService.View view =
+                net.bigtai.server.service.AttestationScheduleService.forSlot(0L, null, store, slots);
+        a.setSlot(view.validators().isEmpty() || view.assignedSlot(key.getPubKey()) < 0
+                ? AttestationData.assignedSlot(key.getPubKey(), 0L, slots)
+                : view.assignedSlot(key.getPubKey()));
         a.setEpoch(0);
         a.setSourceEpoch(0);
         a.setTargetEpoch(0);

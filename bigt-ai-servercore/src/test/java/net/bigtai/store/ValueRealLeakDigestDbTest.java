@@ -54,7 +54,8 @@ public class ValueRealLeakDigestDbTest {
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
     private static final long EPOCH = 10;
-    private static final BigInteger BOND = BigInteger.valueOf(1_000_000);
+    private static final BigInteger BOND = net.bigtai.core.StakeWeights.MIN_STAKE
+            .multiply(BigInteger.TEN);
 
     private NetworkParameters params;
     private PostgreSQLFullBlockStore storeX;

@@ -264,7 +264,8 @@ public class VoteFirstValidFoldIT {
 
     private void saveActiveStakes(PostgreSQLFullBlockStore store, List<PQKey> keys) throws Exception {
         for (PQKey key : keys) {
-            StakeRecord r = new StakeRecord(key.getPubKey(), BigInteger.TEN, key.getPubKeyHash());
+            StakeRecord r = new StakeRecord(key.getPubKey(),
+                    net.bigtai.core.StakeWeights.MIN_STAKE, key.getPubKeyHash());
             r.setActivatedEpoch(0L);
             store.saveStakeDeposit(r);
         }

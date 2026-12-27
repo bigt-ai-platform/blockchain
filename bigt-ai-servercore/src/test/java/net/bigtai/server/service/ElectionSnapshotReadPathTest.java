@@ -102,6 +102,27 @@ class ElectionSnapshotReadPathTest {
                 "the shared legacy row survives a sibling unwind");
     }
 
+    @Test
+    void derivedBoundarySnapshotCarriesSeatLeaseState() throws Exception {
+        FakeStore store = new FakeStore(params);
+        store.active.clear();
+        store.active.add(active((byte) 5));
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block boundary = beacon(genesis, 3 * spe, 3 * spe, 71);
+        store.put(genesis);
+        store.put(boundary);
+
+        // No frozen row: the read path derives seats instead of returning the
+        // raw eligible list, so the bootstrap lease is present and identical to
+        // the writer's snapshot.
+        List<StakeRecord> derived = SlotService.getBoundaryValidatorSnapshot(2L, boundary.getHash(),
+                store.proxy(), spe);
+        assertEquals(1, derived.size());
+        assertEquals("05", Utils.HEX.encode(derived.get(0).getPubkey()));
+        assertEquals(3L, derived.get(0).getLeaseEndEpoch(),
+                "bootstrap seat lease must be epoch + 1 for the first ranked validator");
+    }
+
     /**
      * Second review, K6 residual: node A confirms a LOSING boundary first, then
      * reorgs onto the WINNING boundary. Its shared row still holds the losing

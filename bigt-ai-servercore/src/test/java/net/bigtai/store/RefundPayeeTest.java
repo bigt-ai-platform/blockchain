@@ -111,7 +111,8 @@ public class RefundPayeeTest {
         // Output 0 is an unrelated token paid to the attacker; the bonded BIG
         // output is index 1. A refund must follow the chain-recorded depositor,
         // never "output 0 of the stake transaction".
-        Block stakeBlock = stakeBlock(depositBeacon, depositor, 32_000_000_000L, 10);
+        Block stakeBlock = stakeBlock(depositBeacon, depositor,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
         Transaction stakeTx = stakeBlock.getTransactions().get(0);
         Script attackerScript = ScriptBuilder.createOutputScript(
                 Address.fromHash160(params, attacker.getPubKeyHash()));
@@ -120,7 +121,7 @@ public class RefundPayeeTest {
                 attackerScript, Address.fromHash160(params, attacker.getPubKeyHash()).toBase58());
         Script depositorScript = ScriptBuilder.createOutputScript(
                 Address.fromHash160(params, depositor.getPubKeyHash()));
-        saveTransactionOutput(stakeBlock, 1, BigInteger.valueOf(32_000_000_000L),
+        saveTransactionOutput(stakeBlock, 1, net.bigtai.core.StakeWeights.MIN_STAKE,
                 NetworkParameters.BIGT_AI_TOKENID, depositorScript,
                 Address.fromHash160(params, depositor.getPubKeyHash()).toBase58());
 
@@ -138,8 +139,8 @@ public class RefundPayeeTest {
             store.saveStakeDeposit(other);
         }
 
-        AttestationData a1 = signedAttestation(depositor, "m3-head-a");
-        AttestationData a2 = signedAttestation(depositor, "m3-head-b");
+        AttestationData a1 = signedAttestation(store, depositor, "m3-head-a");
+        AttestationData a2 = signedAttestation(store, depositor, "m3-head-b");
         Block slashing = slashingBlock(slashBeacon, a1, a2, 20);
 
         stakeService.applySlashingBlock(slashing, store);
@@ -241,11 +242,16 @@ public class RefundPayeeTest {
         return block;
     }
 
-    private AttestationData signedAttestation(PQKey key, String head) throws Exception {
+    private AttestationData signedAttestation(PostgreSQLFullBlockStore store, PQKey key,
+            String head) throws Exception {
         long slots = params.getSlotsPerEpoch();
         AttestationData a = new AttestationData();
         a.setValidatorPubkey(key.getPubKey());
-        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), 0, slots));
+        net.bigtai.server.service.AttestationScheduleService.View view =
+                net.bigtai.server.service.AttestationScheduleService.forSlot(0L, null, store, slots);
+        a.setSlot(view.validators().isEmpty() || view.assignedSlot(key.getPubKey()) < 0
+                ? AttestationData.assignedSlot(key.getPubKey(), 0L, slots)
+                : view.assignedSlot(key.getPubKey()));
         a.setEpoch(0);
         a.setSourceEpoch(0);
         a.setTargetEpoch(0);

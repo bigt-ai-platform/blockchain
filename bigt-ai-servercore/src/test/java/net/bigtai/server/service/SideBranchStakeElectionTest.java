@@ -51,7 +51,8 @@ public class SideBranchStakeElectionTest {
     private static final String PORT = System.getenv().getOrDefault("DB_PORT", "5432");
     private static final String USER = System.getenv().getOrDefault("DB_USERNAME", "root");
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
-    private static final long AMOUNT = 32_000_000_000L;
+    private static final long AMOUNT =
+            net.bigtai.core.StakeWeights.MIN_STAKE.longValue();
 
     private NetworkParameters params;
     private Connection conn;

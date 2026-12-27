@@ -5536,6 +5536,33 @@ public class StakeService {
         return confirmingBeacon;
     }
 
+    private boolean attestationPairAuthentic(AttestationData first, AttestationData second,
+            BlockStoreInterface store) {
+        if (first == null || second == null) {
+            return false;
+        }
+        if (store == null) {
+            return first.authentic(networkParameters) && second.authentic(networkParameters);
+        }
+        try {
+            AttestationScheduleService.View firstView =
+                    AttestationScheduleService.forVote(first, store, networkParameters);
+            AttestationScheduleService.View secondView =
+                    AttestationScheduleService.forVote(second, store, networkParameters);
+            if (firstView.validators().isEmpty() || secondView.validators().isEmpty()
+                    || firstView.assignedSlot(first.getValidatorPubkey()) < 0
+                    || secondView.assignedSlot(second.getValidatorPubkey()) < 0) {
+                return first.authentic(networkParameters) && second.authentic(networkParameters);
+            }
+            return firstView.authentic(first, networkParameters)
+                    && secondView.authentic(second, networkParameters);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void applySlashing(Block block, BlockStoreInterface store, long burnPosition,
             Sha256Hash confirmingAnchor, boolean deferMints) throws Exception {
         if (block.getBlockType() != BlockType.BLOCKTYPE_SLASHING || block.getTransactions().isEmpty()) {
@@ -5803,7 +5830,7 @@ public class StakeService {
         AttestationData att2 = Json.jsonmapper().convertValue(data.get("attestation2"), AttestationData.class);
         if (att1 == null || att2 == null
                 || !Arrays.equals(att1.getValidatorPubkey(), att2.getValidatorPubkey())
-                || !att1.authentic(networkParameters) || !att2.authentic(networkParameters)) {
+                || !attestationPairAuthentic(att1, att2, store)) {
             return; // forged / unauthenticated slashing proof — ignore
         }
         // SX-3/H-5 (2026-12-17 review): the offence position must be a chain

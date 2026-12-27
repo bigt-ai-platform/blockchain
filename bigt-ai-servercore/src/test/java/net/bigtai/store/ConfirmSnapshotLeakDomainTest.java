@@ -3,7 +3,6 @@ package net.bigtai.store;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -20,6 +19,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SlotData;
 import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.StakeWeights;
 import net.bigtai.core.Transaction;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.core.BlockWrap;
@@ -133,7 +133,8 @@ class ConfirmSnapshotLeakDomainTest {
                 case "getActiveStakeDeposits":
                 case "getActiveStakeDepositsOnAncestry": {
                     queriedActiveEpoch = (Long) arguments[0];
-                    StakeRecord r = new StakeRecord(new byte[] { 0x11 }, BigInteger.TEN, null);
+                    StakeRecord r = new StakeRecord(new byte[] { 0x11 },
+                            StakeWeights.MIN_STAKE, null);
                     r.setActivatedEpoch(0);
                     return new ArrayList<>(List.of(r));
                 }

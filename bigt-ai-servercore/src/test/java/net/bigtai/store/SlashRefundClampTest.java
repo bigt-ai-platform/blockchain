@@ -111,20 +111,23 @@ public class SlashRefundClampTest {
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block beacon = beacon(genesis, 640);
         PQKey validator = PQKey.createNew();
-        Block stakeBlock = stakeBlock(beacon, validator, 32_000_000_000L, 10);
+        Block stakeBlock = stakeBlock(beacon, validator,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue(), 10);
 
         // A possible chain state: the aggregate carries more than the bond set
         // describes (the code's own C6 seeding comment allows a base with no
         // bond row). Only the 32 BIG bonded output can actually be seized.
         StakeRecord aggregate = new StakeRecord(validator.getPubKey(),
-                BigInteger.valueOf(64_000_000_000L), validator.getPubKeyHash());
+                net.bigtai.core.StakeWeights.MIN_STAKE.multiply(BigInteger.TWO),
+                validator.getPubKeyHash());
         aggregate.setBlockHash(stakeBlock.getHash());
         aggregate.setTxHash(stakeBlock.getTransactions().get(0).getHash());
         aggregate.setActivatedEpoch(0);
         store.saveStakeDeposit(aggregate);
         store.saveStakeBond(new StakeBond(stakeBlock.getHash(), stakeBlock.getTransactions().get(0).getHash(),
-                0, validator.getPubKey(), BigInteger.valueOf(32_000_000_000L), 0));
-        saveBondedOutput(stakeBlock, validator, 0, 32_000_000_000L);
+                0, validator.getPubKey(), net.bigtai.core.StakeWeights.MIN_STAKE, 0));
+        saveBondedOutput(stakeBlock, validator, 0,
+                net.bigtai.core.StakeWeights.MIN_STAKE.longValue());
 
         // 48 honest validators keep the correlation penalty at the 1/16 floor.
         for (int i = 0; i < 48; i++) {
@@ -134,13 +137,13 @@ public class SlashRefundClampTest {
             store.saveStakeDeposit(other);
         }
 
-        AttestationData a1 = signedAttestation(validator, "m2-head-a");
-        AttestationData a2 = signedAttestation(validator, "m2-head-b");
+        AttestationData a1 = signedAttestation(store, validator, "m2-head-a");
+        AttestationData a2 = signedAttestation(store, validator, "m2-head-b");
         Block slashing = slashingBlock(beacon, a1, a2, 20);
 
         BigInteger seized = stakeService.confiscateBond(validator.getPubKey(), aggregate, slashing, store);
-        assertEquals(0, seized.compareTo(BigInteger.valueOf(32_000_000_000L)),
-                "precondition: only the 32 BIG bond output is actually seized");
+        assertEquals(0, seized.compareTo(net.bigtai.core.StakeWeights.MIN_STAKE),
+                "precondition: only the minimum-bond output is actually seized");
         // The bond is burned by the probe above; restore it for the real apply.
         store.updateTransactionOutputSpent(stakeBlock.getHash(), stakeBlock.getTransactions().get(0).getHash(),
                 0, false, null);
@@ -193,8 +196,8 @@ public class SlashRefundClampTest {
             store.saveStakeDeposit(other);
             honest.add(other.getPubkey());
         }
-        Block slashing = slashingBlock(beacon, signedAttestation(validator, "l05-a"),
-                signedAttestation(validator, "l05-b"), 22);
+        Block slashing = slashingBlock(beacon, signedAttestation(store, validator, "l05-a"),
+                signedAttestation(store, validator, "l05-b"), 22);
 
         BigInteger floor = StakeService.MIN_STAKE.divide(BigInteger.valueOf(16));
         assertEquals(0, stakeService.slashingPenalty(offender, slashing, store).compareTo(floor),
@@ -219,8 +222,8 @@ public class SlashRefundClampTest {
         record.setActivatedEpoch(0);
         store.saveStakeDeposit(record);
 
-        AttestationData a1 = signedAttestation(seed, "m2-seed-a");
-        AttestationData a2 = signedAttestation(seed, "m2-seed-b");
+        AttestationData a1 = signedAttestation(store, seed, "m2-seed-a");
+        AttestationData a2 = signedAttestation(store, seed, "m2-seed-b");
         Block slashing = slashingBlock(beacon, a1, a2, 21);
 
         stakeService.applySlashingBlock(slashing, store);
@@ -311,11 +314,16 @@ public class SlashRefundClampTest {
         return block;
     }
 
-    private AttestationData signedAttestation(PQKey key, String head) throws Exception {
+    private AttestationData signedAttestation(PostgreSQLFullBlockStore store, PQKey key,
+            String head) throws Exception {
         long slots = params.getSlotsPerEpoch();
         AttestationData a = new AttestationData();
         a.setValidatorPubkey(key.getPubKey());
-        a.setSlot(AttestationData.assignedSlot(key.getPubKey(), 0, slots));
+        net.bigtai.server.service.AttestationScheduleService.View view =
+                net.bigtai.server.service.AttestationScheduleService.forSlot(0L, null, store, slots);
+        a.setSlot(view.validators().isEmpty() || view.assignedSlot(key.getPubKey()) < 0
+                ? AttestationData.assignedSlot(key.getPubKey(), 0L, slots)
+                : view.assignedSlot(key.getPubKey()));
         a.setEpoch(0);
         a.setSourceEpoch(0);
         a.setTargetEpoch(0);

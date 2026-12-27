@@ -31,6 +31,8 @@ public final class AttestationSchedule {
 
     private static final byte[] DOMAIN =
             "bigtai/attestation-schedule/v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] EPOCH_SEED_DOMAIN =
+            "bigtai/attestation-epoch-seed/v1".getBytes(StandardCharsets.UTF_8);
 
     private AttestationSchedule() {
     }
@@ -64,6 +66,27 @@ public final class AttestationSchedule {
         if (entries.isEmpty()) {
             return List.of();
         }
+        // A sparse set cannot overflow the per-beacon attestation cap (the
+        // whole set is smaller than the slot count). Keep the historical
+        // hash-per-key slot in that range so bootstrap fixtures and sparse
+        // chains stay simple; from one full slot round onward the round-robin
+        // rank schedule is used and removes the binomial overflow tail.
+        if (entries.size() < slotsPerEpoch) {
+            long epochBase = Math.multiplyExact(epoch, slotsPerEpoch);
+            List<Assignment> sparse = new ArrayList<>(entries.size());
+            for (Entry entry : entries) {
+                long slot = epochBase + sparseSlotModulo(entry.pubkey, epoch, slotsPerEpoch);
+                sparse.add(new Assignment(entry.pubkey, Utils.HEX.encode(entry.pubkey), 0, slot));
+            }
+            sparse.sort(Comparator.comparingLong(Assignment::slot)
+                    .thenComparing(a -> a.pubkey, AttestationSchedule::compareBytes));
+            List<Assignment> ranked = new ArrayList<>(sparse.size());
+            for (int rank = 0; rank < sparse.size(); rank++) {
+                Assignment a = sparse.get(rank);
+                ranked.add(new Assignment(a.pubkey(), a.pubkeyHex(), rank, a.slot()));
+            }
+            return ranked;
+        }
         byte[] seed = epochSeed == null ? new byte[0] : epochSeed;
         for (Entry entry : entries) {
             entry.rankKey = rankKey(seed, epoch, entry.pubkey);
@@ -80,6 +103,42 @@ public final class AttestationSchedule {
         }
         ordered.sort(Comparator.comparingLong(Assignment::slot).thenComparingInt(Assignment::rank));
         return ordered;
+    }
+
+    /**
+     * Chain-derived 32-byte epoch seed from a fixed boundary hash. The boundary
+     * must be the same frozen chain position every validator resolves for the
+     * epoch (for example the election snapshot boundary). A null boundary is a
+     * bootstrap pre-snapshot value and collapses to a deterministic epoch-only
+     * seed, never wall-clock time or node-local state.
+     */
+    public static byte[] epochSeed(long epoch, byte[] boundaryHash) {
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            sha.update(EPOCH_SEED_DOMAIN);
+            sha.update(ByteBuffer.allocate(8).putLong(epoch).array());
+            if (boundaryHash != null && boundaryHash.length > 0) {
+                sha.update(ByteBuffer.allocate(4).putInt(boundaryHash.length).array());
+                sha.update(boundaryHash);
+            } else {
+                sha.update(ByteBuffer.allocate(4).putInt(-1).array());
+            }
+            return sha.digest();
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static long sparseSlotModulo(byte[] pubkey, long epoch, long slotsPerEpoch) {
+        byte[] seed = new byte[pubkey.length + 8];
+        System.arraycopy(pubkey, 0, seed, 0, pubkey.length);
+        for (int i = 0; i < 8; i++) {
+            seed[pubkey.length + i] = (byte) (epoch >>> (56 - 8 * i));
+        }
+        byte[] h = Sha256Hash.of(seed).getBytes();
+        long r = ((h[0] & 0xffL) << 24 | (h[1] & 0xffL) << 16 | (h[2] & 0xffL) << 8
+                | (h[3] & 0xffL)) % slotsPerEpoch;
+        return r;
     }
 
     /** Map by public-key hex to assigned absolute slot. */

@@ -105,7 +105,8 @@ public class ConfirmLeakEpochDomainDbTest {
         // Seed one active deposit so the snapshot writer does not take its
         // "never freeze an empty set" early return and the row assertion below
         // observes the real writer output.
-        StakeRecord active = new StakeRecord(new byte[] { 0x11 }, java.math.BigInteger.TEN, null);
+        StakeRecord active = new StakeRecord(new byte[] { 0x11 },
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
         active.setActivatedEpoch(0);
         store.saveStakeDeposit(active);
         RecordingCasper casper = new RecordingCasper();

@@ -64,7 +64,10 @@ class SlashingEvidenceSeedFallbackTest {
         FakeStore store = new FakeStore();
         store.blocks.put(genesis.getHash(), genesis);
         store.blocks.put(container.getHash(), container);
-        store.validators.add(new StakeRecord(validator.key, BigInteger.TEN, null));
+        StakeRecord active = new StakeRecord(validator.key,
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
+        active.setActivatedEpoch(0L);
+        store.validators.add(active);
         // The shared evidence snapshot row IS present (so the test reaches the
         // seed step), and the node-local seed is set too. The old code used the
         // local seed; the chain-seed requirement must refuse instead.
@@ -89,7 +92,10 @@ class SlashingEvidenceSeedFallbackTest {
         store.blocks.put(boundary.getHash(), boundary);
         store.blocks.put(container.getHash(), container);
         store.chainlengths.put(boundary.getHash(), 1 * spe);
-        store.validators.add(new StakeRecord(validator.key, BigInteger.TEN, null));
+        StakeRecord active = new StakeRecord(validator.key,
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
+        active.setActivatedEpoch(0L);
+        store.validators.add(active);
         store.pos.put("posvalidators/validators_1", encoded(validator.key));
         // A different local seed must not matter: the ancestry names the boundary.
         store.pos.put("randao/fseed", "local-seed".getBytes(StandardCharsets.UTF_8));
@@ -124,7 +130,7 @@ class SlashingEvidenceSeedFallbackTest {
     }
 
     private static byte[] encoded(byte[] pubkey) {
-        return (Utils.HEX.encode(pubkey) + ":" + BigInteger.TEN + "::")
+        return (Utils.HEX.encode(pubkey) + ":" + net.bigtai.core.StakeWeights.MIN_STAKE + "::")
                 .getBytes(StandardCharsets.UTF_8);
     }
 
