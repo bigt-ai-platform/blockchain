@@ -134,6 +134,41 @@ def reserve_need():
               f"10B reserve lasts {10e9 / gap if gap else float('inf'):.1f} years at that gap")
 
 
+def wire_and_db_budget(n_active=1024, slots_per_epoch=SLOTS_PER_EPOCH):
+    """Exact AttestationData.serializedSize() values and storage/write budget."""
+    section("Attestation wire and storage budget at N=1024")
+    fixed = 8 * 4 + 32 * 3
+    pubkey = 2592       # ML-DSA-87 public key
+    sig = 4627          # ML-DSA-87 signature
+    randao = 32
+    bridge_typical = 4627  # a second ML-DSA-87 signature in the sidecar
+    bridge_max = 8192      # MAX_BRIDGE_SIGNATURE_BYTES
+    frame = lambda n: 4 + n
+    # framed fields: pubkey, randao commitment, randao reveal, signature, bridge sidecar
+    minimal = fixed + frame(pubkey) + 4 + 4 + frame(sig) + 4
+    with_randao = fixed + frame(pubkey) + frame(randao) + frame(randao) + frame(sig) + 4
+    typical = fixed + frame(pubkey) + frame(randao) + frame(randao) + frame(sig) + frame(bridge_typical)
+    maximum = fixed + frame(pubkey) + frame(randao) + frame(randao) + frame(sig) + frame(bridge_max)
+    per_slot = n_active / slots_per_epoch
+    for name, size in (("minimal (no RANDAO/bridge)", minimal),
+                       ("with RANDAO, no bridge", with_randao),
+                       ("with RANDAO + typical bridge sidecar", typical),
+                       ("with RANDAO + max bridge sidecar", maximum)):
+        epoch_bytes = size * n_active
+        slot_bytes = size * per_slot
+        mbps = epoch_bytes / EPOCH_SECONDS * 8 / 1e6
+        print(f"{name}: {size:,} B/attestation; "
+              f"{epoch_bytes / 1e6:.2f} MB/epoch; {slot_bytes / 1e6:.2f} MB/beacon; "
+              f"{mbps:.2f} Mbps")
+    row_bytes = 32 + pubkey + 8 + 8 + 16 + 16  # blockhash, pubkey, weight, slot, uuid, row overhead
+    rows_per_day = n_active * EPOCHS_PER_DAY
+    print(f"attestation_votes row ~{row_bytes:,} B (pubkey dominates); "
+          f"{rows_per_day:,.0f} upserts/day; worst-case ~{rows_per_day * row_bytes / 1e9:.2f} GB/day")
+    reward_txs = -(-n_active // 50)
+    print(f"reward outputs: {n_active} -> {reward_txs} txs/epoch, "
+          f"{reward_txs * EPOCHS_PER_DAY:,.0f} reward txs/day at 50 outputs/tx")
+
+
 def bridge_committee():
     section("Bridge 64-validator committee capture risk (hypergeometric, N=1024)")
     n_total, n_draw = 1024, 64
@@ -157,4 +192,5 @@ if __name__ == "__main__":
     fee_for_target()
     attack_costs()
     reserve_need()
+    wire_and_db_budget()
     bridge_committee()

@@ -205,7 +205,9 @@ Design rules:
 
 ### 3.2 Active-set selection and lifecycle (the non-negotiable fix)
 
-`capActiveValidators` must not remain FIFO. Recommended state machine, to be
+`capActiveValidators` must not remain FIFO. The full deterministic state
+machine, pseudocode, reorg rules and test matrix are in
+`plan/staking-active-set-seat-design.md`. Recommended state machine, to be
 implemented only after a separate consensus design review:
 
 - **Deposit:** a `STAKE` bond ≥ `M` to a validator pubkey. A top-up adds to
@@ -329,10 +331,36 @@ The attestation embedding budget is the binding throughput limit:
   `AttestationData.assignedSlot` and its validation.
 - Each attestation is bounded by 16 KiB (`MAX_SERIALIZED_BYTES`), including
   the 4,627-byte ML-DSA-87 signature, 2,592-byte pubkey and optional 8 KiB
-  bridge sidecar. A 1,024-validator epoch is at most ~16 MB of attestation
-  payload over 96 s (about 1.3 Mbps upper bound, usually much less); a beacon
-  carries at most ~2 MB of attestations. Measure actual serialized sizes and
-  DB retention (10-epoch lookback) before adopting.
+  bridge sidecar. `AttestationData.serializedSize()` gives exact budgets at
+  N=1,024 / 128 per slot:
+
+  | Attestation shape | bytes each | MB/epoch | MB/beacon (128) | Mbps |
+  |---|---|---|---|---|
+  | minimal, no RANDAO/bridge | 7,367 | 7.54 | 0.94 | 0.63 |
+  | RANDAO, no bridge | 7,431 | 7.61 | 0.95 | 0.63 |
+  | RANDAO + typical 4,627 B bridge sidecar | 12,058 | 12.35 | 1.54 | 1.03 |
+  | RANDAO + max 8,192 B bridge sidecar | 15,623 | 16.00 | 2.00 | 1.33 |
+
+  These fit a 20 MB block and the 180-per-beacon cap, but the bridge sidecar
+  roughly doubles the payload; measure real hardware verify CPU before
+  locking the sidecar rule. `attestation_votes` is the hidden cost: one row
+  stores the full 2,592-byte ML-DSA pubkey (~2.67 KB/row), so 1,024
+  validators x 900 epochs/day means **921,600 upserts/day and ~2.5 GB/day**
+  of worst-case row churn (live rows are only ~N, but writes are per
+  attestation). Before adopting N=1,024, benchmark the database and consider
+  storing a 32-byte pubkey digest (join the stake table) or skipping an
+  upsert when the beacon/weight is unchanged. That is a storage/performance
+  change, not a consensus change, but it must be measured first.
+  Reward outputs are cheap by comparison: 1,024 recipients at 50 outputs/tx
+  is 21 reward transactions per epoch (18,900/day).
+  A local ML-DSA-87 verify microbenchmark on the 2026-12-27 development
+  machine (i5-6600K, BC provider) measured ~289 us/verify (~3,456/s): 1,024
+  verifications per 96 s epoch is ~0.31% of one core, or ~0.62% if every
+  attestation also verifies its bridge sidecar; a 128-attestation 12 s slot
+  is also ~0.31% of one core. That is not a production guarantee; rerun on
+  the operator's target hardware before lock-in, but verification CPU is not
+  the binding limit at N=1,024. The database write churn above is the cost
+  that needs the benchmark.
 - 2,048 / 4,096 validators are possible later only after raising
   `MAX_ATTESTATIONS_PER_BEACON` (to at least 320 / 512) and benchmarking
   ML-DSA verification, bandwidth, and storage. Keep `N x C` near 32.8B when
