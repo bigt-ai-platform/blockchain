@@ -964,6 +964,66 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
 - **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
   bridge enabled until the Phase 4 decision and approvals are recorded.
 
+## Twenty-sixth pass (2026-12-27): latest review finding 1 addressed
+
+Baseline: `1861e96e3` plus the twenty-sixth-pass working tree. No production
+deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
+
+### Finding addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (medium)** `RemoteBridgeDrillIT` could fail its final supply check even when the bridge worked, because `verifyWrappedSupplyMatchesVault` required wrapped L1 supply to equal L0 vault collateral exactly | `EpochRewardService.planEpochRewards` pays nothing when the rewarded epoch has no eligible voter; `SlotService` adds no reward outputs and the beacon is accepted; `previousEpochRewarded` treats its referenced blocks as rewarded so the fee is never paid later. The drill now records a settled pre-lock `vault - supply` baseline (`measureSupplyBaseline`: waits until both L0 and L1 finalized epochs advance with unchanged vault collateral and wrapped supply, up to 3 attempts, and rejects an unbacked baseline). At the end it requires `supply <= vault`, the gap not to fall below the settled baseline, and gap growth no larger than the L1 fees the drill paid (the burn fee); it then waits two further finalized L0 epochs and rechecks the same bound. The exact burn-amount check (`L1 balance - (AMOUNT + fee)`) and the single-release checks in `verifyRelease` are unchanged. New `BridgeSupplyInvariant` and `BridgeSupplyInvariantTest` (10 tests) cover a returned fee, a lost fee, a preserved prior lost-fee gap, gap growth beyond paid fees, unbacked mint above the vault, unbacked mint that only shrinks a prior gap, an unbacked baseline, negative fees, and the tolerance window. This supersedes the eighteenth-pass statement that the supply check required equality. |
+
+### Verification (this pass)
+
+- `mvn -q -pl layer0-server -am -Dtest=BridgeSupplyInvariantTest
+  -Dsurefire.failIfNoSpecifiedTests=false test` -> `BridgeSupplyInvariantTest`
+  **10 tests, 0 failures, 0 errors**.
+- Mutation check: adding the old exact `finalGap == baselineGap` check to
+  `BridgeSupplyInvariant.verifyFinal` made `BridgeSupplyInvariantTest` fail
+  (**10 tests, 4 failures**: `lostFeeLeavesSupplyBelowVaultByTheFee`,
+  `priorLostFeeGapPlusANewLostFeeWithinThePaidFeesPasses`,
+  `gapGrowthBeyondTheFeesPaidFails`, and
+  `unbackedMintThatOnlyShrinksAPriorGapStillFails`); restoring the fix made
+  all 10 pass.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.9
+  (`DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 32:19 min, **2911 tests, 0 failures,
+  0 errors, 27 skipped**:
+  - bigt-ai-core: 555 (8 skipped)
+  - bigt-ai-servercore: 1370 (1354 surefire + 16 failsafe)
+  - bigt-ai-bridge: 267
+  - layer0-server: 373 (275 surefire + 98 failsafe, 11 skipped; includes
+    `BridgeSupplyInvariantTest` 10/10)
+  - l1-order-server: 246 (243 surefire + 3 IT, 8 skipped)
+  - l1-payment-server: 4
+  - l1-social-server: 62
+  - bigt-ai-evm: 27
+  - l1-contract-server: 7
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean; the two new Java files have no trailing
+  whitespace.
+- **Not run (operator/environment):** Docker is unavailable
+  (`/var/run/docker.sock` absent) and no deployed L0/L1 stack is reachable, so
+  `RemoteBridgeDrillIT` with `-Dbridge.drill=true` and the C2 attack was not
+  run. Acceptance criterion 10 remains open.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
+  bridge enabled until the Phase 4 decision and approvals are recorded.
+
 ## Twenty-third pass (2026-12-26): verification rerun and release gate
 
 Baseline: `9befbe398` with a clean working tree. No production deployment,

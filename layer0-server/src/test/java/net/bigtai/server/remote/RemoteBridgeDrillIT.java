@@ -109,6 +109,8 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     private static final Logger log = LoggerFactory.getLogger(RemoteBridgeDrillIT.class);
 
     private static final String CHAIN_ID = System.getProperty("bridge.chainId", "ordermatch");
+    private static final String BIG_TOKEN_HEX =
+            Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
     private static final BigInteger AMOUNT = BigInteger.valueOf(
             Long.getLong("bridge.drill.amountSat", 100000000000000L));
     private static final int GAP_EPOCHS = Math.max(1, Integer.getInteger("bridge.drill.gapEpochs", 2));
@@ -164,6 +166,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 l0ChainLengthBeforeLock);
         assertTrue(l0FinalizedBefore >= 1, "L0 has no finalized epoch yet (epoch " + l0FinalizedBefore + ")");
 
+        BridgeSupplyInvariant.Baseline supplyBaseline = measureSupplyBaseline(vaultAddress);
         BigInteger l0Before = confirmedBig(contextRoot, key);
         BigInteger l1Before = confirmedBig(l1Url, key);
         log.info("balances before: L0={} L1={}", l0Before, l1Before);
@@ -274,7 +277,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         assertNotNull(burnSource,
                 "no confirmed wrapped bc UTXO of " + AMOUNT + " sat minted by this drill on L1");
         String l0Recipient = Address.fromHash160(networkParameters, key.getPubKeyHash()).toBase58();
-        String tokenIdHex = Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID);
+        String tokenIdHex = BIG_TOKEN_HEX;
         long burnFee = Long.getLong("bridge.drill.feeSat",
                 networkParameters.getDefaultFee());
         BigInteger feeAmount = BigInteger.valueOf(burnFee);
@@ -461,7 +464,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         BridgeLightClientState l0OfL1After = bridgeState(contextRoot, CHAIN_ID);
         log.info("L0 light-client({}) epoch {} -> {} (anchor height {})", CHAIN_ID,
                 l0OfL1.getEpoch(), l0OfL1After.getEpoch(), anchor.getL1Height());
-        verifyWrappedSupplyMatchesVault(key, vaultAddress);
+        verifyWrappedSupplyMatchesVault(vaultAddress, supplyBaseline, feeAmount);
 
         log.info("BRIDGE DRILL OK: lock={} -> gap {}s (epoch {} -> {}) -> mint {} -> burn {} "
                         + "-> hostile self-anchor {} rejected -> anchor {} -> release (L0 {} -> {})",
@@ -678,43 +681,87 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     }
 
     /**
-     * C2: every wrapped bc on L1 must be backed 1:1 by collateral still locked
-     * in the L0 vault. The burn fee is paid by the sender to validators, not
-     * minted on either side, so total wrapped supply and vault collateral
-     * return to the same value after lock -> mint -> burn -> anchor -> release.
+     * C2: every wrapped coin on L1 must always be backed by collateral still
+     * locked in the L0 vault ({@code supply <= collateral}), and the settled
+     * gap {@code vault - supply} may grow by no more than the L1 fees paid by
+     * the drill. A burn removes the wrapped amount and the fee from L1 supply;
+     * the fee is returned to validators only if the rewarded epoch has an
+     * eligible voter. An epoch with no eligible voter pays nothing and marks
+     * its referenced blocks rewarded, so that fee is never returned and the
+     * gap legitimately stays larger by up to the paid fee.
      */
-    private void verifyWrappedSupplyMatchesVault(PQKey key, String vaultAddress)
+    private void verifyWrappedSupplyMatchesVault(String vaultAddress,
+            BridgeSupplyInvariant.Baseline baseline, BigInteger knownFeesPaid)
             throws Exception {
-        BigInteger supply = BigInteger.ZERO;
-        BigInteger locked = BigInteger.ZERO;
         String vaultHash160 = Utils.HEX.encode(
                 Address.fromBase58(networkParameters, vaultAddress).getHash160());
+        BigInteger supply;
+        BigInteger locked;
         long deadline = System.currentTimeMillis() + 120_000L;
-        do {
-            supply = openTokenSupply(l1Url, Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
+        while (true) {
+            supply = openTokenSupply(l1Url, BIG_TOKEN_HEX);
             locked = confirmedTokenBalance(contextRoot, vaultHash160);
-            if (supply.equals(locked)) {
+            BridgeSupplyInvariant.assertBacked(locked, supply,
+                    "C2 post-release supply check");
+            BridgeSupplyInvariant.assertGapNotShrunk(baseline.gap(), locked, supply,
+                    "C2 post-release supply check");
+            if (BridgeSupplyInvariant.withinTolerance(baseline.gap(), locked, supply,
+                    knownFeesPaid)) {
+                break;
+            }
+            if (System.currentTimeMillis() >= deadline) {
                 break;
             }
             Thread.sleep(2000);
-        } while (System.currentTimeMillis() < deadline);
-        assertEquals(locked, supply,
-                "C2: wrapped L1 supply must equal locked L0 vault collateral");
+        }
+        BridgeSupplyInvariant.verifyFinal(baseline.vault(), baseline.supply(),
+                locked, supply, knownFeesPaid);
         long matchedFinalized = finalizedEpoch(contextRoot);
         long stableFinalized = waitForFinalizedEpoch(contextRoot, matchedFinalized + 2);
-        BigInteger supplyAfter = openTokenSupply(l1Url,
-                Utils.HEX.encode(NetworkParameters.BIGT_AI_TOKENID));
+        BigInteger supplyAfter = openTokenSupply(l1Url, BIG_TOKEN_HEX);
         BigInteger lockedAfter = confirmedTokenBalance(contextRoot, vaultHash160);
-        assertEquals(supplyAfter, lockedAfter,
-                "C2: wrapped L1 supply must still equal locked L0 vault collateral after "
-                        + "further finality (epoch " + stableFinalized + ")");
-        assertEquals(supply, supplyAfter,
-                "C2: wrapped L1 supply changed after the release settled");
-        assertEquals(locked, lockedAfter,
-                "C2: L0 vault collateral changed after the release settled");
-        log.info("C2 supply check stable after finalized epoch {}: wrapped L1 supply {} == "
-                        + "L0 vault collateral {}",
-                stableFinalized, supplyAfter, lockedAfter);
+        BridgeSupplyInvariant.verifyFinal(baseline.vault(), baseline.supply(),
+                lockedAfter, supplyAfter, knownFeesPaid);
+        log.info("C2 supply check stable after finalized epoch {}: wrapped L1 supply {} <= "
+                        + "L0 vault collateral {} (gap {}, settled baseline gap {}, "
+                        + "L1 fees paid {})",
+                stableFinalized, supplyAfter, lockedAfter,
+                lockedAfter.subtract(supplyAfter), baseline.gap(), knownFeesPaid);
+    }
+
+    /**
+     * Records the settled pre-lock {@code vault - supply} gap: wait until the
+     * vault collateral and wrapped L1 supply are unchanged across finalized
+     * L0 and L1 epochs so a pending mint, reward or release cannot make the
+     * baseline lie.
+     */
+    private BridgeSupplyInvariant.Baseline measureSupplyBaseline(String vaultAddress)
+            throws Exception {
+        String vaultHash160 = Utils.HEX.encode(
+                Address.fromBase58(networkParameters, vaultAddress).getHash160());
+        BridgeSupplyInvariant.Baseline baseline = BridgeSupplyInvariant.baseline(
+                confirmedTokenBalance(contextRoot, vaultHash160),
+                openTokenSupply(l1Url, BIG_TOKEN_HEX));
+        for (int attempt = 0; attempt < 3; attempt++) {
+            long l0Epoch = finalizedEpoch(contextRoot);
+            long l1Epoch = finalizedEpoch(l1Url);
+            long nextL0Epoch = waitForFinalizedEpoch(contextRoot, l0Epoch + 1);
+            long nextL1Epoch = waitForFinalizedEpoch(l1Url, l1Epoch + 1);
+            BridgeSupplyInvariant.Baseline next = BridgeSupplyInvariant.baseline(
+                    confirmedTokenBalance(contextRoot, vaultHash160),
+                    openTokenSupply(l1Url, BIG_TOKEN_HEX));
+            if (next.vault().equals(baseline.vault())
+                    && next.supply().equals(baseline.supply())) {
+                log.info("bridge supply baseline settled at L0/L1 finalized epochs {}/{}: "
+                                + "vault={} wrappedSupply={} gap={}",
+                        nextL0Epoch, nextL1Epoch, next.vault(), next.supply(), next.gap());
+                return next;
+            }
+            baseline = next;
+        }
+        throw new IllegalStateException("L0 vault collateral and wrapped L1 supply did not "
+                + "settle before the lock: vault=" + baseline.vault()
+                + " wrappedSupply=" + baseline.supply() + " gap=" + baseline.gap());
     }
 
     /**
