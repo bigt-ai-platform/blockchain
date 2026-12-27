@@ -87,9 +87,16 @@ any full branch snapshot). A light client older than the withdrawal delay may
 advance to a strictly newer finalized recovery spec
 (`getBridgeBootstrapState` with `{"latestFinalized":true}`) set identically on
 every node; see `helper/prod/reset.md` "Recovery bootstrap advance". The
-advancing store keeps its pre-recovery bootstrap for historical replay; a
-freshly synced node must be given both checkpoints in one entry, oldest first
-(`chainId=0:<genesis>:<set>|N:<checkpoint>:<set>`). A missing or partly
+advancing store keeps its pre-recovery bootstrap for historical replay. Fresh
+nodes (and, so the handshake digest matches, every node) must be given **every
+retained checkpoint, oldest first**: read the complete list with
+`getBridgeBootstrapState` and body `{"sourceChainId":"L0","retained":true}`
+on a destination node (it returns `0:<genesis>:<set>|5:<checkpoint>:<set>|
+10:<checkpoint>:<set>` oldest first) and configure that exact pipe-separated
+value as `L0=...` identically on every node. Do not drop an intermediate
+checkpoint (for example `0|10` after two advances) because a proof accepted
+under the earlier recovery starting at epoch 5 needs that trusted start. A
+missing or partly
 configured bootstrap on a store that already holds light-client state for a
 source chain is refused the same way, and a restart without the variable
 exported inherits it from the live container. Full per-L1-generation

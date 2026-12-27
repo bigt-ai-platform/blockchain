@@ -255,11 +255,20 @@ recover without re-cutting either chain:
      replay keeps the historical ancestry and previously confirmed anchors,
      their delayed `VaultReleaseInfo` releases, and historical issuance blocks
      continue to validate.
-   - A **fresh node** joining after the advance has no stored history, so give
-     it both checkpoints in the same entry, oldest first:
-     `chainId=0:<genesisHash>:<oldSetHex>|N:<checkpointHash>:<newSetHex>`.
-     Single-spec values remain valid; the pipe-separated form is what lets a
-     newly synced node replay history from genesis.
+   - A **fresh node** joining after the advance has no stored history, so it
+     needs **every retained checkpoint, oldest first**. After each advance
+     (including repeated advances), read the complete retained list from a node
+     that holds the light-client store with `getBridgeBootstrapState` and body
+     `{"sourceChainId":"L0","retained":true}` (use the source chain id for
+     that destination; on L0 use the source L1 chain id). The response is the
+     pipe-separated list `0:<genesisHash>:<oldSetHex>|N:<checkpointHash>:<set>|
+     M:<checkpointHash>:<set>` oldest first. Set that exact value as the source
+     chain's entry in `BRIDGE_BOOTSTRAP_STATES` on **every** node (existing and
+     fresh) so the config is identical for the handshake digest and a fresh
+     node keeps the intermediate trusted starts from earlier recovery advances
+     (for example `0|5|10`, not just `0|10`). Single-spec values are still
+     accepted for an existing store (its marker/history retains the earlier
+     checkpoints), but the full retained list is what a newly synced node needs.
 3. Never downgrade the spec or give nodes different recovery specs: a
    same-epoch change, a move behind **any** proven state (even when the
    history also contains a checkpoint matching the configured epoch), or an

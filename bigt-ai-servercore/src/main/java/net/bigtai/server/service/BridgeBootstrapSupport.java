@@ -191,6 +191,9 @@ public final class BridgeBootstrapSupport {
      *   <li>{@code {"epoch":N}} &rarr; bootstrap at checkpoint epoch N</li>
      *   <li>{@code {"latestFinalized":true}} &rarr; bootstrap at the highest
      *       finalized checkpoint epoch</li>
+     *   <li>{@code {"sourceChainId":"<id>","retained":true}} &rarr; every
+     *       bootstrap checkpoint this node retains for that source chain,
+     *       pipe-separated oldest first</li>
      * </ul>
      */
     public static String specForRequest(NetworkParameters params, BlockStoreInterface store,
@@ -211,9 +214,28 @@ public final class BridgeBootstrapSupport {
             }
         }
         boolean latestFinalized = request != null && truthy(request.get("latestFinalized"));
+        boolean retained = request != null && truthy(request.get("retained"));
         if (epoch != null && latestFinalized) {
             throw new IllegalArgumentException(
                     "specify either epoch or latestFinalized for getBridgeBootstrapState, not both");
+        }
+        if (retained) {
+            if (epoch != null || latestFinalized) {
+                throw new IllegalArgumentException(
+                        "retained bootstrap listing cannot be combined with epoch or latestFinalized");
+            }
+            String sourceChainId = request == null || request.get("sourceChainId") == null
+                    ? null : request.get("sourceChainId").toString().trim();
+            if (sourceChainId == null || sourceChainId.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "sourceChainId is required for a retained bridge bootstrap listing");
+            }
+            if (store == null) {
+                throw new IllegalStateException(
+                        "a chain store is required to list retained bridge bootstraps");
+            }
+            return BridgeRetainedBootstrapProviderRegistry.retainedSpecs(params, store,
+                    sourceChainId);
         }
         if (latestFinalized) {
             long latest = latestFinalizedEpoch(params, store);

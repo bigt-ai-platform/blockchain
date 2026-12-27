@@ -220,6 +220,35 @@ public class BridgeBootstrapSupportTest {
                         + rejected.getMessage());
     }
 
+    @Test
+    public void retainedBootstrapRequestListsSegmentsAndValidatesArguments() throws Exception {
+        TestParams params = new TestParams();
+        BlockStoreInterface store = activeSetStore(List.of());
+        String spec = "0:" + Sha256Hash.of("retained-0".getBytes()) + ":11"
+                + "|5:" + Sha256Hash.of("retained-5".getBytes()) + ":22";
+        BridgeRetainedBootstrapProviderRegistry.register((p, s, chainId) -> {
+            assertEquals("L0", chainId);
+            return spec;
+        });
+        try {
+            assertEquals(spec, BridgeBootstrapSupport.specForRequest(params, store,
+                            "{\"sourceChainId\":\"L0\",\"retained\":true}"
+                                    .getBytes(StandardCharsets.UTF_8)),
+                    "the retained request must return the provider's full list");
+            assertThrows(IllegalArgumentException.class,
+                    () -> BridgeBootstrapSupport.specForRequest(params, store,
+                            "{\"retained\":true}".getBytes(StandardCharsets.UTF_8)),
+                    "a retained listing requires a source chain id");
+            assertThrows(IllegalArgumentException.class,
+                    () -> BridgeBootstrapSupport.specForRequest(params, store,
+                            "{\"sourceChainId\":\"L0\",\"retained\":true,\"epoch\":1}"
+                                    .getBytes(StandardCharsets.UTF_8)),
+                    "a retained listing cannot be combined with an epoch request");
+        } finally {
+            BridgeRetainedBootstrapProviderRegistry.clear();
+        }
+    }
+
     private static StakeRecord seed(String pubkeyHex, long amount) {
         StakeRecord record = new StakeRecord(Utils.HEX.decode(pubkeyHex),
                 StakeWeights.MIN_STAKE.add(BigInteger.valueOf(amount)), new byte[0]);

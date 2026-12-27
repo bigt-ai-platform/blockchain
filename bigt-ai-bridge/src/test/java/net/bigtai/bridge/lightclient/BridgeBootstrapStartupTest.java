@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.params.TestParams;
+import net.bigtai.server.service.BridgeBootstrapSupport;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -450,6 +452,88 @@ class BridgeBootstrapStartupTest {
                         + "state ahead of it");
         assertTrue(error.getMessage().contains("ahead of the configured recovery bootstrap"),
                 error.getMessage());
+    }
+
+    @Test
+    void repeatedRecoveryAdvancesRetainEveryCheckpointAndFreshNodeVerifiesIntermediateProof()
+            throws Exception {
+        PQKey validator = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(validator.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("multi-advance-cp0".getBytes());
+        Sha256Hash cp5 = Sha256Hash.of("multi-advance-cp5".getBytes());
+        Sha256Hash cp10 = Sha256Hash.of("multi-advance-cp10".getBytes());
+        String setHex = Utils.HEX.encode(set.toByteArray());
+        TestParams p0 = recoveryParams("0:" + cp0 + ":" + setHex);
+        TestParams p5 = recoveryParams("5:" + cp5 + ":" + setHex);
+        TestParams p10 = recoveryParams("10:" + cp10 + ":" + setHex);
+
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store, p0));
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store, p5));
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store, p10));
+
+        String retained = BridgeLightClientStore.bootstrapSpecList("L0", p10, store);
+        String[] segments = retained.split("\\|", -1);
+        assertEquals(3, segments.length,
+                "two recovery advances must retain genesis plus both recovery checkpoints");
+        assertTrue(segments[0].startsWith("0:" + cp0 + ":"), segments[0]);
+        assertTrue(segments[1].startsWith("5:" + cp5 + ":"), segments[1]);
+        assertTrue(segments[2].startsWith("10:" + cp10 + ":"), segments[2]);
+        assertEquals(retained, BridgeBootstrapSupport.specForRequest(p10, store,
+                        ("{\"sourceChainId\":\"L0\",\"retained\":true}")
+                                .getBytes(StandardCharsets.UTF_8)),
+                "the operator endpoint must expose the complete retained list");
+
+        // A fresh node configured with that exact output carries every trusted
+        // start, including epoch 5 from the first recovery advance.
+        TestParams freshParams = recoveryParams(retained);
+        Map<String, byte[]> freshPos = new HashMap<>();
+        BlockStoreInterface fresh = posStore(freshPos);
+        assertDoesNotThrow(
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(fresh, freshParams));
+        assertEquals(3,
+                BridgeLightClientStore.trustedBootstraps("L0", freshParams, fresh).size(),
+                "the fresh node must rebuild the same three-checkpoint trusted list");
+        List<BridgeLightClientState> freshBranchStates =
+                BridgeLightClientStore.bootstrapStates("L0", freshParams, fresh);
+        assertEquals(0L, freshBranchStates.get(0).getEpoch());
+
+        Sha256Hash cp6 = Sha256Hash.of("multi-advance-cp6".getBytes());
+        Sha256Hash cp7 = Sha256Hash.of("multi-advance-cp7".getBytes());
+        Sha256Hash root6 = Sha256Hash.of("multi-advance-root6".getBytes());
+        Sha256Hash root7 = Sha256Hash.of("multi-advance-root7".getBytes());
+        BridgeCheckpointCertificate c56 = cert("L0", 5, cp5, 6, cp6, root6, set, validator);
+        BridgeCheckpointCertificate c67 = cert("L0", 6, cp6, 7, cp7, root7, set, validator);
+        BridgeLightClientState verified = BridgeLightClientStore.verifyFinalizedFromStates(
+                "L0", freshBranchStates, List.of(c56, c67), 6, cp6, root6, freshParams);
+        assertEquals(7L, verified.getEpoch(),
+                "a proof starting at the first recovery checkpoint must validate on the "
+                        + "fresh node configured with the retained list");
+
+        // Dropping the intermediate epoch-5 segment (the old 0|10 configuration)
+        // loses that trusted start and fails the same proof.
+        TestParams incomplete = recoveryParams(
+                "0:" + cp0 + ":" + setHex + "|10:" + cp10 + ":" + setHex);
+        Map<String, byte[]> incompletePos = new HashMap<>();
+        BlockStoreInterface incompleteStore = posStore(incompletePos);
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(
+                incompleteStore, incomplete));
+        List<BridgeLightClientState> incompleteBranchStates =
+                BridgeLightClientStore.bootstrapStates("L0", incomplete, incompleteStore);
+        assertThrows(BridgeLightClientException.class,
+                () -> BridgeLightClientStore.verifyFinalizedFromStates("L0",
+                        incompleteBranchStates, List.of(c56, c67), 6, cp6, root6, incomplete),
+                "a fresh node missing the intermediate trusted checkpoint must fail the "
+                        + "intermediate proof");
+    }
+
+    private static TestParams recoveryParams(String spec) {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        params.setBridgeBootstrapStates(Map.of("L0", spec));
+        return params;
     }
 
     @Test

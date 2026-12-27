@@ -22,6 +22,8 @@ public class BridgeConfiguration {
                 new BridgeVoteRetentionRecorder());
         net.bigtai.server.service.base.handler.VaultSpendPolicyRegistry.register(
                 new BridgeVaultSpendPolicy());
+        net.bigtai.server.service.BridgeRetainedBootstrapProviderRegistry.register(
+                new BridgeBootstrapListProvider());
     }
 
     private boolean active = false;

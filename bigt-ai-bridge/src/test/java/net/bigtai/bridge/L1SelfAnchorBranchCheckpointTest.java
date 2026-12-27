@@ -5,19 +5,24 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.bridge.lightclient.ValidatorSetSnapshot;
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockInvalidException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.params.TestParams;
@@ -147,6 +152,38 @@ class L1SelfAnchorBranchCheckpointTest {
         assertEquals(genesis.getHash(),
                 checkpointAtEpoch(handler, 0L, genesis.getHash(), b3.getHash(), forkedAtGenesis),
                 "epoch 0 must use the deterministic genesis, not a local reward row");
+    }
+
+    @Test
+    void epochZeroValidatorSetFallsBackToGenesisSegmentNotARecoveryCheckpoint()
+            throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        PQKey genesisKey = PQKey.createNew();
+        PQKey recoveryKey = PQKey.createNew();
+        ValidatorSetSnapshot genesisSet = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(genesisKey.getPubKey(), BigInteger.TEN)));
+        ValidatorSetSnapshot recoverySet = ValidatorSetSnapshot.of(List.of(
+                new ValidatorSetSnapshot.Validator(recoveryKey.getPubKey(), BigInteger.TEN)));
+        Sha256Hash cp0 = Sha256Hash.of("self-anchor-epoch-zero-genesis".getBytes());
+        Sha256Hash cp5 = Sha256Hash.of("self-anchor-epoch-zero-recovery-5".getBytes());
+        params.setBridgeBootstrapStates(Map.of(params.getChainId(),
+                "0:" + cp0 + ":" + Utils.HEX.encode(genesisSet.toByteArray())
+                        + "|5:" + cp5 + ":"
+                        + Utils.HEX.encode(recoverySet.toByteArray())));
+        L1CrosstangleHandler handler = new L1CrosstangleHandler(new BridgeConfiguration(),
+                params);
+        // The store has no genesis active stake set, so the epoch-0 fallback
+        // must select the configured epoch-0 segment, never the recovery set.
+        BlockStoreInterface emptyActive = store(params, new HashMap<>(), null);
+        Method method = L1CrosstangleHandler.class.getDeclaredMethod("chainValidatorSetAt",
+                long.class, Sha256Hash.class, BlockStoreInterface.class);
+        method.setAccessible(true);
+        ValidatorSetSnapshot resolved = (ValidatorSetSnapshot) method.invoke(handler, 0L, cp0,
+                emptyActive);
+        assertEquals(genesisSet.getHash(), resolved.getHash(),
+                "epoch-0 validation must use the configured epoch-0 genesis segment, "
+                        + "not the highest configured recovery checkpoint");
     }
 
     @Test

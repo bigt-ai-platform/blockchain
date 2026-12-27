@@ -1090,7 +1090,7 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                     .genesisActiveValidators(store, networkParameters);
             if (active == null || active.isEmpty()) {
                 net.bigtai.bridge.lightclient.BridgeLightClientState boot =
-                        net.bigtai.bridge.lightclient.BridgeLightClientStore.bootstrap(
+                        net.bigtai.bridge.lightclient.BridgeLightClientStore.genesisBootstrap(
                                 networkParameters, networkParameters.getChainId());
                 if (boot != null && boot.getValidatorSet() != null) {
                     return boot.getValidatorSet();

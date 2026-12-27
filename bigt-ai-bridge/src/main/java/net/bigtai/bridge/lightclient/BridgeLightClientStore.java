@@ -70,6 +70,8 @@ public final class BridgeLightClientStore {
         // used directly (tests, shells) as well as through Spring startup.
         net.bigtai.server.service.base.handler.BridgeBeaconSnapshotHookRegistry.register(
                 new net.bigtai.bridge.BridgeBeaconSnapshotRecorder());
+        net.bigtai.server.service.BridgeRetainedBootstrapProviderRegistry.register(
+                new net.bigtai.bridge.BridgeBootstrapListProvider());
     }
 
     private BridgeLightClientStore() {
@@ -92,11 +94,31 @@ public final class BridgeLightClientStore {
 
     private static final String BOOTSTRAP_HISTORY_PREFIX = "bootstrap_history:";
 
-    /** Decode the active bootstrap state for a source chain, or null. */
+    /**
+     * Decode the active bootstrap state for a source chain (the highest-epoch
+     * configured segment after a recovery advance), or null. Use
+     * {@link #genesisBootstrap} where the epoch-0 genesis set is specifically
+     * required.
+     */
     public static BridgeLightClientState bootstrap(NetworkParameters params, String sourceChainId)
             throws BridgeLightClientException {
         List<BridgeLightClientState> configured = configuredBootstraps(params, sourceChainId);
         return configured.isEmpty() ? null : configured.get(configured.size() - 1);
+    }
+
+    /**
+     * The configured epoch-0 genesis bootstrap for a source chain, or null.
+     * Unlike {@link #bootstrap} this always selects the genesis segment, never
+     * a later recovery checkpoint.
+     */
+    public static BridgeLightClientState genesisBootstrap(NetworkParameters params,
+            String sourceChainId) throws BridgeLightClientException {
+        for (BridgeLightClientState state : configuredBootstraps(params, sourceChainId)) {
+            if (state.getEpoch() == 0L) {
+                return state;
+            }
+        }
+        return null;
     }
 
     /**
@@ -234,6 +256,41 @@ public final class BridgeLightClientStore {
             out.add(state);
         }
         return out;
+    }
+
+    /**
+     * Latest review finding 2: operator-facing pipe-separated bootstrap spec of
+     * every checkpoint this node retains for a source chain (configured
+     * segments, the pinned active marker and superseded recovery history),
+     * oldest first. A fresh node configured with this exact value reproduces
+     * the same trusted-start list as an existing node.
+     */
+    public static String bootstrapSpecList(String sourceChainId, NetworkParameters params,
+            BlockStoreInterface store) throws BridgeLightClientException {
+        if (sourceChainId == null || sourceChainId.trim().isEmpty()) {
+            throw new BridgeLightClientException(
+                    "source chain id is required for the retained bridge bootstrap list");
+        }
+        List<BridgeLightClientState> trusted = trustedBootstraps(sourceChainId, params, store);
+        if (trusted.isEmpty()) {
+            throw new BridgeLightClientException(
+                    "no retained bridge bootstrap state for " + sourceChainId);
+        }
+        StringBuilder out = new StringBuilder();
+        for (BridgeLightClientState state : trusted) {
+            if (state.getValidatorSet() == null) {
+                throw new BridgeLightClientException(
+                        "retained bridge bootstrap has no validator set at epoch "
+                                + state.getEpoch() + " for " + sourceChainId);
+            }
+            if (out.length() > 0) {
+                out.append('|');
+            }
+            out.append(state.getEpoch()).append(':')
+                    .append(state.getCheckpointHash()).append(':')
+                    .append(Utils.HEX.encode(state.getValidatorSet().toByteArray()));
+        }
+        return out.toString();
     }
 
     /** Reads the stored state, falling back to the genesis bootstrap state. */
