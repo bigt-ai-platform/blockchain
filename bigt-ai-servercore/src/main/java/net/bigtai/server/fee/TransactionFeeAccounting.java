@@ -56,7 +56,16 @@ public final class TransactionFeeAccounting {
         return BigInteger.ZERO;
     }
 
-    private static BigInteger attachedFee(Transaction tx, NetworkParameters params) {
+    /**
+     * The fee attached to an action transaction under the chain's active rule:
+     * the transaction's own scheduled fee, or the legacy flat default when the
+     * schedule is disabled. Shared by order validation/derivation and
+     * fee-surplus accounting so they agree on the split.
+     */
+    public static BigInteger attachedFee(Transaction tx, NetworkParameters params) {
+        if (params == null) {
+            return BigInteger.ZERO;
+        }
         if (params.isFeeScheduleActive()) {
             try {
                 return TransactionFeePolicy.requiredFee(tx, params.getFeeSchedule());

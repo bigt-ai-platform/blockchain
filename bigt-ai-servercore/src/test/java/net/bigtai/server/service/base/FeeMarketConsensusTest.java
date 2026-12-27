@@ -89,6 +89,11 @@ class FeeMarketConsensusTest {
 
     private static Throwable callBatch(NetworkParameters params, Block block, Funding... fundings)
             throws Exception {
+        return call(params, block, true, fundings);
+    }
+
+    private static Throwable call(NetworkParameters params, Block block, boolean batch,
+            Funding... fundings) throws Exception {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         for (Funding f : fundings) {
             when(store.getTransactionOutput(eq(f.blockHash()), eq(f.txHash()), eq(0L)))
@@ -100,7 +105,7 @@ class FeeMarketConsensusTest {
                 Block.class, long.class, boolean.class, BlockStoreInterface.class, boolean.class);
         m.setAccessible(true);
         try {
-            Object result = m.invoke(check, block, 1L, true, store, true);
+            Object result = m.invoke(check, block, 1L, true, store, batch);
             if (result instanceof net.bigtai.server.data.SolidityState state
                     && state.getState() != net.bigtai.server.data.SolidityState.State.Success) {
                 throw new AssertionError("validation failed without exception: " + state);
@@ -109,6 +114,50 @@ class FeeMarketConsensusTest {
         } catch (InvocationTargetException e) {
             return e.getCause();
         }
+    }
+
+    private static Transaction tokenMint(NetworkParameters params, Funding f) {
+        Transaction tx = new Transaction(params);
+        tx.addInput(f.blockHash(), f.txHash(), 0, new Script(new byte[] {}));
+        tx.addOutput(new TransactionOutput(params, tx,
+                new Coin(BigInteger.valueOf(1_000L), new byte[] { 1 }),
+                new byte[] { 0x51 }));
+        return tx;
+    }
+
+    @Test
+    void paidFeeDoesNotBypassTokenValueConservation() throws Exception {
+        NetworkParameters params = feeParams();
+        Funding f = funding(params, "mint-batch", 1_000_000_000L);
+        Throwable batchCause = callBatch(params, transferBlock(params, tokenMint(params, f)), f);
+        assertTrue(batchCause instanceof VerificationException.InvalidTransactionException,
+                String.valueOf(batchCause));
+        assertTrue(batchCause.getMessage().contains("input and output values"),
+                batchCause.getMessage());
+
+        Funding fullFunding = funding(params, "mint-full", 1_000_000_000L);
+        Throwable fullCause = callFull(params, transferBlock(params, tokenMint(params, fullFunding)),
+                fullFunding);
+        assertTrue(fullCause instanceof VerificationException.InvalidTransactionException,
+                String.valueOf(fullCause));
+        assertTrue(fullCause.getMessage().contains("input and output values"),
+                fullCause.getMessage());
+    }
+
+    @Test
+    void exemptProtocolMessageStillCannotMintUnbackedValue() throws Exception {
+        NetworkParameters params = feeParams();
+        Funding f = funding(params, "mint-exempt", 1_000_000_000L);
+        Transaction tx = tokenMint(params, f);
+        tx.setDataClassName(net.bigtai.server.fee.FeeExemption.STAKE);
+        tx.setData(new byte[] { 1, 2, 3 });
+        Block block = transferBlock(params, tx);
+        block.setBlockType(BlockType.BLOCKTYPE_STAKE);
+        Throwable cause = callFull(params, block, f);
+        assertTrue(cause instanceof VerificationException.InvalidTransactionException,
+                String.valueOf(cause));
+        assertTrue(cause.getMessage().contains("input and output values"),
+                cause.getMessage());
     }
 
     @Test

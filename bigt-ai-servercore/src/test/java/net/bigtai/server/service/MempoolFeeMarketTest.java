@@ -181,4 +181,25 @@ class MempoolFeeMarketTest {
                 () -> pool.submitTransaction(low));
         assertEquals(high.getHash(), pool.getPending().get(0).getHash());
     }
+
+    @Test
+    void protocolDataClassNameAloneDoesNotBypassMempoolFee() throws Exception {
+        NetworkParameters params = feeParams();
+        Funding f = funding("fake-protocol", 1_000_000L);
+        MempoolService pool = mempool(params, null, f);
+        Transaction fake = spend(params, f, 1_000_000L); // zero surplus
+        fake.setDataClassName("StakeDeposit");
+        fake.setData(new byte[] { 1, 2, 3 });
+        assertThrows(VerificationException.NoFeeException.class,
+                () -> pool.submitTransaction(fake));
+        assertEquals(0, pool.size());
+
+        Funding anchorF = funding("fake-anchor", 1_000_000L);
+        MempoolService pool2 = mempool(params, null, anchorF);
+        Transaction valuedAnchor = spend(params, anchorF, 1_000_000L);
+        valuedAnchor.setDataClassName("LayerAnchor");
+        valuedAnchor.setData(new byte[] { 1, 2, 3 });
+        assertThrows(VerificationException.NoFeeException.class,
+                () -> pool2.submitTransaction(valuedAnchor));
+    }
 }

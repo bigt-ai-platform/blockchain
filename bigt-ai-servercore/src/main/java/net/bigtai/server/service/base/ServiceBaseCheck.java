@@ -802,6 +802,12 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					// coinbaseValue = valueOut;
 				} else if (!mintTx) {
 					if (feeSchedule != null) {
+						// Fee-market accounting only prices the BIG surplus; every
+						// non-mint transaction still has to conserve each token
+						// (including exempt protocol messages). Without this a
+						// transaction could mint arbitrary token value while paying
+						// its BIG fee.
+						checkValueConservation(valueIn, valueOut);
 						boolean exempt = net.bigtai.server.fee.FeeExemption.isProtocolExempt(
 								block, tx, false, false, crosstangleFeeExempt);
 						if (!exempt && !checkScheduledFee(block, tx, valueIn, valueOut,
@@ -1043,6 +1049,22 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			}
 		}
 		return checkFee;
+	}
+
+	/**
+	 * Per-token value conservation shared with memory-pool admission. BIG may
+	 * carry a fee surplus (input >= output); a token with no input cannot appear
+	 * in valueOut and no token output may exceed its inputs.
+	 */
+	private static void checkValueConservation(Map<String, Coin> valueInput,
+			Map<String, Coin> valueOut) {
+		for (Map.Entry<String, Coin> entry : valueOut.entrySet()) {
+			Coin input = valueInput.get(entry.getKey());
+			if (input == null || input.compareTo(entry.getValue()) < 0) {
+				throw new InvalidTransactionException(
+						"Transaction input and output values do not match");
+			}
+		}
 	}
 
 	/**
@@ -3230,6 +3252,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					valueOut.merge(Utils.HEX.encode(out.getValue().getTokenid()),
 							out.getValue(), Coin::add);
 				}
+			}
+			// Input-bearing transactions (including fee-exempt protocol ones)
+			// must conserve every token on the batch producer shortcut too.
+			if (tx.getInputs() != null && !tx.getInputs().isEmpty()) {
+				checkValueConservation(valueIn, valueOut);
 			}
 			if (!checkScheduledFee(block, tx, valueIn, valueOut, schedule,
 					settlementChainlength, throwExceptions)) {

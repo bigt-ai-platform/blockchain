@@ -215,7 +215,8 @@ public final class OrderRecordDerivation {
             if (burned == null) {
                 throw new BlockInvalidException("version-1 order has no burned input");
             }
-            long fee = params == null ? 0L : params.getDefaultFee();
+            BigInteger fee = params == null ? BigInteger.ZERO
+                    : net.bigtai.server.fee.TransactionFeeAccounting.attachedFee(tx, params);
             info.setOfferValue(legacyVersionOneEscrow(burned, fee));
             info.setOfferTokenid(burned.getTokenHex());
         }
@@ -324,13 +325,18 @@ public final class OrderRecordDerivation {
      * that fee is not escrow.
      */
     public static BigInteger legacyVersionOneEscrow(Coin burned, long fee) {
+        return legacyVersionOneEscrow(burned, BigInteger.valueOf(fee));
+    }
+
+    public static BigInteger legacyVersionOneEscrow(Coin burned, BigInteger fee) {
         if (burned == null) {
             return BigInteger.ZERO;
         }
         if (!burned.isBIG()) {
             return burned.getValue();
         }
-        return burned.getValue().subtract(BigInteger.valueOf(fee)).max(BigInteger.ZERO);
+        return burned.getValue().subtract(fee == null ? BigInteger.ZERO : fee)
+                .max(BigInteger.ZERO);
     }
 
     /** Legacy version-1 orders carry no price in the payload; derive it. */

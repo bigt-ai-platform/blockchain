@@ -73,4 +73,25 @@ class FeeExemptionTest {
         tx.setDataClassName("UserSettingDataInfo");
         assertFalse(FeeExemption.isProtocolExempt(cross, tx, false, false, true));
     }
+
+    @Test
+    void admissionExemptionRequiresProtocolRouteAndCarrierShape() {
+        TestParams params = new TestParams();
+        Transaction fakeStake = withInput(params);
+        fakeStake.setDataClassName("StakeDeposit");
+        assertFalse(FeeExemption.isProtocolExemptForAdmission(
+                BlockType.BLOCKTYPE_TRANSFER, fakeStake),
+                "a transfer labelled like a stake is not exempt at mempool admission");
+
+        Transaction valuedAnchor = withInput(params);
+        valuedAnchor.setDataClassName("LayerAnchor");
+        assertFalse(FeeExemption.isProtocolExemptForAdmission(
+                BlockType.BLOCKTYPE_CROSSTANGLE, valuedAnchor),
+                "only the value-free anchor carrier may skip the mempool fee");
+
+        Transaction anchorCarrier = new Transaction(params);
+        anchorCarrier.setDataClassName("LayerAnchor");
+        assertTrue(FeeExemption.isProtocolExemptForAdmission(
+                BlockType.BLOCKTYPE_CROSSTANGLE, anchorCarrier));
+    }
 }

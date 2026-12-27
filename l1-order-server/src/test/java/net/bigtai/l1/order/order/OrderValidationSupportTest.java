@@ -484,4 +484,88 @@ class OrderValidationSupportTest {
         assertEquals(1, rows.size(), "second delivery must be a no-op");
         assertEquals(2, rows.get(block.getHash()).getTokenDecimals());
     }
+
+    @Test
+    void activeFeeScheduleUsesTheScheduledFeeForVersionOneEscrow() throws Exception {
+        TestParams active = new TestParams();
+        active.setDefaultFee(500_000L);
+        active.setFeeSchedule(net.bigtai.core.FeeSchedule.v1());
+        java.math.BigInteger escrow = java.math.BigInteger.valueOf(1_000_000);
+        PQKey key = PQKey.createNew();
+
+        OrderOpenInfo info = new OrderOpenInfo();
+        info.setVersion(1);
+        info.setTargetTokenid("target");
+        info.setTargetValue(java.math.BigInteger.valueOf(2_000_000));
+        info.setBeneficiaryPubKey(key.getPubKey());
+        info.setBeneficiaryAddress(key.toAddressString(active));
+        info.setOrderBaseToken(NetworkParameters.BIGT_AI_TOKENID_STRING);
+        info.setValidFromTime(1L);
+        info.setValidToTime(2L);
+
+        Transaction tx = new Transaction(active);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        Sha256Hash fundingTx = Sha256Hash.of("active-fee-funding".getBytes());
+        tx.addInput(Sha256Hash.ZERO_HASH, fundingTx, 0, new net.bigtai.script.Script(new byte[] {}));
+        java.math.BigInteger fee = net.bigtai.server.fee.TransactionFeeAccounting
+                .attachedFee(tx, active);
+        UTXO funding = new UTXO(fundingTx, 0,
+                new Coin(escrow.add(fee), Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        Block block = Block.setBlock7(active, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        when(store.getTokenID("target")).thenReturn(List.of(branchToken("target", 2)));
+        Sha256Hash anchor = stubBranchAnchor(store);
+        OrderValidationSupport support = new OrderValidationSupport(active, store);
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderOpen(block, 10, true).getState());
+        OrderRecord record = OrderRecordDerivation.derive(block, active, store, false, anchor);
+        assertEquals(escrow, record.getOfferValue(),
+                "the scheduled fee, not the flat default, is excluded from escrow");
+    }
+
+    @Test
+    void activeFeeScheduleAllowsAnOverpaidBigOrderFee() throws Exception {
+        TestParams active = new TestParams();
+        active.setDefaultFee(500_000L);
+        active.setFeeSchedule(net.bigtai.core.FeeSchedule.v1());
+        PQKey key = PQKey.createNew();
+        java.math.BigInteger offer = java.math.BigInteger.valueOf(1_000_000);
+
+        OrderOpenInfo info = new OrderOpenInfo(java.math.BigInteger.TEN, "target",
+                key.getPubKey(), 0L, 0L, Side.BUY, key.toAddressString(active),
+                NetworkParameters.BIGT_AI_TOKENID_STRING, java.math.BigInteger.ONE,
+                offer, NetworkParameters.BIGT_AI_TOKENID_STRING);
+        assertEquals(3, info.getVersion());
+
+        Transaction tx = new Transaction(active);
+        tx.setDataClassName("OrderOpen");
+        tx.setData(info.toByteArray());
+        Sha256Hash fundingTx = Sha256Hash.of("active-v3-order-funding".getBytes());
+        tx.addInput(Sha256Hash.ZERO_HASH, fundingTx, 0, new net.bigtai.script.Script(new byte[] {}));
+        java.math.BigInteger fee = net.bigtai.server.fee.TransactionFeeAccounting
+                .attachedFee(tx, active);
+        java.math.BigInteger burn = offer.add(fee).add(java.math.BigInteger.valueOf(640));
+        UTXO funding = new UTXO(fundingTx, 0,
+                new Coin(burn, Utils.HEX.decode(NetworkParameters.BIGT_AI_TOKENID_STRING)),
+                false, new net.bigtai.script.Script(new byte[] {}), "", Sha256Hash.ZERO_HASH, "", null,
+                NetworkParameters.BIGT_AI_TOKENID_STRING, false, true, false, 1, 0, 0, null);
+        Block block = Block.setBlock7(active, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_ORDER_OPEN.name(), 0, 0);
+        block.addTransaction(tx);
+
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getTransactionOutput(any(), any(), anyLong())).thenReturn(funding);
+        when(store.getTokenID("target")).thenReturn(List.of(branchToken("target", 2)));
+        OrderValidationSupport support = new OrderValidationSupport(active, store);
+        assertEquals(SolidityState.State.Success,
+                support.checkFullOrderOpen(block, 10, true).getState(),
+                "a wallet overpaying the scheduled fee still has enough BIG for the declared offer");
+    }
 }

@@ -62,6 +62,7 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new MissingTransactionDataException();
             return SolidityState.getFailState();
         }
+        Transaction orderTx = transactions.get(0);
         OrderOpenInfo orderInfo;
         try {
             orderInfo = new OrderOpenInfo().parse(transactions.get(0).getData());
@@ -81,6 +82,8 @@ public final class OrderValidationSupport {
             if (throwExceptions) throw new InvalidTransactionDataException("Invalid target value");
             return SolidityState.getFailState();
         }
+        BigInteger attachedFee = orderTx == null || networkParameters == null ? BigInteger.ZERO
+                : net.bigtai.server.fee.TransactionFeeAccounting.attachedFee(orderTx, networkParameters);
         Coin burnedCoins = orderInfo.getVersion() > 1
                 ? countBurnedToken(block, orderInfo.getOfferTokenid())
                 : countBurnedToken(block);
@@ -95,8 +98,7 @@ public final class OrderValidationSupport {
             // fee; non-BIG burns have no attached native fee. Use the same
             // split at validation and connection, or a v1 BIG order can never
             // satisfy both checks.
-            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins,
-                    networkParameters.getDefaultFee()));
+            orderInfo.setOfferValue(legacyVersionOneEscrow(burnedCoins, attachedFee));
             orderInfo.setOfferTokenid(burnedCoins.getTokenHex());
         }
         // Independently of the fee subtraction and any rounding: a zero (or
@@ -106,9 +108,18 @@ public final class OrderValidationSupport {
             return SolidityState.getFailState();
         }
         if (burnedCoins.isBIG()) {
-            if (!burnedCoins.subtract(new Coin(networkParameters.getDefaultFee(),
-                    NetworkParameters.BIGT_AI_TOKENID))
-                    .equals(new Coin(orderInfo.getOfferValue(), Utils.HEX.decode(orderInfo.getOfferTokenid())))) {
+            boolean feeScheduleActive = networkParameters != null
+                    && networkParameters.isFeeScheduleActive();
+            boolean validBigEscrow = feeScheduleActive
+                    // Overpaying the scheduled fee is allowed: the declared
+                    // offer is escrow and the remainder is fee revenue. A
+                    // wallet's conservative estimate must not invalidate it.
+                    ? burnedCoins.getValue().compareTo(
+                            orderInfo.getOfferValue().add(attachedFee)) >= 0
+                    : burnedCoins.subtract(new Coin(attachedFee, NetworkParameters.BIGT_AI_TOKENID))
+                            .equals(new Coin(orderInfo.getOfferValue(),
+                                    Utils.HEX.decode(orderInfo.getOfferTokenid())));
+            if (!validBigEscrow) {
                 if (throwExceptions)
                     throw new InvalidOrderException("The Transaction data burnedCoins is not same as OfferValue .");
                 return SolidityState.getFailState();
@@ -413,6 +424,10 @@ public final class OrderValidationSupport {
      * both compute the same historical amount.
      */
     static BigInteger legacyVersionOneEscrow(Coin burned, long fee) {
+        return OrderRecordDerivation.legacyVersionOneEscrow(burned, fee);
+    }
+
+    static BigInteger legacyVersionOneEscrow(Coin burned, BigInteger fee) {
         return OrderRecordDerivation.legacyVersionOneEscrow(burned, fee);
     }
 

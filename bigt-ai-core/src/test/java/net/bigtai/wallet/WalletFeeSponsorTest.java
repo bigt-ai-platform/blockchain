@@ -108,4 +108,51 @@ class WalletFeeSponsorTest {
         tx.setData(new byte[] { 1 });
         assertEquals(false, attach(wallet, tx, List.of()));
     }
+
+    @Test
+    void feeRefinementDoesNotReduceUnmarkedRecipientOutputs() throws Throwable {
+        TestParams params = feeParams();
+        PQKey key = PQKey.createNew();
+        Wallet wallet = Wallet.fromKeys(params, key);
+        FreeStandingTransactionOutput fundingOutput = bigOutput(params, key, 1_000_000L);
+
+        Transaction tx = new Transaction(params);
+        tx.addInput(fundingOutput.getUTXO().getBlockHash(), fundingOutput.getUTXO().getTxHash(), 0,
+                new Script(new byte[] {}));
+        tx.getInputs().get(0).getOutpoint().connectedOutput = fundingOutput;
+        tx.addOutput(new Coin(BigInteger.valueOf(300_000L), NetworkParameters.BIGT_AI_TOKENID),
+                new Script(new byte[] { 0x51 }));
+        tx.addOutput(new Coin(BigInteger.valueOf(200_000L), NetworkParameters.BIGT_AI_TOKENID),
+                new Script(new byte[] { 0x51 }));
+
+        Method adjust = Wallet.class.getDeclaredMethod("adjustFeeAfterSigning", Transaction.class,
+                org.bouncycastle.crypto.params.KeyParameter.class,
+                net.bigtai.wallet.WalletBase.MissingSigsMode.class);
+        adjust.setAccessible(true);
+        adjust.invoke(wallet, tx, null, net.bigtai.wallet.WalletBase.MissingSigsMode.THROW);
+
+        assertEquals(300_000L, tx.getOutputs().get(0).getValue().getValue().longValueExact());
+        assertEquals(200_000L, tx.getOutputs().get(1).getValue().getValue().longValueExact(),
+                "an unmarked recipient output must never be silently shorted");
+    }
+
+    @Test
+    void orderCancelFeeAttachmentRemainsOutputFree() throws Throwable {
+        TestParams params = feeParams();
+        PQKey key = PQKey.createNew();
+        Wallet wallet = Wallet.fromKeys(params, key);
+        FreeStandingTransactionOutput feeOutput = bigOutput(params, key, 1_000_000L);
+        Transaction cancel = new Transaction(params);
+        cancel.setDataClassName("OrderCancelInfo");
+        cancel.setData(new byte[] { 1, 2, 3 });
+
+        assertTrue(attach(wallet, cancel, List.of(feeOutput)));
+        assertTrue(cancel.getOutputs().isEmpty(),
+                "ORDER_CANCEL rejects outputs, so the fee input cannot create change");
+        net.bigtai.core.TransactionFeePolicy.Breakdown b =
+                net.bigtai.core.TransactionFeePolicy.analyze(cancel, FeeSchedule.v1());
+        BigInteger bigIn = feeOutput.getValue().getValue();
+        assertTrue(bigIn.compareTo(b.requiredFee()) >= 0,
+                "the output-free cancel transaction must still cover its signed fee");
+    }
 }

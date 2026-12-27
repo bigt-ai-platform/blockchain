@@ -125,6 +125,12 @@ public class Wallet extends WalletBase {
 	// server's mempool pending set does not cover their embedded fee spends; a back-to-back
 	// operation would otherwise re-select the same UTXO and be rejected as a double-spend.
 	private final java.util.Set<String> pendingSpentKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+	// Outputs this wallet created as change. Fee refinement after signing may
+	// only reduce these, never a recipient or escrow output that merely
+	// happens to be the last BIG output.
+	private final Map<Transaction, java.util.Set<TransactionOutput>> feeChangeOutputs =
+			Collections.synchronizedMap(new java.util.IdentityHashMap<>());
  
 	/**
 	 * Creates a wallet that tracks payments to and from the HD key hierarchy rooted
@@ -245,6 +251,46 @@ public class Wallet extends WalletBase {
 		return networkFeeForOutputs(1);
 	}
 
+	private void markFeeChange(Transaction tx, TransactionOutput out) {
+		if (tx == null || out == null) {
+			return;
+		}
+		synchronized (feeChangeOutputs) {
+			feeChangeOutputs.computeIfAbsent(tx, k -> Collections.newSetFromMap(
+					new java.util.IdentityHashMap<>())).add(out);
+		}
+	}
+
+	private TransactionOutput addFeeChangeOutput(Transaction tx, Coin value, Key beneficiary) {
+		TransactionOutput out = tx.addOutput(value, beneficiary);
+		markFeeChange(tx, out);
+		return out;
+	}
+
+	private TransactionOutput addFeeChangeOutput(Transaction tx, TransactionOutput out) {
+		TransactionOutput added = tx.addOutput(out);
+		markFeeChange(tx, added);
+		return added;
+	}
+
+	private boolean isFeeChangeOutput(Transaction tx, TransactionOutput out) {
+		if (tx == null || out == null) {
+			return false;
+		}
+		synchronized (feeChangeOutputs) {
+			java.util.Set<TransactionOutput> changes = feeChangeOutputs.get(tx);
+			return changes != null && changes.contains(out);
+		}
+	}
+
+	private void clearFeeChangeOutputs(Transaction tx) {
+		if (tx != null) {
+			synchronized (feeChangeOutputs) {
+				feeChangeOutputs.remove(tx);
+			}
+		}
+	}
+
 	/** Wallet-side declared BIG escrow for ORDER/CONTRACT actions. */
 	private java.math.BigInteger walletDeclaredEscrow(Transaction tx, java.math.BigInteger netBurn) {
 		if (params == null || !params.orderSettlementChain() || tx == null || tx.getData() == null
@@ -315,20 +361,41 @@ public class Wallet extends WalletBase {
 		}
 		java.math.BigInteger rawSurplus = bigIn.subtract(bigOut);
 		java.math.BigInteger escrow = walletDeclaredEscrow(tx, rawSurplus);
-		java.math.BigInteger needed = required
-				.subtract(rawSurplus.subtract(escrow).max(java.math.BigInteger.ZERO));
-		if (needed.signum() > 0) {
-			java.util.Set<String> used = new java.util.HashSet<>();
-			if (tx.getInputs() != null) {
-				for (TransactionInput in : tx.getInputs()) {
-					net.bigtai.core.TransactionOutPoint op = in.getOutpoint();
-					if (op != null) {
-						used.add(op.getTxHash().toString() + ":" + op.getIndex());
-					}
+		java.math.BigInteger existingSurplus = rawSurplus.subtract(escrow)
+				.max(java.math.BigInteger.ZERO);
+		java.math.BigInteger needed = required.subtract(existingSurplus).max(java.math.BigInteger.ZERO);
+		// Cancel actions are deliberately output-free; they cannot carry a BIG
+		// change output. Any excess of the chosen fee input is fee overpayment
+		// (accepted by the fee market) rather than change.
+		final boolean allowChange = !("OrderCancelInfo".equals(tx.getDataClassName())
+				|| "ContractEventCancelInfo".equals(tx.getDataClassName()));
+		java.util.Set<String> used = new java.util.HashSet<>();
+		if (tx.getInputs() != null) {
+			for (TransactionInput in : tx.getInputs()) {
+				net.bigtai.core.TransactionOutPoint op = in.getOutpoint();
+				if (op != null) {
+					used.add(op.getTxHash().toString() + ":" + op.getIndex());
 				}
 			}
-			java.util.List<FreeStandingTransactionOutput> bigCandidates =
-					filterTokenid(NetworkParameters.BIGT_AI_TOKENID, coinList);
+		}
+		java.util.List<FreeStandingTransactionOutput> bigCandidates =
+				new java.util.ArrayList<>(filterTokenid(NetworkParameters.BIGT_AI_TOKENID, coinList));
+		if (!allowChange) {
+			bigCandidates.sort(java.util.Comparator.comparing(
+					(FreeStandingTransactionOutput c) -> c.getValue() == null
+							? java.math.BigInteger.ZERO : c.getValue().getValue()));
+		}
+		if (needed.signum() > 0) {
+			// The BIG change output this method may add is itself an extra
+			// output only when the transaction already has an output (e.g. a
+			// token payment). Fund it up front so a tight input cannot leave the
+			// final transaction below the required fee.
+			long existingOutputs = tx.getOutputs() == null ? 0L : tx.getOutputs().size();
+			if (allowChange && existingOutputs > 0) {
+				needed = needed.add(net.bigtai.core.TransactionFeePolicy.weightFee(
+						net.bigtai.core.FeeSchedule.EXTRA_OUTPUT_WEIGHT,
+						schedule.getFeeRatePerKb()));
+			}
 			java.math.BigInteger added = java.math.BigInteger.ZERO;
 			FreeStandingTransactionOutput lastUsed = null;
 			for (FreeStandingTransactionOutput candidate : bigCandidates) {
@@ -355,14 +422,115 @@ public class Wallet extends WalletBase {
 						+ "); fund a BIG fee input or use an approved fee sponsor");
 			}
 			java.math.BigInteger change = added.subtract(needed);
-			if (change.signum() > 0 && lastUsed != null) {
+			if (allowChange && change.signum() > 0 && lastUsed != null) {
 				byte[] script = lastUsed.getUTXO().getScript() == null ? new byte[0]
 						: lastUsed.getUTXO().getScript().getProgram();
-				tx.addOutput(new TransactionOutput(params, tx, new Coin(change,
+				addFeeChangeOutput(tx, new TransactionOutput(params, tx, new Coin(change,
 						NetworkParameters.BIGT_AI_TOKENID), script));
 			}
 		}
 		signTransaction(tx, aesKey);
+		if (!allowChange) {
+			// Output-free actions cannot use change to close a post-signature
+			// weight-fee gap, so add another BIG input and re-sign until the
+			// final signed weight is covered.
+			boolean covered = false;
+			for (int attempt = 0; attempt < 32; attempt++) {
+				java.math.BigInteger signedRequired;
+				try {
+					signedRequired = net.bigtai.core.TransactionFeePolicy
+							.analyze(tx, schedule).requiredFee();
+				} catch (RuntimeException malformed) {
+					signedRequired = required;
+				}
+				java.math.BigInteger signedIn = java.math.BigInteger.ZERO;
+				if (tx.getInputs() != null) {
+					for (TransactionInput in : tx.getInputs()) {
+						TransactionOutput connected = in.getConnectedOutput();
+						if (connected != null && connected.getValue() != null
+								&& connected.getValue().isBIG()) {
+							signedIn = signedIn.add(connected.getValue().getValue());
+						}
+					}
+				}
+				java.math.BigInteger signedOut = java.math.BigInteger.ZERO;
+				if (tx.getOutputs() != null) {
+					for (TransactionOutput out : tx.getOutputs()) {
+						if (out.getValue().isBIG()) {
+							signedOut = signedOut.add(out.getValue().getValue());
+						}
+					}
+				}
+				java.math.BigInteger signedRaw = signedIn.subtract(signedOut);
+				java.math.BigInteger signedEscrow = walletDeclaredEscrow(tx, signedRaw);
+				java.math.BigInteger signedSurplus = signedRaw.subtract(signedEscrow)
+						.max(java.math.BigInteger.ZERO);
+				if (signedSurplus.compareTo(signedRequired) >= 0) {
+					covered = true;
+					break;
+				}
+				FreeStandingTransactionOutput next = null;
+				for (FreeStandingTransactionOutput candidate : bigCandidates) {
+					if (candidate.getValue() == null || !candidate.getValue().isBIG()
+							|| candidate.getUTXO() == null) {
+						continue;
+					}
+					String key = candidate.getUTXO().getTxHash().toString() + ":"
+							+ candidate.getUTXO().getIndex();
+					if (!used.contains(key) && !pendingSpentKeys.contains(key)) {
+						next = candidate;
+						break;
+					}
+				}
+				if (next == null) {
+					throw new InsufficientMoneyException("output-free action requires BIG network fee "
+							+ signedRequired + " but only " + signedSurplus
+							+ " is funded; fund a larger BIG fee input or use an approved fee sponsor");
+				}
+				tx.addInput(next.getUTXO().getBlockHash(), next);
+				used.add(next.getUTXO().getTxHash().toString() + ":"
+						+ next.getUTXO().getIndex());
+				signTransaction(tx, aesKey);
+			}
+			if (!covered) {
+				// The last added input has not been re-checked yet; verify the
+				// final signed envelope as a loop exit condition.
+				java.math.BigInteger finalRequired;
+				try {
+					finalRequired = net.bigtai.core.TransactionFeePolicy
+							.analyze(tx, schedule).requiredFee();
+				} catch (RuntimeException malformed) {
+					finalRequired = required;
+				}
+				java.math.BigInteger finalIn = java.math.BigInteger.ZERO;
+				if (tx.getInputs() != null) {
+					for (TransactionInput in : tx.getInputs()) {
+						TransactionOutput connected = in.getConnectedOutput();
+						if (connected != null && connected.getValue() != null
+								&& connected.getValue().isBIG()) {
+							finalIn = finalIn.add(connected.getValue().getValue());
+						}
+					}
+				}
+				java.math.BigInteger finalOut = java.math.BigInteger.ZERO;
+				if (tx.getOutputs() != null) {
+					for (TransactionOutput out : tx.getOutputs()) {
+						if (out.getValue().isBIG()) {
+							finalOut = finalOut.add(out.getValue().getValue());
+						}
+					}
+				}
+				java.math.BigInteger finalRaw = finalIn.subtract(finalOut);
+				java.math.BigInteger finalSurplus = finalRaw
+						.subtract(walletDeclaredEscrow(tx, finalRaw))
+						.max(java.math.BigInteger.ZERO);
+				if (finalSurplus.compareTo(finalRequired) < 0) {
+					throw new InsufficientMoneyException(
+							"output-free action could not cover its final signed BIG fee: required "
+									+ finalRequired + ", funded " + finalSurplus);
+				}
+			}
+		}
 		return true;
 	}
 
@@ -413,27 +581,18 @@ public class Wallet extends WalletBase {
 				if (surplus.compareTo(b.requiredFee()) >= 0) {
 					return;
 				}
-				// Never silently reduce a single ordinary recipient output; a
-				// change output exists for multi-output payments and data/action
-				// transactions. Standard single-output payments already fit the
-				// included weight allowance.
-				if (tx.getOutputs() == null || tx.getOutputs().isEmpty()
-						|| (tx.getOutputs().size() < 2 && tx.getDataClassName() == null)) {
+				if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) {
 					return;
 				}
 				java.math.BigInteger deficit = b.requiredFee().subtract(surplus);
 				TransactionOutput change = null;
 				for (int i = tx.getOutputs().size() - 1; i >= 0; i--) {
 					TransactionOutput candidate = tx.getOutputs().get(i);
-					if (candidate.getValue().isBIG()
+					if (isFeeChangeOutput(tx, candidate)
+							&& candidate.getValue().isBIG()
 							&& candidate.getValue().getValue().compareTo(deficit) > 0) {
-						// For single-output order/contract txs the output is the
-						// user's change/own output; for multi-output txs it is the
-						// conventional trailing change output.
-						if (tx.getOutputs().size() >= 2 || i == tx.getOutputs().size() - 1) {
-							change = candidate;
-							break;
-						}
+						change = candidate;
+						break;
 					}
 				}
 				if (change == null) {
@@ -752,7 +911,7 @@ public class Wallet extends WalletBase {
 			multispent.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!restAmount.isNegative()) {
 				if (restAmount.isPositive()) {
-					multispent.addOutput(restAmount, beneficiary);
+					addFeeChangeOutput(multispent, restAmount, beneficiary);
 				}
 				break;
 			}
@@ -792,7 +951,7 @@ public class Wallet extends WalletBase {
 			multispent.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!restAmount.isNegative()) {
 				if (restAmount.isPositive()) {
-					multispent.addOutput(restAmount, beneficiary);
+					addFeeChangeOutput(multispent, restAmount, beneficiary);
 				}
 				break;
 			}
@@ -898,7 +1057,7 @@ public class Wallet extends WalletBase {
 			amount = spendableOutput.getValue().add(amount);
 			multispent.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!amount.isNegative()) {
-				multispent.addOutput(amount, beneficiary);
+				addFeeChangeOutput(multispent, amount, beneficiary);
 				break;
 			}
 		}
@@ -943,7 +1102,7 @@ public class Wallet extends WalletBase {
 			amount = spendableOutput.getValue().add(amount);
 			spent.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!amount.isNegative()) {
-				spent.addOutput(amount, beneficiary);
+				addFeeChangeOutput(spent, amount, beneficiary);
 				break;
 			}
 		}
@@ -1083,7 +1242,7 @@ public class Wallet extends WalletBase {
 						targetToken.getDecimals() + priceshift, allowRemainder),
 				Utils.HEX.decode(orderBaseToken)).negate();
 		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(orderBaseToken)) {
-			toBePaid = toBePaid.add(networkFeeForOutputs(2).negate());
+			toBePaid = toBePaid.add(networkFeeForOutputs(1).negate());
 		}
 		Transaction tx = new Transaction(params);
 
@@ -1095,7 +1254,7 @@ public class Wallet extends WalletBase {
 				toBePaid = spendableOutput.getValue().add(toBePaid);
 				tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 				if (!toBePaid.isNegative()) {
-					tx.addOutput(toBePaid, beneficiary);
+					addFeeChangeOutput(tx, toBePaid, beneficiary);
 					break;
 				}
 			}
@@ -1207,7 +1366,7 @@ public class Wallet extends WalletBase {
 		Coin myCoin = new Coin(offervalue, t.getTokenid()).negate();
 
 		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(t.getTokenid())) {
-			myCoin = myCoin.add(networkFeeForOutputs(2).negate());
+			myCoin = myCoin.add(networkFeeForOutputs(1).negate());
 		}
 
 		Transaction tx = new Transaction(params);
@@ -1219,7 +1378,7 @@ public class Wallet extends WalletBase {
 				myCoin = spendableOutput.getValue().add(myCoin);
 				tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 				if (!myCoin.isNegative()) {
-					tx.addOutput(myCoin, beneficiary);
+					addFeeChangeOutput(tx, myCoin, beneficiary);
 					break;
 				}
 			}
@@ -1231,7 +1390,7 @@ public class Wallet extends WalletBase {
 			List<FreeStandingTransactionOutput> sellOutputs = filterTokenid(sellTokenBytes, spendableCandidates);
 			Coin requiredAmount = new Coin(offervalue, t.getTokenid());
 			if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(t.getTokenid())) {
-				requiredAmount = requiredAmount.add(networkFeeForOutputs(2));
+				requiredAmount = requiredAmount.add(networkFeeForOutputs(1));
 			}
 			Coin availableCoin = sumOutputs(sellTokenBytes, sellOutputs);
 			Coin deficitCoin = requiredAmount.subtract(availableCoin);
@@ -1289,12 +1448,24 @@ public class Wallet extends WalletBase {
 		tx.setDataClassName("OrderCancelInfo");
 		List<FreeStandingTransactionOutput> feeCandidates = getFee()
 				? calculateAllSpendCandidates(aesKey, false) : Collections.emptyList();
+		if (params != null && params.isFeeScheduleActive() && getFee()) {
+			// The legacy tx-hash dataSignature is serialized into the
+			// transaction and therefore counts toward fee weight. Seed its
+			// fixed signature length before attachBigFee computes the fee; the
+			// real signature replaces these bytes below.
+			tx.setDataSignature(legitimatingKey.sign(Sha256Hash.ZERO_HASH, null).serialize());
+		}
 		boolean feeAttached = attachBigFee(tx, aesKey, feeCandidates);
 
 		Sha256Hash sighash1 = tx.getHash();
 		SignatureBundle party1Signature = legitimatingKey.sign(sighash1, null);
 		byte[] buf1 = party1Signature.serialize();
 		tx.setDataSignature(buf1);
+		if (feeAttached) {
+			// Signature preimages include dataSignature; re-sign the BIG fee
+			// input after attaching the authorization signature.
+			signTransaction(tx, aesKey);
+		}
 
 		submitOrder(tx);
 		if (getFee() && !feeAttached)
@@ -1357,7 +1528,7 @@ public class Wallet extends WalletBase {
 		Coin amount = new Coin(payAmount, tokenId).negate();
 
 		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
-			amount = amount.add(networkFeeForOutputs(2).negate());
+			amount = amount.add(networkFeeForOutputs(1).negate());
 		}
 
 		Transaction tx = new Transaction(params);
@@ -1369,7 +1540,7 @@ public class Wallet extends WalletBase {
 			amount = spendableOutput.getValue().add(amount);
 			tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!amount.isNegative()) {
-				tx.addOutput(amount, beneficiary);
+				addFeeChangeOutput(tx, amount, beneficiary);
 				break;
 			}
 		}
@@ -1428,7 +1599,7 @@ public class Wallet extends WalletBase {
 			tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			Coin change = spendableOutput.getValue().subtract(new Coin(take, spendableOutput.getUTXO().getTokenidBuf()));
 			if (change.getValue().signum() > 0) {
-				tx.addOutput(change, beneficiary);
+				addFeeChangeOutput(tx, change, beneficiary);
 			}
 			remaining.put(tok, need.subtract(take));
 		}
@@ -1470,7 +1641,7 @@ public class Wallet extends WalletBase {
 		Coin amount = new Coin(value, tokenId).negate();
 
 		if (getFee() && NetworkParameters.BIGT_AI_TOKENID_STRING.equals(tokenId)) {
-			amount = amount.add(networkFeeForOutputs(2).negate());
+			amount = amount.add(networkFeeForOutputs(1).negate());
 		}
 
 		Transaction tx = new Transaction(params);
@@ -1482,7 +1653,7 @@ public class Wallet extends WalletBase {
 			amount = spendableOutput.getValue().add(amount);
 			tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!amount.isNegative()) {
-				tx.addOutput(amount, beneficiary);
+				addFeeChangeOutput(tx, amount, beneficiary);
 				break;
 			}
 		}
@@ -1518,6 +1689,7 @@ public class Wallet extends WalletBase {
 			this.serverPool.removeServer(getServerURL());
 			throw e;
 		}
+		clearFeeChangeOutputs(tx);
 	}
 
 	/**
@@ -1747,7 +1919,7 @@ public class Wallet extends WalletBase {
 			tx.addInput(spendableOutput.getUTXO().getBlockHash(), spendableOutput);
 			if (!restAmount.isNegative()) {
 				if (restAmount.isPositive()) {
-					tx.addOutput(restAmount, beneficiary);
+					addFeeChangeOutput(tx, restAmount, beneficiary);
 				}
 				break;
 			}
@@ -1827,6 +1999,11 @@ public class Wallet extends WalletBase {
 		multiSignBy0.setSignature(Utils.HEX.encode(buf1));
 		multiSignBies.add(multiSignBy0);
 		transaction.setDataSignature(Json.jsonmapper().writeValueAsBytes(multiSignBies));
+		if (feeAttached) {
+			// Input signatures cover dataSignature: attach it before the final
+			// BIG fee-input signature.
+			signTransaction(transaction, aesKey);
+		}
 
 		submitTransaction(transaction);
 		if (getFee() && !feeAttached) {
@@ -2110,7 +2287,7 @@ public class Wallet extends WalletBase {
 				if (value.compareTo(missing) >= 0) {
 					Coin change = value.subtract(missing);
 					if (change.getValue().signum() > 0) {
-						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
+						addFeeChangeOutput(tx, change, getECKey(aesKey, co.getUTXO().getAddress()));
 					}
 					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGT_AI_TOKENID);
 				} else {
@@ -2177,7 +2354,7 @@ public class Wallet extends WalletBase {
 				if (value.compareTo(missing) >= 0) {
 					Coin change = value.subtract(missing);
 					if (change.getValue().signum() > 0) {
-						tx.addOutput(change, getECKey(aesKey, co.getUTXO().getAddress()));
+						addFeeChangeOutput(tx, change, getECKey(aesKey, co.getUTXO().getAddress()));
 					}
 					missing = new Coin(java.math.BigInteger.ZERO, NetworkParameters.BIGT_AI_TOKENID);
 				} else {

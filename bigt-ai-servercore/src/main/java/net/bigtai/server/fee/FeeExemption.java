@@ -75,7 +75,42 @@ public final class FeeExemption {
         return false;
     }
 
-    /** Mempool approximation: protocol data classes are not asked for a fee. */
+    /**
+     * Mempool approximation: only a transaction the mempool will route into a
+     * protocol block type may be admitted without a fee. A bare dataClassName
+     * is never enough: an ordinary transfer labelled {@code StakeDeposit} or
+     * {@code LayerAnchor} is still routed as a transfer and must pay.
+     */
+    public static boolean isProtocolExemptForAdmission(BlockType type, Transaction tx) {
+        if (tx == null || type == null) {
+            return false;
+        }
+        String dataClass = tx.getDataClassName();
+        if (dataClass == null) {
+            return false;
+        }
+        if (type == BlockType.BLOCKTYPE_CROSSTANGLE) {
+            // The sole anchor carrier is the only CROSSTANGLE protocol message
+            // currently mapped by MempoolService.getTransactionType. Match its
+            // value-free carrier shape; bridge lock/release messages are built
+            // and submitted by their own services, not free mempool transfers.
+            boolean noInputs = tx.getInputs() == null || tx.getInputs().isEmpty();
+            boolean noOutputs = tx.getOutputs() == null || tx.getOutputs().isEmpty();
+            return LAYER_ANCHOR.equals(dataClass) && noInputs && noOutputs;
+        }
+        if (type == BlockType.BLOCKTYPE_STAKE) {
+            return STAKE.equals(dataClass);
+        }
+        if (type == BlockType.BLOCKTYPE_SLASHING) {
+            return SLASHING.equals(dataClass);
+        }
+        if (type == BlockType.BLOCKTYPE_EXIT) {
+            return EXIT.equals(dataClass);
+        }
+        return false;
+    }
+
+    /** Compatibility helper for callers that only have a data class. */
     public static boolean isProtocolDataClass(String dataClass) {
         return dataClass != null && (PROTOCOL_DATA_CLASSES.contains(dataClass)
                 || SlotDataCodec.isSlotData(dataClass));

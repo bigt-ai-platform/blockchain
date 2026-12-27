@@ -214,20 +214,24 @@ public class MempoolService {
         }
         FeeInfo incomingInfo = computeFeeInfoForAdmission(incoming);
         if (incomingInfo == null) {
+            feeInfos.remove(incoming.getHash());
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
         }
         Transaction victim = lowestFeeRateEvictable();
         if (victim == null) {
+            feeInfos.remove(incoming.getHash());
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
         }
         FeeInfo victimInfo = feeInfos.get(victim.getHash());
         if (victimInfo == null) {
+            feeInfos.remove(incoming.getHash());
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
         }
         int cmp = net.bigtai.core.TransactionFeePolicy.compareFeeRate(
                 incomingInfo.feeSurplus(), incomingInfo.weight(), incoming.getHash(),
                 victimInfo.feeSurplus(), victimInfo.weight(), victim.getHash());
         if (cmp <= 0) {
+            feeInfos.remove(incoming.getHash());
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
         }
         evictPendingForFee(victim);
@@ -1959,7 +1963,7 @@ public class MempoolService {
                     networkParameters, settlementChainlength);
             feeInfos.put(tx.getHash(), new FeeInfo(feeSurplus, breakdown.weight()));
             boolean protocolExempt = net.bigtai.server.fee.FeeExemption
-                    .isProtocolDataClass(tx.getDataClassName());
+                    .isProtocolExemptForAdmission(getTransactionType(tx), tx);
             if (requireFee && !protocolExempt
                     && feeSurplus.compareTo(breakdown.requiredFee()) < 0) {
                 feeRejectedCount.increment();
