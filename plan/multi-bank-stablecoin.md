@@ -5,6 +5,12 @@ document.** Implementation requires bank partner agreements, licensing review,
 and explicit operator approval for any consensus additions and fresh-genesis
 rollout.
 
+> **2026-12-27 update:** `Layer0Params` now allows
+> `BLOCKTYPE_TOKEN_CREATION` and `BLOCKTYPE_STABLECOIN_POLICY`. This plan still
+> targets `L1-order` first and adds no L0 stablecoin vault, redeem or
+> attestation block; L0 can host stablecoin token/policy blocks if operators
+> choose a fresh-genesis L0 issuance.
+
 Related plans:
 
 - [`plan/hkd.md`](hkd.md): Track B native HKD issuance, reserve attestation and
@@ -18,7 +24,8 @@ Related plans:
 ## 1. Goal
 
 Let several independent banks, licensed financial institutions and approved
-companies issue their own fiat-backed stablecoin on `L1-order`, with:
+companies issue their own fiat-backed stablecoin on `L1-order` (or `L0` on a
+fresh genesis), with:
 
 1. One on-chain token per issuer, currency and product, using the issuer's own
    M-of-N keys and the issuer's own transfer policy. Issuer A cannot pause,
@@ -66,8 +73,10 @@ What is decentralized or federated:
   supply and transfers on chain.
 - Each issuer keeps a separate reserve, token id, key set and policy. There is
   no shared reserve pool that lets one issuer spend another issuer's backing.
-- `L0` remains the neutral BIG settlement chain and does not gain a stablecoin
-  admin role.
+- `L0` remains the neutral BIG settlement chain and does not gain a global
+  stablecoin admin role. It can host per-issuer token creation and policy
+  blocks (`TOKEN_CREATION` and `STABLECOIN_POLICY` are allowed since
+  2026-12-27) without gaining a vault or bridge path for issuer tokens.
 
 What remains centralized or trusted:
 
@@ -185,9 +194,9 @@ plural and auditable, but it cannot be a fully decentralized stablecoin.
 
 The repository already has useful building blocks and some gaps:
 
-- Production L0 rejects token creation. Token creation and stablecoin policy
-  live on `L1-order` (plus test-only L0 fixtures). L0 remains the BIG,
-  settlement, anchor and finality chain.
+- `L0` and `L1-order` allow token creation and stablecoin policy (L0 enabled
+  2026-12-27). L0 remains the BIG, settlement, anchor and finality chain and
+  has no issuer-token vault or bridge path.
 - `L1-order` allows `BLOCKTYPE_TOKEN_CREATION` and
   `BLOCKTYPE_STABLECOIN_POLICY`. Token reissuance is already an issuer M-of-N
   operation through the previous token index, `multisignaddress` and
@@ -1202,8 +1211,10 @@ Important legal and accounting rules:
 
 ## 11. Chain changes by phase
 
-No change is made to L0. L0 keeps rejecting token creation and stablecoin
-issuance and does not gain a stablecoin vault.
+L0 already allows `TOKEN_CREATION` and `STABLECOIN_POLICY` as of 2026-12-27.
+This plan does not add a stablecoin vault, redeem or attestation block on L0;
+Track B issuance stays on `L1-order` unless the operator makes an explicit
+fresh-genesis placement decision.
 
 ### Phase A: no new block type
 
@@ -1227,8 +1238,8 @@ issuance and does not gain a stablecoin vault.
 - Allow the new block types only on `L1-order` via its parameter allow-set.
 - Add an activation chainlength and a fresh-genesis or coordinated validator
   upgrade process. Old nodes must not receive an unknown block type name.
-- Add L0 negative tests proving production L0 still rejects token creation,
-  redeem and attestation blocks.
+- Add L0 negative tests proving production L0 still rejects redeem and
+  attestation blocks and has no stablecoin vault path.
 
 Exact file list after approval:
 
@@ -1277,8 +1288,8 @@ Unit and property tests:
   payout retry, wrong currency and closed account.
 - Reorg: burn below finality cannot trigger payout; a reorged mint cannot be
   counted in supply; policy unconfirm restores previous policy.
-- L0 negative: production L0 rejects `TOKEN_CREATION`, stablecoin policy,
-  redeem and attestation blocks and has no stablecoin vault path.
+- L0 negative: production L0 rejects redeem and attestation blocks and has no
+  stablecoin vault path. Token creation and stablecoin policy are allowed.
 
 Integration and acceptance tests:
 
@@ -1491,9 +1502,10 @@ Priority P1, before scaling to many issuers:
 - **Regulatory fit if designed honestly.** 1:1 segregated reserves, issuer
   licensing, KYC/AML, attested statements and direct redemption are closer to
   regulated payment and e-money rules than an uncollateralized token.
-- **Incremental chain path.** Reuses `L1-order` token creation, issuer M-of-N
-  reissuance and `StablecoinPolicy`, keeps L0 untouched, and can run a pilot
-  before adding consensus redeem or attestation blocks.
+- **Incremental chain path.** Reuses token creation (available on `L0` and
+  `L1-order`), issuer M-of-N reissuance and `StablecoinPolicy`, keeps L0 free
+  of new vault/redeem features, and can run a pilot before adding consensus
+  redeem or attestation blocks.
 - **Competition and risk pricing.** Multiple issuers can compete on service,
   transparency and fees. Merchants can choose issuers with acceptable
   reserve and credit risk.

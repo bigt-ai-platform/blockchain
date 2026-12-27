@@ -3,6 +3,12 @@
 Status: **Draft — design only, no code yet.**
 Revised for `main` @ `6850a824b`, where production L0 rejects token creation
 (`334761b72 fix(l0): reject token creation on production Layer 0`).
+
+> **2026-12-27 update:** `Layer0Params` now allows `BLOCKTYPE_TOKEN_CREATION`
+> and `BLOCKTYPE_STABLECOIN_POLICY`, so L0 can host native stablecoin issuance
+> and policy. The Track B placement below is the pre-change design record;
+> `L1-order` remains supported, and issuing Track B on L0 requires a
+> fresh-genesis cut and the same licensing/reserve review.
 Revised to remove `L1-payment`, the wrapper token and the PSP float bridge.
 Revised to add **Track B**: a native HKD token issued on `L1-order`, with a
 transfer/mint/redeem API in `../wallet`.
@@ -53,23 +59,26 @@ DeFi money market. Track B is our own token, not a rebrand of HKDAP.
 
 ---
 
-## 2. Chain placement (post-L0-token-creation removal)
+## 2. Chain placement (L0 stablecoin issuance enabled 2026-12-27)
 
-Production `Layer0Params` no longer allows `BLOCKTYPE_TOKEN_CREATION`. L0 is
-now only the BIG settlement/anchor chain. The three tracks do **not** share an
-issuance venue:
+Production `Layer0Params` now allows `BLOCKTYPE_TOKEN_CREATION` and
+`BLOCKTYPE_STABLECOIN_POLICY`, so L0 can host native stablecoin issuance and
+policy while remaining the BIG settlement/anchor chain. `L1-order` also allows
+both block types. The three tracks do **not** share an issuance venue:
 
 | Track | Asset | Issuer | Where the asset lives | Our role |
 |---|---|---|---|---|
 | **A** | HKDAP (HKD At Par) | Anchorpoint Financial (HKMA-licensed) | Ethereum mainnet; Solana planned | Integrate via authorised distributor/custodian; **no issuance** |
-| **B** | Native HKD (`HKD-X`) | Us / our licensed entity | `L1-order` (native `TOKEN_CREATION`) | Issue, mint/redeem, transfer API, reserve attestation |
+| **B** | Native HKD (`HKD-X`) | Us / our licensed entity | `L1-order`, or `L0` after an operator fresh-genesis choice | Issue, mint/redeem, transfer API, reserve attestation |
 | **C** | HSBC RedCoin | HSBC | External HSBC/PSP rails; PayMe channel | Integrate via PSP/PayMe API; **no issuance** |
 
-Why not L0 for Track B: production L0 rejects token creation, and the L0 bridge
-explicitly treats L1-native tokens as **not redeemable on L0**
-(`BridgeService`: a peg-out burn with no L0 `VaultRecord` is ignored —
-"L1-native tokens are not redeemable on L0"). Our native HKD never enters the
-L0 vault path.
+Why this plan still uses `L1-order` for Track B: the earlier hard blocker
+(production L0 rejected token creation) is gone, but L0 still has no issuer
+token vault or bridge path. The L0 bridge explicitly treats L1-native tokens
+as **not redeemable on L0** (`BridgeService`: a peg-out burn with no L0
+`VaultRecord` is ignored). Moving Track B issuance to L0 is now technically
+possible but needs a separate operator decision and a fresh genesis; our
+native HKD never enters the L0 vault path.
 
 Why `L1-order` for Track B: it already allows `BLOCKTYPE_TOKEN_CREATION` and
 hosts the order book, so it supports issuance, transfers and DvP without a new
@@ -257,7 +266,7 @@ Existing code to reuse:
 | Existing component | Role in this integration |
 |---|---|
 | `bigt-ai-core` `Token`, `TokenType`, `TokenKeyValues` | Native asset record; `TokenType.currency`; metadata for the stablecoin profile |
-| `layer0-server` | BIG mint, settlement, anchors, PoS finality; **no issuer tokens** |
+| `layer0-server` | BIG mint, settlement, anchors, PoS finality; stablecoin token/policy blocks allowed; **no issuer vault or bridge route** |
 | `l1-order-server` | **Track B** native HKD issuance, transfers, order book, RWA DvP, net settlement |
 | `l1-contract-server` | Contract events; not an issuance chain in v1 |
 | `l1-evm-server` / `bigt-ai-evm` | Optional ERC-20 representation (requires a cross-L1 bridge; not v1) |
@@ -272,10 +281,10 @@ Existing code to reuse:
 
 These are taken from the current code and drive the decisions below:
 
-- **Production L0 rejects token creation.** `Layer0Params` no longer includes
-  `BLOCKTYPE_TOKEN_CREATION`; the test harness keeps a separate
-  `Layer0TestParams` that still mints fixtures. Issuer assets live on the L1
-  that hosts them.
+- **L0 and `L1-order` allow token creation and stablecoin policies.** Since
+  2026-12-27 `Layer0Params` includes `BLOCKTYPE_TOKEN_CREATION` and
+  `BLOCKTYPE_STABLECOIN_POLICY`; `L1-order` already allows both. Other chains
+  reject stablecoin creation when the policy block type is absent.
 - **The L0 bridge does not handle L1-native assets.** A peg-out burn with no
   L0 `VaultRecord` is ignored. Stablecoins must not be routed through the L0
   vault.
@@ -386,8 +395,10 @@ These become consensus checks (or PSP reconciliation checks where marked):
   ledger (PayMe channel); we integrate via the PSP/PayMe API. The consumer
   ledger is an HSBC-internal or licensed-PSP service; the public PayMe for
   Business API only covers merchant collection (§8.2).
-- **No stablecoin issuance on L0.** L0 remains BIG-only plus anchors and
-  bridged BIG. The L0 vault bridge is not used for any HKD track.
+- **No stablecoin vault or bridge route on L0.** L0 can host stablecoin token
+  creation and per-token policy blocks since 2026-12-27, but it has no
+  issuer-token vault or bridge route. The L0 vault bridge is not used for any
+  HKD track.
 
 ### 5.2 Track C retail model (no second chain)
 
@@ -838,8 +849,9 @@ create intent ──► PSP ledger debit/credit (instant, PSP-final)
   native; cross-chain movement requires a bridge/custodian (not v1).
 - **Track C (RedCoin):** lives on HSBC/PSP rails; our integration is the API,
   not a chain deployment.
-- **L0:** no stablecoin issuance, custody or vault. L0 continues to mint BIG,
-  anchor L1 checkpoints and settle BIG.
+- **L0:** can host stablecoin issuance and policy blocks, but has no
+  stablecoin custody, vault or bridge route. L0 continues to mint BIG, anchor
+  L1 checkpoints and settle BIG.
 - **ERC-20 representation (deferred):** only relevant to Track B if we later
   bridge it to an EVM chain. It must normalize `decimals` (2 → 18) and
   mint/burn only through the bridge authority.

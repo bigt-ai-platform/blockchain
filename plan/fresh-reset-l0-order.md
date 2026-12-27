@@ -95,7 +95,7 @@ Set on **every** L0 node, same image, before `up`:
 | G3 withdraw epoch | `L0_CONSENSUS_FIX_WITHDRAW_EPOCH_EPOCH` | `0` | set at cut; committed default stays `-1` |
 | G4 inactivity leak | `L0_CONSENSUS_FIX_INACTIVITY_LEAK_EPOCH` | keep `-1` | weight-only leak; `bug.md` requires a value-real leak before prod enablement (§5) |
 | G5 bootstrap window | `L0_CONSENSUS_FIX_BOOTSTRAP_WINDOW_EPOCH` | `0` | set at cut; **N3** now decides both the snapshot existence and the finalized epoch from the beacon's ancestry |
-| ORDER P7 token creation | `L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT` | `0` | ORDER-only; `prod-order.sh` forwards it. L0 never allows `TOKEN_CREATION` |
+| ORDER P7 token creation | `L1_TOKEN_CREATION_FIX_ACTIVATION_HEIGHT` | `0` | ORDER-only; `prod-order.sh` forwards it. L0 now allows `TOKEN_CREATION` and `STABLECOIN_POLICY` from genesis (2026-12-27); the gate itself was later removed per the superseded note |
 | Genesis validators | `L0_GENESIS_VALIDATORS` | every bootstrap `<pubkey>:<amountRaw>`, comma-separated | **finding 1/4**: a seedless fresh chain cannot author its first beacon, and the first beacon confirms the first STAKE blocks. Written as genesis stake rows (no STAKE block) by `createNewStore`; identical on every node. Malformed/duplicate entries fail fast, the seed digest is persisted and checked on startup, and a fresh G5 store with an empty list fails fast instead of stalling. Empty still disables the mechanism on a gate-off/running chain |
 
 `helper/fulltest/*.yml` is the staging mesh and defaults to these §3 gate values

@@ -379,14 +379,17 @@ fresh peg-in) before the bridge is reopened.
 
 ### Token state on ORDER after the cut
 
-L0 cannot carry token creation blocks or token UTXOs: production
-`Layer0Params` excludes `BLOCKTYPE_TOKEN_CREATION`, and the L0 `GENESIS_CSV`
-path mints only BIG. ORDER genesis likewise mints only the BIG bootstrap
-distribution. Token creation blocks and their UTXOs are therefore **not**
-genesis init state; they must be recreated as normal `TOKEN_CREATION` blocks
-after the fresh ORDER chain is running.
+Neither genesis path carries token creation blocks or token UTXOs: the L0
+`GENESIS_CSV` path and ORDER bootstrap mint only BIG, and the reset tooling
+does not replay token state. Production L0 now allows
+`BLOCKTYPE_TOKEN_CREATION` and `BLOCKTYPE_STABLECOIN_POLICY` from genesis on
+the fresh image, but token creation blocks and their UTXOs are still **not**
+genesis init state; they must be created as normal post-genesis blocks.
+There is no L0 token snapshot/carryover helper; recreate any L0 token and
+stablecoin policy state explicitly after the cut if it is required.
 
-The existing snapshot helper can preserve the current non-BIG token state:
+For ORDER, the existing snapshot helper can preserve the current non-BIG token
+state:
 
 1. Before destroying the old ORDER chain, take a peer-checked snapshot from
    the old ORDER nodes:
@@ -431,7 +434,8 @@ Caveats:
 - The snapshot carries the current token metadata and unspent outputs, not
   every historical token creation block and not stablecoin policy blocks or
   security-action history. If any token depends on `BLOCKTYPE_STABLECOIN_POLICY`,
-  snapshot and reapply those policies explicitly before reopening transfers.
+  snapshot and reapply those policies explicitly before reopening transfers
+  (on L0 or ORDER, whichever hosts the token after the cut).
 - A token block must fit the maximum block size; a token with too many UTXOs
   cannot be recreated in one block and needs a different migration plan.
 - The tool requires the issuer tokenid key plus a domain authority key for

@@ -43,8 +43,8 @@ Implemented:
 Deliberate protocol metadata (kept in servercore, not L1 service logic):
 
 - `DataClassName` → `BlockType` classification remains in
-  `BlockSaveService`/`MempoolService` so L0 rejects an L1 payload instead of
-  downgrading it to TRANSFER.
+  `BlockSaveService`/`MempoolService` so L0 rejects an unallowed L1 payload
+  instead of downgrading it to TRANSFER.
 - Block-size/group metadata remains in `BlockWrap`.
 
 Goal: make `bigt-ai-servercore` chain-agnostic again. L0-only code should
@@ -144,7 +144,7 @@ Problems found in the current tree:
 | Security actions/claims/snapshots and security token policy | `l1-order-server` | Only L1-order accepts security block types |
 | Prediction engine and prediction confirmation | `l1-order-server` | Only L1-order registers the prediction executor |
 | Contract event/EVM execution SPI | `l1-order-server` (or servercore until moved) | l1-contract / l1-evm are built on l1-order |
-| Stablecoin policy support | `bigt-ai-servercore` (shared) | Used by L0Test and `bigt-ai-bridge`, not L1-only |
+| Stablecoin policy support | `bigt-ai-servercore` (shared) | Used by L0, L1-order and `bigt-ai-bridge`, not L1-only |
 | `DataClassName` → `BlockType` classification | `bigt-ai-servercore` | Protocol classification; moving it can let L0 accept a misclassified L1 tx as TRANSFER |
 
 ### Explicitly do **not** move
@@ -155,7 +155,7 @@ Problems found in the current tree:
 - Order table persistence and `getAllOpenOrdersSorted` etc.: order tables are
   created on every layer for the reward pipeline.
 - `StablecoinPolicySupport` and stablecoin handler/transfer logic: shared
-  between L0Test, L1-order and the bridge.
+  between L0, L1-order and the bridge.
 - `BlockType`/`DataClassName` classification in `BlockSaveService` /
   `MempoolService`: keep central unless an equivalent deny/classification
   guard is added first.
@@ -440,5 +440,7 @@ ITs).
 - `layer0-server` does not import any `net.bigtai.l1.*` class.
 - `l1-order-server` does not import `net.bigtai.layer0.server.*`.
 - No duplicate FQN between `bigt-ai-servercore` and `layer0-server`.
-- L0 still rejects every L1 block type; L1-order still accepts its old set.
+- L0 still rejects every L1-only block type; token creation and stablecoin
+  policy are now shared exceptions (2026-12-27). L1-order still accepts its old
+  set.
 - Full `mvn test` and the remote harness pass.

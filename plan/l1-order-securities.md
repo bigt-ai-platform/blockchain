@@ -472,8 +472,9 @@ Extend its pre-confirm check:
 
 Do not add a separate handler for `TOKEN_CREATION`; one handler per type.
 
-Risk: the current `checkFullTokenSolidity` runs on L0 too. Keep asset-class
-filtering so L0 still rejects/ignores stablecoin/equity/bond tokens as before.
+Risk: the current `checkFullTokenSolidity` runs on L0 too. L0 now allows
+stablecoins (and their policy block since 2026-12-27); keep asset-class
+filtering so L0 still rejects/ignores equity and bond tokens.
 
 ### 3.9 API and `ReqCmd`
 

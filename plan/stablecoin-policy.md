@@ -1,6 +1,6 @@
 # Stablecoin Policy & Seize — Implementation Plan (Track B)
 
-Status: **Testnet-only core slice on `L1-order`; not consensus-safe for production until the blockers in §12 are fixed.**
+Status: **Testnet-only core slice on `L0` and `L1-order` (L0 enabled 2026-12-27); not consensus-safe for production until the blockers in §12 are fixed.**
 Parent: [`plan/hkd.md`](hkd.md) §6.4 (Track B native HKD on `L1-order`).
 
 Implemented in this slice:
@@ -298,20 +298,19 @@ for `BLOCKTYPE_TRANSFER` on `L1-order`:
   (`ServiceBaseOrder.filterStablecoinPayouts`); the order's funds stay locked
   instead of rejecting the beacon.
 - Bridge: v1 rejects any `CROSSTANGLE` transaction whose value carries a
-  Track B stablecoin on **L1-order** (`L1CrosstangleHandler`), where the
-  wrapped value would be minted or burned. L0 does not carry user-issued
-  tokens, so the L0 anchor handler does not need (and no longer has) this
-  check.
+  Track B stablecoin on **L1-order** (`L1CrosstangleHandler`) and on **L0**
+  (`L0AnchorHandler`). L0 can host stablecoin token creation since 2026-12-27,
+  so both sides reject stablecoin inputs/outputs and keep the bridge BIG-only.
 - Chain scoping: a stablecoin token may only be created on a chain whose
   `getAllowedBlockTypes()` contains `BLOCKTYPE_STABLECOIN_POLICY`
   (`StablecoinPolicySupport.stablecoinCreationAllowed`, enforced in
-  `checkFormalTokenSolidity`/`checkFullTokenSolidity`). Production L0 and every
-  L1 except L1-order reject the creation itself; the L0 test chain keeps
-  allowing it for the e2e.
+  `checkFormalTokenSolidity`/`checkFullTokenSolidity`). L0 and L1-order include
+  that block type and accept the creation; every other L1 rejects it.
 - L0 handler registration is conditional: the stablecoin transfer/policy
   handlers are registered only when the node's parameters allow the policy
-  block type (today `Layer0TestParams`); production L0 keeps
-  `NoOpConfirmHandler` for TRANSFER.
+  block type. Production and test L0 now include it (2026-12-27), so both
+  register `StablecoinTransferHandler` and `StablecoinPolicyHandler`; a
+  parameter set without the policy type keeps `NoOpConfirmHandler`.
 - Mint: `TokenCreationHandler.checkPreConfirm` vetoes a paused stablecoin mint
   and any ineligible mint recipient (`mintOutputsEligible`). The first issuance
   has no policy yet and passes; reissuance is checked against the policy in
@@ -775,8 +774,8 @@ consensus blockers below are fixed.**
   locked; cancels for ineligible beneficiaries are ignored), CROSSTANGLE
   stablecoin rejection on L1-order, and mint-output eligibility.
 - **Chain scoping:** stablecoin token creation is rejected when the chain does
-  not allow `BLOCKTYPE_STABLECOIN_POLICY`; production L0 registers no
-  stablecoin handlers.
+  not allow `BLOCKTYPE_STABLECOIN_POLICY`; L0 and L1-order allow it and
+  register the stablecoin handlers.
 - **Per-token transfer batching** so a confirmation veto cannot sink unrelated
   transfers.
 - **Chain-parameter policy delay and activation:** `NetworkParameters`
