@@ -95,7 +95,8 @@ import net.bigtai.wallet.Wallet;
  *
  * <p>Properties: {@code bridge.drill.amountSat} (default one 1e14 genesis UTXO),
  * {@code bridge.drill.gapEpochs} (default 2), {@code bridge.drill.gapMaxSec}
- * (default 600), {@code bridge.drill.mintTimeoutSec} (default 1800),
+ * (default 1800; two L0 finalized epochs take ~13 min on the single-validator
+ * local stack), {@code bridge.drill.mintTimeoutSec} (default 1800),
  * {@code bridge.drill.burnTimeoutSec} (default 1800),
  * {@code bridge.drill.anchorTimeoutSec} (default 1800),
  * {@code bridge.drill.releaseTimeoutSec} (default 1800),
@@ -118,7 +119,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     private static final BigInteger AMOUNT = BigInteger.valueOf(
             Long.getLong("bridge.drill.amountSat", 100000000000000L));
     private static final int GAP_EPOCHS = Math.max(1, Integer.getInteger("bridge.drill.gapEpochs", 2));
-    private static final int GAP_MAX_SEC = Math.max(60, Integer.getInteger("bridge.drill.gapMaxSec", 600));
+    private static final int GAP_MAX_SEC = Math.max(60, Integer.getInteger("bridge.drill.gapMaxSec", 1800));
     /** The idle-gap leg pauses the L1 node; disable to re-run the round trip quickly. */
     private static final boolean PAUSE_L1 =
             Boolean.parseBoolean(System.getProperty("bridge.drill.pauseL1", "true"));
@@ -228,6 +229,13 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         if (PAUSE_L1) {
             List<ProcessHandle> l1Processes = l1Processes();
             assertFalse(l1Processes.isEmpty(), "no L1 server JVM found to pause");
+            // Compare against L0's finalized checkpoint epoch, not the L1
+            // light-client state epoch: the trusted state advances through the
+            // finality-link certificate (finalized E proves via E -> E+1), so
+            // its epoch is already E+1 and would otherwise demand three L0
+            // finality steps for a two-epoch gap.
+            long l0FinalizedBeforePause = finalizedEpoch(contextRoot);
+            long targetFinalized = l0FinalizedBeforePause + GAP_EPOCHS;
             log.info("idle gap: pausing {} L1 process(es) at trusted L0 epoch {}",
                     l1Processes.size(), stateEpochBeforePause);
             long pauseStart = System.currentTimeMillis();
@@ -236,7 +244,7 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 long deadline = pauseStart + GAP_MAX_SEC * 1000L;
                 finalizedDuringPause = finalizedEpoch(contextRoot);
                 while (System.currentTimeMillis() < deadline
-                        && finalizedDuringPause < stateEpochBeforePause + GAP_EPOCHS) {
+                        && finalizedDuringPause < targetFinalized) {
                     Thread.sleep(3000);
                     finalizedDuringPause = finalizedEpoch(contextRoot);
                 }
@@ -244,11 +252,13 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 pause(l1Processes, false);
             }
             pausedSeconds = (System.currentTimeMillis() - pauseStart) / 1000L;
-            log.info("idle gap: L1 paused {}s; L0 finalized epoch {} -> {} (target {})",
-                    pausedSeconds, stateEpochBeforePause, finalizedDuringPause,
-                    stateEpochBeforePause + GAP_EPOCHS);
-            assertTrue(finalizedDuringPause > stateEpochBeforePause,
-                    "L0 finality did not advance during the idle gap (paused " + pausedSeconds + "s)");
+            log.info("idle gap: L1 paused {}s; L0 finalized epoch {} -> {} (target {}), "
+                            + "L1 trusted L0 epoch {}",
+                    pausedSeconds, l0FinalizedBeforePause, finalizedDuringPause,
+                    targetFinalized, stateEpochBeforePause);
+            assertTrue(finalizedDuringPause >= targetFinalized,
+                    "L0 finality did not advance " + GAP_EPOCHS
+                            + " epochs during the idle gap (paused " + pausedSeconds + "s)");
         } else {
             finalizedDuringPause = finalizedEpoch(contextRoot);
             log.info("idle gap: skipped (bridge.drill.pauseL1=false); L0 finalized epoch {}",
