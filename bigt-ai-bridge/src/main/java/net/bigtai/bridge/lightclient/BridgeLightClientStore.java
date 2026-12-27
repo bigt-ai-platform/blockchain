@@ -415,12 +415,14 @@ public final class BridgeLightClientStore {
             // current/bootstrap remain available
         }
         try {
-            BridgeLightClientState boot = bootstrap(params, sourceChainId);
-            if (boot != null) {
-                candidates.add(boot);
-            }
+            // Latest review finding 2: expose every retained bootstrap
+            // checkpoint (configured segments, pinned marker and recovery
+            // history), not only the active/highest segment, so a fresh node
+            // configured with a multi-spec recovery list can fall back to the
+            // same trusted starts as an existing node.
+            candidates.addAll(trustedBootstraps(sourceChainId, params, store));
         } catch (Exception ignoredBootstrap) {
-            // no bootstrap configured
+            // no readable bootstrap configured
         }
         candidates.sort(java.util.Comparator
                 .comparingLong(BridgeLightClientState::getEpoch).reversed()

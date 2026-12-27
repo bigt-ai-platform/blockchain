@@ -499,6 +499,11 @@ class BridgeBootstrapStartupTest {
         List<BridgeLightClientState> freshBranchStates =
                 BridgeLightClientStore.bootstrapStates("L0", freshParams, fresh);
         assertEquals(0L, freshBranchStates.get(0).getEpoch());
+        assertEquals(List.of(10L, 5L, 0L),
+                BridgeLightClientStore.recentTrustedStates("L0", freshParams, fresh,
+                                BridgeLightClientStore.MAX_RECENT_TRUSTED_STATES)
+                        .stream().map(BridgeLightClientState::getEpoch).toList(),
+                "the fresh node's recent trusted states must expose every retained checkpoint");
 
         Sha256Hash cp6 = Sha256Hash.of("multi-advance-cp6".getBytes());
         Sha256Hash cp7 = Sha256Hash.of("multi-advance-cp7".getBytes());
