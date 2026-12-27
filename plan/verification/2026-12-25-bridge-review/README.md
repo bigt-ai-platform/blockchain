@@ -1465,3 +1465,42 @@ consensus acceptance rule or schema changed.
     passed when rerun alone (`mvn -B -Pcontract -pl l1-social-server -am
     -Dtest=UserdataL1Test ... test`, 3 tests, 0 failures/errors), so it is a
     full-run timing/ordering flake rather than a bridge regression.
+
+## Thirty-third pass (2026-12-27): latest review finding 1 addressed
+
+Baseline: `5b550e98e` (HEAD after the concurrent staking edits settled:
+`8302afff2`, `73471ebc6`, `951a831d3`, `a59557395`, `ad57ff1fa`, `5b550e98e`).
+No production deployment, fresh-genesis cut, image push or node reset was run
+from agent work. No consensus acceptance rule or schema changed by this pass.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** acceptance criterion 7 still unmet: full contract verification was recorded with failures | The concurrent staking edits that produced the three failures settled and committed. `8302afff2` funds `AttestationStallReproIT`'s validator at `MAX_EFFECTIVE_BALANCE` so the inactivity leak cannot reduce it below `MIN_STAKE`, and updates `GenesisGateMatrixIT` to the shared minimum churn of 4 (all four real STAKEs apply at epoch 0 plus the genesis seed = 5 rows, none churn-deferred). Targeted reruns passed: `AttestationStallReproIT#laggardVoteFarBelowChainEpochMustStillCount` and `GenesisGateMatrixIT#theWholeMatrixIsGenesisCorrectAndConvergent` -> 2 tests, 0 failures/errors; the full `l1-social-server` module -> 62 tests, 0 failures/errors including `UserdataL1Test#testSaveUserDataWithECKey`. A clean full `mvn -B -Pcontract verify` with PostgreSQL and no failure-ignore flag then passed as recorded below. |
+
+### Verification (this pass)
+
+- Full contract verification against PostgreSQL 16.9, fresh database
+  `layer0v36`, **without** `-Dmaven.test.failure.ignore=true`:
+  `DB_HOSTNAME=127.0.0.1 DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234 DB_NAME=layer0v36 mvn -B -Pcontract verify`
+  -> **BUILD SUCCESS**, 34:32 min, all 10 modules SUCCESS, **3022 tests,
+  0 failures, 0 errors, 27 skipped**: bigt-ai-core 590 (8 skipped),
+  bigt-ai-servercore 1389 + 16 IT, bigt-ai-bridge 294, layer0-server 287
+  (10 skipped) + 98 IT (1 skipped), l1-order-server 245 (8 skipped) + 3 IT,
+  l1-payment-server 4, l1-social-server 62, bigt-ai-evm 27,
+  l1-contract-server 7. (A stale 04:01 `RemoteBridgeDrillIT` surefire report,
+  excluded by the pom and not executed by this run, was excluded from the
+  report counts; Maven's own per-module summaries match the totals above.)
+- `mvn -q -DskipTests package` -> exit 0.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `helper/prod/reset-guards-test.sh` -> 84 passed, 0 failed.
+- Earlier in this pass, while the penaltysink wave was still settling, an
+  isolated worktree at `a59557395` also completed a clean
+  `mvn -B -Pcontract clean verify` against a fresh PostgreSQL database:
+  3021 tests, 0 failures, 0 errors, 27 skipped. The final result above is on
+  the settled HEAD including the later staking commits.
+- C6, C7 and C8 remain explicitly open approval/operator release gates:
+  per-L1-generation bootstrap replay, the deployed-stack
+  `RemoteBridgeDrillIT -Dbridge.drill=true` drill, and vault M-of-N
+  withholding liveness. No production cut, reset, image push or deployment
+  was performed from agent work.
