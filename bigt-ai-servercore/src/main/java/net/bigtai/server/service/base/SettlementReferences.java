@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.BlockEvaluation;
@@ -909,12 +910,45 @@ public final class SettlementReferences {
     }
 
     /**
+     * Reward-chain steps are immutable chain facts keyed by block hash: the
+     * beacon header's RewardInfo and the durable txreward row for a given hash
+     * never change. Finality/leak/stake folds repeatedly walk the same reward
+     * ancestry from each hot thread (API reads, connect, bridge poll, P2P);
+     * without memoizing one step each walk pays a full block-row read per
+     * ancestor, which on a small host turns into thousands of DB queries per
+     * call and starves the API. Successful steps only; misses and transient
+     * errors are never cached.
+     */
+    private static final ConcurrentHashMap<Sha256Hash, RewardStep> REWARD_STEP_CACHE =
+            new ConcurrentHashMap<>();
+    private static final int REWARD_STEP_CACHE_MAX = 100_000;
+
+    /** Clears the memoized reward-chain steps. Test isolation only. */
+    public static void clearRewardStepCacheForTest() {
+        REWARD_STEP_CACHE.clear();
+    }
+
+    /**
      * Resolves one reward-chain step. A pruned/archived beacon has no block
      * bytes but keeps its {@code txreward} row, which is the same chain fact;
      * using it here prevents a {@code fullpruned} node from deferring forever on
      * a boundary it has deliberately pruned.
      */
     public static RewardStep rewardStep(Sha256Hash cursor, BlockStoreInterface store)
+            throws BlockStoreException {
+        RewardStep cached = REWARD_STEP_CACHE.get(cursor);
+        if (cached != null) {
+            return cached;
+        }
+        RewardStep step = resolveRewardStep(cursor, store);
+        if (REWARD_STEP_CACHE.size() >= REWARD_STEP_CACHE_MAX) {
+            REWARD_STEP_CACHE.clear();
+        }
+        RewardStep raced = REWARD_STEP_CACHE.putIfAbsent(cursor, step);
+        return raced != null ? raced : step;
+    }
+
+    private static RewardStep resolveRewardStep(Sha256Hash cursor, BlockStoreInterface store)
             throws BlockStoreException {
         Block beacon = store.get(cursor);
         if (beacon != null) {
