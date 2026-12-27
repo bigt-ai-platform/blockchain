@@ -1,4 +1,4 @@
-ARG BIG_AI_VERSION=0.6.128
+ARG BIG_AI_VERSION=0.6.129
 
 FROM eclipse-temurin:25-jre-jammy
 
