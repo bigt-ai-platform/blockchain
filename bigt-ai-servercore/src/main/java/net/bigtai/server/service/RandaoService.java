@@ -1432,6 +1432,20 @@ public class RandaoService {
     }
 
     /**
+     * The newest beacon at or below {@code boundarySlotEpoch} on
+     * {@code ancestryAnchor}'s reward ancestry. The seat-snapshot writer uses
+     * this to locate the boundary beacon that froze the previous epoch's
+     * lease state, so seat transitions chain across branch-keyed snapshots.
+     */
+    public static Sha256Hash boundaryHashAtOrBelowSlotEpoch(net.bigtai.core.Block ancestryAnchor,
+            long boundarySlotEpoch, long slotsPerEpoch, BlockStoreInterface store) {
+        if (boundarySlotEpoch < 0 || ancestryAnchor == null || store == null) {
+            return null;
+        }
+        return boundaryHashAtEpoch(ancestryAnchor, boundarySlotEpoch, slotsPerEpoch, store);
+    }
+
+    /**
      * The newest beacon on {@code anchor}'s reward ancestry whose slot epoch is
      * at or below {@code boundaryEpoch}; null when the walk cannot get there.
      */

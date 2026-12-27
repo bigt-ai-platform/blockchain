@@ -20,19 +20,19 @@ class AncestryChurnReplayTest {
     @Test
     void aLargerActiveSetRaisesTheCap() {
         List<AncestryChurnReplay.Transition> transitions = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 5; i++) {
             byte[] pk = new byte[] { 2, (byte) i };
             transitions.add(new AncestryChurnReplay.Transition(hash("join-" + i), pk, 10, 5, true, 0L));
         }
-        // 64 pre-existing active validators (no transition of their own) -> cap 2.
+        // 64 pre-existing active validators (no transition of their own) ->
+        // the unified churn limit max(4, 64 / 65536) = 4.
         Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(transitions, 64L);
-        // Two of the three new joins fit at epoch 5; the third moves to epoch 6.
-        // The admitted pair depends on the hash order, so assert the multiset.
+        // Four joins fit at epoch 5; the fifth moves to epoch 6.
         long atFive = activations.values().stream().filter(v -> v == 0L).count();
         long atSix = activations.values().stream()
                 .filter(v -> v == 6L + StakeService.activationDelayEpochs()).count();
-        assertEquals(2, atFive, "cap 2 admits two joins at epoch 5");
-        assertEquals(1, atSix, "the third join defers to epoch 6");
+        assertEquals(4, atFive, "cap 4 admits four joins at epoch 5");
+        assertEquals(1, atSix, "the fifth join defers to epoch 6");
     }
 
     @Test
@@ -52,11 +52,13 @@ class AncestryChurnReplayTest {
         byte[] b = new byte[] { 2 };
         Map<Sha256Hash, Long> activations = AncestryChurnReplay.stakeActivations(List.of(
                 new AncestryChurnReplay.Transition(hash("a"), a, 10, 2, true, 0L),
+                new AncestryChurnReplay.Transition(hash("d"), new byte[] { 4 }, 10, 2, true, 0L),
+                new AncestryChurnReplay.Transition(hash("e"), new byte[] { 5 }, 10, 2, true, 0L),
+                new AncestryChurnReplay.Transition(hash("f"), new byte[] { 6 }, 10, 2, true, 0L),
                 new AncestryChurnReplay.Transition(hash("exit-a"), a, 11, 2, false, -1L),
                 new AncestryChurnReplay.Transition(hash("b"), b, 12, 2, true, 0L)));
-        // Per-type counters: the STAKE and EXIT caps are independent. a joins at
-        // 2, its exit applies at 2 (EXIT slot), and b (STAKE) defers to 3 because
-        // the STAKE slot is taken.
+        // Per-type counters: the STAKE and EXIT caps are independent. Four
+        // STAKE slots fill at epoch 2, so b (the fifth STAKE) defers to 3.
         assertEquals(0L, activations.get(hash("a")));
         assertEquals(3L + StakeService.activationDelayEpochs(), activations.get(hash("b")));
     }

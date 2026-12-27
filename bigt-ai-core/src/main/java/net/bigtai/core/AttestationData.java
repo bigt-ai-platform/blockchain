@@ -237,6 +237,25 @@ public class AttestationData {
         return verifySignature(params);
     }
 
+    /**
+     * Balanced-schedule authenticity: the slot is the one deterministic
+     * round-robin slot assigned to this validator in the frozen active set for
+     * the epoch seed, and the signature verifies on this chain.
+     */
+    public boolean authentic(net.bigtai.params.NetworkParameters params, byte[] epochSeed,
+            java.util.Collection<byte[]> activePubkeys) {
+        if (validatorPubkey == null) {
+            return false;
+        }
+        long spe = params.getSlotsPerEpoch();
+        long epoch = slot / Math.max(1L, spe);
+        if (slot != AttestationSchedule.assignedSlot(validatorPubkey, epoch, spe, epochSeed,
+                activePubkeys)) {
+            return false;
+        }
+        return verifySignature(params);
+    }
+
     /** The single slot of {@code epoch} at which a validator attests. */
     public static long assignedSlot(byte[] validatorPubkey, long epoch, long slotsPerEpoch) {
         byte[] seed = new byte[validatorPubkey.length + 8];
@@ -247,6 +266,16 @@ public class AttestationData {
         byte[] h = Sha256Hash.of(seed).getBytes();
         long r = ((h[0] & 0xffL) << 24 | (h[1] & 0xffL) << 16 | (h[2] & 0xffL) << 8 | (h[3] & 0xffL)) % slotsPerEpoch;
         return epoch * slotsPerEpoch + r;
+    }
+
+    /**
+     * Balanced assignment overload. The active set and epoch seed must be the
+     * frozen chain facts at the same anchor on every node.
+     */
+    public static long assignedSlot(byte[] validatorPubkey, long epoch, long slotsPerEpoch,
+            byte[] epochSeed, java.util.Collection<byte[]> activePubkeys) {
+        return AttestationSchedule.assignedSlot(validatorPubkey, epoch, slotsPerEpoch, epochSeed,
+                activePubkeys);
     }
     public long getEpoch() { return epoch; }
     public void setEpoch(long e) { this.epoch = e; }

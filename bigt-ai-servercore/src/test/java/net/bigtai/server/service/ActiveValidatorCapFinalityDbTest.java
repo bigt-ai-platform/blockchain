@@ -33,11 +33,11 @@ import net.bigtai.store.GenesisValidatorSeeds;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 
 /**
- * F2 (2026-12-25 review) acceptance evidence: with 65 funded deposits the
+ * Acceptance evidence for the 1,024-seat cap: with 1,025 funded deposits the
  * capped active set still produces the epoch-boundary beacon commitment and
- * the 64-validator denominator reaches finality. 43 votes are enough against
- * the capped 64 (3*43 > 2*64) but would fail against an uncapped 65
- * (3*43 < 2*65), so this checks the cap is what keeps finality advancing.
+ * the 1,024-validator denominator reaches finality. 683 votes clear the strict
+ * two-thirds threshold (3*683 > 2*1024), while the one waiting deposit is not
+ * counted in the denominator.
  */
 public class ActiveValidatorCapFinalityDbTest {
 
@@ -85,19 +85,25 @@ public class ActiveValidatorCapFinalityDbTest {
         store.put(anchor);
         BranchFactTestSupport.materializeSummary(anchor, store);
 
+        int max = net.bigtai.core.StakeWeights.MAX_ACTIVE_VALIDATORS;
         List<StakeRecord> seeded = new ArrayList<>();
-        for (int i = 0; i < 65; i++) {
-            PQKey key = PQKey.createNew();
-            StakeRecord record = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
-                    key.getPubKeyHash());
+        for (int i = 0; i < max + 1; i++) {
+            byte[] pubkey = new byte[32];
+            pubkey[0] = (byte) (i >>> 8);
+            pubkey[1] = (byte) i;
+            for (int j = 2; j < pubkey.length; j++) {
+                pubkey[j] = (byte) (i * 31 + j);
+            }
+            StakeRecord record = new StakeRecord(pubkey, StakeService.MIN_STAKE,
+                    java.util.Arrays.copyOf(pubkey, 20));
             record.setBlockHash(null);
-            record.setTxHash(GenesisValidatorSeeds.seedMarker(key.getPubKey()));
+            record.setTxHash(GenesisValidatorSeeds.seedMarker(pubkey));
             record.setActivatedEpoch(0);
             store.saveStakeDeposit(record);
             seeded.add(record);
         }
         List<StakeRecord> active = store.getActiveStakeDeposits(0);
-        assertEquals(64, active.size(), "the active set must stay capped at 64");
+        assertEquals(max, active.size(), "the active set must stay capped at the consensus maximum");
 
         Sha256Hash setHash = BridgeValidatorSetCommitment.hashStakeRecords(active);
         Block boundary = beacon(anchor, slots, setHash);
@@ -109,22 +115,23 @@ public class ActiveValidatorCapFinalityDbTest {
         Sha256Hash commitment = BridgeLightClientCommitments.validatorSetHashForBoundary(
                 store, 1L, anchor.getHash(), slots);
         assertEquals(setHash, commitment,
-                "the boundary commitment over a 65-deposit chain is the capped 64-validator set");
+                "the boundary commitment over 1,025 deposits is the capped 1,024-validator set");
         BridgeLightClientCommitments.CheckpointFields fields =
                 BridgeLightClientCommitments.fieldsForBoundary(store, params, 1L,
                         boundary.getHash());
         assertNotNull(fields, "F2: the boundary beacon commitment is derivable");
         assertEquals(setHash, fields.getValidatorSetHash());
-        assertEquals(64, fields.getActiveValidators().size());
+        assertEquals(max, fields.getActiveValidators().size());
 
-        // 43 votes against the capped 64-validator denominator: 3*43 > 2*64.
-        // Against an uncapped 65 it would be 129 <= 130 and finality would stall.
+        // 683 votes against the capped 1,024-validator denominator:
+        // 3*683 = 2049 > 2*1024 = 2048.
         CasperService.useAttestationPolicy(null);
         long foldChainlength = (1L + 1L) * slots - 1L;
         CasperService.IncludedVotes votes = new CasperService.IncludedVotes();
+        int quorum = (2 * max) / 3 + 1;
         int cast = 0;
         for (StakeRecord voter : active) {
-            if (cast >= 43) {
+            if (cast >= quorum) {
                 break;
             }
             AttestationData att = new AttestationData();
@@ -139,7 +146,7 @@ public class ActiveValidatorCapFinalityDbTest {
             votes.record(att, foldChainlength, boundary.getHash());
             cast++;
         }
-        assertEquals(43, cast);
+        assertEquals(683, cast);
 
         Map<Long, Sha256Hash> boundaries = new HashMap<>();
         boundaries.put(0L, genesis.getHash());
@@ -147,11 +154,11 @@ public class ActiveValidatorCapFinalityDbTest {
         CasperService.VoteFoldResult fold = CasperService.foldVotes(votes, Set.of(0L),
                 boundary.getHash(), foldChainlength, slots, store, null, boundaries);
         assertTrue(fold.justified.contains(1L),
-                "F2: finality advances on a 65-deposit chain with the capped denominator");
-        assertEquals(43, fold.chosen(1L).size());
+                "finality advances with the capped 1,024-validator denominator");
+        assertEquals(683, fold.chosen(1L).size());
         Set<String> counted = new HashSet<>(fold.chosen(1L).keySet());
-        assertTrue(counted.size() <= 64);
-        assertTrue(seeded.size() == 65);
+        assertTrue(counted.size() <= max);
+        assertTrue(seeded.size() == max + 1);
     }
 
     private Block beacon(Block parent, long chainlength, Sha256Hash setHash) throws Exception {

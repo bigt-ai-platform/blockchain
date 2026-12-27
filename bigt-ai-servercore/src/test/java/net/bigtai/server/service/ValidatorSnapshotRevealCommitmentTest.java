@@ -167,7 +167,7 @@ class ValidatorSnapshotRevealCommitmentTest {
     }
 
     private StakeRecord activeValidator() {
-        StakeRecord record = new StakeRecord(validator.getPubKey(), BigInteger.TEN,
+        StakeRecord record = new StakeRecord(validator.getPubKey(), net.bigtai.core.StakeWeights.MIN_STAKE,
                 validator.getPubKeyHash());
         record.setActivatedEpoch(0);
         record.setBlockHash(stakeBlockHash);

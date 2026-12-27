@@ -38,7 +38,9 @@ public class BridgeBootstrapSupportTest {
         String pubB = "0200000000000000000000000000000000000000000000000000000000000000b2";
         BigInteger huge = new BigInteger("123456789012345678901234567890");
         try {
-            System.setProperty(GenesisValidators.PROPERTY, pubA + ":" + huge + "," + pubB + ":7");
+            BigInteger small = StakeWeights.MIN_STAKE.add(BigInteger.valueOf(7));
+            System.setProperty(GenesisValidators.PROPERTY,
+                    pubA + ":" + huge + "," + pubB + ":" + small);
             TestParams params = new TestParams();
             String spec = BridgeBootstrapSupport.currentChainSpec(params);
             String[] parts = spec.split(":", 3);
@@ -48,7 +50,8 @@ public class BridgeBootstrapSupportTest {
             List<BridgeValidatorSetCommitment.Entry> entries = List.of(
                     new BridgeValidatorSetCommitment.Entry(Utils.HEX.decode(pubA),
                             StakeService.effectiveBalance(huge)),
-                    new BridgeValidatorSetCommitment.Entry(Utils.HEX.decode(pubB), BigInteger.valueOf(7)));
+                    new BridgeValidatorSetCommitment.Entry(Utils.HEX.decode(pubB),
+                            StakeWeights.effectiveBalance(small)));
             assertArrayEquals(BridgeValidatorSetCommitment.encode(entries),
                     Utils.HEX.decode(parts[2]));
         } finally {
@@ -67,7 +70,8 @@ public class BridgeBootstrapSupportTest {
                 if (i > 1) {
                     csv.append(',');
                 }
-                csv.append(pub).append(':').append(100 + i);
+                csv.append(pub).append(':')
+                        .append(StakeWeights.MIN_STAKE.add(BigInteger.valueOf(i)));
             }
             System.setProperty(GenesisValidators.PROPERTY, csv.toString());
             TestParams params = new TestParams();
@@ -79,8 +83,8 @@ public class BridgeBootstrapSupportTest {
                 seeds.add(seed);
             }
             List<StakeRecord> consensusSet = StakeWeights.capActiveValidators(seeds);
-            assertEquals(64, consensusSet.size(),
-                    "consensus caps the genesis active set at 64 validators");
+            assertEquals(65, consensusSet.size(),
+                    "65 configured genesis validators fit the 1,024-seat consensus maximum");
             byte[] expected = BridgeValidatorSetCommitment.encode(
                     BridgeValidatorSetCommitment.fromStakeRecords(consensusSet));
 
@@ -89,8 +93,8 @@ public class BridgeBootstrapSupportTest {
             assertEquals(UtilGeneseBlock.createGenesis(params).getHash().toString(),
                     configOnly.split(":", 3)[1]);
             assertArrayEquals(expected, Utils.HEX.decode(configOnly.split(":", 3)[2]),
-                    "65 configured genesis validators must emit the consensus-capped 64 set, "
-                            + "not throw and not emit 65 entries");
+                    "65 configured genesis validators must emit all 65 entries, "
+                            + "not throw");
 
             BlockStoreInterface store = activeSetStore(consensusSet);
             String storeBacked = BridgeBootstrapSupport.currentChainSpec(params, store);
@@ -107,7 +111,9 @@ public class BridgeBootstrapSupportTest {
         try {
             String pubA = String.format("%064x", 0xa1);
             String pubB = String.format("%064x", 0xb2);
-            System.setProperty(GenesisValidators.PROPERTY, pubA + ":100," + pubB + ":200");
+            System.setProperty(GenesisValidators.PROPERTY,
+                    pubA + ":" + StakeWeights.MIN_STAKE.add(BigInteger.valueOf(100))
+                            + "," + pubB + ":" + StakeWeights.MIN_STAKE.add(BigInteger.valueOf(200)));
             TestParams params = new TestParams();
             // Consensus says only pubA is active at genesis (for example pubB
             // exited on the branch); the endpoint must follow consensus.
@@ -216,7 +222,7 @@ public class BridgeBootstrapSupportTest {
 
     private static StakeRecord seed(String pubkeyHex, long amount) {
         StakeRecord record = new StakeRecord(Utils.HEX.decode(pubkeyHex),
-                BigInteger.valueOf(amount), new byte[0]);
+                StakeWeights.MIN_STAKE.add(BigInteger.valueOf(amount)), new byte[0]);
         record.setActivatedEpoch(0L);
         return record;
     }

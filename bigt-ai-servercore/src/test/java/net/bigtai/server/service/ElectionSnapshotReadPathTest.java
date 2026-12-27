@@ -115,9 +115,9 @@ class ElectionSnapshotReadPathTest {
         FakeStore nodeA = new FakeStore(params);
         FakeStore nodeB = new FakeStore(params);
         nodeA.active.clear();
-        nodeA.active.add(new StakeRecord(new byte[] { 1 }, BigInteger.TEN, null));
+        nodeA.active.add(active((byte) 1));
         nodeB.active.clear();
-        nodeB.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+        nodeB.active.add(active((byte) 2));
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block losing = beacon(genesis, 3 * spe, 3 * spe, 11);
@@ -137,7 +137,7 @@ class ElectionSnapshotReadPathTest {
         // stale, and A's applied stake table becomes the winner's.
         SlotService.deleteValidatorSnapshot(snapshotEpoch, losing.getHash(), 2L, nodeA.proxy());
         nodeA.active.clear();
-        nodeA.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+        nodeA.active.add(active((byte) 2));
 
         // A confirms the winner. The writer must NOT copy A's stale shared row.
         SlotService.snapshotValidatorsForEpoch(snapshotEpoch, winner.getHash(), nodeA.proxy(), spe, 2L);
@@ -176,9 +176,9 @@ class ElectionSnapshotReadPathTest {
         FakeStore nodeA = new FakeStore(params);
         FakeStore nodeB = new FakeStore(params);
         nodeA.active.clear();
-        nodeA.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+        nodeA.active.add(active((byte) 2));
         nodeB.active.clear();
-        nodeB.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+        nodeB.active.add(active((byte) 2));
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block winner = beacon(genesis, 3 * spe, 3 * spe, 41);
@@ -219,7 +219,7 @@ class ElectionSnapshotReadPathTest {
     void evidenceFromASlashingContainerUsesItsParentsBoundaryRow() throws Exception {
         FakeStore node = new FakeStore(params);
         node.active.clear();
-        node.active.add(new StakeRecord(new byte[] { 2 }, BigInteger.TEN, null));
+        node.active.add(active((byte) 2));
 
         Block genesis = UtilGeneseBlock.createGenesis(params);
         Block winner = beacon(genesis, 3 * spe, 3 * spe, 61);
@@ -256,6 +256,13 @@ class ElectionSnapshotReadPathTest {
         return b;
     }
 
+    private static StakeRecord active(byte marker) {
+        StakeRecord record = new StakeRecord(new byte[] { marker },
+                net.bigtai.core.StakeWeights.MIN_STAKE, null);
+        record.setActivatedEpoch(0L);
+        return record;
+    }
+
     private static final class FakeStore implements java.lang.reflect.InvocationHandler {
         final Map<String, byte[]> pos = new HashMap<>();
         final Map<Sha256Hash, Block> blocks = new HashMap<>();
@@ -264,7 +271,7 @@ class ElectionSnapshotReadPathTest {
 
         FakeStore(NetworkParameters params) {
             this.params = params;
-            StakeRecord r = new StakeRecord(new byte[] { 1 }, BigInteger.TEN, null);
+            StakeRecord r = active((byte) 1);
             active.add(r);
         }
 

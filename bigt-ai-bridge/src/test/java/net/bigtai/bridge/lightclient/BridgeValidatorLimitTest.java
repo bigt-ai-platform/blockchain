@@ -13,19 +13,19 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.core.BridgeValidatorSetCommitment;
 
 /**
- * H2 (2026-12-25 review): one shared validator maximum is a consensus rule, not
- * a builder heuristic. The commitment, snapshot, certificate and proof builder
- * all enforce the same 64-validator limit.
+ * The full validator-set commitment max follows the 1,024-seat consensus set.
+ * Bridge certificates must decouple their signer committee from that full set.
  */
 class BridgeValidatorLimitTest {
 
     @Test
     void everyLayerSharesTheSameValidatorMaximum() {
-        assertEquals(64, BridgeValidatorSetCommitment.MAX_VALIDATORS);
+        assertEquals(net.bigtai.core.StakeWeights.MAX_ACTIVE_VALIDATORS,
+                BridgeValidatorSetCommitment.MAX_VALIDATORS);
         assertEquals(BridgeValidatorSetCommitment.MAX_VALIDATORS,
                 ValidatorSetSnapshot.MAX_VALIDATORS);
-        assertEquals(BridgeValidatorSetCommitment.MAX_VALIDATORS,
-                BridgeProofService.MAX_SUPPORTED_VALIDATORS);
+        assertEquals(64, BridgeProofService.MAX_SUPPORTED_VALIDATORS,
+                "legacy full-list certificate path stays within its 380 KiB budget");
         assertEquals(BridgeValidatorSetCommitment.MAX_VALIDATORS,
                 BridgeCheckpointCertificate.MAX_SIGNATURES);
     }
@@ -41,10 +41,10 @@ class BridgeValidatorLimitTest {
         }
         assertThrows(IllegalArgumentException.class,
                 () -> BridgeValidatorSetCommitment.encode(entries),
-                "65 validators exceed the shared consensus maximum");
+                "MAX+1 validators exceed the full-set commitment maximum");
         assertThrows(IllegalArgumentException.class,
                 () -> ValidatorSetSnapshot.of(validators),
-                "a 65-validator snapshot can never be parsed or activated");
+                "a MAX+1 validator snapshot can never be parsed or activated");
     }
 
     @Test

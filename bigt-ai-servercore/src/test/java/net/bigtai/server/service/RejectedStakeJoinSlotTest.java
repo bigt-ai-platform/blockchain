@@ -67,9 +67,11 @@ class RejectedStakeJoinSlotTest {
         assertNotNull(state.get("postx", PosTransitionService.beaconKey(beacon, honest)));
         assertEquals(1L, PosTransitionService.churnUsedByOthers(rejected, epoch, spe, state.proxy()),
                 "only the honest applied STAKE counts");
-        assertTrue(PosTransitionService.churnDefers(
+        assertFalse(PosTransitionService.churnDefers(
                 PosTransitionService.churnUsedByOthers(rejected, epoch, spe, state.proxy()),
-                PosTransitionService.churnCap(32)));
+                PosTransitionService.churnCap(32)),
+                "one applied transition does not exhaust the unified four-slot churn budget");
+        assertTrue(PosTransitionService.churnDefers(4L, PosTransitionService.churnCap(32)));
     }
 
     @Test

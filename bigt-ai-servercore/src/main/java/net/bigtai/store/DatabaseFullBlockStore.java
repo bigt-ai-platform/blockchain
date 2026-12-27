@@ -72,7 +72,7 @@ import net.bigtai.server.service.AncestryFold;
  * 
  */
 public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
-		implements BlockStoreInterface.ValidationAncestryReader {
+		implements BlockStoreInterface.ValidationAncestryReader, StakeEligibilityReader {
 
 	/**
 	 * <p>
@@ -4041,16 +4041,16 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
  		// Without this, a stake that may still be reverted — unconfirmed, or
  		// parked by a conflict — already counts toward proposer selection,
  		// quorum and rewards, so the "active set" is not a chain fact.
- 		boolean requireConfirmed = true;
- 		List<StakeRecord> list = queryActiveStakeDeposits(currentEpoch, requireConfirmed);
- 		if (requireConfirmed && list.isEmpty()) {
- 			// Liveness: filtering must never empty the validator set, or the chain
- 			// has no proposer at all. Cold start (every deposit still unconfirmed)
- 			// and a reorg that unconfirms the last depositor both land here.
- 			net.bigtai.server.service.base.ConsensusFixMetrics.noteConfirmedStakeFallback();
- 			list = queryActiveStakeDeposits(currentEpoch, false);
- 		}
- 		return list;
+ 		return net.bigtai.core.StakeWeights.capActiveValidators(
+ 				queryActiveStakeDepositsRaw(currentEpoch, true));
+ 	}
+
+ 	@Override
+ 	public List<StakeRecord> getEligibleStakeDeposits(long currentEpoch) throws BlockStoreException {
+ 		// Same confirmation fallback as getActiveStakeDeposits, but without the
+ 		// active-seat cap: seat selection needs the complete waiting/challenger
+ 		// pool as well as the incumbents.
+ 		return queryActiveStakeDepositsRaw(currentEpoch, true);
  	}
 
 	/**
@@ -4086,26 +4086,35 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	@Override
 	public List<StakeRecord> getActiveStakeDepositsOnAncestryAtPosition(long currentEpoch, Sha256Hash anchorHash,
 			long positionBoundOverride) throws BlockStoreException {
-		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, false, null);
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, false, null,
+				true);
+	}
+
+	@Override
+	public List<StakeRecord> getEligibleStakeDepositsOnAncestry(long currentEpoch,
+			Sha256Hash anchorHash) throws BlockStoreException {
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, -1L, false, null, false);
 	}
 
 	@Override
 	public List<StakeRecord> getActiveStakeDepositsOnAncestryForValidation(long currentEpoch,
 			Sha256Hash anchorHash, net.bigtai.server.service.base.ServiceBase base)
 			throws BlockStoreException {
-		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, -1L, true, base);
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, -1L, true, base, true);
 	}
 
 	@Override
 	public List<StakeRecord> getActiveStakeDepositsOnAncestryAtPositionForValidation(long currentEpoch,
 			Sha256Hash anchorHash, long positionBoundOverride,
 			net.bigtai.server.service.base.ServiceBase base) throws BlockStoreException {
-		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, true, base);
+		return activeStakeDepositsOnAncestry(currentEpoch, anchorHash, positionBoundOverride, true, base,
+				true);
 	}
 
 	private List<StakeRecord> activeStakeDepositsOnAncestry(long currentEpoch, Sha256Hash anchorHash,
 			long positionBoundOverride, boolean allowUnconfirmedParent,
-			net.bigtai.server.service.base.ServiceBase base) throws BlockStoreException {
+			net.bigtai.server.service.base.ServiceBase base, boolean applySeatCap)
+			throws BlockStoreException {
 		BlockStoreInterface contextStore = allowUnconfirmedParent
 				? net.bigtai.server.service.base.ReferenceVerdicts.validationView(this, base) : this;
 		if (anchorHash == null) {
@@ -4366,9 +4375,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 				mutableBasePubkeys);
 		// Deterministic order: the election index is computed over this list, so
 		// every node must hand it to selectProposerForSlot in the same order.
-		// F2: ONE shared active-validator cap, applied after lifecycle filtering.
+		// F2: ONE shared active-validator derivation, applied after lifecycle
+		// filtering. The snapshot writer asks for the uncapped eligible pool.
 		// Returned in public-key order, the canonical election order.
-		return net.bigtai.core.StakeWeights.capActiveValidators(list);
+		return applySeatCap ? net.bigtai.core.StakeWeights.capActiveValidators(list) : list;
 	}
 
 	/**
@@ -5000,7 +5010,24 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		}
 	}
 
- 	private List<StakeRecord> queryActiveStakeDeposits(long currentEpoch, boolean requireConfirmed)
+ 	private List<StakeRecord> queryActiveStakeDepositsRaw(long currentEpoch, boolean requireConfirmed)
+ 			throws BlockStoreException {
+ 		// C1: a deposit counts as active only once its STAKE block is CONFIRMED.
+ 		// Without this, a stake that may still be reverted — unconfirmed, or
+ 		// parked by a conflict — already counts toward proposer selection,
+ 		// quorum and rewards, so the "active set" is not a chain fact.
+ 		List<StakeRecord> list = queryStakeDeposits(currentEpoch, requireConfirmed);
+ 		if (requireConfirmed && list.isEmpty()) {
+ 			// Liveness: filtering must never empty the validator set, or the chain
+ 			// has no proposer at all. Cold start (every deposit still unconfirmed)
+ 			// and a reorg that unconfirms the last depositor both land here.
+ 			net.bigtai.server.service.base.ConsensusFixMetrics.noteConfirmedStakeFallback();
+ 			list = queryStakeDeposits(currentEpoch, false);
+ 		}
+ 		return list;
+ 	}
+
+ 	private List<StakeRecord> queryStakeDeposits(long currentEpoch, boolean requireConfirmed)
  			throws BlockStoreException {
  		List<StakeRecord> list = new ArrayList<>();
  		String sql = "SELECT * FROM stake_deposits WHERE activated_epoch >= 0 "
@@ -5019,11 +5046,10 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
  			try (ResultSet rs = s.executeQuery()) {
  				while (rs.next()) list.add(setStakeRecord(rs));
  			}
- 		} catch (SQLException e) {
- 			throw new BlockStoreException(e);
- 		}
-		// F2: same deterministic active-validator cap as the ancestry read.
-		return net.bigtai.core.StakeWeights.capActiveValidators(list);
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+		return list;
  	}
 
 	@Override

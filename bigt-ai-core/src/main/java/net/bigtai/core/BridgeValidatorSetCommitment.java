@@ -23,14 +23,12 @@ public final class BridgeValidatorSetCommitment {
     public static final byte[] DOMAIN =
             "bigtai/validator-set/v1".getBytes(StandardCharsets.US_ASCII);
     /**
-     * H2 (2026-12-25 review): ONE shared consensus maximum for every validator
-     * set that can be committed, snapshotted or certified. A rotating bridge
-     * certificate for 64 validators already fits the 380 KiB proof budget;
-     * accepting a larger set anywhere would create a checkpoint whose link
-     * certificates can never be built. This is a consensus rule, not a builder
-     * heuristic.
+     * Maximum entries in the full canonical validator-set commitment. This is
+     * the consensus active-seat maximum (1,024), NOT a bridge signer committee
+     * size. Bridge certificates must use the full-set root plus a bounded
+     * weighted committee/sortition design instead of certifying every entry.
      */
-    public static final int MAX_VALIDATORS = 64;
+    public static final int MAX_VALIDATORS = 1_024;
 
     public static final class Entry {
         private final byte[] pubkey;

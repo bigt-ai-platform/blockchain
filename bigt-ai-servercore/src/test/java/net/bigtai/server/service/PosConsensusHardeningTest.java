@@ -478,8 +478,9 @@ public class PosConsensusHardeningTest {
 
     @Test
     public void proposerSelectionUsesCappedWeight() {
-        // Two validators: one with 1000x stake, one with 1x. Capped effective
-        // balance makes them equal, so both are selected over many slots.
+        // Two validators: one with 1000x the minimum bond, one with the minimum.
+        // The 32M BIG effective cap makes the weights 32:1 (not 1:1 and not
+        // 1000:1), so both are selected while the larger bond dominates.
         List<StakeRecord> validators = new ArrayList<>();
         validators.add(new StakeRecord(new byte[32], StakeService.MIN_STAKE.multiply(BigInteger.valueOf(1000)), null));
         validators.add(new StakeRecord(new byte[32], StakeService.MIN_STAKE, null));
@@ -496,10 +497,8 @@ public class PosConsensusHardeningTest {
                 count1++;
             }
         }
-        // With equal effective weight, both must be selected a healthy share of
-        // the time (a 1000:1 raw-weight scheme would give ~0 to validator 1).
-        assertTrue(count0 > 100, "validator 0 too rarely selected: " + count0);
-        assertTrue(count1 > 100, "validator 1 too rarely selected: " + count1);
+        assertTrue(count0 > 300, "capped large validator should dominate: " + count0);
+        assertTrue(count1 > 5, "small validator must still be selected: " + count1);
     }
 
     @Test

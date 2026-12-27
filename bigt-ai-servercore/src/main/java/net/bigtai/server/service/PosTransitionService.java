@@ -878,7 +878,7 @@ public final class PosTransitionService {
      * node defers the same blocks.
      */
     static long churnCap(long activeValidators) {
-        return Math.max(1L, activeValidators / 32L);
+        return StakeService.churnLimit(activeValidators);
     }
 
     /** F9: true when the epoch already used its join/leave slots. */

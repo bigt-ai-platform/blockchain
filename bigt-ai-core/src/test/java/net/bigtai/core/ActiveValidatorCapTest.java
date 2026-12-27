@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 class ActiveValidatorCapTest {
 
     private static StakeRecord record(int marker, long activatedEpoch) {
-        return record(marker, activatedEpoch, 32_000_000_000L);
+        return record(marker, activatedEpoch, StakeWeights.MIN_STAKE.longValue());
     }
 
     private static StakeRecord record(int marker, long activatedEpoch, long amount) {
@@ -47,7 +47,7 @@ class ActiveValidatorCapTest {
     @Test
     void extraEligibleDepositsWaitInADeterministicQueue() {
         int limit = StakeWeights.MAX_ACTIVE_VALIDATORS;
-        assertEquals(64, limit);
+        assertEquals(1024, limit);
         List<StakeRecord> eligible = new ArrayList<>();
         for (int i = 0; i < limit; i++) {
             eligible.add(record(i, 0));
@@ -104,8 +104,8 @@ class ActiveValidatorCapTest {
         for (int i = 0; i < limit - 1; i++) {
             eligible.add(record(i, 0));
         }
-        StakeRecord zeroWeight = record(200, 0, 0L);
-        StakeRecord fundedWaiter = record(201, 1, 32_000_000_000L);
+        StakeRecord zeroWeight = record(2_000, 0, 0L);
+        StakeRecord fundedWaiter = record(2_001, 1, StakeWeights.MIN_STAKE.longValue());
         eligible.add(zeroWeight);
         eligible.add(fundedWaiter);
 

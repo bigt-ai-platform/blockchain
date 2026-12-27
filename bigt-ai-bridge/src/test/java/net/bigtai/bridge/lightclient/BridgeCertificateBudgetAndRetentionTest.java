@@ -78,16 +78,40 @@ class BridgeCertificateBudgetAndRetentionTest {
             cp1 = Sha256Hash.of((tag + "-cp1").getBytes());
             root = MerkleProof.computeRoot(List.of(cp1));
             for (int i = 0; i < sourceCount; i++) {
-                PQKey key = PQKey.createNew();
-                sourceKeys.add(key);
-                sourceRecords.add(new StakeRecord(key.getPubKey(), STAKE, new byte[32]));
+                if (i < signedCount) {
+                    PQKey key = PQKey.createNew();
+                    sourceKeys.add(key);
+                    sourceRecords.add(new StakeRecord(key.getPubKey(), STAKE, new byte[32]));
+                } else if (sourceCount <= 64) {
+                    PQKey key = PQKey.createNew();
+                    sourceKeys.add(key);
+                    sourceRecords.add(new StakeRecord(key.getPubKey(), STAKE, new byte[32]));
+                } else {
+                    byte[] fake = new byte[8];
+                    fake[0] = (byte) (i >>> 24);
+                    fake[1] = (byte) (i >>> 16);
+                    fake[2] = (byte) (i >>> 8);
+                    fake[3] = (byte) i;
+                    fake[7] = 0x5a;
+                    sourceRecords.add(new StakeRecord(fake, STAKE, new byte[32]));
+                }
             }
             if (!rotate && targetCount == sourceCount) {
                 targetRecords.addAll(sourceRecords);
             } else {
                 for (int i = 0; i < targetCount; i++) {
-                    PQKey key = PQKey.createNew();
-                    targetRecords.add(new StakeRecord(key.getPubKey(), STAKE, new byte[32]));
+                    if (targetCount <= 64) {
+                        PQKey key = PQKey.createNew();
+                        targetRecords.add(new StakeRecord(key.getPubKey(), STAKE, new byte[32]));
+                    } else {
+                        byte[] fake = new byte[8];
+                        fake[0] = (byte) (i >>> 24);
+                        fake[1] = (byte) (i >>> 16);
+                        fake[2] = (byte) (i >>> 8);
+                        fake[3] = (byte) i;
+                        fake[7] = 0x6b;
+                        targetRecords.add(new StakeRecord(fake, STAKE, new byte[32]));
+                    }
                 }
             }
             ValidatorSetSnapshot builtSource = null;
@@ -262,7 +286,9 @@ class BridgeCertificateBudgetAndRetentionTest {
         assertTrue(size <= BridgeProofService.MAX_CERTIFICATE_CHAIN_BYTES,
                 "rotating certificate at 64 validators must fit the budget: " + size);
 
-        Fixture tooMany = new Fixture("f5-too-many", 65, 65, 0, false);
+        Fixture tooMany = new Fixture("f5-too-many",
+                BridgeValidatorSetCommitment.MAX_VALIDATORS + 1,
+                BridgeValidatorSetCommitment.MAX_VALIDATORS + 1, 0, false);
         BridgeLightClientException error = assertThrows(BridgeLightClientException.class,
                 () -> BridgeProofService.buildLinkCertificate("L0", 0, tooMany.cp0, 1,
                         tooMany.cp1, tooMany.params, tooMany.proxy(), false));
@@ -349,9 +375,11 @@ class BridgeCertificateBudgetAndRetentionTest {
 
     @Test
     void unsupportedValidatorSetVotesArePrunedInsteadOfRetainedForever() throws Exception {
-        Fixture f = new Fixture("h1-unsupported-set", 65, 65, 45, false);
+        Fixture f = new Fixture("h1-unsupported-set",
+                BridgeValidatorSetCommitment.MAX_VALIDATORS + 1,
+                BridgeValidatorSetCommitment.MAX_VALIDATORS + 1, 45, false);
         // The properly signed link has a voting and bridge-sidecar quorum,
-        // but its 65-validator set can never produce a certificate.
+        // but its MAX+1 validator set can never produce a certificate.
         assertThrows(BridgeLightClientException.class,
                 () -> BridgeProofService.buildLinkCertificate("L0", 0, f.cp0, 1, f.cp1,
                         f.params, f.proxy(), false));

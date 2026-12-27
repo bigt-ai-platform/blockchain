@@ -62,13 +62,14 @@ public final class BridgeProofService {
     public static final int MAX_SOURCE_MESSAGE_BYTES = 104 * 1024;
 
     /**
-     * F5b: documented maximum validator set a light-client chain supports.
-     * At 64 equal-weight validators a rotating certificate (the full next set
-     * plus the minimal 43 ML-DSA-87 signatures) is about 366 KiB, inside
-     * {@link #MAX_CERTIFICATE_CHAIN_BYTES}. Larger sets fail with a clear
-     * error instead of silently producing an over-budget certificate.
+     * Maximum validator set the legacy full-list certificate builder can fit
+     * in {@link #MAX_CERTIFICATE_CHAIN_BYTES}. The consensus set is now 1,024
+     * seats; the full-set Merkle-sum root + point-sortition certificate path
+     * (see {@code BridgeValidatorSetTree}) replaces this list certificate
+     * builder. Until that integration lands, larger active sets fail closed
+     * as permanently uncertifiable instead of producing an over-budget proof.
      */
-    public static final int MAX_SUPPORTED_VALIDATORS = BridgeValidatorSetCommitment.MAX_VALIDATORS;
+    public static final int MAX_SUPPORTED_VALIDATORS = 64;
 
     public static final String CERTIFICATE_SERVICE = "bridge_certificate";
     private static final String CERTIFICATE_PREFIX = "link_";

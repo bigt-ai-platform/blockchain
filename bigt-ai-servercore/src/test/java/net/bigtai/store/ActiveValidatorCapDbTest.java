@@ -33,11 +33,10 @@ import net.bigtai.server.service.BridgeLightClientCommitments;
 import net.bigtai.server.service.StakeService;
 
 /**
- * F2 (2026-12-25 review): the shared active-set derivation caps the validator
- * set at the consensus maximum, so a chain with more than 64 eligible deposits
- * still produces a bridge boundary commitment and advances finality. Extra
- * deposits wait deterministically and the next one activates when a place
- * opens.
+ * The shared active-set derivation caps the validator set at the 1,024-seat
+ * consensus maximum, so a chain with more than 1,024 eligible deposits still
+ * produces a bridge boundary commitment and advances finality. Extra deposits
+ * wait deterministically and the next one activates when a place opens.
  */
 public class ActiveValidatorCapDbTest {
 
@@ -83,13 +82,19 @@ public class ActiveValidatorCapDbTest {
         store.put(anchor);
         BranchFactTestSupport.materializeSummary(anchor, store);
 
+        int max = net.bigtai.core.StakeWeights.MAX_ACTIVE_VALIDATORS;
         List<StakeRecord> all = new ArrayList<>();
-        for (int i = 0; i < 65; i++) {
-            PQKey key = PQKey.createNew();
-            StakeRecord record = new StakeRecord(key.getPubKey(), StakeService.MIN_STAKE,
-                    key.getPubKeyHash());
+        for (int i = 0; i < max + 1; i++) {
+            byte[] pubkey = new byte[32];
+            pubkey[0] = (byte) (i >>> 8);
+            pubkey[1] = (byte) i;
+            for (int j = 2; j < pubkey.length; j++) {
+                pubkey[j] = (byte) (i * 31 + j);
+            }
+            StakeRecord record = new StakeRecord(pubkey, StakeService.MIN_STAKE,
+                    java.util.Arrays.copyOf(pubkey, 20));
             record.setBlockHash(null);
-            record.setTxHash(GenesisValidatorSeeds.seedMarker(key.getPubKey()));
+            record.setTxHash(GenesisValidatorSeeds.seedMarker(pubkey));
             record.setActivatedEpoch(0);
             store.saveStakeDeposit(record);
             all.add(record);
@@ -97,8 +102,8 @@ public class ActiveValidatorCapDbTest {
 
         List<StakeRecord> active = store.getActiveStakeDeposits(0);
         List<StakeRecord> onAnchor = store.getActiveStakeDepositsOnAncestry(0, anchor.getHash());
-        assertEquals(64, active.size(), "the active set must be capped at 64");
-        assertEquals(64, onAnchor.size(), "the ancestry derivation must use the same cap");
+        assertEquals(max, active.size(), "the active set must be capped at the consensus maximum");
+        assertEquals(max, onAnchor.size(), "the ancestry derivation must use the same cap");
         Set<String> activeKeys = keys(active);
         assertEquals(activeKeys, keys(onAnchor), "both shared derivations return the same set");
 
@@ -122,7 +127,7 @@ public class ActiveValidatorCapDbTest {
         String exitingKey = Utils.HEX.encode(exiting.getPubkey());
         store.updateStakeExit(exiting.getPubkey(), 100L);
         List<StakeRecord> afterExit = store.getActiveStakeDeposits(0);
-        assertEquals(64, afterExit.size());
+        assertEquals(max, afterExit.size());
         assertFalse(keys(afterExit).contains(exitingKey), "the exited validator is out");
         assertTrue(keys(afterExit).contains(Utils.HEX.encode(waiter.getPubkey())),
                 "the next queued validator activates when a place opens");

@@ -40,11 +40,12 @@ class ActivationChurnLimitTest {
 
     @Test
     void theCapScalesWithTheActiveSet() {
-        assertEquals(1L, PosTransitionService.churnCap(0));
-        assertEquals(1L, PosTransitionService.churnCap(31));
-        assertEquals(1L, PosTransitionService.churnCap(32));
-        assertEquals(2L, PosTransitionService.churnCap(64));
-        assertEquals(31L, PosTransitionService.churnCap(1000));
+        assertEquals(4L, PosTransitionService.churnCap(0));
+        assertEquals(4L, PosTransitionService.churnCap(31));
+        assertEquals(4L, PosTransitionService.churnCap(32));
+        assertEquals(4L, PosTransitionService.churnCap(64));
+        assertEquals(4L, PosTransitionService.churnCap(1000));
+        assertEquals(5L, PosTransitionService.churnCap(5L * StakeService.CHURN_LIMIT_QUOTIENT));
     }
 
     @Test

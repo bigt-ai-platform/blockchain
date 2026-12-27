@@ -42,7 +42,7 @@ import net.bigtai.store.PostgreSQLFullBlockStore;
 /**
  * F-1 (2026-12-23 review), updated by F2 (2026-12-25 review): the eligible
  * validator set is now capped at {@link net.bigtai.core.StakeWeights#MAX_ACTIVE_VALIDATORS}
- * (64) in the shared derivation. Bootstrap proposer verification must use that
+ * (1,024) in the shared derivation. Bootstrap proposer verification must use that
  * exact capped set, not a different smaller truncation: the proposer elected at
  * the last sorted index of the capped set must authenticate even when many
  * more deposits exist on chain.
@@ -113,14 +113,15 @@ public class BootstrapProposerCapDbTest {
             ByteBuffer.wrap(seed).putInt(i + 1);
             PQKey key = PQKey.fromMLDSA(seed);
             keys.add(key);
-            StakeRecord deposit = new StakeRecord(key.getPubKey(), new BigInteger("1000"), key.getPubKeyHash());
+            StakeRecord deposit = new StakeRecord(key.getPubKey(),
+                    net.bigtai.server.service.StakeService.MIN_STAKE, key.getPubKeyHash());
             deposit.setBlockHash(null);
             deposit.setActivatedEpoch(0L);
             store.saveStakeDeposit(deposit);
         }
         List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(0L, genesis.getHash());
         assertEquals(net.bigtai.core.StakeWeights.MAX_ACTIVE_VALIDATORS, active.size(),
-                "F2: the shared derivation caps the active set at 64 despite 1025 deposits");
+                "F2: the shared derivation caps the active set at the consensus maximum despite 1025 deposits");
         StakeRecord last = active.get(active.size() - 1);
         PQKey signer = keys.stream()
                 .filter(k -> Utils.HEX.encode(k.getPubKey()).equals(Utils.HEX.encode(last.getPubkey())))

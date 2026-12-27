@@ -914,7 +914,8 @@ public class SlotService {
                     .append(':').append(v.getBlockHash() == null ? ""
                             : Utils.HEX.encode(v.getBlockHash().getBytes()))
                     .append(':').append(v.getRandaoCommitment() == null ? ""
-                            : Utils.HEX.encode(v.getRandaoCommitment()));
+                            : Utils.HEX.encode(v.getRandaoCommitment()))
+                    .append(':').append(v.getLeaseEndEpoch());
         }
         return sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
     }
@@ -979,16 +980,44 @@ public class SlotService {
         // this node's confirmed-tip flags (and with no unconfirmed fallback). A
         // node that has confirmed fewer sibling blocks must not freeze a smaller
         // set for the same boundary.
-        List<StakeRecord> active = boundaryBeacon != null
-                ? store.getActiveStakeDepositsOnAncestry(boundaryChainEpoch, boundaryBeacon)
-                : store.getActiveStakeDeposits(boundaryChainEpoch);
+        List<StakeRecord> eligible;
+        if (store instanceof net.bigtai.store.StakeEligibilityReader reader) {
+            eligible = boundaryBeacon != null
+                    ? reader.getEligibleStakeDepositsOnAncestry(boundaryChainEpoch, boundaryBeacon)
+                    : reader.getEligibleStakeDeposits(boundaryChainEpoch);
+        } else {
+            // Lightweight fixture/proxy stores only expose the capped view.
+            eligible = boundaryBeacon != null
+                    ? store.getActiveStakeDepositsOnAncestry(boundaryChainEpoch, boundaryBeacon)
+                    : store.getActiveStakeDeposits(boundaryChainEpoch);
+        }
+        if (eligible == null || eligible.isEmpty()) {
+            return;
+        }
+        // Seat selection is a branch-keyed state machine: the seat/lease list
+        // frozen for epoch-1 on this ancestry is the previous state, and the
+        // eligible stake at this boundary is the candidate/incumbent input.
+        // On a cold start (or a test boundary with no prior beacon) bootstrap
+        // seats with uniform staggered leases.
+        List<StakeRecord> seated;
+        Block boundaryBlock = boundaryBeacon == null ? null : store.get(boundaryBeacon);
+        Sha256Hash previousBoundary = boundaryBlock == null ? null
+                : RandaoService.boundaryHashAtOrBelowSlotEpoch(boundaryBlock, epoch,
+                        slotsPerEpoch, store);
+        List<StakeRecord> previousSeats = previousBoundary == null ? null
+                : readFrozenSeatSnapshot(epoch - 1, previousBoundary, store);
+        if (epoch <= 0 || previousSeats == null || previousSeats.isEmpty()) {
+            seated = net.bigtai.core.StakeWeights.bootstrapSeats(epoch, eligible);
+        } else {
+            seated = net.bigtai.core.StakeWeights.deriveSeats(epoch, previousSeats, eligible);
+        }
         // Never freeze an EMPTY set: with no fallback the epoch two epochs later
         // would have no proposer for any slot, no beacons would confirm, no new
         // snapshot would be written — an unrecoverable halt.
-        if (active.isEmpty()) {
+        if (seated.isEmpty()) {
             return;
         }
-        byte[] encoded = encodeValidatorSnapshot(active);
+        byte[] encoded = encodeValidatorSnapshot(seated);
         if (boundaryBeacon != null) {
             store.savePosState("posvalidators", boundarySnapshotKey(epoch, boundaryBeacon), encoded);
         }
@@ -998,6 +1027,25 @@ public class SlotService {
         // "write once" left it stale for the evidence path. The winner's writer
         // refreshes it from chain state (second-review K6 residual).
         store.savePosState("posvalidators", "validators_" + epoch, encoded);
+    }
+
+    /**
+     * Read the exact branch-keyed seat snapshot frozen for {@code epoch}.
+     * Unlike the historical validator-set fallback this does not recompute a
+     * stateless set, because the next lease transition needs the exact
+     * incumbent lease ends from this branch. Returns null when absent.
+     */
+    private static List<StakeRecord> readFrozenSeatSnapshot(long epoch, Sha256Hash boundary,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (epoch < 0 || boundary == null) {
+            return null;
+        }
+        byte[] raw = store.getPosState("posvalidators", boundarySnapshotKey(epoch, boundary));
+        if (raw == null) {
+            // Legacy pre-chain-domain key, retained only for a warm-up row.
+            raw = store.getPosState("posvalidators", legacyBoundarySnapshotKey(epoch, boundary));
+        }
+        return raw == null ? null : decodeSnapshot(raw);
     }
 
     /**
@@ -1153,7 +1201,7 @@ public class SlotService {
                 throw new TransientCheckException(
                         "legacy validator snapshot record lacks proposer identity fields");
             }
-            if (fields.length != 4 || fields[0].isEmpty()) {
+            if ((fields.length != 4 && fields.length != 5) || fields[0].isEmpty()) {
                 throw new TransientCheckException("malformed validator snapshot record");
             }
             StakeRecord record = new StakeRecord(Utils.HEX.decode(fields[0]),
@@ -1178,6 +1226,13 @@ public class SlotService {
                             "validator snapshot commitment has invalid length " + commitment.length);
                 }
                 record.setRandaoCommitment(commitment);
+            }
+            if (fields.length == 5) {
+                try {
+                    record.setLeaseEndEpoch(Long.parseLong(fields[4]));
+                } catch (NumberFormatException e) {
+                    throw new TransientCheckException("malformed validator snapshot lease", e);
+                }
             }
             list.add(record);
         }

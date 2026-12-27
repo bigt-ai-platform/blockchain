@@ -23,6 +23,13 @@ public class StakeRecord {
     private byte[] randaoCommitment;
     private Sha256Hash blockHash;
     private Sha256Hash txHash;
+    /**
+     * Seat lease state for the active-validator snapshots. -1 means the record
+     * is not carrying a frozen seat lease (live stake rows and legacy fixture
+     * records); snapshots encode this field so seat selection is deterministic
+     * across epochs and reorgs.
+     */
+    private long leaseEndEpoch = -1;
 
     public StakeRecord() {}
 
@@ -55,10 +62,13 @@ public class StakeRecord {
     public void setBlockHash(Sha256Hash h) { this.blockHash = h; }
     public Sha256Hash getTxHash() { return txHash; }
     public void setTxHash(Sha256Hash h) { this.txHash = h; }
+    public long getLeaseEndEpoch() { return leaseEndEpoch; }
+    public void setLeaseEndEpoch(long e) { this.leaseEndEpoch = e; }
 
     @Override
     public String toString() {
         return "StakeRecord{pubkey=" + Utils.HEX.encode(pubkey)
-            + ", amount=" + amount + ", slashed=" + slashed + "}";
+            + ", amount=" + amount + ", slashed=" + slashed
+            + ", leaseEndEpoch=" + leaseEndEpoch + "}";
     }
 }

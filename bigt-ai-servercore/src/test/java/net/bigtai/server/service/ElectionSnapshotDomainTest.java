@@ -68,8 +68,14 @@ class ElectionSnapshotDomainTest {
 
     private static final class RecordingStore implements java.lang.reflect.InvocationHandler {
         final Map<String, byte[]> pos = new java.util.HashMap<>();
-        List<StakeRecord> active = List.of(
-                new StakeRecord(new byte[] { 1 }, BigInteger.TEN, null));
+        List<StakeRecord> active = List.of(activeValidator());
+        private static StakeRecord activeValidator() {
+            StakeRecord record = new StakeRecord(new byte[] { 1 },
+                    net.bigtai.core.StakeWeights.MIN_STAKE, null);
+            record.setActivatedEpoch(0L);
+            return record;
+        }
+
         long queriedEpoch = Long.MIN_VALUE;
 
         BlockStoreInterface proxy() {

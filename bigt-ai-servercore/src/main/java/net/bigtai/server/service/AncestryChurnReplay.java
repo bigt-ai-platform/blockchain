@@ -183,7 +183,7 @@ public final class AncestryChurnReplay {
     }
 
     static long cap(long activeValidators) {
-        return Math.max(1L, activeValidators / 32L);
+        return StakeService.churnLimit(activeValidators);
     }
 
     private static long activeAt(long epoch, Map<String, State> states,

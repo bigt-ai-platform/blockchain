@@ -161,10 +161,14 @@ public class StakeService {
     public static final int CORRELATION_PENALTY_MULTIPLIER = 3;
     /**
      * Rolling window (in epochs) over which concurrently-slashed stake is
-     * summed for the correlation penalty. Must be identical on every node; this
-     * is a consensus constant, not a tunable.
+     * summed for the correlation penalty. It equals the network's withdrawal
+     * delay (1,024 epochs on 8-slot mainnet, 8,192 slots), so an attacker
+     * cannot space equivocations beyond a short window and still withdraw.
+     * Derived from chain parameters, never wall-clock time.
      */
-    public static final long CORRELATION_PENALTY_WINDOW_EPOCHS = 64;
+    public static long correlationPenaltyWindowEpochs(long slotsPerEpoch) {
+        return withdrawalDelayEpochs(slotsPerEpoch);
+    }
     /**
      * Whistleblower share of the slashed penalty. Raised from 1/512 to 1/32:
      * with the correlation schedule a coordinated slash burns up to the whole
@@ -6805,7 +6809,8 @@ public class StakeService {
                 // position. `isSlashed()`/`withdrawableEpoch` are this node's
                 // applied state, so two nodes replaying at different speeds
                 // computed different penalties for the same block.
-                long windowChainlength = CORRELATION_PENALTY_WINDOW_EPOCHS * networkParameters.getSlotsPerEpoch();
+                long windowChainlength = correlationPenaltyWindowEpochs(
+                        networkParameters.getSlotsPerEpoch()) * networkParameters.getSlotsPerEpoch();
                 for (StakeRecord s : store.getAllStakeDeposits()) {
                     if (s.isRefundLock()) {
                         continue; // the refund-lock rows are not validator stake
@@ -6833,7 +6838,8 @@ public class StakeService {
                     if (!s.isSlashed() || s.isRefundLock()) {
                         continue; // the refund-lock rows are not validator stake
                     }
-                    if (currentEpoch - slashingEpochOf(s, currentEpoch) > CORRELATION_PENALTY_WINDOW_EPOCHS) {
+                    if (currentEpoch - slashingEpochOf(s, currentEpoch)
+                            > correlationPenaltyWindowEpochs(networkParameters.getSlotsPerEpoch())) {
                         continue;
                     }
                     slashedWeight = slashedWeight.add(effectiveWeight(s));
