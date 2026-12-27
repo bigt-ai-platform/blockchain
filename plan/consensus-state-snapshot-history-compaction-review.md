@@ -116,6 +116,9 @@ Housekeeping: `helper/prod/order-reset-snapshots/` and
 `helper/prod/reset-snapshots/` are untracked but not ignored, and their
 `local-test.env` files contain a `local_api_key` entry. Add both to `.gitignore`.
 
+Status note (2026-12-27): satisfied at `bfa404d11`; `.gitignore:11-12`
+contains `helper/prod/order-reset-snapshots/` and `helper/prod/reset-snapshots/`.
+
 ## Addendum: state and integration details still missing from the plan
 
 1. **Bridge/vault state is not in the snapshot component list.** The `vault`
