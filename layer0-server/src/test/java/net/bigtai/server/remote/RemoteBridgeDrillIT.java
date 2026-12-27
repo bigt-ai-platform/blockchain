@@ -46,6 +46,7 @@ import net.bigtai.response.GetBalancesResponse;
 import net.bigtai.response.GetBlockEvaluationsResponse;
 import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetOutputsResponse;
+import net.bigtai.response.GetTXRewardListResponse;
 import net.bigtai.script.Script;
 import net.bigtai.script.ScriptBuilder;
 import net.bigtai.server.data.AnchorRecord;
@@ -98,11 +99,14 @@ import net.bigtai.wallet.Wallet;
  * {@code bridge.drill.burnTimeoutSec} (default 1800),
  * {@code bridge.drill.anchorTimeoutSec} (default 1800),
  * {@code bridge.drill.releaseTimeoutSec} (default 1800),
- * {@code bridge.drill.proofRetryTimeoutMs} (default 60000). Finality lags the
- * head by about two epochs (a single-validator chain plus the epoch-boundary
- * reorg abstention), so the mint/anchor waits must span several epochs. The
- * burn spends the output this drill's own mint created, not an older output of
- * the same size from an earlier run.</p>
+ * {@code bridge.drill.proofRetryTimeoutMs} (default 60000),
+ * {@code bridge.drill.baselineEpochs} (default 3, minimum 2: unchanged
+ * finalized-epoch readings required before trusting the pre-lock supply
+ * baseline) and {@code bridge.drill.baselineTimeoutSec} (default 3600).
+ * Finality lags the head by about two epochs (a single-validator chain plus
+ * the epoch-boundary reorg abstention), so the mint/anchor waits must span
+ * several epochs. The burn spends the output this drill's own mint created,
+ * not an older output of the same size from an earlier run.</p>
  */
 public class RemoteBridgeDrillIT extends RemoteTestBase {
 
@@ -141,6 +145,13 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
      */
     private static final long PROOF_RETRY_TIMEOUT_MS = Math.max(1000L,
             Long.getLong("bridge.drill.proofRetryTimeoutMs", BridgeProofRetry.DEFAULT_TIMEOUT_MS));
+    /** Unchanged finalized-epoch readings required before trusting the pre-lock baseline. */
+    private static final int BASELINE_STABLE_EPOCHS = Math.max(2,
+            Integer.getInteger("bridge.drill.baselineEpochs",
+                    BridgeBaselineSettler.DEFAULT_REQUIRED_STABLE_L1_EPOCHS));
+    /** Bound on waiting for the pre-lock baseline to settle across delayed fee payouts. */
+    private static final int BASELINE_TIMEOUT_SEC = Math.max(600,
+            Integer.getInteger("bridge.drill.baselineTimeoutSec", 3600));
 
     @Test
     @EnabledIfSystemProperty(named = "bridge.drill", matches = "true")
@@ -596,15 +607,11 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     }
 
     private long finalizedEpoch(String baseUrl) throws Exception {
-        Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
-        Object epoch = resp.get("finalizedEpoch");
-        return epoch instanceof Number n ? n.longValue() : 0L;
+        return BridgeDrillChainInfo.fetch(baseUrl).finalizedEpoch();
     }
 
     private long chainLength(String baseUrl) throws Exception {
-        Map<?, ?> resp = json(post(baseUrl + ReqCmd.getOptimisticFinality.name(), Map.of()));
-        Object cl = resp.get("chainLength");
-        return cl instanceof Number n ? n.longValue() : 0L;
+        return BridgeDrillChainInfo.fetch(baseUrl).confirmedChainLength();
     }
 
     private long waitForFinalizedEpoch(String baseUrl, long targetEpoch) throws Exception {
@@ -615,13 +622,14 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
                 return last;
             }
             if (i > 0 && i % 30 == 0) {
-                log.info("still waiting for L0 finalized epoch {}: {} ({}s)",
-                        targetEpoch, last, i);
+                log.info("still waiting for finalized epoch {} at {}: {} ({}s)",
+                        targetEpoch, baseUrl, last, i);
             }
             Thread.sleep(3000);
         }
-        throw new IllegalStateException("L0 finalized epoch did not reach " + targetEpoch
-                + " after " + RELEASE_TIMEOUT_SEC + "s (last " + last + ")");
+        throw new IllegalStateException("finalized epoch at " + baseUrl
+                + " did not reach " + targetEpoch + " after " + RELEASE_TIMEOUT_SEC
+                + "s (last " + last + ")");
     }
 
     private List<UTXO> utxos(String baseUrl, PQKey key, boolean confirmedOnly) throws Exception {
@@ -730,38 +738,100 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
     }
 
     /**
-     * Records the settled pre-lock {@code vault - supply} gap: wait until the
-     * vault collateral and wrapped L1 supply are unchanged across finalized
-     * L0 and L1 epochs so a pending mint, reward or release cannot make the
-     * baseline lie.
+     * Records the settled pre-lock {@code vault - supply} gap. L1 fees are
+     * paid only by epoch-start beacons, and a missed epoch-start beacon defers
+     * earlier fees to a later one. The baseline is therefore accepted only
+     * after several L1 finalized epochs with unchanged vault collateral and
+     * wrapped supply and at least one confirmed epoch-start beacon after the
+     * baseline reading. A delayed payout that changes the reading replaces the
+     * baseline and restarts the wall-clock stability window.
      */
     private BridgeSupplyInvariant.Baseline measureSupplyBaseline(String vaultAddress)
             throws Exception {
         String vaultHash160 = Utils.HEX.encode(
                 Address.fromBase58(networkParameters, vaultAddress).getHash160());
-        BridgeSupplyInvariant.Baseline baseline = BridgeSupplyInvariant.baseline(
-                confirmedTokenBalance(contextRoot, vaultHash160),
-                openTokenSupply(l1Url, BIG_TOKEN_HEX));
-        for (int attempt = 0; attempt < 3; attempt++) {
-            long l0Epoch = finalizedEpoch(contextRoot);
-            long l1Epoch = finalizedEpoch(l1Url);
-            long nextL0Epoch = waitForFinalizedEpoch(contextRoot, l0Epoch + 1);
-            long nextL1Epoch = waitForFinalizedEpoch(l1Url, l1Epoch + 1);
-            BridgeSupplyInvariant.Baseline next = BridgeSupplyInvariant.baseline(
-                    confirmedTokenBalance(contextRoot, vaultHash160),
-                    openTokenSupply(l1Url, BIG_TOKEN_HEX));
-            if (next.vault().equals(baseline.vault())
-                    && next.supply().equals(baseline.supply())) {
-                log.info("bridge supply baseline settled at L0/L1 finalized epochs {}/{}: "
-                                + "vault={} wrappedSupply={} gap={}",
-                        nextL0Epoch, nextL1Epoch, next.vault(), next.supply(), next.gap());
-                return next;
+        BridgeDrillChainInfo.Snapshot l0Baseline = BridgeDrillChainInfo.fetch(contextRoot);
+        BridgeDrillChainInfo.Snapshot l1Baseline = BridgeDrillChainInfo.fetch(l1Url);
+        BigInteger vault = confirmedTokenBalance(contextRoot, vaultHash160);
+        BigInteger supply = openTokenSupply(l1Url, BIG_TOKEN_HEX);
+        BridgeBaselineSettler settler = new BridgeBaselineSettler(vault, supply,
+                l0Baseline.finalizedEpoch(), l1Baseline.finalizedEpoch(),
+                l1Baseline.confirmedChainLength(), BASELINE_STABLE_EPOCHS);
+        long deadline = System.currentTimeMillis() + BASELINE_TIMEOUT_SEC * 1000L;
+        while (!settler.settled()) {
+            if (System.currentTimeMillis() >= deadline) {
+                throw new IllegalStateException("L0 vault collateral and wrapped L1 supply "
+                        + "did not settle before the lock within " + BASELINE_TIMEOUT_SEC
+                        + "s: " + settler.describe());
             }
-            baseline = next;
+            long targetL0Epoch = settler.lastL0Epoch() + 1;
+            long targetL1Epoch = settler.lastL1Epoch() + 1;
+            waitForFinalizedEpoch(contextRoot, targetL0Epoch);
+            waitForFinalizedEpoch(l1Url, targetL1Epoch);
+            BridgeDrillChainInfo.Snapshot l0Next = BridgeDrillChainInfo.fetch(contextRoot);
+            BridgeDrillChainInfo.Snapshot l1Next = BridgeDrillChainInfo.fetch(l1Url);
+            scanConfirmedEpochStartBeacons(settler, l1Next.confirmedChainLength());
+            BigInteger nextVault = confirmedTokenBalance(contextRoot, vaultHash160);
+            BigInteger nextSupply = openTokenSupply(l1Url, BIG_TOKEN_HEX);
+            if (settler.observe(l0Next.finalizedEpoch(), l1Next.finalizedEpoch(),
+                    nextVault, nextSupply, l1Next.confirmedChainLength())) {
+                log.info("bridge supply baseline settled: {}",
+                        settler.describe());
+                return settler.baseline();
+            }
+            log.info("bridge supply baseline still settling: {}", settler.describe());
         }
-        throw new IllegalStateException("L0 vault collateral and wrapped L1 supply did not "
-                + "settle before the lock: vault=" + baseline.vault()
-                + " wrappedSupply=" + baseline.supply() + " gap=" + baseline.gap());
+        return settler.baseline();
+    }
+
+    /**
+     * Scans confirmed L1 epoch-start beacons after the current settled
+     * baseline chainlength and records the newest one.
+     */
+    private void scanConfirmedEpochStartBeacons(BridgeBaselineSettler settler,
+            long upToChainLength) throws Exception {
+        long after = settler.baselineL1ChainLength();
+        if (upToChainLength <= after) {
+            return;
+        }
+        long epochStart = L1EpochStartScan.latestConfirmedEpochStartAfter(after,
+                upToChainLength, networkParameters.getSlotsPerEpoch(),
+                this::fetchL1RewardPage, this::fetchL1Blocks);
+        if (epochStart >= 0) {
+            settler.markEpochStartBeacon(epochStart);
+        }
+    }
+
+    private GetTXRewardListResponse fetchL1RewardPage(int offset, int count)
+            throws Exception {
+        Map<String, Object> request = new HashMap<>();
+        request.put("offset", offset);
+        request.put("count", count);
+        byte[] raw = post(l1Url + ReqCmd.getAllConfirmedReward.name(), request);
+        GetTXRewardListResponse response =
+                Json.jsonmapper().readValue(raw, GetTXRewardListResponse.class);
+        if (response == null) {
+            throw new IllegalStateException("L1 getAllConfirmedReward returned no response");
+        }
+        return response;
+    }
+
+    private List<Block> fetchL1Blocks(List<String> blockHashes) throws Exception {
+        Map<String, Object> request = new HashMap<>();
+        request.put("hashHexs", blockHashes);
+        byte[] raw = post(l1Url + ReqCmd.getBlocksByHashList.name(), request);
+        GetBlockListResponse response =
+                Json.jsonmapper().readValue(raw, GetBlockListResponse.class);
+        List<Block> blocks = new ArrayList<>();
+        if (response == null || response.getBlockbytelist() == null) {
+            return blocks;
+        }
+        for (byte[] blockBytes : response.getBlockbytelist()) {
+            if (blockBytes != null) {
+                blocks.add(networkParameters.getDefaultSerializer().makeBlock(blockBytes));
+            }
+        }
+        return blocks;
     }
 
     /**

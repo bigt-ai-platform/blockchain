@@ -1187,3 +1187,60 @@ deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
   open.
 - **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
   bridge enabled until the Phase 4 decision and approvals are recorded.
+
+## Twenty-seventh pass (2026-12-27): latest review findings 1-2 addressed
+
+Baseline: `b072c6b99` plus the twenty-seventh-pass working tree. No production
+deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** `RemoteBridgeDrillIT` now always failed before locking anything because `measureSupplyBaseline` called `finalizedEpoch(l1Url)`, which posted `getOptimisticFinality` to L1; only L0's dispatcher handles that command, so L1 answered error code 100 and `OkHttp3Util.checkResponse` aborted the drill. | New test helper `BridgeDrillChainInfo` reads `finalizedEpoch` and the confirmed reward-chain length from the shared `getChainNumber` command (`GetTXRewardResponse`, including `txReward.chainLength`) for both chains. A missing `finalizedEpoch` now fails closed with a clear message instead of being treated as epoch 0. The drill's `finalizedEpoch`, `chainLength` and baseline loop all use this helper. New `BridgeDrillChainInfoTest` (3 tests) runs an in-process stub that rejects every command except `getChainNumber` with error code 100 (mirroring the L1 dispatcher), asserts epoch 42 and chain length 199 are read from `getChainNumber`, asserts a missing `finalizedEpoch` fails clearly, and accepts a valid epoch 0. Mutation: changing the helper back to `getOptimisticFinality` made all 3 tests fail (1 failure, 2 errors, error code 100); restoring it made all 3 pass. |
+| **2 (low)** the pre-lock supply baseline could settle after one unchanged finalized epoch while an earlier L1 fee was still eligible for a later epoch-start beacon, so that delayed payout could later shrink the gap and trigger a false "unbacked supply" failure. | New `BridgeBaselineSettler` accepts the baseline only after the same vault collateral and wrapped L1 supply are observed unchanged across several L1 finalized epochs (default 3, property `bridge.drill.baselineEpochs`, minimum 2) **and** at least one confirmed L1 epoch-start beacon after the baseline chainlength. A changed reading replaces the baseline and restarts the stable-epoch count. New `L1EpochStartScan` binary-searches the confirmed reward chain (`getAllConfirmedReward`) to skip to the rows after the baseline chainlength, then batch-fetches the new beacon blocks (`getBlocksByHashList`) and checks `SlotData` for `slot % slotsPerEpoch == 0`. The drill wires both helpers into `measureSupplyBaseline` with overall timeout `bridge.drill.baselineTimeoutSec` (default 3600). Tests: `BridgeBaselineSettlerTest` (5 tests: one/two epochs insufficient, missing epoch-start beacon, delayed payout resets baseline and window, unbacked baseline rejected, minimum window) and `L1EpochStartScanTest` (3 tests: newest epoch-start after the floor, old/non-start slots ignored, reward-list JSON blockHash round-trip, binary search stays under 40 requests for 1000 rows). Mutations: dropping the epoch-start requirement made 1/5 settle tests fail; lowering the stable window to one epoch made 2/5 fail; restored, all 5 pass. |
+
+### Verification (this pass)
+
+- `mvn -q -pl layer0-server -am -Dtest='BridgeDrillChainInfoTest,BridgeBaselineSettlerTest,L1EpochStartScanTest,BridgeSupplyInvariantTest' -Dsurefire.failIfNoSpecifiedTests=false test` -> initial targeted run **20 tests, 0 failures, 0 errors**; after adding the reward-list JSON test, `L1EpochStartScanTest` -> **3 tests, 0 failures, 0 errors**.
+- `mvn -q -DskipTests package` -> exit 0.
+- `mvn -B -Pcontract verify` with PostgreSQL 16.9
+  (`DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234
+  DB_NAME=layer0`) -> **BUILD SUCCESS**, 32:25 min, **2922 tests, 0 failures,
+  0 errors, 27 skipped** (counts from fresh surefire/failsafe reports):
+  - bigt-ai-core: 555 (8 skipped)
+  - bigt-ai-servercore: 1370 (1354 surefire + 16 failsafe)
+  - bigt-ai-bridge: 267
+  - layer0-server: 384 (286 surefire + 98 failsafe, 11 skipped; includes the
+    new `BridgeDrillChainInfoTest` 3, `BridgeBaselineSettlerTest` 5 and
+    `L1EpochStartScanTest` 3, plus `BridgeSupplyInvariantTest` 10)
+  - l1-order-server: 246 (243 surefire + 3 failsafe, 8 skipped)
+  - l1-payment-server: 4
+  - l1-social-server: 62
+  - bigt-ai-evm: 27
+  - l1-contract-server: 7
+- `bash helper/prod/reset-guards-test.sh` -> **84 passed, 0 failed**.
+- `bash -n` on `prod.sh`, `prod-order.sh`, `prod-social.sh`,
+  `prod-order-reset.sh`, `kafka/prod-kafka.sh`, `validators/genesis5.sh` and
+  `reset-guards-test.sh` -> OK.
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- **Not run (operator/environment):** Docker is unavailable
+  (`/var/run/docker.sock` absent) and no deployed L0/L1 stack is reachable
+  (`localhost:24089` / `localhost:24086` refused), so
+  `RemoteBridgeDrillIT` with `-Dbridge.drill=true` and the C2 attack was not
+  run. Acceptance criterion 10 remains open.
+
+### Approval record and remaining gaps
+
+- **L0 startup bootstrap check (Phase 2 C3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **C1 genesis-committed lock list (Phase 3):** implemented and retained; no
+  item-specific owner approval line has been recorded in this session.
+- **Phase 4 (per-L1-generation bootstrap replay):** remains unimplemented and
+  approval-gated; L1-only resets remain refused pending an owner decision.
+- **Deployed-stack bridge drill:** `RemoteBridgeDrillIT` with the C2 attack
+  still must be run before opening the bridge; acceptance criterion 10 remains
+  open.
+- **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
+  bridge enabled until the Phase 4 decision and approvals are recorded.
