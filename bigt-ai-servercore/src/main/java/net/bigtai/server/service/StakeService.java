@@ -791,7 +791,11 @@ public class StakeService {
             script = new Script(new byte[0]);
         }
         TransactionInput input = tx.addInput(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(), script);
-        Coin stakeOutput = utxo.getValue().subtract(Coin.FEE_DEFAULT);
+        // With the v1 fee schedule a STAKE protocol message is fee-exempt and
+        // must not silently burn the legacy flat fee. Legacy chains keep the
+        // historical stake-output amount.
+        Coin stakeOutput = networkParameters != null && networkParameters.isFeeScheduleActive()
+                ? utxo.getValue() : utxo.getValue().subtract(Coin.FEE_DEFAULT);
         tx.addOutput(stakeOutput, depositKey);
 
         // H6: prove possession of the validator key over the credentials AND

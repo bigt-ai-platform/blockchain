@@ -98,6 +98,7 @@ class MempoolFeeMarketTest {
                 () -> pool.submitTransaction(low));
         assertTrue(cause.getMessage().contains("required fee 500000"), cause.getMessage());
         assertEquals(0, pool.size());
+        assertEquals(1L, pool.getFeeRejectedCount());
 
         Funding okFunding = funding("exact-fee", 1_000_000L);
         MempoolService pool2 = mempool(params, null, okFunding);
@@ -152,6 +153,8 @@ class MempoolFeeMarketTest {
         assertEquals(1, pool.size());
         pool.submitTransaction(high);
         assertEquals(1, pool.size(), "higher fee rate should replace the low-fee pending tx");
+        assertEquals(1L, pool.getFeeEvictedCount());
+        assertEquals(2L, pool.getFeeAcceptedCount());
         List<Transaction> pending = pool.getPending();
         assertEquals(1, pending.size());
         assertEquals(high.getHash(), pending.get(0).getHash());

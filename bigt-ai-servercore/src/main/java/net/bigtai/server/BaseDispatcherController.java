@@ -254,7 +254,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			httpServletResponse.setContentLength(json.length);
 			httpServletResponse.getOutputStream().write(json);
 			httpServletResponse.getOutputStream().flush();
-		} catch (IllegalArgumentException invalid) {
+		} catch (Exception invalid) {
 			AbstractResponse resp = ErrorResponse.create(400);
 			resp.setMessage(invalid.getMessage());
 			this.outPrintJSONString(httpServletResponse, resp, watch, "feeCalculate");

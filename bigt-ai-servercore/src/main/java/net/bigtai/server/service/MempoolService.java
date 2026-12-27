@@ -145,6 +145,26 @@ public class MempoolService {
 
     private final ConcurrentHashMap<Sha256Hash, FeeInfo> feeInfos = new ConcurrentHashMap<>();
 
+    /** Lightweight fee-market observability counters (non-consensus). */
+    private final java.util.concurrent.atomic.LongAdder feeAcceptedCount =
+            new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder feeRejectedCount =
+            new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder feeEvictedCount =
+            new java.util.concurrent.atomic.LongAdder();
+
+    public long getFeeAcceptedCount() {
+        return feeAcceptedCount.sum();
+    }
+
+    public long getFeeRejectedCount() {
+        return feeRejectedCount.sum();
+    }
+
+    public long getFeeEvictedCount() {
+        return feeEvictedCount.sum();
+    }
+
     @Autowired
     private net.bigtai.server.config.ServerConfiguration serverConfiguration;
 
@@ -211,6 +231,7 @@ public class MempoolService {
             throw new VerificationException.MempoolFullException(mempoolSize.get(), max);
         }
         evictPendingForFee(victim);
+        feeEvictedCount.increment();
         log.debug("mempool full: evicted low-fee tx {} for higher-fee tx {}",
                 victim.getHash(), incoming.getHash());
     }
@@ -1144,6 +1165,9 @@ public class MempoolService {
         typeQueue.add(tx);
         mempoolSize.incrementAndGet();
         totalSubmitted.incrementAndGet();
+        if (feeMarketActive()) {
+            feeAcceptedCount.increment();
+        }
     }
 
     /**
@@ -1938,6 +1962,7 @@ public class MempoolService {
                     .isProtocolDataClass(tx.getDataClassName());
             if (requireFee && !protocolExempt
                     && feeSurplus.compareTo(breakdown.requiredFee()) < 0) {
+                feeRejectedCount.increment();
                 log.debug("fee-market reject: tx={} required={} paid={} weight={}",
                         tx.getHash(), breakdown.requiredFee(), feeSurplus, breakdown.weight());
                 throw new VerificationException.NoFeeException(
@@ -1946,6 +1971,7 @@ public class MempoolService {
                                 + " for billableWeight " + breakdown.billableWeight()
                                 + "), paid " + feeSurplus + " tx " + tx.getHash());
             }
+
         } else {
             if (!feePaid) {
                 net.bigtai.core.Coin bigInput = valueIn.get(NetworkParameters.BIGT_AI_TOKENID_STRING);

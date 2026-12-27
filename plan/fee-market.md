@@ -1,9 +1,11 @@
 # Resource-Weighted Transaction Fees and Fee Market
 
-Status: **Draft design only. No code or consensus change in this document.**
-Production L0 fee changes require explicit operator approval, one coordinated
-image, and a fresh-genesis or formally designed upgrade plan. Do not run
-production scripts from agent work.
+Status: **v1 implemented on branch `fee-market`** (policy, wallet estimator,
+`/fee/calculate`, mempool fee market, per-transaction consensus enforcement and
+resource ceilings; baseline in `plan/verification/fee-market-v1-baseline.md`).
+Production L0 fee changes still require explicit operator approval, one
+coordinated image, and a fresh-genesis or formally designed upgrade plan. Do
+not run production scripts from agent work.
 
 ## 1. Goal
 

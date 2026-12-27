@@ -24,7 +24,10 @@ class ChainClockConfigurationTest {
         Layer0Params params = new Layer0Params();
         assertEquals(12_000L, params.getSlotIntervalMs());
         assertFalse(params.isSingleProposer());
-        assertEquals(1_000L, params.getDefaultFee());
+        assertTrue(params.isFeeScheduleActive());
+        assertEquals(500_000L, params.getDefaultFee());
+        assertEquals(500_000L, params.getFeeSchedule().getBaseFee());
+        assertEquals(10_000L, params.getFeeSchedule().getFeeRatePerKb());
     }
 
     @Test

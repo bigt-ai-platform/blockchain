@@ -864,8 +864,20 @@ public class DispatcherController extends BaseDispatcherController {
 		}
 		case getBaseFee: {
 			Map<String, Object> result = new HashMap<>();
-			result.put("baseFee", feeService.getBaseFee());
-			result.put("feeDefault", Coin.FEE_DEFAULT.getValue().longValue());
+			if (networkParameters != null && networkParameters.isFeeScheduleActive()) {
+				result.put("baseFee", networkParameters.getFeeSchedule().getBaseFee());
+				result.put("feeRatePerKb", networkParameters.getFeeSchedule().getFeeRatePerKb());
+				result.put("feeDefault", networkParameters.getFeeSchedule().getBaseFee());
+				result.put("policyVersion", networkParameters.getFeeSchedule().getVersion());
+				result.put("includedWeight", networkParameters.getFeeSchedule().getIncludedWeight());
+				result.put("feeScheduleEnabled", true);
+			} else {
+				result.put("baseFee", feeService.getBaseFee());
+				result.put("feeDefault", networkParameters != null
+						? networkParameters.getDefaultFee()
+						: Coin.FEE_DEFAULT.getValue().longValue());
+				result.put("feeScheduleEnabled", false);
+			}
 			this.outPrintJSONString(httpServletResponse,
 					net.bigtai.response.GetStringResponse.create(
 							Json.jsonmapper().writeValueAsString(result)), watch, reqCmdName);
