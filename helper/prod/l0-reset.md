@@ -30,6 +30,7 @@ the reset before a container, database or topic is touched:
 | Bridge specs | `BRIDGE_BOOTSTRAP_STATES` is set. The old specs would be pinned into the new store, which would then refuse the real ones |
 | Finality pin | `POS_WEAKSUBJECTIVITYCHECKPOINT` is set. It names a block of the old chain |
 | Image | `IMAGE_TAG` is unset, or the pull fails on any host |
+| Genesis hash | The incoming image would create the same genesis hash as the first live L0 database. The reset compares `genesis-hash.sh` output with `blocks.height=0` before `cmd_down` |
 | Validator list | `GENESIS_VALIDATORS` is neither exported nor readable from the first live node. The old name `L0_GENESIS_VALIDATORS` still works |
 | Stale genesis file | `GENESIS_CSV` is empty but a host still has `/data/l0-genesis.csv`, which would become the new genesis. Remove it on every host, or set `ALLOW_STALE_GENESIS=true` to keep it on purpose |
 | Genesis agreement | The local `GENESIS_CSV` is missing or does not match `GENESIS_EXPECTED_SHA256`, or kept files differ between hosts |
@@ -104,14 +105,28 @@ cannot be used, so do not start until all three pass:
       It compares the hash with `EXPECTED_GENESIS` in `genesis-2of3.env`. If the
       validator list, vault scripts, anchor signers or genesis tag changed since
       that record was written, first update the record from the next gate.
+      `prod.sh up` now inherits `GENESIS_VALIDATORS` from the live container (or
+      a peer), so every subsequent start keeps the list unless you change it
+      deliberately with `ALLOW_GENESIS_CHANGE=true`.
 - [ ] **The new genesis hash differs from the old one.** The genesis time is a
       constant, so the same inputs give the **same hash**. Old blocks and old
       signed payouts would then be valid on the new chain, and the ORDER and
       SOCIAL resets would refuse after L0 is already gone. Predict the new hash:
 
       ```bash
-      GENESIS_KEYDIR=<dir> GENESIS_VALIDATORS='<list>' helper/prod/genesis-payout.sh genesis
+      GENESIS_VALIDATORS='<list>' helper/prod/genesis-hash.sh
+      # a chain cut from a genesis CSV must pass that file too:
+      GENESIS_VALIDATORS='<list>' L0_GENESIS_CSV=<csv> helper/prod/genesis-hash.sh
+      # `GENESIS_KEYDIR=<dir> GENESIS_VALIDATORS='<list>' helper/prod/genesis-payout.sh genesis`
+      # prints the same code-default hash after checking the ceremony keys.
       ```
+
+      `prod.sh reset` runs the same comparison automatically and refuses
+      before `cmd_down` if the hashes match. Build the incoming image's jar
+      (`mvn -q package -DskipTests -am -pl layer0-server`) first; the reset
+      fails closed if the predictor cannot run. With
+      `ALLOW_STALE_GENESIS=true` the reset reads the kept `/data/l0-genesis.csv`
+      into the prediction, because `start_one` will mount those bytes.
 
       Read the old hash from an L0 database. Images without
       `getBridgeBootstrapState` cannot report it over HTTP:
@@ -124,7 +139,8 @@ cannot be used, so do not start until all three pass:
       Record it for step 4. If the two are equal, stop. `genesisTag()` in
       `NetworkParameters` must change first, which is a new image and needs its
       own approval. A chain cut from a genesis CSV has a different hash than
-      this tool predicts.
+      the code-default prediction; pass `L0_GENESIS_CSV=<csv>` to
+      `genesis-hash.sh` for that case.
 - [ ] **Every L0 store outside `topology.env` has an owner and a plan.** The
       script resets only the nodes from `prod.sh nodes`. External validators
       (`addnode.sh`) must wipe and rejoin. Local observers need
@@ -241,6 +257,8 @@ Read the spec from each fresh L1 chain with `getBridgeBootstrapState` (body
 `{}`), then restart L0 with one entry per L1:
 
 ```bash
+# GENESIS_VALIDATORS is inherited from the live container when omitted; set the
+# same list explicitly if your shell/env holds a different value
 env -u GENESIS_CSV \
 IMAGE_TAG=<same tag as step 2> \
 GENESIS_VALIDATORS='<same list as step 2>' \
@@ -248,10 +266,11 @@ BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
   helper/prod/prod.sh up
 ```
 
-- **`GENESIS_VALIDATORS` is required here.** Unlike `reset`, and unlike the
-  ORDER and SOCIAL scripts, `prod.sh up` does not read it from the live
-  container. With an empty value the restarted node refuses to start:
-  `genesis validator configuration does not match this chain`.
+- **`GENESIS_VALIDATORS` is inherited from the live container** (or a peer)
+  when not exported, and a different value than a peer is refused with
+  `GENESIS_VALIDATORS differs from ...`. Keep the explicit
+  `GENESIS_VALIDATORS='<same list as step 2>'` line above if your shell/env
+  holds a different value; it stays part of the genesis hash.
 - **`GENESIS_CSV` must not be the payout CSV.** `up` would install that file as
   the genesis distribution on every host. For a chain that was cut from a CSV,
   keep using that same genesis file.
