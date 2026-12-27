@@ -11,7 +11,7 @@ Related: [`reset-order.md`](reset-order.md) (ORDER), [`prod.md`](prod.md)
 
 | Phase | Action | Continue when |
 |---|---|---|
-| Prepare | Backups, old L0 hash, saved node config, ORDER token snapshot (§3 step 1) | Backups restore-verified, secrets saved |
+| Prepare | Ceremony keys, new genesis hash, backups, saved node config, ORDER token snapshot (§3 step 1) | Keys proven, new hash differs from old, backups restore-verified |
 | L0 cut | `prod.sh reset --yes` (§3 step 2) | All nodes healthy, finalized length growing |
 | Fund | Payout ceremony (§6), then bond the seed validators (§3 step 3) | `verify` exits 0, real bonds confirmed |
 | L1 cuts | `prod-order.sh reset`, `prod-social.sh reset` (§3 step 4) | Both chains finalizing |
@@ -88,6 +88,50 @@ keys). A value exported for L0 silently becomes the ORDER or SOCIAL value.
 
 ### Step 1: Prepare (nothing is destroyed yet)
 
+**Go/no-go gates.** Failing any of these after the cut leaves a chain that
+cannot be used, so do not start until all three pass:
+
+- [ ] **You hold at least 2 of the 3 ceremony seeds**, and they match
+      `MainNetParams.genesisPub` in the image. Earlier runbooks said to destroy
+      them after a payout. Without them the entire new supply is unspendable.
+      Build from the image's commit, then run (`GENESIS_KEYDIR` is wherever the
+      `genesis-*.env` files are):
+
+      ```bash
+      GENESIS_KEYDIR=<dir> GENESIS_VALIDATORS='<list>' helper/prod/initprodtest.sh check
+      ```
+
+      It compares the hash with `EXPECTED_GENESIS` in `genesis-2of3.env`. If the
+      validator list, vault scripts, anchor signers or genesis tag changed since
+      that record was written, first update the record from the next gate.
+- [ ] **The new genesis hash differs from the old one.** The genesis time is a
+      constant, so the same inputs give the **same hash**. Old blocks and old
+      signed payouts would then be valid on the new chain, and the ORDER and
+      SOCIAL resets would refuse after L0 is already gone. Predict the new hash:
+
+      ```bash
+      GENESIS_KEYDIR=<dir> GENESIS_VALIDATORS='<list>' helper/prod/genesis-payout.sh genesis
+      ```
+
+      Read the old hash from an L0 database. Images without
+      `getBridgeBootstrapState` cannot report it over HTTP:
+
+      ```bash
+      docker exec <pg-container> psql -U root -d <db> -tAc \
+        "SELECT encode(hash,'hex') FROM blocks WHERE height=0"
+      ```
+
+      Record it for step 4. If the two are equal, stop. `genesisTag()` in
+      `NetworkParameters` must change first, which is a new image and needs its
+      own approval. A chain cut from a genesis CSV has a different hash than
+      this tool predicts.
+- [ ] **Every L0 store outside `topology.env` has an owner and a plan.** The
+      script resets only the nodes from `prod.sh nodes`. External validators
+      (`addnode.sh`) must wipe and rejoin. Local observers need
+      `prod-observer.sh reset --yes` after the cut.
+
+Then prepare:
+
 - [ ] Announce the window, and stop peg-ins, peg-outs and deposits.
 - [ ] Check the target list with `prod.sh nodes`, `prod-order.sh nodes` and
       `prod-social.sh nodes`. Hosts and database names come from `topology.env`
@@ -112,17 +156,11 @@ keys). A value exported for L0 silently becomes the ORDER or SOCIAL value.
       ssh <user>@<host> "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <container>" > <container>.env
       ```
 
-- [ ] Record the old L0 genesis hash, which is the second `:`-separated field:
-
-      ```bash
-      curl -fsS -X POST <L0 API>/getBridgeBootstrapState \
-        -H 'Content-Type: application/json' -d '{}'
-      ```
-
 - [ ] Record L0's `GENESIS_VALIDATORS` value. It is part of the genesis hash
       and is needed again in step 5 and on every later L0 deploy.
 - [ ] If ORDER tokens must survive, take the token snapshot now (§5).
-- [ ] Run `helper/prod/initprodtest.sh check` and prepare the payout CSV (§6).
+- [ ] Prepare the payout CSV (§6), and move any old `genesis-payout.progress` out
+      of the key directory.
 - [ ] Clear stale variables, including from any env file you source:
       `unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT GENESIS_CSV`
 
@@ -189,6 +227,13 @@ IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes
   wallet needs payout funds first. To do it separately, set
   `ORDER_INIT_PEGIN=0` and run `prod-order.sh init-setup` later.
 - If L0 is not at `https://eu1.bigtangle.org`, set `BRIDGE_L0_URL`.
+- L1 seed validators also start with configured stake only. Bond each one with
+  `stakeDeposit` on its own node, as in step 3, using its
+  `L1_BOOTSTRAP_PUBKEYS` output.
+- After every L1 validator has signed (§3b), run
+  `IMAGE_TAG=<tag> helper/prod/prod-order.sh up` and
+  `IMAGE_TAG=<tag> helper/prod/prod-social.sh up` to remove the duty-migration
+  properties.
 
 ### Step 5: Give L0 the new L1 specs
 
@@ -473,8 +518,12 @@ section.
 - Tool: `helper/prod/genesis-payout.sh`. Target node: `L0_URL` (default
   `https://eu1.bigtangle.org`).
 - Offline verifier: `helper/prod/initprodtest.sh check`.
-- Keys: `/home/jcui/validators/genesis-{0,1,2}.env` (seeds, chmod 600, never
-  commit). Public record: `genesis-2of3.env` in the same directory.
+- Keys: `genesis-{0,1,2}.env` (seeds, chmod 600, never commit) and the public
+  record `genesis-2of3.env`. The scripts default to `/home/jcui/validators`.
+  `prod.md` §11 lists `/home/jcui/keys/validators`. Set `GENESIS_KEYDIR` to the
+  directory that really holds them.
+- Pass `GENESIS_VALIDATORS='<L0 list>'` to every call. It is part of the genesis
+  hash, and without it `preflight` aborts with "wrong chain".
 
 > **`GENESIS_CSV` has two meanings.** For `genesis-payout.sh` it is the payout
 > list. For `prod.sh` it is the genesis distribution. If the payout value is
@@ -517,9 +566,14 @@ section.
       value (confirmed BIG). Only then bond the validators (§3 step 3) and
       continue with the L1 cuts. (`initprodtest.sh e2e --yes`
       runs preflight→payout→verify as one logged strict pass.)
-- [ ] Destroy the genesis seeds after a green verify (any leftover change
-      was already swept into later batches - the final batch carries none).
-      Until destruction, the 2 seed files in use control the remaining supply.
+- [ ] **Check for leftover supply before touching the seeds.** If the CSV sum
+      plus fees is below the total, the last batch returns the rest to the
+      ceremony multisig (`CHANGE_SAT` in `preflight`, `REMAINING_SAT` after
+      `payout`). Destroying the seeds then burns it permanently. Either add a
+      treasury row so that `CHANGE_SAT=0`, or keep the seeds.
+- [ ] Destroy the seeds only when nothing remains in the multisig **and** the
+      next cut will use a new `genesisPub`. A later reset with the same
+      `genesisPub` needs these same seeds.
 
 Never run the payout against a chain whose genesis you have not verified.
 
@@ -531,9 +585,11 @@ Never run the payout against a chain whose genesis you have not verified.
 - [ ] `prod.sh status`: every node running, API, readiness, chain and HTTPS up.
 - [ ] Every node reports the same genesis hash, and it is not the old one.
 - [ ] Finalized length (`getChainNumber`) keeps growing.
-- [ ] Payout complete: `verify` exits 0, ceremony seeds destroyed.
+- [ ] Payout complete: `verify` exits 0, and leftover supply is accounted for
+      before any seed is destroyed (§6).
 - [ ] Every seed validator has a real confirmed bond and is attesting.
-- [ ] Duty-migration properties are gone from every container (§3b).
+- [ ] Duty-migration properties are gone from every L0 container (§3b).
+- [ ] External validators and observers are on the new genesis.
 - [ ] Required L0 tokens and policies are recreated (§5).
 
 **L1**
@@ -541,6 +597,8 @@ Never run the payout against a chain whose genesis you have not verified.
       new genesis, finalizing, no restart loop.
 - [ ] No continuing `Peg-in polling failed` or `Anchor watcher failed`
       warnings, and no `duplicate kafka consumerIdSuffix` error.
+- [ ] Every L1 seed validator has a real confirmed bond.
+- [ ] Duty-migration properties are gone from every L1 container (§3b).
 - [ ] Required ORDER tokens are recreated and verified (§5).
 
 **Bridge**
