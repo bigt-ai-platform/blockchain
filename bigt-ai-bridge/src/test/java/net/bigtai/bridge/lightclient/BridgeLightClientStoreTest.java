@@ -175,6 +175,49 @@ public class BridgeLightClientStoreTest {
     }
 
     @Test
+    public void emptyChainVerificationStillBindsTheExpectedConfirmedRoot() throws Exception {
+        PQKey a = PQKey.createNew();
+        ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));
+        Sha256Hash checkpoint0 = Sha256Hash.of("c3-root-cp0".getBytes());
+        TestParams params = new TestParams();
+        params.setBridgeBootstrapStates(Map.of("L0", "0:" + checkpoint0 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        Sha256Hash cp1 = Sha256Hash.of("c3-root-cp1".getBytes());
+        Sha256Hash cp2 = Sha256Hash.of("c3-root-cp2".getBytes());
+        Sha256Hash root1 = Sha256Hash.of("c3-root-r1".getBytes());
+        Sha256Hash root2 = Sha256Hash.of("c3-root-r2".getBytes());
+        Sha256Hash wrongRoot = Sha256Hash.of("c3-root-wrong".getBytes());
+        BridgeLightClientState state1 = new BridgeLightClientState("L0", 1, cp1, root1, set);
+        BridgeLightClientState state2 = new BridgeLightClientState("L0", 2, cp2, root2, set);
+        BridgeLightClientStore.apply("L0", state1, Sha256Hash.of("c3-a1".getBytes()), store);
+        BridgeLightClientStore.apply("L0", state2, Sha256Hash.of("c3-a2".getBytes()), store);
+
+        // The matched state is the persisted history row: the expected root
+        // must still bind it, while ZERO_HASH keeps the "not supplied" meaning.
+        assertThrows(BridgeLightClientException.class, () -> BridgeLightClientStore
+                .verifyChainTo("L0", List.of(), 1, cp1, wrongRoot, params, store),
+                "an empty chain must reject a mismatched expected confirmed-block root");
+        assertEquals(state1, BridgeLightClientStore.verifyChainTo("L0", List.of(), 1, cp1,
+                root1, params, store));
+        assertEquals(state1, BridgeLightClientStore.verifyChainTo("L0", List.of(), 1, cp1,
+                Sha256Hash.ZERO_HASH, params, store));
+
+        // The current-state path is bound the same way.
+        assertThrows(BridgeLightClientException.class, () -> BridgeLightClientStore
+                .verifyChainTo("L0", List.of(), 2, cp2, wrongRoot, params, store));
+        assertEquals(state2, BridgeLightClientStore.verifyChainTo("L0", List.of(), 2, cp2,
+                root2, params, store));
+
+        // A bootstrap (epoch 0, zero confirmed root) refuses a non-zero root.
+        assertThrows(BridgeLightClientException.class, () -> BridgeLightClientStore
+                .verifyChainTo("L0", List.of(), 0, checkpoint0, wrongRoot, params, store));
+        assertEquals(0, BridgeLightClientStore.verifyChainTo("L0", List.of(), 0, checkpoint0,
+                Sha256Hash.ZERO_HASH, params, store).getEpoch());
+    }
+
+    @Test
     public void applyRejectsBackwardsAndSameEpochCheckpointSwitch() throws Exception {
         PQKey a = PQKey.createNew();
         ValidatorSetSnapshot set = ValidatorSetSnapshot.of(List.of(entry(a, 10)));

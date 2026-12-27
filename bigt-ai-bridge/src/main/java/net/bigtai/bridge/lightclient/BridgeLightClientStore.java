@@ -366,23 +366,33 @@ public final class BridgeLightClientStore {
             throw new BridgeLightClientException("invalid expected bridge checkpoint");
         }
         if (certificates == null || certificates.isEmpty()) {
+            BridgeLightClientState matched = null;
             BridgeLightClientState current = current(sourceChainId, params, store);
             if (current.getEpoch() == expectedEpoch
                     && current.getCheckpointHash().equals(expectedCheckpoint)) {
-                return current;
+                matched = current;
             }
-            BridgeLightClientState boot = bootstrap(params, sourceChainId);
-            if (boot != null && boot.getEpoch() == expectedEpoch
-                    && boot.getCheckpointHash().equals(expectedCheckpoint)) {
-                return boot;
+            if (matched == null) {
+                BridgeLightClientState boot = bootstrap(params, sourceChainId);
+                if (boot != null && boot.getEpoch() == expectedEpoch
+                        && boot.getCheckpointHash().equals(expectedCheckpoint)) {
+                    matched = boot;
+                }
             }
-            BridgeLightClientState history = history(sourceChainId, expectedEpoch,
-                    expectedCheckpoint, store);
-            if (history != null) {
-                return history;
+            if (matched == null) {
+                matched = history(sourceChainId, expectedEpoch, expectedCheckpoint, store);
             }
-            throw new BridgeLightClientException(
-                    "empty certificate chain does not match any trusted checkpoint");
+            if (matched == null) {
+                throw new BridgeLightClientException(
+                        "empty certificate chain does not match any trusted checkpoint");
+            }
+            // C3 (2026-12-26 review): an empty certificate chain is an assertion
+            // about an already-trusted state, so it must still bind the expected
+            // confirmed-block root when the caller supplied one. Otherwise a
+            // root-substituting caller could accept a proof for a different
+            // confirmed set.
+            requireExpectedRoot(matched, expectedRoot, "empty certificate chain target");
+            return matched;
         }
         BridgeLightClientState target = verifyChain(sourceChainId, certificates, params, store);
         if (target.getEpoch() != expectedEpoch
@@ -390,12 +400,25 @@ public final class BridgeLightClientStore {
             throw new BridgeLightClientException(
                     "certificate chain target does not match the expected checkpoint");
         }
-        if (expectedRoot != null && !Sha256Hash.ZERO_HASH.equals(expectedRoot)
-                && !target.getConfirmedBlocksRoot().equals(expectedRoot)) {
-            throw new BridgeLightClientException(
-                    "certificate chain target does not match the confirmed-block root");
-        }
+        requireExpectedRoot(target, expectedRoot, "certificate chain target");
         return target;
+    }
+
+    /**
+     * C3: every verifier that receives an expected confirmed-block root must
+     * enforce it, including paths where no certificate is replayed. A zero or
+     * absent expected root keeps the legacy "root not supplied" meaning.
+     */
+    private static void requireExpectedRoot(BridgeLightClientState state,
+            Sha256Hash expectedRoot, String what) throws BridgeLightClientException {
+        if (expectedRoot == null || Sha256Hash.ZERO_HASH.equals(expectedRoot)) {
+            return;
+        }
+        if (state == null || state.getConfirmedBlocksRoot() == null
+                || !expectedRoot.equals(state.getConfirmedBlocksRoot())) {
+            throw new BridgeLightClientException(what
+                    + " does not match the confirmed-block root");
+        }
     }
 
     /**

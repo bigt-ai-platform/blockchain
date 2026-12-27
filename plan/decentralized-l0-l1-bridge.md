@@ -264,6 +264,12 @@ verifier/consensus layer).
   trusted checkpoint.** Once the trusted checkpoint is older than the
   withdrawal delay, a proof can no longer safely start from it; the operator
   must supply a new bootstrap/checkpoint instead of an unbounded chain walk.
+  Since the twenty-eighth pass (C5) the source chain's
+  `getBridgeBootstrapState` derives a recovery checkpoint spec in the existing
+  format with `{"latestFinalized":true}` or `{"epoch":N}`
+  (`epoch:checkpointHash:validatorSetHex`). Receiver bootstrap root semantics
+  are unchanged (`ZERO_HASH`): a proof starting at the bootstrap checkpoint
+  must finalize a later epoch, never the bootstrap epoch itself.
 
 ### Review fixes (2026-12-25, fifth pass — partial, pending decisions)
 
@@ -726,3 +732,26 @@ deployment, fresh-genesis cut or multi-node drill was run from agent work.
   remains approval-gated and unimplemented; L1-only resets remain refused.
   `RemoteBridgeDrillIT` with the C2 attack still must pass on a deployed stack
   before the bridge opens.
+
+### Review fixes (2026-12-27, twenty-eighth pass: connect review C1-C5 fixed; C6-C8 open)
+
+Baseline: `9e21ac25d` plus this pass's working tree. No production
+deployment, fresh-genesis cut, image push or node reset was run from agent
+work. No consensus acceptance rule or schema changed.
+
+| Finding | Fix | Tests / mutation evidence |
+|---|---|---|
+| **C1** endpoint `confirmed` flags gated light-client verification | `AnchorWatcherService.watchAnchors` verifies every candidate in light-client mode (confirmed rows first, then unconfirmed newest-first, bounded to 16 unconfirmed checks per pass with a rotation cursor), adopts only on `VERIFIED`, and records the verified row as locally confirmed. `BridgeService.processPegInFromL0` skips `!output.isConfirmed()` only on the legacy path; light-client mints are gated by `fetchVerifiedL0Proof` plus the existing block/value/chain checks. | `AnchorWatcherLightClientTest` (3), `BridgeLightClientProducerTest` C1 cases (3). Mutations: restoring the watcher skip fails 2/3; restoring the peg-in skip fails 3/5. |
+| **C2** producers verified against node-local state | `BridgeService` derives `branchIssuanceStates` at the current confirmed beacon (`bridgeBranchStates`) and verifies `postLightClientUpdate` / `fetchVerifiedL0Proof` candidates with the shared `verifyFinalizedFromStates` (recent-start window + branch-conflict rejection), bounded newest-first candidate starts inside the window. An update must strictly advance the branch latest; the local `current` row is no longer consulted. | `BridgeLightClientProducerTest` orphaned-local-current cases: update and mint both pass L1 `checkFull`. Mutation reverting `bridgeBranchStates` to `recentTrustedStates` fails 2/5. |
+| **C3** `verifyChainTo` empty-chain path ignored `expectedRoot` | Empty-chain matches (current/bootstrap/history) now go through `requireExpectedRoot`; a non-zero expected root must equal the matched state's `confirmedBlocksRoot`. The non-empty path shares the helper. Audit: `verifyFinalizedFrom`, `verifyFinalizedFromStates`, `verifyConfirmedFromStates` and `verifyFinalizedChain` enforce the supplied root on the finality link. | `BridgeLightClientStoreTest#emptyChainVerificationStillBindsTheExpectedConfirmedRoot` (history, current, bootstrap; zero-root compatibility). Mutation removing the empty-path check fails it. |
+| **C4** bootstrap spec derivation differed from consensus | `BridgeBootstrapSupport.currentChainSpec(params, store)` reads the store-backed genesis active set (`getActiveStakeDepositsOnAncestryAtPosition` at genesis) and encodes it via `BridgeValidatorSetCommitment.fromStakeRecords`; the config-only fallback builds seed records and applies `StakeWeights.capActiveValidators` before encoding. `BaseDispatcherController.getBridgeBootstrapState` passes the store. | `BridgeBootstrapSupportTest`: 65 configured validators match the consensus-capped 64 set; the store-backed set follows consensus, not raw configuration; the existing raw-weight test is unchanged. Mutations: dropping the cap throws `too many validators: 65`; ignoring the store fails the store-backed case. |
+| **C5** no recovery bootstrap beyond epoch 0 | `BridgeBootstrapSupport.checkpointSpec` derives `epoch:checkpointHash:validatorSetHex` for an existing checkpoint from the boundary reward and `activeValidatorsForBoundary`, verifying the committed `validatorSetHash`. `specForRequest` keeps `{}`/empty body as the epoch-0 genesis spec and accepts `{"epoch":N}` or `{"latestFinalized":true}` (`CasperService.finalizedAnchorOnAncestry`). Receivers keep zero-root bootstrap semantics; proofs starting there finalize a later epoch. | `BridgeBootstrapSupportTest#checkpointSpecDerivesCheckpointHashAndValidatorSetInExistingFormat`; `BridgeCheckpointBootstrapRecoveryTest` (fresh light client verifies a proof starting at epoch 5, bootstrap root is zero, finalizing the bootstrap epoch itself fails). Mutation reverting epoch > 0 to the genesis spec fails the derivation test. |
+
+**C6/C7/C8 remain open (not changed in this pass):** Phase 4
+per-L1-generation bootstrap replay is still approval-gated and unimplemented;
+L1-only resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with
+the C2 attack has not been run (no agent deployment). Vault M-of-N operators
+can still withhold releases (liveness limit; separate keyless vault design).
+
+Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
+(twenty-eighth pass).

@@ -2,17 +2,31 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.lang.reflect.Proxy;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
 import net.bigtai.core.BridgeValidatorSetCommitment;
 import net.bigtai.core.GenesisValidators;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.StakeWeights;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.params.TestParams;
+import net.bigtai.store.BlockStoreInterface;
 
 public class BridgeBootstrapSupportTest {
 
@@ -37,11 +51,220 @@ public class BridgeBootstrapSupportTest {
             assertArrayEquals(BridgeValidatorSetCommitment.encode(entries),
                     Utils.HEX.decode(parts[2]));
         } finally {
-            if (previous == null) {
-                System.clearProperty(GenesisValidators.PROPERTY);
-            } else {
-                System.setProperty(GenesisValidators.PROPERTY, previous);
-            }
+            restoreGenesisValidators(previous);
         }
+    }
+
+    @Test
+    public void moreThanSixtyFourConfiguredGenesisValidatorsProducesConsensusCappedSnapshot()
+            throws Exception {
+        String previous = System.getProperty(GenesisValidators.PROPERTY);
+        try {
+            StringBuilder csv = new StringBuilder();
+            for (int i = 1; i <= 65; i++) {
+                String pub = String.format("%064x", i);
+                if (i > 1) {
+                    csv.append(',');
+                }
+                csv.append(pub).append(':').append(100 + i);
+            }
+            System.setProperty(GenesisValidators.PROPERTY, csv.toString());
+            TestParams params = new TestParams();
+
+            List<StakeRecord> seeds = new ArrayList<>();
+            for (GenesisValidators.Entry entry : GenesisValidators.configured()) {
+                StakeRecord seed = new StakeRecord(entry.pubkey, entry.amount, new byte[0]);
+                seed.setActivatedEpoch(0L);
+                seeds.add(seed);
+            }
+            List<StakeRecord> consensusSet = StakeWeights.capActiveValidators(seeds);
+            assertEquals(64, consensusSet.size(),
+                    "consensus caps the genesis active set at 64 validators");
+            byte[] expected = BridgeValidatorSetCommitment.encode(
+                    BridgeValidatorSetCommitment.fromStakeRecords(consensusSet));
+
+            String configOnly = BridgeBootstrapSupport.currentChainSpec(params);
+            assertEquals("0", configOnly.split(":", 3)[0]);
+            assertEquals(UtilGeneseBlock.createGenesis(params).getHash().toString(),
+                    configOnly.split(":", 3)[1]);
+            assertArrayEquals(expected, Utils.HEX.decode(configOnly.split(":", 3)[2]),
+                    "65 configured genesis validators must emit the consensus-capped 64 set, "
+                            + "not throw and not emit 65 entries");
+
+            BlockStoreInterface store = activeSetStore(consensusSet);
+            String storeBacked = BridgeBootstrapSupport.currentChainSpec(params, store);
+            assertEquals(configOnly, storeBacked,
+                    "the store-backed endpoint spec must match the consensus genesis snapshot");
+        } finally {
+            restoreGenesisValidators(previous);
+        }
+    }
+
+    @Test
+    public void storeBackedGenesisSpecUsesStoreActiveSetNotRawConfiguration() throws Exception {
+        String previous = System.getProperty(GenesisValidators.PROPERTY);
+        try {
+            String pubA = String.format("%064x", 0xa1);
+            String pubB = String.format("%064x", 0xb2);
+            System.setProperty(GenesisValidators.PROPERTY, pubA + ":100," + pubB + ":200");
+            TestParams params = new TestParams();
+            // Consensus says only pubA is active at genesis (for example pubB
+            // exited on the branch); the endpoint must follow consensus.
+            List<StakeRecord> active = List.of(seed(pubA, 100L));
+            BlockStoreInterface store = activeSetStore(active);
+            String spec = BridgeBootstrapSupport.currentChainSpec(params, store);
+            assertArrayEquals(BridgeValidatorSetCommitment.encode(
+                            BridgeValidatorSetCommitment.fromStakeRecords(active)),
+                    Utils.HEX.decode(spec.split(":", 3)[2]));
+        } finally {
+            restoreGenesisValidators(previous);
+        }
+    }
+
+    @Test
+    public void checkpointSpecDerivesCheckpointHashAndValidatorSetInExistingFormat()
+            throws Exception {
+        TestParams params = new TestParams();
+        long epoch = 3L;
+        long chainlength = epoch * params.getSlotsPerEpoch();
+        List<StakeRecord> active = List.of(
+                seed(String.format("%064x", 0x11), 1_000L),
+                seed(String.format("%064x", 0x22), 2_000L));
+        Sha256Hash prevReward = Sha256Hash.of("checkpoint-prev-reward".getBytes());
+        RewardInfo rewardInfo = new RewardInfo(prevReward, new HashSet<>(), chainlength);
+        rewardInfo.setValidatorSetHash(BridgeValidatorSetCommitment.hashStakeRecords(active));
+        Block boundary = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setDataClassName("RewardInfo");
+        rewardTx.setData(rewardInfo.toByteArray());
+        boundary.addTransaction(rewardTx);
+        TXReward checkpointReward = new TXReward();
+        checkpointReward.setBlockHash(boundary.getHash());
+        checkpointReward.setChainLength(chainlength);
+
+        BlockStoreInterface store = checkpointStore(epoch, chainlength, boundary,
+                checkpointReward, prevReward, active);
+
+        String spec = BridgeBootstrapSupport.checkpointSpec(params, store, epoch);
+        String[] parts = spec.split(":", 3);
+        assertEquals(3, parts.length);
+        assertEquals(String.valueOf(epoch), parts[0]);
+        assertEquals(boundary.getHash().toString(), parts[1]);
+        assertArrayEquals(BridgeValidatorSetCommitment.encode(
+                        BridgeValidatorSetCommitment.fromStakeRecords(active)),
+                Utils.HEX.decode(parts[2]));
+
+        assertEquals(spec, BridgeBootstrapSupport.specForRequest(params, store,
+                ("{\"epoch\":" + epoch + "}").getBytes(StandardCharsets.UTF_8)));
+        BlockStoreInterface genesisStore = activeSetStore(active);
+        String genesisSpec = BridgeBootstrapSupport.currentChainSpec(params, genesisStore);
+        assertEquals("0", genesisSpec.split(":", 3)[0]);
+        String genesisFromEmptyBody = BridgeBootstrapSupport.specForRequest(params,
+                genesisStore, "{}".getBytes(StandardCharsets.UTF_8));
+        assertEquals(genesisSpec, genesisFromEmptyBody,
+                "an empty request must keep the epoch-0 genesis bootstrap unchanged");
+        assertEquals(genesisSpec,
+                BridgeBootstrapSupport.specForRequest(params, genesisStore,
+                        "{\"epoch\":0}".getBytes(StandardCharsets.UTF_8)));
+
+        assertThrows(IllegalArgumentException.class, () -> BridgeBootstrapSupport.specForRequest(
+                params, store, "{\"epoch\":-1}".getBytes(StandardCharsets.UTF_8)));
+        assertThrows(IllegalArgumentException.class, () -> BridgeBootstrapSupport.specForRequest(
+                params, store,
+                ("{\"epoch\":" + epoch + ",\"latestFinalized\":true}")
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertThrows(IllegalStateException.class, () -> BridgeBootstrapSupport.specForRequest(
+                params, store, "{\"latestFinalized\":true}".getBytes(StandardCharsets.UTF_8)),
+                "a chain with no confirmed tip yet cannot derive a finalized recovery checkpoint");
+    }
+
+    private static StakeRecord seed(String pubkeyHex, long amount) {
+        StakeRecord record = new StakeRecord(Utils.HEX.decode(pubkeyHex),
+                BigInteger.valueOf(amount), new byte[0]);
+        record.setActivatedEpoch(0L);
+        return record;
+    }
+
+    private static void restoreGenesisValidators(String previous) {
+        if (previous == null) {
+            System.clearProperty(GenesisValidators.PROPERTY);
+        } else {
+            System.setProperty(GenesisValidators.PROPERTY, previous);
+        }
+    }
+
+    private static BlockStoreInterface activeSetStore(List<StakeRecord> active) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BridgeBootstrapSupportTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getActiveStakeDepositsOnAncestryAtPosition":
+                            return active;
+                        case "getRewardConfirmedAtHeight":
+                            return null;
+                        case "get":
+                            return null;
+                        case "toString":
+                            return "BootstrapActiveSetStore";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            if (method.getReturnType() == boolean.class) {
+                                return false;
+                            }
+                            if (method.getReturnType() == long.class) {
+                                return -1L;
+                            }
+                            if (method.getReturnType() == int.class) {
+                                return 0;
+                            }
+                            return null;
+                    }
+                });
+    }
+
+    private static BlockStoreInterface checkpointStore(long epoch, long chainlength,
+            Block boundary, TXReward checkpointReward, Sha256Hash prevReward,
+            List<StakeRecord> active) {
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BridgeBootstrapSupportTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getRewardConfirmedAtHeight":
+                            return ((Number) args[0]).longValue() == chainlength
+                                    ? checkpointReward : null;
+                        case "get":
+                            return boundary.getHash().equals(args[0]) ? boundary : null;
+                        case "getActiveStakeDepositsOnAncestryAtPosition":
+                            if (((Number) args[0]).longValue() == epoch
+                                    && prevReward.equals(args[1])
+                                    && ((Number) args[2]).longValue() == chainlength - 1) {
+                                return active;
+                            }
+                            return List.of();
+                        case "getMaxConfirmedReward":
+                            return null;
+                        case "toString":
+                            return "BootstrapCheckpointStore";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            if (method.getReturnType() == boolean.class) {
+                                return false;
+                            }
+                            if (method.getReturnType() == long.class) {
+                                return -1L;
+                            }
+                            if (method.getReturnType() == int.class) {
+                                return 0;
+                            }
+                            return null;
+                    }
+                });
     }
 }

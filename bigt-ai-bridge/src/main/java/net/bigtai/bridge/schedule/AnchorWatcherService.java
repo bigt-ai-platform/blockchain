@@ -50,6 +50,22 @@ public class AnchorWatcherService {
 
     private static final Logger logger = LoggerFactory.getLogger(AnchorWatcherService.class);
 
+    /**
+     * C1 (2026-12-26 review): in light-client mode the endpoint's "confirmed"
+     * flag is only an availability hint, so even a row reported unconfirmed is
+     * verified. Unconfirmed rows are checked after confirmed rows and capped
+     * per pass so a hostile endpoint cannot starve honest rows with a flood of
+     * fabricated unconfirmed anchors.
+     */
+    static final int MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS = 16;
+
+    /**
+     * C1: rotation cursor for unconfirmed verification. Each pass starts after
+     * the last unconfirmed row it checked, so a hostile endpoint flooding
+     * unconfirmed rows cannot keep one honest unconfirmed anchor out forever.
+     */
+    private volatile String lastUnconfirmedAnchorHash;
+
     @Autowired
     private AnchorConfiguration anchorConfiguration;
 
@@ -128,20 +144,33 @@ public class AnchorWatcherService {
             List<AnchorRecord> l0Anchors = fetchAnchorsFromL0Pages(l0Urls, fetchFromHeight);
             boolean downgradedLocalAnchor = false;
             java.util.Set<String> fetchedHashes = new java.util.HashSet<>();
+            for (AnchorRecord row : l0Anchors) {
+                if (row != null && row.getBlockHash() != null) {
+                    fetchedHashes.add(row.getBlockHash().toString());
+                }
+            }
+            // C1 (2026-12-26 review): the endpoint's "confirmed" flag is a relay
+            // hint, never proof. In light-client mode verify every candidate
+            // (confirmed rows first) so a stale or lying endpoint cannot suppress
+            // adoption of an L0-finalized anchor.
+            java.util.List<AnchorRecord> verifyOrder = lightClientMode
+                    ? lightClientVerificationOrder(l0Anchors, lastUnconfirmedAnchorHash)
+                    : l0Anchors;
             long verifyDeadlineNanos = System.nanoTime()
                     + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(5_000L);
-            for (AnchorRecord l0Anchor : l0Anchors) {
-                if (l0Anchor.getBlockHash() != null) {
-                    fetchedHashes.add(l0Anchor.getBlockHash().toString());
+            int unconfirmedChecks = 0;
+            for (AnchorRecord l0Anchor : verifyOrder) {
+                if (l0Anchor == null) {
+                    continue;
                 }
-                if (!l0Anchor.isConfirmed()) {
+                if (!l0Anchor.isConfirmed() && !lightClientMode) {
                     // C-3: L0 confirmation is optimistic and reversible. When
                     // L0 unconfirms an anchor, propagate it to the local row
                     // instead of leaving L1 permanently marked confirmed.
                     // In light-client mode an unconfirmed claim carries no
                     // proof of absence, so never let an untrusted endpoint
                     // rewrite locally adopted confirmation state.
-                    if (!lightClientMode && l0Anchor.getBlockHash() != null) {
+                    if (l0Anchor.getBlockHash() != null) {
                         AnchorRecord local = store.getAnchorByBlockHash(l0Anchor.getBlockHash());
                         if (local != null && local.isConfirmed()) {
                             store.updateAnchorConfirmedByBlockHash(l0Anchor.getBlockHash(), false);
@@ -153,12 +182,22 @@ public class AnchorWatcherService {
                     }
                     continue;
                 }
+                boolean verifyUnconfirmed = lightClientMode && !l0Anchor.isConfirmed();
+                if (verifyUnconfirmed
+                        && unconfirmedChecks >= MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS) {
+                    continue;
+                }
                 // Re-check even the fetch-floor height: a legacy confirmed row
                 // may not have been adopted, and a sibling at that height can
                 // still be the canonical L0 anchor.
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
                 if (lightClientMode) {
+                    if (verifyUnconfirmed) {
+                        unconfirmedChecks++;
+                        lastUnconfirmedAnchorHash = l0Anchor.getBlockHash() == null
+                                ? null : l0Anchor.getBlockHash().toString();
+                    }
                     net.bigtai.bridge.L0AnchorVerdict verdict;
                     try {
                         verdict = anchorService.verifyL0AnchorRecord(l0Anchor, l0Urls, store,
@@ -180,6 +219,11 @@ public class AnchorWatcherService {
                                 l0Anchor.getChainId(), l0Anchor.getL1Height());
                         continue;
                     }
+                    // The verified L0 inclusion proof IS the finality evidence.
+                    // Persist the locally adopted row as confirmed regardless of
+                    // the endpoint's hint, so the fetch floor advances and the
+                    // row participates in local confirmation state.
+                    l0Anchor.setConfirmed(true);
                 } else if (!anchorService.revalidateAnchorRecord(l0Anchor)) {
                     logger.warn("Rejected L0 anchor for chain {} at height {}: failed revalidation",
                             l0Anchor.getChainId(), l0Anchor.getL1Height());
@@ -270,6 +314,53 @@ public class AnchorWatcherService {
         // merged by anchor block hash with conflicting copies retained.
         return net.bigtai.bridge.L0AnchorFetcher.fetchAllPages(l0Urls,
                 networkParameters.getChainId(), sinceHeight, jsonmapper);
+    }
+
+    /**
+     * C1: verify endpoint-claimed-confirmed rows first, then unconfirmed rows
+     * newest-first. This ordering keeps honest confirmed anchors ahead of a
+     * hostile endpoint's unconfirmed flood while still allowing a valid
+     * finalized proof to be adopted when every endpoint reports it unconfirmed.
+     */
+    private static List<AnchorRecord> lightClientVerificationOrder(List<AnchorRecord> rows,
+            String afterHash) {
+        List<AnchorRecord> confirmed = new java.util.ArrayList<>();
+        List<AnchorRecord> unconfirmed = new java.util.ArrayList<>();
+        if (rows != null) {
+            for (AnchorRecord row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                if (row.isConfirmed()) {
+                    confirmed.add(row);
+                } else {
+                    unconfirmed.add(row);
+                }
+            }
+        }
+        unconfirmed.sort(java.util.Comparator
+                .comparingLong(AnchorRecord::getL1Height).reversed()
+                .thenComparing(r -> r.getBlockHash() == null ? ""
+                        : r.getBlockHash().toString()));
+        if (afterHash != null && !unconfirmed.isEmpty()) {
+            int after = -1;
+            for (int i = 0; i < unconfirmed.size(); i++) {
+                AnchorRecord row = unconfirmed.get(i);
+                if (row.getBlockHash() != null
+                        && afterHash.equals(row.getBlockHash().toString())) {
+                    after = i;
+                    break;
+                }
+            }
+            if (after >= 0 && after + 1 < unconfirmed.size()) {
+                List<AnchorRecord> rotated = new java.util.ArrayList<>(unconfirmed.size());
+                rotated.addAll(unconfirmed.subList(after + 1, unconfirmed.size()));
+                rotated.addAll(unconfirmed.subList(0, after + 1));
+                unconfirmed = rotated;
+            }
+        }
+        confirmed.addAll(unconfirmed);
+        return confirmed;
     }
 
     /**

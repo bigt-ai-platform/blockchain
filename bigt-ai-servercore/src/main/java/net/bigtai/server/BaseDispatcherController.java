@@ -247,8 +247,12 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			}
 			switch (reqCmd0000) {
 			case getBridgeBootstrapState: {
+				// C4/C5 (2026-12-26 review): derive the validator set from the
+				// same store-backed active set consensus uses, and accept
+				// {"epoch":N} / {"latestFinalized":true} for a recovery
+				// bootstrap. An empty body keeps the epoch-0 genesis spec.
 				String spec = net.bigtai.server.service.BridgeBootstrapSupport
-						.currentChainSpec(networkParameters);
+						.specForRequest(networkParameters, store, bodyByte);
 				this.outPrintJSONString(httpServletResponse,
 						net.bigtai.response.GetStringResponse.create(spec), watch, reqCmd);
 			}

@@ -1244,3 +1244,54 @@ deployment, fresh-genesis cut or deployed-stack drill was run from agent work.
   open.
 - **Do not run an ORDER-only or SOCIAL-only reset** with the light-client
   bridge enabled until the Phase 4 decision and approvals are recorded.
+
+## Twenty-eighth pass (2026-12-27): connect review C1-C5 fixed; C6-C8 open
+
+Baseline: `9e21ac25d` plus this pass's working tree. No production
+deployment, fresh-genesis cut, image push, node reset or deployed-stack drill
+was run from agent work. No consensus acceptance rule or schema changed.
+
+### Findings addressed
+
+| Finding | Fix / evidence |
+|---|---|
+| **C1 (high)** endpoint `confirmed` flags gated light-client verification. | `AnchorWatcherService.watchAnchors` no longer skips `!isConfirmed()` rows in light-client mode: confirmed rows are verified first, then unconfirmed rows newest-first, capped at 16 unconfirmed checks per pass with a rotation cursor across passes, and a `VERIFIED` record is stored locally as confirmed. `BridgeService.processPegInFromL0` keeps the `!isConfirmed()` skip only on the legacy path; light-client mints are gated by `fetchVerifiedL0Proof` and the existing block/value/destination checks. Tests: `AnchorWatcherLightClientTest` (3: confirmed=false plus valid proof adopted; confirmed=true without proof rejected; unconfirmed flood bounded and rotated to the honest row) and `BridgeLightClientProducerTest` (unconfirmed lock minted with a valid proof, confirmed claim without proof not minted, lying endpoint cannot suppress the honest lock). Mutations: restoring the watcher skip failed 2/3; restoring the peg-in skip failed 3/5. |
+| **C2 (high)** L1 producers verified against node-local state instead of branch state. | `BridgeService.bridgeBranchStates` now derives `branchIssuanceStates` at the current confirmed beacon (`getMaxConfirmedReward().getBlockHash()`), exactly as L1 validation does. `postLightClientUpdate` and `fetchVerifiedL0Proof` verify candidates with the shared `verifyFinalizedFromStates` (recent-start window + branch-conflict rejection) over bounded newest-first branch-state starts inside the window; an update must strictly advance the branch latest. The node-local `current`/`recentTrustedStates` row is no longer used for producer decisions. Tests: `BridgeLightClientProducerTest` seeds an orphaned epoch-5000 local `current` row and asserts both producers fall back to the branch bootstrap state and emit an update/mint block that passes `L1CrosstangleHandler.checkFull`. Mutation: reverting `bridgeBranchStates` to `recentTrustedStates` failed 2/5. |
+| **C3 (medium)** `verifyChainTo` empty-chain path did not bind `expectedRoot`. | Every empty-chain match (current, bootstrap, history) now passes through `requireExpectedRoot`; a non-zero expected root must equal the matched state's `confirmedBlocksRoot`, while `ZERO_HASH` keeps the legacy "not supplied" meaning. The non-empty path shares the helper. Audit: `verifyChain` has no root parameter; `verifyFinalizedFrom`, `verifyFinalizedFromStates`, `verifyConfirmedFromStates` and `verifyFinalizedChain` enforce the supplied root on the finality link. Test: `BridgeLightClientStoreTest#emptyChainVerificationStillBindsTheExpectedConfirmedRoot`. Mutation: removing the empty-path check failed it. |
+| **C4 (medium)** bootstrap spec derivation differed from consensus active-set derivation. | `BridgeBootstrapSupport.currentChainSpec(params, store)` reads the store-backed genesis active set (`getActiveStakeDepositsOnAncestryAtPosition(0, genesis, 0/-1)`) and encodes via `BridgeValidatorSetCommitment.fromStakeRecords`. The config-only fallback builds the same `activatedEpoch=0` seed records and applies `StakeWeights.capActiveValidators` before encoding. `BaseDispatcherController.getBridgeBootstrapState` passes the store. Tests: `BridgeBootstrapSupportTest` (existing raw-weight case unchanged; 65 configured validators match the consensus-capped 64 set; store-backed set follows consensus rather than raw configuration). Mutations: dropping the cap failed with `too many validators: 65`; ignoring the store failed the store-backed case. |
+| **C5 (high)** no supported recovery bootstrap beyond epoch 0. | `BridgeBootstrapSupport.checkpointSpec` derives `epoch:checkpointHash:validatorSetHex` for an existing checkpoint from the boundary reward and `BridgeLightClientCommitments.activeValidatorsForBoundary`, validating the committed `validatorSetHash`. `specForRequest` keeps empty/`{}` as the epoch-0 genesis spec and accepts `{"epoch":N}` or `{"latestFinalized":true}` (`CasperService.finalizedAnchorOnAncestry`). `BridgeLightClientStore.bootstrap` parsing is unchanged and accepts the non-zero epoch with the documented `ZERO_HASH` root; a proof must finalize a later epoch. Tests: `BridgeBootstrapSupportTest#checkpointSpecDerivesCheckpointHashAndValidatorSetInExistingFormat` and `BridgeCheckpointBootstrapRecoveryTest` (fresh light client verifies a proof starting at epoch 5; zero-root bootstrap semantics; finalizing the bootstrap epoch itself fails). Mutation: reverting epoch > 0 to the genesis spec failed the derivation test. |
+
+### C6/C7/C8 remain open (not implemented in this pass)
+
+- **C6 (release blocker):** Phase 4 per-L1-generation bootstrap replay
+  (`(sourceChainId, sourceGenesisHash)` keying with old-generation anchor
+  replay) remains approval-gated and unimplemented; L1-only resets remain
+  refused.
+- **C7 (release gate):** `RemoteBridgeDrillIT -Dbridge.drill=true` with the C2
+  attack and the negative checks above has not been run on a deployed stack.
+  No agent deployment was performed.
+- **C8 (known limit):** M-of-N vault operators can still withhold release
+  signatures (liveness trust point); vault releases still spend the
+  genesis-fixed P2SH vault script. Removing this requires the separate keyless
+  vault design.
+
+### Verification (this pass)
+
+- `mvn -q -pl bigt-ai-bridge -am test -Dsurefire.failIfNoSpecifiedTests=false`
+  -> all green: bigt-ai-core 556 (8 skipped), bigt-ai-servercore 1357,
+  bigt-ai-bridge 279 (includes new `AnchorWatcherLightClientTest` 3,
+  `BridgeLightClientProducerTest` 5, `BridgeCheckpointBootstrapRecoveryTest`
+  1, the new `BridgeLightClientStoreTest` case, and
+  `BridgeBootstrapSupportTest` 4); 0 failures, 0 errors.
+- `mvn -q -pl layer0-server -am test -Dtest='BridgeServiceTest,L1CrosstangleHandlerTest,L0AnchorHandlerLightClientOrderTest' -Dsurefire.failIfNoSpecifiedTests=false`
+  -> green: BridgeServiceTest 21 (1 skipped), L1CrosstangleHandlerTest 17,
+  L0AnchorHandlerLightClientOrderTest 4; 0 failures, 0 errors.
+- `mvn -q -DskipTests package` -> exit 0 (full reactor).
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- **Not run (environment):** PostgreSQL is not available (no `postgres`/
+  `psql` binaries and no Docker daemon socket), so `mvn -B -Pcontract verify`
+  with PostgreSQL was not rerun; the last full PostgreSQL record remains the
+  twenty-seventh pass. l1-order-server, l1-payment-server, l1-social-server
+  and the contract modules were compiled by the package build but their tests
+  were not rerun in this pass.
