@@ -73,6 +73,20 @@ public class SlotTickService {
      */
     void evaluateFinalityForTick(SlotService slotService, long chainEpoch,
             net.bigtai.store.BlockStoreInterface store) throws Exception {
+        evaluateFinalityForTick(slotService, chainEpoch, store, -1L);
+    }
+
+    /**
+     * As above, but skip retries for epochs at or below the chain-derived
+     * finalized checkpoint. Finality is monotonic: an epoch at/below the
+     * finalized anchor can no longer change verdict, yet re-evaluating the
+     * whole lookback window walks every epoch boundary while holding the
+     * global chain-state lock. On long chains that starved block connects for
+     * 3-5 minutes per epoch tick (production 2026-12-27). The newest completed
+     * epoch is still processed unconditionally so its prune sweep runs.
+     */
+    void evaluateFinalityForTick(SlotService slotService, long chainEpoch,
+            net.bigtai.store.BlockStoreInterface store, long finalizedEpoch) throws Exception {
         if (chainEpoch <= 0) {
             return;
         }
@@ -82,13 +96,15 @@ public class SlotTickService {
         // justified in the same tick.
         long oldest = Math.max(0L, chainEpoch - 1 - FINALITY_RETRY_EPOCHS);
         if (log.isDebugEnabled()) {
-            log.debug("Finality tick evaluate: chainEpoch={} oldestEpoch={} newestEpoch={} retryEpochs={}",
-                    chainEpoch, oldest, chainEpoch - 1, finalityRetryEpochs(chainEpoch));
+            log.debug("Finality tick evaluate: chainEpoch={} oldestEpoch={} newestEpoch={} "
+                            + "finalizedEpoch={} retryEpochs={}",
+                    chainEpoch, oldest, chainEpoch - 1, finalizedEpoch,
+                    finalityRetryEpochs(chainEpoch));
         }
         for (long e = oldest; e <= chainEpoch - 1; e++) {
             if (e == chainEpoch - 1) {
                 slotService.processEpoch(e, store);
-            } else {
+            } else if (e > finalizedEpoch) {
                 slotService.reevaluateFinality(e, store);
             }
         }
@@ -244,6 +260,7 @@ public class SlotTickService {
                 // is verified against our own chain-derived boundary inside
                 // adoptFinalizedAnchor, and a node already at/near the peers'
                 // finality (or a young chain) skips the query entirely.
+                long finalizedEpochForTick = -1L;
                 if (chainEpoch > 2) {
                     net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
                     net.bigtai.server.service.CasperService.Checkpoint fin =
@@ -257,8 +274,11 @@ public class SlotTickService {
                                 sync == null ? null : sync.getFinalizedCheckpointQuorum();
                         if (quorum != null && quorum.epoch() > finEpoch) {
                             casper.adoptFinalizedAnchor(quorum.epoch(), quorum.hash(), store);
+                            fin = casper.getLastFinalizedCheckpoint(store);
+                            finEpoch = fin == null ? -1 : fin.getEpoch();
                         }
                     }
+                    finalizedEpochForTick = finEpoch;
                 }
                 if (chainEpoch != lastProcessedEpoch) {
                     if (log.isDebugEnabled()) {
@@ -284,7 +304,7 @@ public class SlotTickService {
                     // confirmation / a delayed confirm batch). Re-evaluate the
                     // core lookback window under the strict-finality gate so a
                     // late vote can still justify its epoch.
-                    evaluateFinalityForTick(slotService, chainEpoch, store);
+                    evaluateFinalityForTick(slotService, chainEpoch, store, finalizedEpochForTick);
                     if (log.isDebugEnabled()) {
                         net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
                         if (casper != null) {
