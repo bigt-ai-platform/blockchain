@@ -117,6 +117,8 @@ public class UnwindAncestryReadFailureDbTest {
         assertNotNull(store.getTransactionOutput(slash.getHash(), mintHash,
                 StakeService.SLASHING_REFUND_OUTPUT_INDEX));
         assertNotNull(store.getTransactionOutput(slash.getHash(), mintHash, 2L));
+        assertNotNull(store.getTransactionOutput(slash.getHash(), mintHash,
+                StakeService.SLASHING_SINK_OUTPUT_INDEX));
         assertEquals(slash.getHash(), store.getStakeDeposit(mintHash.getBytes()).getBlockHash(),
                 "the refund lock belongs to the slash and must survive the deferred unwind");
         assertEquals(lock.getAmount(), store.getStakeDeposit(mintHash.getBytes()).getAmount());
@@ -135,6 +137,8 @@ public class UnwindAncestryReadFailureDbTest {
                 "a fresh replay of the surviving branch has no mint rows for an unconfirmed slash");
         assertNull(store.getStakeDeposit(mintHash.getBytes()));
         assertNull(store.getTransactionOutput(slash.getHash(), mintHash, 2L));
+        assertNull(store.getTransactionOutput(slash.getHash(), mintHash,
+                StakeService.SLASHING_SINK_OUTPUT_INDEX));
     }
 
     private void buildChain() throws Exception {
@@ -167,7 +171,8 @@ public class UnwindAncestryReadFailureDbTest {
 
     private void seedSlashMint() throws Exception {
         Address owner = Address.fromHash160(params, new byte[20]);
-        for (long index : new long[] { StakeService.SLASHING_REFUND_OUTPUT_INDEX, 2L }) {
+        for (long index : new long[] { StakeService.SLASHING_REFUND_OUTPUT_INDEX, 2L,
+                StakeService.SLASHING_SINK_OUTPUT_INDEX }) {
             UTXO utxo = new UTXO();
             utxo.setBlockHash(slash.getHash());
             utxo.setHash(mintHash);

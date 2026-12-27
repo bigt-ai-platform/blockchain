@@ -145,6 +145,9 @@ public class SpentBondNotConfiscatedDbTest {
                 "a slash that seized nothing must not mint a refund");
         assertNull(store.getTransactionOutput(slashing.getHash(), mintHash, 2L),
                 "a slash that seized nothing must not mint a whistleblower reward");
+        assertNull(store.getTransactionOutput(slashing.getHash(), mintHash,
+                StakeService.SLASHING_SINK_OUTPUT_INDEX),
+                "a slash that seized nothing must not mint to the reserve");
         assertSpender(stakeBlock.getHash(), txHash, realSpender, "apply");
 
         // Unconfirming the slash must leave the real spend in place.

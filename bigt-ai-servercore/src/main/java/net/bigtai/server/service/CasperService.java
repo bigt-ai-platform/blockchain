@@ -2971,6 +2971,8 @@ public class CasperService {
     public static final String LEAK_SERVICE = "leak";
     /** Output index of the store-level replacement bond minted by the leak. */
     static final long LEAK_MINT_OUTPUT_INDEX = 0L;
+    /** Synthetic output index for the protocol reserve transfer of leaked value. */
+    public static final long LEAK_SINK_OUTPUT_INDEX = 1L;
 
     /**
      * Per-network leak tolerance in epochs, preserving the canonical 128-slot
@@ -6099,22 +6101,26 @@ public class CasperService {
      * clamped at zero), so a revert credits exactly what was taken.
      *
      * <p>With a bond swap (H3) the record becomes
-     * {@code v3:pre:reduced:applied:mintBlock:mintTx:minted:mintActivated:
-     * scriptHex:address:n:bond...}, where every {@code bond} is
-     * {@code blockHex|txHex|index|amount|activatedEpoch}. The full plan is part
-     * of the intent, so a retry after a crash can complete the swap and a revert
-     * can restore the exact original bond rows without re-deriving them.
+     * {@code v4:pre:reduced:applied:mintBlock:mintTx:minted:mintActivated:
+     * scriptHex:address:sinkScriptHex:sinkAddress:n:bond...}, where every
+     * {@code bond} is {@code blockHex|txHex|index|amount|activatedEpoch}. The
+     * full plan is part of the intent, so a retry after a crash can complete
+     * the swap and a revert can restore the exact original bond rows without
+     * re-deriving them. The sink fields route the leaked value to the
+     * deterministic protocol reserve instead of burning it; {@code v3} records
+     * remain readable for older fixtures and carry no sink.
      */
     private static byte[] encodeLeakRecord(BigInteger pre, BigInteger reduced, BigInteger applied,
             LeakBondSwap swap) {
         if (swap == null || !swap.valueReal()) {
             return ("v2:" + pre + ":" + reduced + ":" + applied).getBytes(StandardCharsets.UTF_8);
         }
-        StringBuilder sb = new StringBuilder("v3:");
+        StringBuilder sb = new StringBuilder("v4:");
         sb.append(pre).append(':').append(reduced).append(':').append(applied).append(':')
                 .append(swap.mintBlockHash).append(':').append(swap.mintTxHash).append(':')
                 .append(swap.minted).append(':').append(swap.mintActivatedEpoch).append(':')
                 .append(swap.mintScriptHex).append(':').append(swap.mintAddress).append(':')
+                .append(swap.sinkScriptHex).append(':').append(swap.sinkAddress).append(':')
                 .append(swap.burned.size());
         for (net.bigtai.core.StakeBond bond : swap.burned) {
             sb.append(':').append(bond.getBlockHash()).append('|').append(bond.getTxHash())
@@ -6124,9 +6130,10 @@ public class CasperService {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    /** H7: a v3 delta record is value-real (the bonds were already replaced). */
+    /** H7: a v3/v4 delta record is value-real (the bonds were already replaced). */
     static boolean isValueRealLeakRecord(byte[] raw) {
-        return raw != null && raw.length >= 3 && raw[0] == 'v' && raw[1] == '3' && raw[2] == ':';
+        return raw != null && raw.length >= 3 && raw[0] == 'v'
+                && (raw[1] == '3' || raw[1] == '4') && raw[2] == ':';
     }
 
     /** Decoded {@code v2:pre:reduced:applied}, or null for a legacy delta record. */
@@ -6149,7 +6156,7 @@ public class CasperService {
         } catch (Exception e) {
             return null;
         }
-        if (!text.startsWith("v2:") && !text.startsWith("v3:")) {
+        if (!text.startsWith("v2:") && !text.startsWith("v3:") && !text.startsWith("v4:")) {
             return null;
         }
         String[] parts = text.split(":", -1);
@@ -6180,11 +6187,14 @@ public class CasperService {
         } catch (Exception e) {
             return null;
         }
-        if (!text.startsWith("v3:")) {
+        boolean v4 = text.startsWith("v4:");
+        if (!text.startsWith("v3:") && !v4) {
             return null;
         }
         String[] parts = text.split(":", -1);
-        if (parts.length < 11) {
+        int countIndex = v4 ? 12 : 10;
+        int bondIndex = countIndex + 1;
+        if (parts.length < bondIndex) {
             return null;
         }
         try {
@@ -6195,10 +6205,12 @@ public class CasperService {
             long mintActivated = Long.parseLong(parts[7]);
             byte[] script = Utils.HEX.decode(parts[8]);
             String address = parts[9];
-            int count = Integer.parseInt(parts[10]);
+            byte[] sinkScript = v4 ? Utils.HEX.decode(parts[10]) : null;
+            String sinkAddress = v4 ? parts[11] : "";
+            int count = Integer.parseInt(parts[countIndex]);
             List<net.bigtai.core.StakeBond> burned = new ArrayList<>();
-            for (int i = 0; i < count && 11 + i < parts.length; i++) {
-                String[] fields = parts[11 + i].split("\\|", -1);
+            for (int i = 0; i < count && bondIndex + i < parts.length; i++) {
+                String[] fields = parts[bondIndex + i].split("\\|", -1);
                 if (fields.length < 5) {
                     return null;
                 }
@@ -6212,7 +6224,7 @@ public class CasperService {
             }
             // bondedTotal = minted + the reduction that was applied.
             return new LeakBondSwap(burned, minted.add(applied), minted, applied,
-                    mintBlock, mintTx, mintActivated, script, address);
+                    mintBlock, mintTx, mintActivated, script, address, sinkScript, sinkAddress);
         } catch (Exception e) {
             return null;
         }
@@ -6235,11 +6247,13 @@ public class CasperService {
         final long mintActivatedEpoch;
         final String mintScriptHex;
         final String mintAddress;
+        final String sinkScriptHex;
+        final String sinkAddress;
 
         LeakBondSwap(List<net.bigtai.core.StakeBond> burned, BigInteger bondedTotal,
                 BigInteger minted, BigInteger reduction, Sha256Hash mintBlockHash,
                 Sha256Hash mintTxHash, long mintActivatedEpoch, byte[] mintScript,
-                String mintAddress) {
+                String mintAddress, byte[] sinkScript, String sinkAddress) {
             this.burned = burned;
             this.bondedTotal = bondedTotal;
             this.minted = minted;
@@ -6249,6 +6263,8 @@ public class CasperService {
             this.mintActivatedEpoch = mintActivatedEpoch;
             this.mintScriptHex = mintScript == null ? "" : Utils.HEX.encode(mintScript);
             this.mintAddress = mintAddress == null ? "" : mintAddress;
+            this.sinkScriptHex = sinkScript == null ? "" : Utils.HEX.encode(sinkScript);
+            this.sinkAddress = sinkAddress == null ? "" : sinkAddress;
         }
 
         boolean valueReal() {
@@ -6288,7 +6304,7 @@ public class CasperService {
             // No bonded value at all (genesis/config seed): nothing is
             // withdrawable, so reducing the weight creates no value gap.
             return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
-                    nominalApplied, null, null, -1L, null, null);
+                    nominalApplied, null, null, -1L, null, null, null, null);
         }
         // H10 (2026-12-03 review): a bond that is ALREADY spent (a slashing
         // confiscation marks it spent with ZERO_HASH; a withdrawal spends it
@@ -6315,7 +6331,7 @@ public class CasperService {
             // Every bond was confiscated or withdrawn: the weight reduction is
             // still valid, but there is no value to move.
             return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
-                    nominalApplied, null, null, -1L, null, null);
+                    nominalApplied, null, null, -1L, null, null, null, null);
         }
         BigInteger bondedTotal = BigInteger.ZERO;
         for (net.bigtai.core.StakeBond bond : burned) {
@@ -6334,9 +6350,21 @@ public class CasperService {
             return null;
         }
         BigInteger minted = bondedTotal.subtract(reduction);
+        byte[] sinkScript = null;
+        String sinkAddress = "";
+        try {
+            net.bigtai.params.NetworkParameters params = networkParameters != null
+                    ? networkParameters : store.getParams();
+            if (params != null) {
+                sinkScript = PenaltySink.script(params).getProgram();
+                sinkAddress = PenaltySink.addressBase58(params);
+            }
+        } catch (Exception e) {
+            log.debug("Inactivity leak: no penalty sink parameters: {}", e.getMessage());
+        }
         return new LeakBondSwap(burned, bondedTotal, minted, reduction, boundaryBeacon.getHash(),
                 leakMintTxHash(epoch, pubkey), v.getActivatedEpoch(),
-                Utils.HEX.decode(payee[0]), payee[1]);
+                Utils.HEX.decode(payee[0]), payee[1], sinkScript, sinkAddress);
     }
 
     /**
@@ -6525,30 +6553,47 @@ public class CasperService {
         return sum;
     }
 
-    /** Mints (or resurrects) the replacement bond's store-level UTXO. */
+    /** Mints (or resurrects) the replacement bond and protocol-sink UTXOs. */
     private static void ensureLeakMintUtxo(LeakBondSwap swap, BlockStoreInterface store) throws Exception {
-        if (swap.minted == null || swap.minted.signum() <= 0 || swap.mintScriptHex.isEmpty()) {
-            return; // the whole bond was leaked: nothing left to mint
+        List<net.bigtai.core.UTXO> pending = new ArrayList<>();
+        if (swap.minted != null && swap.minted.signum() > 0 && !swap.mintScriptHex.isEmpty()) {
+            ensureLeakOutputUtxo(swap, LEAK_MINT_OUTPUT_INDEX, swap.minted,
+                    swap.mintScriptHex, swap.mintAddress, "replacement", pending, store);
         }
+        if (swap.reduction != null && swap.reduction.signum() > 0
+                && !swap.sinkScriptHex.isEmpty()) {
+            ensureLeakOutputUtxo(swap, LEAK_SINK_OUTPUT_INDEX, swap.reduction,
+                    swap.sinkScriptHex, swap.sinkAddress, "protocol reserve", pending, store);
+        }
+        if (!pending.isEmpty()) {
+            store.addUnspentTransactionOutput(pending);
+        }
+    }
+
+    /** Builds or resurrects one store-level leak output. */
+    private static void ensureLeakOutputUtxo(LeakBondSwap swap, long index, BigInteger value,
+            String scriptHex, String address, String label,
+            List<net.bigtai.core.UTXO> pending, BlockStoreInterface store)
+            throws Exception {
         net.bigtai.core.UTXO existing = store.getTransactionOutput(swap.mintBlockHash,
-                swap.mintTxHash, LEAK_MINT_OUTPUT_INDEX);
+                swap.mintTxHash, index);
         if (existing == null) {
             net.bigtai.core.UTXO utxo = new net.bigtai.core.UTXO();
             utxo.setHash(swap.mintTxHash);
-            utxo.setIndex(LEAK_MINT_OUTPUT_INDEX);
-            utxo.setValue(new net.bigtai.core.Coin(swap.minted,
+            utxo.setIndex(index);
+            utxo.setValue(new net.bigtai.core.Coin(value,
                     NetworkParameters.BIGT_AI_TOKENID));
             utxo.setTokenid(NetworkParameters.BIGT_AI_TOKENID_STRING);
-            utxo.setScript(new net.bigtai.script.Script(Utils.HEX.decode(swap.mintScriptHex)));
-            utxo.setAddress(swap.mintAddress.isEmpty() ? null : swap.mintAddress);
+            utxo.setScript(new net.bigtai.script.Script(Utils.HEX.decode(scriptHex)));
+            utxo.setAddress(address == null || address.isEmpty() ? null : address);
             utxo.setCoinbase(true);
             utxo.setBlockHash(swap.mintBlockHash);
-            // Mirror the slashing-refund mint: the replacement rides the
-            // boundary block's confirmation state (confirmed in production,
-            // because the canonical crossing beacon is a confirmed chain fact).
+            // Mirror the slashing-refund mint: the output rides the boundary
+            // block's confirmation state (confirmed in production, because the
+            // canonical crossing beacon is a confirmed chain fact).
             utxo.setConfirmed(CanonicalConfirmation.isConfirmed(swap.mintBlockHash, store));
             utxo.setSpent(false);
-            store.addUnspentTransactionOutput(List.of(utxo));
+            pending.add(utxo);
             return;
         }
         Sha256Hash spender = existing.getSpenderBlockHash();
@@ -6556,12 +6601,12 @@ public class CasperService {
             if (existing.isSpent()) {
                 // Cancelled by a previous revert: resurrect it, never pay twice.
                 store.updateTransactionOutputSpent(swap.mintBlockHash, swap.mintTxHash,
-                        LEAK_MINT_OUTPUT_INDEX, false, null);
+                        index, false, null);
             }
             return;
         }
-        log.warn("Inactivity leak: replacement mint {}:{} was already spent by {}; "
-                + "leaving it alone", swap.mintBlockHash, swap.mintTxHash, spender);
+        log.warn("Inactivity leak: {} mint {}:{} was already spent by {}; "
+                + "leaving it alone", label, swap.mintBlockHash, swap.mintTxHash, spender);
     }
 
     /**
@@ -6576,6 +6621,11 @@ public class CasperService {
         store.updateTransactionOutputSpent(swap.mintBlockHash, swap.mintTxHash,
                 LEAK_MINT_OUTPUT_INDEX, true, Sha256Hash.ZERO_HASH);
         store.deleteStakeBond(swap.mintBlockHash, swap.mintTxHash, LEAK_MINT_OUTPUT_INDEX);
+        if (swap.reduction != null && swap.reduction.signum() > 0
+                && !swap.sinkScriptHex.isEmpty()) {
+            store.updateTransactionOutputSpent(swap.mintBlockHash, swap.mintTxHash,
+                    LEAK_SINK_OUTPUT_INDEX, true, Sha256Hash.ZERO_HASH);
+        }
         for (net.bigtai.core.StakeBond bond : swap.burned) {
             store.updateTransactionOutputSpent(bond.getBlockHash(), bond.getTxHash(),
                     bond.getOutputIndex(), false, null);

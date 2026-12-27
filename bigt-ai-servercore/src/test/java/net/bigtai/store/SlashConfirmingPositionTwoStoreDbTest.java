@@ -171,6 +171,15 @@ public class SlashConfirmingPositionTwoStoreDbTest {
                     "the refund is the seized value minus the confirming-position penalty");
             assertEquals(0, reward.getValue().getValue().compareTo(expectedReporter),
                     "the reporter reward is a share of the confirming-position penalty");
+            UTXO sink = store.getTransactionOutput(slashing[i].getHash(), mintHash,
+                    StakeService.SLASHING_SINK_OUTPUT_INDEX);
+            assertNotNull(sink, "the penalty remainder must be transferred to the protocol reserve");
+            BigInteger expectedSink = penalty.subtract(expectedReporter);
+            assertEquals(0, sink.getValue().getValue().compareTo(expectedSink),
+                    "the reserve receives penalty minus whistleblower share");
+            assertEquals(0, refund.getValue().getValue().add(reward.getValue().getValue())
+                    .add(sink.getValue().getValue()).compareTo(seized),
+                    "refund + reporter + reserve must equal the seized value");
         }
     }
 

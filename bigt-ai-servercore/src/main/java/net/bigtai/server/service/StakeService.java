@@ -182,6 +182,12 @@ public class StakeService {
      * Synthetic output index for the store-level whistleblower reward UTXO mint.
      */
     private static final long SLASHING_REPORTER_OUTPUT_INDEX = 2L;
+    /**
+     * Synthetic output index for the protocol reserve transfer of the penalty
+     * remainder (penalty minus whistleblower share). Keeping it unspent
+     * preserves total supply: the confiscated bond value is moved, not burned.
+     */
+    public static final long SLASHING_SINK_OUTPUT_INDEX = 3L;
     public static final String STAKE_DATA_CLASS = "StakeDeposit";
     public static final String SLASHING_DATA_CLASS = "SlashingProof";
     public static final String EXIT_DATA_CLASS = "ExitRequest";
@@ -6047,7 +6053,8 @@ public class StakeService {
         recordSlashAt(pubkey, slashLedgerPosition(block, store), store);
         if (mint) {
             mintSlashingRefund(block, pubkey, stake, progress.seized(), progress.penalty(), store);
-            mintWhistleblowerReward(block, data, progress.penalty(), store);
+            BigInteger reporterReward = mintWhistleblowerReward(block, data, progress.penalty(), store);
+            mintPenaltySink(block, progress.penalty().subtract(reporterReward), store);
         }
         markEvidenceApplied(block, evidence, store, confirmingAnchor);
     }
@@ -6342,7 +6349,8 @@ public class StakeService {
         if (!alreadyMinted) {
             saveSlashProgress(block, seized, penalty, true, store, confirmingAnchor);
             mintSlashingRefund(block, pubkey, materialized, seized, penalty, store);
-            mintWhistleblowerReward(block, data, penalty, store);
+            BigInteger reporterReward = mintWhistleblowerReward(block, data, penalty, store);
+            mintPenaltySink(block, penalty.subtract(reporterReward), store);
             Sha256Hash evidence = stateTransitionActive(block, store)
                     ? evidenceHashOf(data, block.getParams()) : null;
             markEvidenceApplied(block, evidence, store, confirmingAnchor);
@@ -7018,6 +7026,7 @@ public class StakeService {
         try {
             clearSlashingMint(block, SLASHING_REFUND_OUTPUT_INDEX, store);
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
+            clearSlashingMint(block, SLASHING_SINK_OUTPUT_INDEX, store);
         } catch (UnsupportedOperationException nonOutputStore) {
             // Minimal in-memory fixtures without an output table have no rows.
         }
@@ -7113,24 +7122,24 @@ public class StakeService {
      * value is created or destroyed — the reward is carved out of the penalty,
      * and nodes are indifferent to who receives it.
      */
-    private void mintWhistleblowerReward(Block block, Map<String, Object> data,
+    private BigInteger mintWhistleblowerReward(Block block, Map<String, Object> data,
             BigInteger penalty, BlockStoreInterface store) throws Exception {
         Object reporterObj = data.get("reporter");
         if (!(reporterObj instanceof String)) {
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
-            return;
+            return BigInteger.ZERO;
         }
         byte[] reporterPubkey;
         try {
             reporterPubkey = Utils.HEX.decode((String) reporterObj);
         } catch (Exception e) {
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
-            return;
+            return BigInteger.ZERO;
         }
         BigInteger reward = penalty.divide(BigInteger.valueOf(WHISTLEBLOWER_REWARD_DIVISOR));
         if (reward.signum() <= 0) {
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
-            return;
+            return BigInteger.ZERO;
         }
         Script reporterScript;
         try {
@@ -7139,15 +7148,20 @@ public class StakeService {
             log.warn("Could not build reporter script for slashing block {}: {}",
                     block.getHashAsString(), e.getMessage());
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
-            return;
+            return BigInteger.ZERO;
+        }
+        NetworkParameters params = penaltySinkParams(store);
+        if (params == null) {
+            clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
+            return BigInteger.ZERO;
         }
         String reporterAddress = Address
-                .fromHash160(networkParameters, Utils.sha256hash160(reporterPubkey)).toBase58();
+                .fromHash160(params, Utils.sha256hash160(reporterPubkey)).toBase58();
         UTXO utxo = buildSlashingMintUtxo(block, SLASHING_REPORTER_OUTPUT_INDEX, reward,
                 reporterScript.getProgram(), reporterAddress, store);
         if (utxo == null) {
             clearSlashingMint(block, SLASHING_REPORTER_OUTPUT_INDEX, store);
-            return;
+            return BigInteger.ZERO;
         }
         {
             store.addUnspentTransactionOutput(List.of(utxo));
@@ -7155,6 +7169,52 @@ public class StakeService {
                     utxo.getValue().getValue());
             log.info("Whistleblower reward of {} minted to reporter (block {})",
                     reward, block.getHashAsString());
+        }
+        return reward;
+    }
+
+    /**
+     * Transfers the penalty remainder to the deterministic protocol reserve
+     * instead of burning it. The confiscated bond output is consumed and this
+     * synthetic output carries the same remaining value, so total outstanding
+     * supply is unchanged (100B fixed-supply invariant).
+     */
+    private void mintPenaltySink(Block block, BigInteger amount, BlockStoreInterface store) throws Exception {
+        if (block == null) {
+            return;
+        }
+        if (amount == null || amount.signum() <= 0) {
+            clearSlashingMint(block, SLASHING_SINK_OUTPUT_INDEX, store);
+            return;
+        }
+        NetworkParameters params = penaltySinkParams(store);
+        if (params == null) {
+            clearSlashingMint(block, SLASHING_SINK_OUTPUT_INDEX, store);
+            return;
+        }
+        Script sinkScript = PenaltySink.script(params);
+        String sinkAddress = PenaltySink.addressBase58(params);
+        UTXO utxo = buildSlashingMintUtxo(block, SLASHING_SINK_OUTPUT_INDEX, amount,
+                sinkScript.getProgram(), sinkAddress, store);
+        if (utxo == null) {
+            clearSlashingMint(block, SLASHING_SINK_OUTPUT_INDEX, store);
+            return;
+        }
+        store.addUnspentTransactionOutput(List.of(utxo));
+        store.updateTransactionOutputValue(utxo.getBlockHash(), utxo.getTxHash(), utxo.getIndex(),
+                utxo.getValue().getValue());
+        log.info("Penalty sink of {} minted to protocol reserve {} (block {})",
+                amount, sinkAddress, block.getHashAsString());
+    }
+
+    private NetworkParameters penaltySinkParams(BlockStoreInterface store) {
+        if (networkParameters != null) {
+            return networkParameters;
+        }
+        try {
+            return store.getParams();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -7307,7 +7367,8 @@ public class StakeService {
      * (spent by ZERO_HASH) — a genuinely spent refund is left alone.
      */
     private void confirmSlashingMints(Block block, BlockStoreInterface store) throws Exception {
-        for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
+        for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX,
+                SLASHING_SINK_OUTPUT_INDEX }) {
             Sha256Hash mintHash = slashingMintTxHash(block, store);
             UTXO minted = store.getTransactionOutput(block.getHash(), mintHash, idx);
             if (minted != null && minted.getSpenderBlockHash() != null
@@ -7324,7 +7385,8 @@ public class StakeService {
      * claimed). A later re-confirmation re-mints via applySlashingConfirmed.
      */
     private void cancelSlashingMints(Block block, BlockStoreInterface store) throws Exception {
-        for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX }) {
+        for (long idx : new long[] { SLASHING_REFUND_OUTPUT_INDEX, SLASHING_REPORTER_OUTPUT_INDEX,
+                SLASHING_SINK_OUTPUT_INDEX }) {
             store.updateTransactionOutputSpent(block.getHash(), slashingMintTxHash(block, store), idx, true,
                     Sha256Hash.ZERO_HASH);
         }

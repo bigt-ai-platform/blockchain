@@ -71,6 +71,16 @@ class ValueRealLeakExitTest {
                 "the exit UTXO must carry exactly the reduced value");
         assertFalse(minted.isSpent(), "the replacement bond is live (withdrawable at exit)");
 
+        BigInteger leaked = bond.subtract(weight);
+        UTXO sink = fixture.output(replacement.getBlockHash(), replacement.getTxHash(),
+                CasperService.LEAK_SINK_OUTPUT_INDEX);
+        assertNotNull(sink, "the leaked value must be transferred to the protocol reserve");
+        assertEquals(leaked, sink.getValue().getValue(),
+                "the reserve carries exactly the leaked value");
+        assertEquals(PenaltySink.addressBase58(fixture.params), sink.getAddress(),
+                "the sink is the deterministic protocol reserve address");
+        assertFalse(fixture.isBurned(sink), "the reserve output is not burned");
+
         // The original full-value bond is burned: value can only be withdrawn once.
         UTXO burned = fixture.output(leakedBond.getBlockHash(), leakedBond.getTxHash(),
                 leakedBond.getOutputIndex());
@@ -115,11 +125,17 @@ class ValueRealLeakExitTest {
                 replacement.getOutputIndex());
         assertNotNull(minted);
         BigInteger mintedValue = minted.getValue().getValue();
+        UTXO sink = fixture.output(replacement.getBlockHash(), replacement.getTxHash(),
+                CasperService.LEAK_SINK_OUTPUT_INDEX);
+        assertNotNull(sink, "the leaked value must be minted to the protocol reserve");
+        BigInteger sinkValue = sink.getValue().getValue();
         BigInteger weightRemoved = leakedBefore.subtract(fixture.amount(leaked.getPubKey()));
 
         assertEquals(leakedBond.getAmount(), burned, "every bonded output of the validator is burned");
-        assertEquals(0, burned.subtract(mintedValue).compareTo(weightRemoved),
-                "burned - minted must equal the weight removed (no value created or destroyed)");
+        assertEquals(weightRemoved, sinkValue,
+                "the reserve receives exactly the weight removed");
+        assertEquals(0, burned.subtract(mintedValue.add(sinkValue)).compareTo(BigInteger.ZERO),
+                "burned value must equal replacement plus reserve (100B supply unchanged)");
         assertTrue(mintedValue.signum() >= 0);
         assertEquals(onlineBefore, fixture.amount(online.getPubKey()),
                 "the un-leaked validator contributes nothing to the burn/mint");
