@@ -1094,15 +1094,47 @@ public class RemoteBridgeDrillIT extends RemoteTestBase {
         block.addTransaction(tx);
         block.invalidateTransactionHashes();
         String txId = tx.getHashAsString();
+        String blockHash = block.getHashAsString();
         Map<?, ?> resp = json(post(l1Url + ReqCmd.batchBlock.name(), block.bitcoinSerialize()));
         Object errorCode = resp.get("errorcode");
         assertTrue(errorCode == null || (errorCode instanceof Number
                         && ((Number) errorCode).intValue() == 0),
                 "L1 rejected the hostile self-anchor block: " + resp);
-        Map<?, ?> status = waitForTxStatus(l1Url, txId, "CONFIRMED", timeoutSec);
-        assertEquals("CONFIRMED", String.valueOf(status.get("status")),
-                "hostile L1 self-anchor did not confirm: " + status + " block=" + resp);
+        // A LayerAnchor is a zero-input data-only transaction, so it has no
+        // transactionstatus row (TransactionStatusRecord.markBlock skips
+        // transactions without inputs). Confirm the block accepted by L1's
+        // consensus validation through the block evaluation instead.
+        BlockEvaluationDisplay evaluation = waitForL1BlockConfirmed(l1Url, blockHash, timeoutSec);
+        assertNotNull(evaluation,
+                "hostile L1 self-anchor block did not confirm: block=" + blockHash
+                        + " tx=" + txId + " resp=" + resp);
         return block;
+    }
+
+    private BlockEvaluationDisplay waitForL1BlockConfirmed(String baseUrl, String blockHash,
+            int timeoutSec) throws Exception {
+        for (int i = 0; i < timeoutSec; i += 2) {
+            Map<String, Object> request = new HashMap<>();
+            request.put("blockhashs", List.of(blockHash));
+            byte[] raw = post(baseUrl + ReqCmd.searchBlockByBlockHashs.name(), request);
+            GetBlockEvaluationsResponse response = Json.jsonmapper().readValue(raw,
+                    GetBlockEvaluationsResponse.class);
+            if (response != null && response.getEvaluations() != null) {
+                for (BlockEvaluationDisplay evaluation : response.getEvaluations()) {
+                    if (evaluation != null && evaluation.isConfirmed()
+                            && evaluation.getBlockHash() != null
+                            && blockHash.equals(evaluation.getBlockHash().toString())) {
+                        return evaluation;
+                    }
+                }
+            }
+            if (i > 0 && i % 60 == 0) {
+                log.info("still waiting for L1 block {} to confirm: UNKNOWN ({}s)",
+                        blockHash, i);
+            }
+            Thread.sleep(2000);
+        }
+        return null;
     }
 
     private LayerAnchor anchorInBlock(String baseUrl, String blockHash) throws Exception {
