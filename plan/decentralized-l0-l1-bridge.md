@@ -803,3 +803,24 @@ can still withhold releases (liveness limit; separate keyless vault design).
 
 Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
 (thirtieth pass).
+
+### Review fixes (2026-12-27, thirty-first pass: latest review findings 1-3)
+
+Baseline: `575284c43` plus unrelated working-tree changes and this pass's
+bridge edits. No production deployment, fresh-genesis cut, image push or node
+reset was run from agent work. No consensus acceptance rule or schema changed.
+
+| Finding | Fix | Tests / mutation evidence |
+|---|---|---|
+| **1 (high)** C5 recovery-bootstrap advance discarded pre-recovery ancestry, so historical anchors, delayed `VaultReleaseInfo` releases and historical issuance blocks stopped validating | `BridgeLightClientStore` now keeps every trusted bootstrap: configured specs (pipe-separated `0:<hash>:<set>|N:<hash>:<set>`, oldest first), the persisted marker, and a `bootstrap_history:` row written before a recovery marker replaces the old one. `trustedBootstraps` merges them ascending by epoch and rejects conflicts. Replay starts from the earliest trusted checkpoint, snapshot loading keeps earlier trusted bootstraps in front of later snapshots, and `verifyFromStates`/`verifyChain`/`verifyFinalizedChain` search all trusted starts. `AnchorService`, `L0AnchorHandler`, `L1CrosstangleHandler` and `BridgeService` candidate starts pass the trusted set. The advance still refuses a recovery epoch behind any proven state. Operator guidance in `helper/prod/reset.md` and `helper/prod/reset-order.md`: existing stores retain the old bootstrap automatically; fresh nodes need both checkpoints in one entry. | `BridgeRecoveryHistoryReplayTest` (2: advance keeps epoch-0 base, historical anchors/issuance blocks replay, recovery proofs still verify, fresh node with multi-spec syncs), `BridgeBootstrapStartupTest#recoveryAdvancePreservesPreRecoveryBootstrapForHistoricalReplay`, `L0VaultReleaseRecoveryHistoryTest` (delayed vault release against a pre-recovery L0 anchor). Mutation: disabling `bootstrap_history:` persistence failed all 3 recovery tests (`BridgeRecoveryHistoryReplayTest` 2, `BridgeBootstrapStartupTest` 1). |
+| **2 (medium)** `StoredBootstrapCheck.unresolvedConflict` let `matchingAtConfiguredEpoch` short-circuit the `aheadState` refusal | `unresolvedConflict` now refuses whenever the configured recovery epoch is greater than 0 and any proven state is ahead of it, regardless of a matching historical checkpoint. Genesis epoch 0 keeps its legacy behavior. | `BridgeBootstrapStartupTest#recoveryBootstrapBehindProvenStateWithMatchingHistoryIsRefused`. Mutation: restoring the `matchingAtConfiguredEpoch ||` short-circuit failed that test. |
+| **3 (medium)** global contract verification was not clean on this tree | `mvn -B -Pcontract verify` with PostgreSQL was rerun against the current tree. `bigt-ai-core` passed (590 tests, 8 skipped); `bigt-ai-servercore` then failed on unrelated concurrent staking work (`ConfirmSnapshotLeakDomainTest`, `SlashConfirmingPositionTwoStoreDbTest`, `AnchorStakeReadDbTest`, `LeakedSeedWeightStoreDbTest`, `ConfirmLeakEpochDomainDbTest`; the staking files changed while the run was active). `mvn -B -Pcontract -rf :bigt-ai-bridge verify` then passed `bigt-ai-bridge` (292 tests) before `layer0-server` hit unrelated staking slash failures in `PoSTest`. | See `plan/verification/2026-12-25-bridge-review/README.md` (thirty-first pass). The global 0-failure criterion remains open until the concurrent staking changes settle. |
+
+**C6/C7/C8 remain open (not changed in this pass):** Phase 4
+per-L1-generation bootstrap replay is still approval-gated and unimplemented;
+L1-only resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with
+the C2 attack has not been run (no agent deployment). Vault M-of-N operators
+can still withhold releases (liveness limit; separate keyless vault design).
+
+Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
+(thirty-first pass).

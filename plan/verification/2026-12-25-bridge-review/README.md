@@ -1359,3 +1359,47 @@ schema changed.
 - `git diff --check` -> clean.
 - `mvn -B -Pcontract verify` with PostgreSQL: core 571 tests passed (8 skipped); the run then hit an unrelated `bigt-ai-servercore` failure in `LeakTopUpSlashTest#aClampedLeakRetriesAfterACrashWithoutOverRestoring` (the file is not touched by this review; it passes in isolation) before the bridge/later modules ran. A second full run was stopped when unrelated concurrent working-tree edits changed `bigt-ai-core`/`bigt-ai-servercore` sources and produced unrelated servercore failures (`OrderFillValueTest` missing `OrderBookEvents`, fee/order/sync tests). The bridge module suite above passed separately.
 - No script changed, so `helper/prod/reset-guards-test.sh` was not rerun. C6/C7/C8 remain open.
+
+## Thirty-first pass (2026-12-27): latest review findings 1-3
+
+Baseline: `575284c43` plus unrelated concurrent working-tree changes and this
+pass's bridge edits. No production deployment, fresh-genesis cut, image push
+or node reset was run from agent work. No consensus acceptance rule or schema
+changed.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** C5 recovery-bootstrap advance discarded pre-recovery ancestry, so historical anchors, delayed `VaultReleaseInfo` releases, historical issuance blocks and fresh-node sync broke | `BridgeLightClientStore` now keeps all trusted bootstraps: configured multi-spec values (`0:<hash>:<set>|N:<hash>:<set>`, validated by `NetworkParameters.configuredBridgeBootstrapStates`), the persisted marker, and a persisted `bootstrap_history:` row written before a recovery advance replaces the marker. `trustedBootstraps` merges them ascending by epoch, rejects same-epoch conflicts, and is threaded into `AnchorService`, `L0AnchorHandler`, `L1CrosstangleHandler` and `BridgeService` candidate starts. Branch replay uses the earliest trusted checkpoint as base; snapshot loading prefixes earlier trusted bootstraps instead of discarding history; `verifyFromStates`, `verifyChain`/`verifyChainTo` and `verifyFinalizedChain` search every trusted start. `rememberBootstrap` invalidates cached branch snapshots when the active marker moves. Tests: `BridgeRecoveryHistoryReplayTest` (2: existing store advance keeps epoch-0 base, historical anchors and issuance blocks validate, recovery proofs verify, delayed anchor works, fresh node with multi-spec config syncs), `BridgeBootstrapStartupTest#recoveryAdvancePreservesPreRecoveryBootstrapForHistoricalReplay`, `L0VaultReleaseRecoveryHistoryTest#vaultReleaseRevalidatesPreRecoveryAnchorAfterRecoveryAdvance`. Mutation: disabling `bootstrap_history:` persistence failed all 3 recovery tests. Operator docs updated in `helper/prod/reset.md` and `helper/prod/reset-order.md`. |
+| **2 (medium)** `StoredBootstrapCheck.unresolvedConflict` let a matching historical checkpoint bypass the behind-proven-state refusal | `unresolvedConflict` now refuses any configured recovery epoch (`> 0`) with an `aheadState`, without consulting `matchingAtConfiguredEpoch`. Test: `BridgeBootstrapStartupTest#recoveryBootstrapBehindProvenStateWithMatchingHistoryIsRefused`. Mutation: restoring the `matchingAtConfiguredEpoch ||` short-circuit failed that test. |
+| **3 (medium)** global contract verification not cleanly recorded | Full `mvn -B -Pcontract verify` with PostgreSQL was attempted against the current tree. It failed in `bigt-ai-servercore` on unrelated concurrent staking work (`ConfirmSnapshotLeakDomainTest`, `SlashConfirmingPositionTwoStoreDbTest`, `AnchorStakeReadDbTest`, `LeakedSeedWeightStoreDbTest`, `ConfirmLeakEpochDomainDbTest`) while the concurrent staking files were still being edited; that run was stopped. The bridge and downstream modules were verified from `:bigt-ai-bridge` onward; result recorded below. |
+
+### Verification (this pass)
+
+- Targeted bridge regressions:
+  `mvn -q -pl bigt-ai-bridge -Dtest='BridgeRecoveryHistoryReplayTest,BridgeBootstrapStartupTest,BridgeLightClientStoreTest,BridgeLightClientProducerTest,AnchorServiceBranchStateTest,AnchorServiceLightClientValidationTest,L1CrosstangleLightClientProofTest,BridgeCheckpointBootstrapRecoveryTest,AnchorWatcherLightClientTest' test`
+  -> 64 tests, 0 failures, 0 errors.
+- Targeted layer0 regressions:
+  `mvn -q -pl layer0-server -Dtest='L0VaultReleaseRecoveryHistoryTest,L0AnchorHandlerLightClientOrderTest,L0AnchorUnknownChainTest' test`
+  -> 7 tests, 0 failures, 0 errors.
+- `git diff --check` -> clean; `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- Full contract verification with PostgreSQL:
+  `DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B -Pcontract verify`
+  started from the full reactor; `bigt-ai-core` passed, then `bigt-ai-servercore`
+  failed on the unrelated concurrent staking tests listed above (files changed
+  during the run). The run was stopped rather than recording a mixed-tree
+  result.
+- Bridge/downstream verification:
+  `DB_HOSTNAME=localhost DB_PORT=5432 DB_USERNAME=root DB_PASSWORD=test1234 mvn -B -Pcontract -rf :bigt-ai-bridge verify`
+  -> `bigt-ai-bridge` passed **292 tests, 0 failures, 0 errors, 0 skipped**
+  (fresh reports; includes `BridgeRecoveryHistoryReplayTest`,
+  `BridgeBootstrapStartupTest` 13 and `BridgeBootstrapStartupDbTest` on
+  PostgreSQL). `layer0-server` then failed on unrelated concurrent staking
+  slash behavior (`PoSTest#testSoloValidatorSlashBurnsWholeBond`,
+  `PoSTest#testUncorrelatedSlashPaysFloorAndLocksRefund`:
+  `slash outcome is not recorded on this branch`); that run was stopped after
+  the failure. The targeted layer0 bridge tests above stayed green, including
+  `L0VaultReleaseRecoveryHistoryTest` in the module run.
+- Full-reactor core result before the servercore failures: `bigt-ai-core`
+  590 tests, 0 failures, 0 errors, 8 skipped.
+- No production script changed, so `helper/prod/reset-guards-test.sh` was not
+  rerun. C6/C7/C8 remain open.
