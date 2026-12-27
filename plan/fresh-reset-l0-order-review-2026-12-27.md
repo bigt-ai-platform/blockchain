@@ -18,7 +18,7 @@ current `helper/prod/l0-reset.md` runbook.
 contract/EVM are untouched (`plan/fresh-reset-l0-order.md:70-77`). The
 genesis-fixed light-client bridge now makes that impossible: an L0-only reset
 strands every L1 chain's stored L0 bootstrap, and a kept L1 chain rejects
-every new L0 proof (`helper/prod/l0-reset.md:1-16`).
+every new L0 proof (`helper/prod/l0-reset.md` §2).
 
 Current code refuses the plan's procedure:
 
@@ -26,7 +26,7 @@ Current code refuses the plan's procedure:
   `BRIDGE_BOOTSTRAP_STATES` before touching anything (`helper/prod/prod.sh:1787-1804`).
 - `prod-order.sh` refuses an L1-only reset and requires
   `ORDER_RESET_WITH_L0=true`; `prod-social.sh` has the matching
-  `SOCIAL_RESET_WITH_L0=true` guard (`helper/prod/l0-reset.md:12-16`,
+  `SOCIAL_RESET_WITH_L0=true` guard (`helper/prod/l0-reset.md` §2,
   `helper/prod/prod-order.sh:97-116`).
 - The supported sequence is L0 first, then ORDER and SOCIAL in the same
   window, then the new `BRIDGE_BOOTSTRAP_STATES` on every L0 node. The plan

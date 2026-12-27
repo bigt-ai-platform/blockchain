@@ -58,8 +58,8 @@ is a fresh cut: no old BIG, tokens, orders or predictions are carried over.
 # 2. Re-cut L0 and bring it up. L0 starts without L1 bootstrap specs.
 L0_RESET_WITH_L1=true IMAGE_TAG=<tag> helper/prod/prod.sh reset --yes
 #    Wait for L0 finality, run the genesis payout ceremony (l0-reset.md §6), and
-#    verify the GENESIS_VALIDATORS seed set is attesting; stake any additional
-#    validators after finality.
+#    replace each GENESIS_VALIDATORS seed with a real bond (l0-reset.md §3
+#    step 3).
 
 # 3. Re-cut ORDER on a fresh genesis. The script fetches L0's fresh bootstrap
 #    spec itself and verifies it differs from ORDER_PREVIOUS_L0_GENESIS.
@@ -71,6 +71,10 @@ IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes
 
 # 5. After every L1 chain is re-cut, read the new specs with
 #    getBridgeBootstrapState and add L0's source-chain specs to every L0 node:
+#    prod.sh up does not inherit GENESIS_VALIDATORS, and an exported payout
+#    GENESIS_CSV would be installed as genesis (l0-reset.md §3 step 5).
+env -u GENESIS_CSV IMAGE_TAG=<L0 tag> \
+GENESIS_VALIDATORS='<L0 list used by the L0 reset>' \
 BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
   helper/prod/prod.sh up
 
@@ -176,8 +180,8 @@ starts at 0 BIG and is funded from the fresh L0.
 - [ ] Re-cut L0 first: `L0_RESET_WITH_L1=true IMAGE_TAG=<tag>
       helper/prod/prod.sh reset --yes` (refuses a set
       `BRIDGE_BOOTSTRAP_STATES`), then run the genesis payout ceremony and
-      verify the `GENESIS_VALIDATORS` seed set is attesting; stake any
-      additional validators after finality.
+      replace each `GENESIS_VALIDATORS` seed with a real bond (`l0-reset.md`
+      §3 step 3).
 - [ ] Re-cut ORDER on a fresh genesis, explicitly acknowledging the coordinated
       cut and refusing old BIG carry-over:
       `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0

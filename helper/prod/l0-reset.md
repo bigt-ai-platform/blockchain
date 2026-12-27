@@ -1,201 +1,235 @@
-# L0 Reset Runbook — fresh L0 genesis (coordinated L0 + L1 light-client cut)
+# L0 Reset Runbook: fresh L0 genesis (coordinated L0 + L1 cut)
 
-This is the L0 procedure (`prod.sh reset --yes`). ORDER has its own runbook in
-[`reset-order.md`](reset-order.md); SOCIAL has its own reset command. The
-three resets are separate operations but must run in the same window because
-the bridge light client is genesis-fixed on every chain.
+**This destroys the L0 chain.** `prod.sh reset --yes` drops every L0 database,
+purges the L0 Kafka topics and starts a new genesis. There is no undo other
+than restoring backups of every chain. Only the operator runs it (see
+`AGENTS.md`).
 
-The decentralized bridge light client is **genesis-fixed** on L0 and every L1
-chain (`Layer0Params`, `OrderMatchL1Params`, `SocialL1Params`). Each L1 chain
-stores L0's bootstrap state in its branch snapshots and uses it to verify L0
-finality/inclusion proofs; L0 does the same for each source L1 chain per
-generation. Re-cutting L0 alone therefore **breaks the bridge**: keeping the
-old L0 bootstrap rejects every new L0 proof, and changing it creates two
-conflicting epoch-0 checkpoints in the same branch history (and a freshly
-synced node reaches a different verdict).
+L0, ORDER and SOCIAL must be re-cut in the same window (§2 explains why).
+Related: [`reset-order.md`](reset-order.md) (ORDER), [`prod.md`](prod.md)
+(deployment), [`golive-plan.md`](golive-plan.md).
 
-`prod.sh reset` now refuses a standalone L0 re-cut unless
-`L0_RESET_WITH_L1=true` is set to confirm that L0 **and every L1 chain**
-(ORDER and SOCIAL) are re-cut together in the same window. `prod-social.sh
-reset` and `prod-order.sh reset` likewise refuse an L1-only reset unless it is
-part of a coordinated L0+L1 cut. Do not keep L1 running across an L0 re-cut.
-
-Companion to `prod.md` (deployment), `reset-order.md`, and `golive-plan.md`.
+| Phase | Action | Continue when |
+|---|---|---|
+| Prepare | Backups, old L0 hash, saved node config, ORDER token snapshot (§3 step 1) | Backups restore-verified, secrets saved |
+| L0 cut | `prod.sh reset --yes` (§3 step 2) | All nodes healthy, finalized length growing |
+| Fund | Payout ceremony (§6), then bond the seed validators (§3 step 3) | `verify` exits 0, real bonds confirmed |
+| L1 cuts | `prod-order.sh reset`, `prod-social.sh reset` (§3 step 4) | Both chains finalizing |
+| Bridge | Add the L1 specs to L0 (§3 step 5), run the drill | Checklist (§7) complete |
 
 ---
 
-## 1. What `prod.sh reset --yes` does (with L0_RESET_WITH_L1=true)
+## 1. What `prod.sh reset --yes` does
 
-Per node (`prod.sh` `cmd_reset`):
+**Checks made while the old chain is still running.** Any failure here stops
+the reset before a container, database or topic is touched:
 
-- refuses to start unless `L0_RESET_WITH_L1=true` confirms the coordinated cut
-  (the failure is before any container, database or Kafka topic is touched);
-- requires an explicit `IMAGE_TAG` (there is no live-container fallback) and
-  pulls it on every host before `cmd_down`; a pull failure leaves the old
-  chain intact;
-- refuses a non-empty `BRIDGE_BOOTSTRAP_STATES` before any destructive step:
-  a fresh L0 store must start with no L1 bootstrap specs, then receive the new
-  specs after the L1 chains are re-cut. A stale exported value would otherwise
-  be pinned into the new store and refuse the real post-cut specs;
-- captures and validates every node's live configuration (`SERVER_APIKEY`,
-  `DB_PASSWORD`, vault custody keys including per-chain `BRIDGE_VAULTS_*` and
-  per-node operator private keys, validator key/keystore, notifier) **before**
-  `cmd_down` removes the containers. It refuses the reset before dropping
-  anything when a Mainnet API key, a `POS_DUTY` validator key or any bridge
-  vault configuration is missing. The old chain's weak-subjectivity checkpoint
-  is never carried into the fresh genesis: an exported
-  `POS_WEAKSUBJECTIVITYCHECKPOINT` is refused (an unknown pin would install an
-  old block as finalized, or block startup at epoch 0);
-- validates `UPGRADE_ORDER`, notifier key settings (`NOTIFY_HMAC_KEY_FILE`,
-  `NOTIFY_REQUIRE_SIGNATURE`), the Kafka purge helper (or the explicit
-  `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` opt-out) and the local
-  `GENESIS_CSV` path and `GENESIS_EXPECTED_SHA256` before `cmd_down`;
-- with Kafka enabled, also runs the helper's read-only broker and controller
-  quorum check (`prod-kafka.sh check`) with the same environment as the purge
-  before `cmd_down`: an unreachable broker, bad SSH access, a renamed broker
-  container, no elected controller leader or fewer than a majority of the
-  metadata-quorum voters reachable on their controller listeners refuses the
-  reset while every node and database is still intact, instead of surfacing
-  only after `cmd_down` and the database drops (one broker alone can still
-  answer `kafka-topics --list` from cached metadata while the controllers
-  cannot commit the purge's topic delete/recreate);
-- verifies on every host that its postgres container is running and accepts
-  `psql` as `DB_USERNAME` before `cmd_down`, so a stopped, renamed or
-  unreachable server on a later host never aborts after the nodes are removed
-  or earlier databases are dropped (all three reset scripts do this). The
-  SOCIAL preflight uses a read-only container lookup: it never starts a
-  stopped pinned container and never auto-creates a missing one, so a stopped
-  or missing server is refused rather than silently replaced;
-- refuses to start unless `GENESIS_VALIDATORS` is set (or can be inherited
-  from the running mesh). A fresh PoS chain cannot author its first beacon
-  without the bootstrap list, and the list is part of the genesis hash. The
-  old `L0_GENESIS_VALIDATORS` name is still accepted as an alias;
-- refuses a stale staged `/data/l0-genesis.csv` when `GENESIS_CSV` is empty —
-  that file would silently become the new genesis. Remove it on every host,
-  or set `ALLOW_STALE_GENESIS=true` to keep it deliberately. A configured
-  `GENESIS_CSV` is copied to `/data/l0-genesis.csv` on every host only after
-  `cmd_down` and its checksum verified there, so a failed preflight or image
-  pull leaves the live mounted CSV unchanged. When `GENESIS_CSV` is empty
-  (including with `ALLOW_STALE_GENESIS=true`), the kept CSV is compared
-  read-only across every host before `cmd_down`; a divergent layout refuses
-  the reset while the old chain still serves;
-- stops + removes the `l0-server` container;
-- `DROP DATABASE ... WITH (FORCE)` for each node's L0 database
-  (`DB_NAME`, or the per-node `L0_DB_NAMES`). The dedicated postgres container
-  and its data directory are kept; the empty database is recreated on the
-  next start, so `createNewStore` runs and mints the fresh genesis;
-- **purges the L0 Kafka topics** (`bigtangle-{blocks,transactions,attestations}-L0`)
-  via `kafka/prod-kafka.sh purge` — delete + recreate, dropping all retained
-  data. The mirror keeps data forever (`retention.ms=-1`), so without this the
-  pre-reset blocks replay on every node and can never connect (endless
-  `chain-connect deferral` / `Beacon isDirectlyMissing` churn). Only
-  `SERVER_CHAIN` topics are touched, so the co-located SOCIAL log and its
-  committed offsets are untouched. Skip only with the explicit opt-out
-  `RUN_KAFKA=false ALLOW_KAFKA_PURGE_SKIP=true` (without it the reset refuses,
-  because stale pre-reset blocks would replay forever);
-- runs `cmd_up`: fresh DB mints the code-default genesis (total supply to
-  the ceremony 2-of-3 multisig, `MainNetParams.genesisPub` — `GENESIS_CSV`
-  defaults to empty; set it explicitly for legacy prodsim-style per-address
-  minting), nodes restart with the pinned image. Wallets are funded
-  afterwards — see §6.
+| Check | Refused when |
+|---|---|
+| Coordinated cut | `L0_RESET_WITH_L1` is not `true` |
+| Bridge specs | `BRIDGE_BOOTSTRAP_STATES` is set. The old specs would be pinned into the new store, which would then refuse the real ones |
+| Finality pin | `POS_WEAKSUBJECTIVITYCHECKPOINT` is set. It names a block of the old chain |
+| Image | `IMAGE_TAG` is unset, or the pull fails on any host |
+| Validator list | `GENESIS_VALIDATORS` is neither exported nor readable from the first live node. The old name `L0_GENESIS_VALIDATORS` still works |
+| Stale genesis file | `GENESIS_CSV` is empty but a host still has `/data/l0-genesis.csv`, which would become the new genesis. Remove it on every host, or set `ALLOW_STALE_GENESIS=true` to keep it on purpose |
+| Genesis agreement | The local `GENESIS_CSV` is missing or does not match `GENESIS_EXPECTED_SHA256`, or kept files differ between hosts |
+| Node config | A Mainnet API key, a validator key (with `POS_DUTY=true`), the DB password or the bridge vault config is neither exported nor readable from the live container |
+| Layout and settings | Mainnet has fewer than 3 nodes or 3 distinct hosts, or `UPGRADE_ORDER` or the notifier key settings are invalid |
+| Kafka | The purge helper is missing, no broker answers, there is no elected controller leader, or fewer than a majority of controller voters are reachable |
+| PostgreSQL | Any host's postgres container is stopped, or rejects `psql` as `DB_USERNAME` |
 
-Consequences on L0: new genesis, chain height back to ~0, old balances,
-anchors, vault rows, withdrawals and validator deposits are gone. The fresh
-L0 bootstrap validator set comes from `GENESIS_VALIDATORS`, written as
-genesis stake rows when `createNewStore` runs; those seeds can author the
-first beacon without a separate manual re-stake. Any additional or replacement
-validators must be staked normally after the fresh chain reaches finality. The
-L0 Kafka topics are deleted + recreated (see above), so their pre-reset log is
-gone. The companion ORDER/SOCIAL resets drop their databases and purge their
-own topics as part of the same coordinated cut.
+**Destructive steps, in order:**
+
+1. Remove every `l0-server` container.
+2. Copy `GENESIS_CSV` (if set) to `/data/l0-genesis.csv` on every host and
+   verify its checksum.
+3. `DROP DATABASE ... WITH (FORCE)` for each node's L0 database (`DB_NAME`, or
+   the per-node `L0_DB_NAMES`). The postgres container and other databases on
+   it are kept.
+4. Delete and recreate `bigtangle-{blocks,transactions,attestations}-L0`. The
+   mirror keeps data forever, so old blocks would otherwise replay on every
+   node and never connect. `RUN_KAFKA=false` is refused unless
+   `ALLOW_KAFKA_PURGE_SKIP=true` accepts that risk.
+5. Run `up` with the pinned image and the duty-migration properties (§3b).
+   Each node creates its database and genesis on first start.
+
+**Result:** height 0, and all old balances, tokens, stakes, withdrawals, vault
+rows and anchors are gone. With `GENESIS_CSV` empty (the default), the whole
+supply belongs to the 2-of-3 ceremony multisig (`MainNetParams.genesisPub`)
+until the payout (§6).
 
 ---
 
-## 2. Why an L0-only reset is refused now
+## 2. Why L0 cannot be reset alone
 
-The older claim that "L1 survives an L0 reset" is false under the light-client
-bridge. The L1 chain's own consensus state lives in its database, but its view
-of L0 is a **chain-derived light client**:
+Each chain verifies the other through a light client that starts from the other
+chain's genesis:
 
-- `L1CrosstangleHandler` and `BridgeLightClientStore` verify every L0 mint,
-  update and self-anchor against L1's branch snapshots, which were seeded from
-  the L0 bootstrap supplied at L1 genesis. Keeping the old bootstrap rejects
-  every proof from the fresh L0; changing the bootstrap makes branch replay see
-  two different epoch-0 checkpoints and produces conflicting-verdict forks.
-- An L1 reset that keeps L0 has the mirror problem: L0's per-source-chain
-  bootstrap and lock records must remain consistent with the L1 ledger that is
-  being re-cut. The C1 genesis-committed lock list and the startup bootstrap
-  guard keep that consistent, but scripts still require the
-  coordinated acknowledgement (`ORDER_RESET_WITH_L0=true`,
-  `SOCIAL_RESET_WITH_L0=true`, `L0_RESET_WITH_L1=true`) and a full bootstrap
-  update on every node.
+- **L0 reset alone:** an L1 that keeps the old L0 bootstrap rejects every new
+  L0 proof. Changing its bootstrap puts two different epoch-0 checkpoints in
+  one branch history, and freshly synced nodes reach a different verdict.
+- **L1 reset alone:** L0 still holds the old L1 bootstrap and lock records, so
+  old locks could mint again and new anchors are rejected.
+
+The scripts therefore refuse a reset without an explicit acknowledgement:
+`L0_RESET_WITH_L1=true`, `ORDER_RESET_WITH_L0=true` and
+`SOCIAL_RESET_WITH_L0=true`. The flags only record your confirmation. They do
+not reset the other chains for you. Running old and new L1 generations side by
+side is not implemented.
 
 ---
 
 ## 3. Procedure
 
-L0 and every L1 chain are re-cut in one coordinated window. Order matters:
+**Use a separate shell for each chain, and prefer inline variables over
+`export`.** All three scripts read the same names (`GENESIS_VALIDATORS`,
+`IMAGE_TAG`, `DB_PASSWORD`, `BRIDGE_BOOTSTRAP_STATES`, vault and validator
+keys). A value exported for L0 silently becomes the ORDER or SOCIAL value.
 
-1. Back up every L0/ORDER/SOCIAL database and record the current bootstrap
-   specs (`getBridgeBootstrapState` on each chain) before destroying anything.
-   Record each L1 chain's old L0 genesis hash for the reset guard
-   (`ORDER_PREVIOUS_L0_GENESIS`, `SOCIAL_PREVIOUS_L0_GENESIS`), then clear the
-   old exported value with `unset BRIDGE_BOOTSTRAP_STATES` (also remove it from
-   any env file you source). **Leave the running L0, ORDER and SOCIAL
-   containers in place** so each reset script can capture the full per-node
-   configuration from its live container before it calls `cmd_down`; do NOT run
-   `prod*.sh down` first (after `down` there is nothing to capture). If the
-   containers are already gone, export every required value listed below.
-2. Reset L0 (destructive — requires `--yes` and the coordinated
-   acknowledgement, and refuses a set `BRIDGE_BOOTSTRAP_STATES`):
-   `L0_RESET_WITH_L1=true IMAGE_TAG=<tag> helper/prod/prod.sh reset --yes`.
-   L0 starts with no L1 bootstrap specs. Wait for `prod.sh status` healthy on
-   **all** L0 nodes with finality advancing, then run the genesis payout
-   ceremony (§6). The bootstrap validator set is seeded from
-   `GENESIS_VALIDATORS`; verify its duties and finality, then stake any
-   additional validators after the fresh chain is finalizing.
-3. Reset each L1 chain in the same window. Each script reads the fresh L0
-   bootstrap spec directly from L0, verifies its genesis hash differs from the
-   recorded old one, and passes **exactly** that spec to the fresh L1 nodes:
-   - ORDER: `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0
-     ORDER_PREVIOUS_L0_GENESIS=<old L0 hash>
-     IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes` (a coordinated
-     reset must not carry over or re-mint old BIG; there is no old L0 vault
-     collateral left — use `init-setup` against the fresh L0 after the fresh
-     L0 validators are finalizing and funded by the payout).
-   - SOCIAL: `SOCIAL_RESET_WITH_L0=true
-     SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>
-     IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes`.
-     `IMAGE_TAG` is required (there is no baked-in default); the script pulls
-     it on every host before `cmd_down` and reuses that pulled image in
-     `start_one`. A registry outage after the drop can only fall back to the
-     cached pinned tag when that tag is already present on the host. A
-     non-default DB password is recovered
-     from the live container's `DB_PASSWORD` env or its legacy
-     `--db.password=...` argument and passed to the fresh node as
-     `-e DB_PASSWORD`; if a live container cannot be read and no explicit
-     `DB_PASSWORD` was exported, the reset refuses before `cmd_down`.
-4. Only after every L1 chain is re-cut, read the new bootstrap specs with
-   `getBridgeBootstrapState` on each chain and add L0's source-chain specs to
-   **every** L0 node:
-   `BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>'`
-   (include every other L1). Start/restart L0 with that value. The fresh ORDER
-   and SOCIAL nodes already received `L0=0:<L0 genesis hash>:<L0 validator set
-   hex>` from their reset; verify it matches `getBridgeBootstrapState` on L0
-   and has the same value on every node. Adding these specs on the fresh L0's
-   first restart is the initial bootstrap pin. After that, never change an
-   already pinned bootstrap to another genesis or older epoch: startup refuses
-   it with `bridge bootstrap preflight FAILED` (see §3a).
-5. Verify `getBridgeState` on every chain and run the bridge drill
-   (`RemoteBridgeDrillIT`) before opening the bridge. The bridge carries BIG
-   only; L0-hosted stablecoins must not be routed through it.
+### Step 1: Prepare (nothing is destroyed yet)
+
+- [ ] Announce the window, and stop peg-ins, peg-outs and deposits.
+- [ ] Check the target list with `prod.sh nodes`, `prod-order.sh nodes` and
+      `prod-social.sh nodes`. Hosts and database names come from `topology.env`
+      unless you override them.
+- [ ] Leave all L0, ORDER and SOCIAL containers **running**. The scripts read
+      node configuration from them. Do not run `prod*.sh down` first.
+- [ ] Back up every L0, ORDER and SOCIAL database, copy the dumps off-host and
+      test-restore them (`backup.sh verify`). For each database
+      (the SSH user is `root`, or `ubuntu` on hk1001 and hk1004):
+
+      ```bash
+      ssh <user>@<host> "docker exec <pg-container> pg_dump -U root -Fc <db>" > <db>-<host>.dump
+      ```
+
+- [ ] Save each container's environment and keystore files. The scripts hold
+      captured values **in memory only**, so a failure after the containers are
+      removed loses anything you did not save. These files contain private
+      keys: store them encrypted and delete them after the cut.
+
+      ```bash
+      umask 077
+      ssh <user>@<host> "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' <container>" > <container>.env
+      ```
+
+- [ ] Record the old L0 genesis hash, which is the second `:`-separated field:
+
+      ```bash
+      curl -fsS -X POST <L0 API>/getBridgeBootstrapState \
+        -H 'Content-Type: application/json' -d '{}'
+      ```
+
+- [ ] Record L0's `GENESIS_VALIDATORS` value. It is part of the genesis hash
+      and is needed again in step 5 and on every later L0 deploy.
+- [ ] If ORDER tokens must survive, take the token snapshot now (§5).
+- [ ] Run `helper/prod/initprodtest.sh check` and prepare the payout CSV (§6).
+- [ ] Clear stale variables, including from any env file you source:
+      `unset BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT GENESIS_CSV`
+
+### Step 2: Reset L0
+
+```bash
+L0_RESET_WITH_L1=true IMAGE_TAG=<tag> helper/prod/prod.sh reset --yes
+```
+
+Continue only when `prod.sh status` is healthy on **all** nodes, every node
+reports the same genesis, and the finalized length from `getChainNumber` keeps
+growing. If blocks are produced but nothing finalizes, see §3b.
+
+### Step 3: Fund and bond the validators
+
+Run the payout ceremony (§6). It needs a finalized length of at least 100,
+which is at least 20 minutes of chain time at 12-second slots, plus the
+finality delay.
+
+The `GENESIS_VALIDATORS` seeds run the chain from the first block without a
+STAKE transaction, but **their stake is configuration, not bonded BIG**. After
+the payout, replace each seed with a real bond:
+
+- Give each seed address one UTXO of at least 32,000 BIG, plus a small separate
+  UTXO for fees. `stakeDeposit` bonds the **entire** selected UTXO.
+- Call `stakeDeposit` on that validator's **own** node. The first confirmed
+  STAKE replaces the seed amount (it is not added), and the validator stays
+  active:
+
+  ```bash
+  curl -X POST http://127.0.0.1:<port>/stakeDeposit \
+    -H 'Content-Type: application/json' -H 'X-Api-Key: <API_KEY>' \
+    -d '{"pubkey":"<SEED_PUBKEY>","amount":"32000000000"}'
+  ```
+
+- Do not use `add-validator.sh register` for a seed. It sees an active
+  validator and exits with "nothing to do". Use it for **additional**
+  validators.
+- Bond one seed at a time, and check that finality advances before the next.
+
+Never change or drop `GENESIS_VALIDATORS` afterwards, even when every seed has
+a real bond. A node with a different list refuses to start.
+
+### Step 4: Reset every L1 chain
+
+Each script reads the new spec from L0, checks that the genesis hash differs
+from the old one, and gives that spec to its fresh nodes.
+
+```bash
+# ORDER (see reset-order.md)
+ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0 \
+ORDER_PREVIOUS_L0_GENESIS=<old L0 hash> \
+IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes
+
+# SOCIAL
+SOCIAL_RESET_WITH_L0=true \
+SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash> \
+IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes
+```
+
+- `ORDER_RESET_KEEP_BIG=0` must be explicit. The script default is `1`, which
+  the reset refuses.
+- By default the ORDER reset also pegs in BIG from `ORDER_INIT_WALLET`, so that
+  wallet needs payout funds first. To do it separately, set
+  `ORDER_INIT_PEGIN=0` and run `prod-order.sh init-setup` later.
+- If L0 is not at `https://eu1.bigtangle.org`, set `BRIDGE_L0_URL`.
+
+### Step 5: Give L0 the new L1 specs
+
+Read the spec from each fresh L1 chain with `getBridgeBootstrapState` (body
+`{}`), then restart L0 with one entry per L1:
+
+```bash
+env -u GENESIS_CSV \
+IMAGE_TAG=<same tag as step 2> \
+GENESIS_VALIDATORS='<same list as step 2>' \
+BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
+  helper/prod/prod.sh up
+```
+
+- **`GENESIS_VALIDATORS` is required here.** Unlike `reset`, and unlike the
+  ORDER and SOCIAL scripts, `prod.sh up` does not read it from the live
+  container. With an empty value the restarted node refuses to start:
+  `genesis validator configuration does not match this chain`.
+- **`GENESIS_CSV` must not be the payout CSV.** `up` would install that file as
+  the genesis distribution on every host. For a chain that was cut from a CSV,
+  keep using that same genesis file.
+- Before this step, confirm that every validator has signed (§3b). `up` starts
+  nodes without the duty-migration properties.
+- `up` restarts one node at a time. Nodes with different specs do not
+  handshake, so expect finality to pause until all nodes are restarted. Do not
+  stop halfway.
+
+This first value is the initial pin. After it, only the recovery advance in §3a
+may change it.
+
+### Step 6: Verify and reopen
+
+Complete the checklist in §7, including `RemoteBridgeDrillIT`, before reopening
+the bridge.
 
 ### Required configuration for the coordinated cut (captured or exported)
 
-Each reset script reads anything left unset from the live container before
-`cmd_down`, then validates it before stopping containers or dropping databases.
-If a container is already gone, export the values yourself. A missing bridge
-vault configuration is a hard refusal in all three scripts.
+Except for `IMAGE_TAG` and the acknowledgement and `*_PREVIOUS_L0_GENESIS`
+values, which you pass yourself, each script reads unset values from the live
+container. If a container is already gone, export everything listed, including
+`DB_PASSWORD`.
 
 | Script | Must be available (exported or in the live container) |
 |---|---|
@@ -203,60 +237,74 @@ vault configuration is a hard refusal in all three scripts.
 | `prod-order.sh reset` | `IMAGE_TAG`, `ORDER_RESET_WITH_L0=true`, `ORDER_RESET_KEEP_BIG=0`, `ORDER_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS` (unless `ALLOW_NO_L1_BOOTSTRAP=true`), `SERVER_APIKEY` (Mainnet), per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD`, optional notifier settings. |
 | `prod-social.sh reset` | `IMAGE_TAG` (required, no default), `SOCIAL_RESET_WITH_L0=true`, `SOCIAL_PREVIOUS_L0_GENESIS`, `GENESIS_VALIDATORS`, `L1_BOOTSTRAP_PUBKEYS`, `SERVER_APIKEY` (Mainnet; refused before `cmd_down` if missing), per-node validator key/keystore, `BRIDGE_VAULT_PUBKEYS`+`BRIDGE_VAULT_M` or `BRIDGE_VAULT_PUBKEY`, `BRIDGE_ISSUANCE_PUBKEY`/`BRIDGE_ISSUANCE_PRIKEY` (set together), `BRIDGE_TRUSTED_L0_SOURCE`, `DB_PASSWORD` (captured from the live env or legacy `--db.password` argument; refused if unreadable and not exported), optional notifier settings. |
 
-Export `BRIDGE_BOOTSTRAP_STATES` only with the **new** bootstrap specs after
-each chain is re-cut (§3 step 4); never carry the old value through a reset.
-`IMAGE_TAG` has no live-container fallback: export it explicitly for every
-reset command. `ALLOW_*` variables are emergency/test opt-outs; do not use
-them for a production L0 cut unless the risk is explicitly accepted.
+`ALLOW_*` variables skip a safety check. Do not use them for a production cut
+unless the risk is explicitly accepted.
 
-Do NOT do any of the following:
+### Do not
 
-- do NOT drop/recreate another chain's database without its own explicit reset
-  (`prod-social.sh reset` / `prod-order.sh reset` with the coordinated
-  acknowledgement) — on s2001 `social` shares `l0-pg` with L0;
-- do NOT restart a kept L1 chain with an old `BRIDGE_BOOTSTRAP_STATES` after
-  re-cutting L0; every node must receive the new spec;
-- do NOT mix images: the light-client consensus rules are from genesis and a
-  mixed mesh forks.
+- Drop another chain's database or postgres container by hand. ORDER and SOCIAL
+  share one postgres server on each host (`l0-pg` on s2001, `social-pg` on
+  s1001 and hk1004). L0 uses `l0eu-pg`. Use each chain's own reset script.
+- Restart an old L1 chain against the new L0.
+- Mix images. All nodes of a chain must run the same tag, or the mesh forks.
+
+### If the reset fails midway
+
+| Failed at | State | Action |
+|---|---|---|
+| Any check in §1 | Old chain intact | Fix the cause and run the reset again |
+| After the containers were removed | Some databases may be dropped | Export the saved configuration, including `DB_PASSWORD`, and run the same L0 reset again. Dropping a missing database and purging again are safe |
+| While starting nodes, before any payout | New chain partly up | Fix the node, then run the reset again. To continue with `up` or `up-one` instead, also export `GENESIS_VALIDATORS` and `L0_DUTY_MIGRATE_ARGS` (§3b), because only `reset` sets the latter |
+| After the payout started | The new chain holds value | **Do not reset again.** Repair the single node, or resume the payout (§6) |
+
+Going back to the old chains means restoring **every** L0, ORDER and SOCIAL
+database from the same window and redeploying the old images. That path has no
+script and no tested procedure here. Restored validators may also have lost
+their latest signing records and could sign conflicting votes, so plan it
+before starting any validator.
 
 ---
 
-## 3a. Bridge light client after the re-cut (2026-12-24 review)
+## 3a. Bridge light client after the re-cut
 
-Both chains run the decentralized bridge light client, which is **genesis-fixed**
-(`bridgeLightClientEnabled` is part of the genesis digest of `Layer0Params` and
-`OrderMatchL1Params`). Two consequences for this reset:
+- The light client is part of each chain's genesis (`bridgeLightClientEnabled`).
+  A store written by a `SlotDataCodec` v4 node is refused, so v4 chains cannot
+  be upgraded in place. The current version is 5.
+- Specs are set through `BRIDGE_BOOTSTRAP_STATES` (or
+  `-Dbridge.bootstrapStates`), in the format
+  `chainId=epoch:checkpointHashHex:validatorSetHex`, separated by `;`:
+  - on L0, one entry per L1: `ordermatch=0:<hash>:<set>;SOCIAL=0:<hash>:<set>`;
+  - on each L1: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
+- Specs are not part of the genesis hash, so L0 can receive them after the cut.
+  They **are** part of the P2P handshake digest, so every node of a chain needs
+  the identical string. A node without a spec cannot mint or anchor.
+- On `up`, all three scripts reuse the value from the live container, then from
+  a peer, when it is not exported. After `down`, export it yourself.
 
-1. **Every node must run the image with `SlotDataCodec` v5.** A store written by
-   a version-4 node is refused by the replay preflight
-   (`ConsensusHistoryPreflight`), so L0 and every L1 chain are re-cut from
-   genesis; a v4 chain cannot be upgraded in place.
-2. **Every node needs the source chain's bootstrap spec**, supplied identically
-   to every node of the chain through `BRIDGE_BOOTSTRAP_STATES` (or
-   `-Dbridge.bootstrapStates`), format
-   `chainId=epoch:checkpointHashHex:validatorSetHex;...`:
-   - on L0: one `chainId=<L1 chain id>` entry per source L1 chain, e.g.
-     `ordermatch=0:<L1 genesis hash>:<L1 validator set hex>` (separate multiple
-     L1 chains with `;`);
-   - on L1: `L0=0:<L0 genesis hash>:<L0 validator set hex>`.
+**Startup guard.** A node stops with `bridge bootstrap preflight FAILED` when
+its configured spec differs from the one its store was built with, or when a
+source chain already in the store has no configured spec. The error names the
+chain. The guard compares only the node's own configuration and database. It
+cannot see what other nodes use.
 
-   The spec is what `getBridgeBootstrapState` returns (`{"text": "0:<hash>:<set>"}`)
-   on the SOURCE chain (or `BridgeProofService.buildBootstrapSpec`). Bootstrap
-   states are deliberately NOT part of the genesis hash (only the P2P consensus
-   digest commits them), so they can be added after the cut - but a node without
-   its spec fails closed (no mint, no anchor), and nodes with different specs do
-   not handshake.
+### Vault custody
 
-Startup bootstrap guard (2026-12-26 review): every node refuses to start when
-- the configured bootstrap for a source chain differs from the bootstrap its
-  store was built from,
-- the store holds light-client state for a source chain that has no configured
-  bootstrap (missing or partly configured `BRIDGE_BOOTSTRAP_STATES`), or
-- a stored source chain is dropped from the configured bootstrap map.
+- Give each L0 node the public vault configuration plus **one** vault private
+  key: `BRIDGE_VAULT_OPERATOR_PRIKEYS` (CSV in `L0_HOSTS` order) and
+  `BRIDGE_VAULT_OPERATOR_URLS`. A production node holding `>= vaultM` matching
+  keys refuses to start. Do not set `bridge.allowColocatedVaultKeys=true`.
+- For separate vaults per L1, use `BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEXLIST`,
+  `..._VAULTM`, `..._VAULTOPERATORURLS` and `..._OPERATOR_PRIKEYS` (one key per
+  L0 host). Single-key forms are `..._VAULTPUBKEYHEX` and `..._VAULTPRIKEYHEX`.
+  A chain without its own entry uses the global vault.
+- Vault scripts must be distinct per chain. Duplicate or malformed scripts stop
+  startup.
 
-Recovery bootstrap advance (2026-12-27 review): a light client older than the
-validator withdrawal delay cannot verify new proofs from its old checkpoint. To
-recover without re-cutting either chain:
+### Recovery bootstrap advance
+
+This is **not part of a reset**. Use it when a running light client is older
+than the validator withdrawal delay and can no longer verify new proofs. It
+needs no re-cut.
 
 1. On the SOURCE chain, read a recent finalized checkpoint spec with
    `getBridgeBootstrapState` and body `{"latestFinalized":true}` (or
@@ -302,128 +350,66 @@ recover without re-cutting either chain:
    FAILED`. Downgrading a running store still requires a coordinated L0+L1
    fresh-genesis reset.
 
-The node checks only its own configured value against the persisted state; it
-cannot see the live container and does not check whether a live container had
-a value. The reset/restart scripts inherit `BRIDGE_BOOTSTRAP_STATES` from the
-live container (then a peer) when the operator does not export it, which keeps
-a rolling restart consistent; if the container was already removed with
-`down`, export the spec explicitly. Resets never inherit the old value: L0
-refuses a stale exported value and starts empty, while ORDER/SOCIAL fetch the
-fresh L0 spec directly.
+---
 
-`BridgeLightClientStore.assertStoredBootstrapMatches` is called by every
-`BeforeStartup`/`OrderMatchBeforeStartup` after the replay preflight. The
-check reads the persisted bootstrap marker, the stored current state, or any
-stored history/journal/branch-snapshot key; the error names the affected
-source chain and says to add the missing spec or reset L0 and L1 together.
-`prod.sh`, `prod-order.sh` and `prod-social.sh` inherit
-`BRIDGE_BOOTSTRAP_STATES` from the live container (then a peer) when the
-operator does not export it, so a secretless restart keeps the value; resets do
-not inherit the old value. All three reset scripts capture the rest of the
-per-node configuration from the live container before `cmd_down` (§3), and
-refuse to proceed when the bridge vault configuration is missing.
-Keeping old and new source-L1 generations side by side for
-historical-anchor replay is **not implemented**; it is an approval-gated L0
-consensus change, and L1-only resets remain refused. A standalone L0 or L1
-reset is refused by the scripts; the coordinated cut sets
-`L0_RESET_WITH_L1=true`, `ORDER_RESET_WITH_L0=true` or
-`SOCIAL_RESET_WITH_L0=true` only after acknowledging that every chain is being
-re-cut together.
-Verify `getBridgeState` on both chains, then run the bridge drill (local
-harness: `RemoteBridgeDrillIT`, see
-`plan/verification/2026-12-25-bridge-review/README.md`) before opening the
-bridge to users. The fresh genesis enforces the Phase 2 rules from block 0:
-every node must run the identical image, the genesis vault script map must
-hold one distinct script per chain (duplicates/malformed scripts fail
-startup), plain vault spends are rejected, and light-client votes require a
-bridge sidecar. Use the checklist in that README for the preflight and
-negative checks. For C4 vault custody, give each L0 operator node the public
-vault configuration plus ONE vault private key
-(`BRIDGE_VAULT_OPERATOR_PRIKEYS` is a per-host CSV parallel to `L0_HOSTS`),
-and pass `BRIDGE_VAULT_OPERATOR_URLS` with the L0 operator API bases. A
-production node holding `>= vaultM` matching keys now refuses to start; do not
-set `bridge.allowColocatedVaultKeys=true` in production. When one L0 mesh
-releases for several destination chains, configure custody per chain with
-`BRIDGE_VAULTS_<CHAIN>_VAULTPUBKEYHEXLIST`, `..._VAULTM`,
-`..._VAULTOPERATORURLS` and the per-host CSV
-`BRIDGE_VAULTS_<CHAIN>_OPERATOR_PRIKEYS` (one key per L0 host, in `L0_HOSTS`
-order; also the single-key `..._VAULTPUBKEYHEX` / `..._VAULTPRIKEYHEX` and
-explicit `..._VAULTPRIKEYHEXLIST` forms). `prod.sh` forwards these per-chain
-settings to every L0 container and preserves the live values on restart; an
-absent chain entry inherits the global vault configuration.
+## 3b. Duty-migration properties on a fresh chain
 
-The sixth-pass (2026-12-25) rules are also genesis-fixed and require the same
-image on every node: the bridge recent-start window is measured from the
-branch's latest light-client state (not the proof's own target), standalone
-light-client updates are validated by the same verifier confirmation uses,
-the shared active-validator set is capped at 64 with a deterministic activation
-queue, unreadable bridge sidecar data defers instead of being skipped, and
-vault release submissions are serialized per vault. F5 (bridge sidecar
-slashing) is design-only and not part of this cut.
+A seed validator is active from epoch 0 but has no signing history, so its node
+refuses the first vote: `Refusing to sign: missing duty history on a live chain
+for an active validator requires explicit migration`. The chain then **looks
+healthy but never finalizes** (`votedStake=0/<total>` in the `CasperService`
+logs).
 
-**3. Duty-migration properties are mandatory on a fresh cut.** A genesis
-validator seed has `activatedEpoch=0 <= chainEpoch`, so `ValidatorDutyService`
-refuses its first vote (`Refusing to sign: missing duty history on a live chain
-for an active validator requires explicit migration`) and the fresh chain
-produces blocks but never justifies or finalizes an epoch
-(`votedStake=0/<total>` in the `CasperService` justification diagnostics).
-Every node of the fresh chain must start with
-`-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0`
-(L0: `L0_JAVA_OPTS`, ORDER: `JAVA_OPTS`, SOCIAL: the same variable its script
-forwards). `prod.sh`/`prod-order.sh`/`prod-social.sh reset` inject the matching
-`*_DUTY_MIGRATE_ARGS` automatically and the local harness already passes both
-(`helper/fulltest/remote.sh`). A manual first start must set them explicitly;
-without them the cut looks healthy and never finalizes. Remove the properties
-once each seed has logged its first migration WARN and holds a duty guard row.
+The three `reset` commands add these properties automatically:
+
+```bash
+-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0
+```
+
+For a manual first start, export them as `L0_DUTY_MIGRATE_ARGS`,
+`ORDER_DUTY_MIGRATE_ARGS` or `SOCIAL_DUTY_MIGRATE_ARGS`.
+
+They must not stay on an established chain. The next `up` without the variable
+removes them (step 5 does this for L0). First confirm on each node that its
+validator has signed:
+
+```bash
+docker logs <container> 2>&1 | grep 'Migrating missing duty history'
+```
 
 ---
 
-## 4. Coordinated cut accounting (no old L0 vault collateral)
+## 4. Coordinated cut accounting
 
-Every chain is re-cut from genesis in a coordinated cut, so old L0 vault
-collateral and old L1 wrapped balances are both gone. Fresh L0 can now host
-stablecoin token creation and policy blocks (`BLOCKTYPE_TOKEN_CREATION` and
-`BLOCKTYPE_STABLECOIN_POLICY` are in `Layer0Params`), but old L0 token and
-stablecoin state is not carried by genesis and the bridge remains BIG-only.
-`prod-order.sh reset`
-therefore refuses `ORDER_RESET_KEEP_BIG=1` / `ORDER_RESET_CARRYOVER=1` under
-`ORDER_RESET_WITH_L0=true`: carrying over old BIG (or re-minting old locks)
-would create wrapped BIG with no matching L0 lock to burn against, which could
-never be released. The coordinated procedure uses `ORDER_RESET_KEEP_BIG=0`,
-waits for the fresh L0 genesis-validator set and payout, then funds the fresh
-L1 chain from fresh L0 funds through `prod-order.sh init-setup` (or the normal
-peg-in flow).
+Old L0 vault collateral and old L1 wrapped balances both disappear.
 
-There is no bridge path for pre-reset wrapped balances to return to the fresh
-L0: `processPegOut` requires the old vault row, the old lock outpoint and the
-confirmed old anchor, none of which exist after an L0 re-cut. Holders must be
-made whole off-chain by the operator's chosen migration (fresh L0 funding and
-fresh peg-in) before the bridge is reopened.
+- Nothing can be carried over. `prod-order.sh reset` refuses
+  `ORDER_RESET_KEEP_BIG=1` and `ORDER_RESET_CARRYOVER=1`, because that wrapped
+  BIG would have no L0 lock behind it and could never be released.
+- Old wrapped BIG cannot be pegged out. `processPegOut` needs the old vault
+  row, lock and anchor, which no longer exist.
+- Fund the new L1 chains from the new L0, through `prod-order.sh init-setup` or
+  a normal peg-in.
+- Decide **before** the cut how existing holders are made whole, normally
+  through the payout CSV, and settle it before reopening the bridge.
 
 ---
 
 ## 5. Token and stablecoin state after the cut
 
-Neither genesis path carries token creation blocks or token UTXOs: the L0
-`GENESIS_CSV` path and ORDER bootstrap mint only BIG, and the reset tooling
-does not replay token state. Token creation blocks, stablecoin policies and
-their UTXOs are **not** genesis init state; they must be created as normal
-post-genesis blocks on whichever chain hosts them.
+Genesis mints only BIG. Tokens, stablecoin policies and their balances must be
+created again as normal blocks on the chain that hosts them.
 
-### L0 token and stablecoin state
+### L0 tokens and stablecoins
 
-Fresh L0 allows `BLOCKTYPE_TOKEN_CREATION` and
-`BLOCKTYPE_STABLECOIN_POLICY`, so stablecoins can be issued and governed on
-L0 after the cut. There is no L0 token snapshot/carryover helper: recreate any
-required L0 token, stablecoin metadata and policy explicitly as normal
-post-genesis blocks after genesis payout and fee funding. Stablecoin value is
-rejected in `CROSSTANGLE` on both L0 and L1, so the BIG bridge cannot be used
-for stablecoins.
+L0 accepts `BLOCKTYPE_TOKEN_CREATION` and `BLOCKTYPE_STABLECOIN_POLICY`. There
+is no L0 snapshot or carryover tool: record what you need before the cut, then
+recreate it after the payout, once a fee wallet is funded. Stablecoins cannot
+cross the bridge. L0 and L1 both reject them in `CROSSTANGLE` blocks.
 
-### ORDER token state
+### ORDER tokens
 
-For ORDER, the existing snapshot helper can preserve the current non-BIG token
-state:
+`prod-order-reset.sh` can snapshot and recreate the current non-BIG tokens:
 
 1. Before destroying the old ORDER chain, take a peer-checked snapshot from
    the old ORDER nodes:
@@ -480,76 +466,94 @@ Caveats:
 
 ## 6. Genesis payout ceremony (fresh L0 has no funded wallets)
 
-A key-mode reset mints the whole supply to the ceremony 2-of-3 multisig —
-no validator, operator, vault or user wallet holds a sat until the payout
-runs. Order: reset → payout → vault/peg-in (and any additional validators
-staked after finality). Tool:
-`helper/prod/genesis-payout.sh` (drives
-`helper/prod/validators/GenesisPayoutTool.java`); verifier:
-`helper/prod/initprodtest.sh check` (offline, run before every ceremony). Keys:
-`/home/jcui/validators/genesis-{0,1,2}.env` (seeds, chmod 600, never commit),
-public record `genesis-2of3.env` (pubkeys + `EXPECTED_GENESIS`).
+With an empty `GENESIS_CSV`, the whole supply sits in the 2-of-3 ceremony
+multisig until this payout runs. A chain cut from a genesis CSV skips this
+section.
 
-- [ ] `initprodtest.sh check` green (12/12) — keys, genesis record,
+- Tool: `helper/prod/genesis-payout.sh`. Target node: `L0_URL` (default
+  `https://eu1.bigtangle.org`).
+- Offline verifier: `helper/prod/initprodtest.sh check`.
+- Keys: `/home/jcui/validators/genesis-{0,1,2}.env` (seeds, chmod 600, never
+  commit). Public record: `genesis-2of3.env` in the same directory.
+
+> **`GENESIS_CSV` has two meanings.** For `genesis-payout.sh` it is the payout
+> list. For `prod.sh` it is the genesis distribution. If the payout value is
+> still exported, the next `prod.sh up` or `reset` installs it as genesis. Pass
+> it inline only.
+
+- [ ] `initprodtest.sh check` green (12/12) - keys, genesis record,
       dry-run crypto proof, guards. Do not start the ceremony red.
 - [ ] Build from the deployed commit first (`mvn -q package -DskipTests`):
       the tool recomputes genesis locally, so its jar must match the
-      deployed image — a stale jar fails safe (preflight aborts on hash
+      deployed image - a stale jar fails safe (preflight aborts on hash
       mismatch, bad spends never confirm) but wastes the ceremony window.
-- [ ] `genesis-payout.sh genesis` — offline record. Compare
+- [ ] `genesis-payout.sh genesis` - offline record. Compare
       `EXPECTED_GENESIS` with `genesis-2of3.env` and with the node's block
       (fetch `<L0>/getBlockByHash`). Mismatch = wrong build or wrong
-      `genesisPub` order — stop.
-- [ ] Stage the distribution CSV (`GENESIS_CSV`, default the prodsim file —
-      for prod pass the new file). Addresses listed in `GenesisOutputExclude.csv`
+      `genesisPub` order - stop.
+- [ ] Prepare the distribution CSV and pass it inline to each
+      `genesis-payout.sh` call (`GENESIS_CSV=<file> genesis-payout.sh ...`). The
+      default is the prodsim file, which is not the prod distribution. Do not
+      `export` it (see the warning above). Include every seed validator's bond
+      (§3 step 3) and the ORDER init-setup funding wallet. Addresses listed in `GenesisOutputExclude.csv`
       (default: next to the CSV) are skipped from pay, sum, batches and verify.
       Hard rule, enforced by preflight:
-      **CSV sum + batch fees must fit `Bigt-aiCoinTotal`** (1e17 sat).
+      **CSV sum + batch fees must fit `BigtaiCoinTotal`** (1e17 sat).
       The prodsim snapshot sums above it and can never be paid from this
-      genesis — trim the prod CSV first.
-- [ ] `genesis-payout.sh preflight` — read-only gates, all must pass:
+      genesis - trim the prod CSV first.
+- [ ] `genesis-payout.sh preflight` - read-only gates, all must pass:
       node genesis hash/script/value match, sum+fees fit, L0 finality at/above
       the coinbase-maturity gate (`MATURITY_DEPTH`, default 100 =
-      `spendableCoinbaseDepth` — this also proves chain liveness before any
+      `spendableCoinbaseDepth` - this also proves chain liveness before any
       funds move), already-funded report.
-- [ ] `genesis-payout.sh payout` — pays in batches (`BATCH_ROWS`, default
+- [ ] `genesis-payout.sh payout` - pays in batches (`BATCH_ROWS`, default
       200/tx), each waiting for its block before the next is built; every
-      batch txHash is printed — **keep the console log** (it is the recovery
+      batch txHash is printed - **keep the console log** (it is the recovery
       record alongside the progress file). Interrupt = safe stall: resume by
       re-running (progress file), by `resume <batchTxHash>` → `CHANGE_OUTPOINT`,
       or explicit `CHANGE_OUTPOINT=block:tx:index:value`. An invalid tx never
       confirms; funds stay put.
-- [ ] `genesis-payout.sh verify` — exit 0 iff every CSV row holds >= its
-      value (confirmed BIG). Only then fund the vault and peg-in L1; stake
-      any additional validators after finality. (`initprodtest.sh e2e --yes`
+- [ ] `genesis-payout.sh verify` - exit 0 iff every CSV row holds >= its
+      value (confirmed BIG). Only then bond the validators (§3 step 3) and
+      continue with the L1 cuts. (`initprodtest.sh e2e --yes`
       runs preflight→payout→verify as one logged strict pass.)
 - [ ] Destroy the genesis seeds after a green verify (any leftover change
-      was already swept into later batches — the final batch carries none).
+      was already swept into later batches - the final batch carries none).
       Until destruction, the 2 seed files in use control the remaining supply.
 
-Do NOT rotate `SOCIAL_CONSUMERIDSUFFIX`, do NOT wipe `social` DBs (see §3),
-and do NOT run payout against a chain whose genesis you have not verified —
-`preflight` exists so a wrong-chain payout is impossible, not unlikely.
+Never run the payout against a chain whose genesis you have not verified.
 
 ---
 
 ## 7. Post-reset verification checklist
 
-- [ ] `prod.sh status`: all L0 nodes running, API + HTTPS up.
-- [ ] L0 finality advancing (`getChainNumber` finalized length growing past 0).
-- [ ] Genesis ceremony (§6) complete: preflight clean, payout complete,
-      verify exit 0, seeds destroyed.
-- [ ] L0 genesis validators from `GENESIS_VALIDATORS` are attesting; any
-      additional validators are staked after finality.
-- [ ] Any required L0 tokens/stablecoins and policies recreated as normal
-      post-genesis blocks (§5); none were expected from genesis.
-- [ ] `prod-order.sh status` and `prod-social.sh status`: all L1 nodes running
-      on the new coordinated genesis, API + HTTPS up, no restart loop.
-- [ ] L1 logs: `Peg-in polling failed` / `Anchor watcher failed` warnings
-      stop after L0 is back; no `duplicate kafka consumerIdSuffix` errors.
-- [ ] `getBridgeState` matches on L0 and every L1 chain; bridge drill passed.
-- [ ] Test peg-in on fresh L0 (small lock → wrapped mint on L1) before
-      announcing the bridge back.
-- [ ] Coordinated-cut accounting recorded: old L1 balances were not carried
-      over (no old L0 collateral exists); holder migration was settled
-      off-chain per §4 before reopening the bridge.
+**L0**
+- [ ] `prod.sh status`: every node running, API, readiness, chain and HTTPS up.
+- [ ] Every node reports the same genesis hash, and it is not the old one.
+- [ ] Finalized length (`getChainNumber`) keeps growing.
+- [ ] Payout complete: `verify` exits 0, ceremony seeds destroyed.
+- [ ] Every seed validator has a real confirmed bond and is attesting.
+- [ ] Duty-migration properties are gone from every container (§3b).
+- [ ] Required L0 tokens and policies are recreated (§5).
+
+**L1**
+- [ ] `prod-order.sh status` and `prod-social.sh status`: every node up on the
+      new genesis, finalizing, no restart loop.
+- [ ] No continuing `Peg-in polling failed` or `Anchor watcher failed`
+      warnings, and no `duplicate kafka consumerIdSuffix` error.
+- [ ] Required ORDER tokens are recreated and verified (§5).
+
+**Bridge**
+- [ ] `BRIDGE_BOOTSTRAP_STATES` is identical on all nodes of each chain, and
+      each value matches `getBridgeBootstrapState` on its source chain.
+- [ ] `getBridgeState` works for each source chain: `ordermatch` and `SOCIAL`
+      on L0, `L0` on each L1.
+- [ ] `RemoteBridgeDrillIT` passes, including the negative checks in
+      `plan/verification/2026-12-25-bridge-review/README.md`.
+- [ ] A small real peg-in (L0 lock to L1 mint) succeeds.
+
+**Close-out**
+- [ ] Holder migration is settled (§4) and the bridge is announced as open.
+- [ ] New genesis hash, `GENESIS_VALIDATORS`, image tag and bridge specs are
+      recorded for the next deploy.
+- [ ] The saved environment files from step 1 are deleted or stored encrypted.
