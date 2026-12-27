@@ -3537,7 +3537,8 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 			// key must not raise the bar.
 			BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
 					.validationView(store, newSolidityChecker());
-			java.util.List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, anchor);
+			java.util.List<StakeRecord> active = net.bigtai.server.service.SlotService
+					.seatValidatorsForEpoch(epoch, anchor, readStore, slotsPerEpoch);
 			long count = 0L;
 			if (active != null) {
 				for (StakeRecord r : active) {

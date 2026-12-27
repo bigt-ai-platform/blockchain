@@ -6822,7 +6822,8 @@ public class StakeService {
             // parent beacon), like the C5 numerator. getActiveStakeDeposits read
             // this node's slashed/exiting/confirmed columns, so two nodes could
             // mint different refund/whistleblower values for one slashing.
-            for (StakeRecord v : store.getActiveStakeDepositsOnAncestry(currentEpoch, anchor)) {
+            for (StakeRecord v : SlotService.seatValidatorsForEpoch(currentEpoch, anchor, store,
+                    networkParameters.getSlotsPerEpoch())) {
                 totalEffective = totalEffective.add(effectiveWeight(v));
             }
             if (totalEffective.signum() <= 0) {
@@ -7779,7 +7780,8 @@ public class StakeService {
         if (releaseCandidates.isEmpty()) {
             return 0;
         }
-        long churn = churnLimit(withdrawalActiveCount(confirmingBeacon, currentEpoch, store));
+        long churn = churnLimit(withdrawalActiveCount(confirmingBeacon, currentEpoch, store,
+                networkParameters.getSlotsPerEpoch()));
         String branchKey = confirmingBeacon.getHash().toString();
         List<StakeRecord> withdrawable = recordedWithdrawalSet(currentEpoch, releaseCandidates, churn, store,
                 branchKey);
@@ -7840,10 +7842,10 @@ public class StakeService {
      * local stake rows; an unreadable active set defers the release.
      */
     private static long withdrawalActiveCount(Block confirmingBeacon, long currentEpoch,
-            BlockStoreInterface store) {
+            BlockStoreInterface store, long slotsPerEpoch) {
         try {
-            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(currentEpoch,
-                    confirmingBeacon.getHash());
+            List<StakeRecord> active = SlotService.seatValidatorsForEpoch(currentEpoch,
+                    confirmingBeacon.getHash(), store, slotsPerEpoch);
             return active == null ? 0L : active.size();
         } catch (net.bigtai.server.data.TransientCheckException e) {
             throw e;

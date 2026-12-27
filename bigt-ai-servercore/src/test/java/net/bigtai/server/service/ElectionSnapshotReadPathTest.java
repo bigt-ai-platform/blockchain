@@ -123,6 +123,69 @@ class ElectionSnapshotReadPathTest {
                 "bootstrap seat lease must be epoch + 1 for the first ranked validator");
     }
 
+    @Test
+    void seatValidatorsForChainEpochUsesFrozenRowAcrossSlotLag() throws Exception {
+        FakeStore store = new FakeStore(params);
+        store.active.clear();
+        store.active.add(active((byte) 2));
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        // Stalled chain: the slot clock is at epoch 6 while the chain is only
+        // at epoch 2. The writer keys by slot epoch (5) and freezes the chain
+        // epoch-2 active set.
+        Block writer = beacon(genesis, 6 * spe, 2 * spe, 71);
+        Block child = beacon(writer, 9 * spe, 4 * spe, 72);
+        store.put(genesis);
+        store.put(writer);
+        store.put(child);
+        SlotService.snapshotValidatorsForEpoch(5L, writer.getHash(), store.proxy(), spe, 2L);
+
+        // A later local stake row must not override the frozen chain-epoch set.
+        store.active.clear();
+        store.active.add(active((byte) 9));
+
+        List<StakeRecord> atWriter = SlotService.seatValidatorsForEpoch(2L,
+                writer.getHash(), store.proxy(), spe);
+        assertEquals(1, atWriter.size());
+        assertEquals("02", Utils.HEX.encode(atWriter.get(0).getPubkey()));
+
+        // Looking back from a descendant resolves the writer by chainlength,
+        // not by the descendant's slot epoch.
+        List<StakeRecord> fromChild = SlotService.seatValidatorsForEpoch(2L,
+                child.getHash(), store.proxy(), spe);
+        assertEquals(1, fromChild.size());
+        assertEquals("02", Utils.HEX.encode(fromChild.get(0).getPubkey()));
+    }
+
+    @Test
+    void ghostBranchStakeReadsTheFrozenSeatSnapshot() throws Exception {
+        FakeStore store = new FakeStore(params);
+        store.active.clear();
+        store.active.add(active((byte) 2));
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = beacon(genesis, 2 * spe, 2 * spe, 81);
+        store.put(genesis);
+        store.put(beacon);
+        SlotService.snapshotValidatorsForEpoch(1L, beacon.getHash(), store.proxy(), spe, 2L);
+
+        // Later active rows (and a local exit) must not replace the branch's
+        // frozen seat set in fork-choice weighing.
+        store.active.clear();
+        StakeRecord later = active((byte) 9);
+        later.setExiting(true);
+        store.active.add(later);
+
+        GhostService ghost = new GhostService();
+        java.lang.reflect.Field field = GhostService.class.getDeclaredField("networkParameters");
+        field.setAccessible(true);
+        field.set(ghost, params);
+        GhostService.BranchStake stake = ghost.branchStake(store.proxy(), beacon.getHash());
+        assertEquals(0, stake.total.compareTo(net.bigtai.core.StakeWeights.MIN_STAKE));
+        assertTrue(stake.weights.containsKey("02"),
+                "fork choice must weigh the frozen seat validator");
+        assertFalse(stake.weights.containsKey("09"),
+                "a later/unseated local row must not enter branch weights");
+    }
+
     /**
      * Second review, K6 residual: node A confirms a LOSING boundary first, then
      * reorgs onto the WINNING boundary. Its shared row still holds the losing

@@ -477,6 +477,134 @@ public class SlotService {
     }
 
     /**
+     * The seat set for chain epoch {@code epoch} on the branch ending at
+     * {@code anchorHash}.
+     *
+     * <p>A frozen snapshot is keyed by the writing beacon's slot election
+     * epoch ({@code slotEpoch - 1}), while its active set is the chain state at
+     * that beacon's reward position. Resolve the last beacon at or below the
+     * end position of chain epoch {@code E} on the requested branch, then read
+     * the row keyed by that beacon's slot epoch. A missing row is lazily
+     * derived by the same lease/churn transition the writer uses (never the
+     * shared {@code validators_<E>} row), so consensus consumers see the same
+     * seated set as proposer election and attestation duties. Only when no
+     * chain-derived boundary exists (bootstrap fixtures or a store without
+     * slot data) does this fall back to the capped active set.
+     *
+     * <p>Consumers of the active set (finality and inactivity weights, reward
+     * recipients, slashing correlation denominators, churn counts and fork
+     * choice) must call this instead of {@code getActiveStakeDepositsOnAncestry}
+     * directly. That older read applies stake ranking but not seat leases or
+     * hysteresis, so it can disagree with the election set.
+     */
+    public static List<StakeRecord> seatValidatorsForEpoch(long epoch, Sha256Hash anchorHash,
+            BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
+        if (store == null || anchorHash == null || epoch < 0) {
+            return new java.util.ArrayList<>();
+        }
+        long spe = slotsPerEpoch > 0 ? slotsPerEpoch : SLOTS_PER_EPOCH_DEFAULT;
+        Block anchor = store.get(anchorHash);
+        if (anchor != null && epoch > 0) {
+            long epochEnd;
+            try {
+                epochEnd = Math.addExact(Math.multiplyExact(Math.addExact(epoch, 1L), spe), -1L);
+            } catch (ArithmeticException overflow) {
+                return new java.util.ArrayList<>();
+            }
+            Sha256Hash boundary = beaconAtOrBelowChainlength(anchor, epochEnd, store);
+            if (boundary != null) {
+                long snapshotEpoch = epoch - 1;
+                Block boundaryBlock = store.get(boundary);
+                if (boundaryBlock != null) {
+                    try {
+                        net.bigtai.core.SlotData sd = net.bigtai.core.SlotDataCodec
+                                .of(boundaryBlock);
+                        if (sd != null && sd.getSlot() >= 0) {
+                            long slotEpoch = sd.getSlot() / spe;
+                            if (slotEpoch > 0) {
+                                snapshotEpoch = slotEpoch - 1;
+                            }
+                        }
+                    } catch (Exception ignore) {
+                        // No signed SlotData (genesis/legacy fixture): the
+                        // chain-epoch key below still derives the same seats.
+                    }
+                }
+                if (snapshotEpoch >= 0) {
+                    List<StakeRecord> snap = getBoundaryValidatorSnapshot(snapshotEpoch,
+                            boundary, store, spe);
+                    if (snap != null && !snap.isEmpty()) {
+                        return snap;
+                    }
+                }
+            }
+        }
+        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, anchorHash);
+        return active != null ? active : new java.util.ArrayList<>();
+    }
+
+    /**
+     * Last beacon on {@code anchor}'s reward ancestry whose chain position is
+     * at or below {@code maxChainlength}. Used to locate the snapshot writer for
+     * a chain epoch when the slot clock has raced ahead of the chain.
+     */
+    private static Sha256Hash beaconAtOrBelowChainlength(Block anchor, long maxChainlength,
+            BlockStoreInterface store) throws BlockStoreException {
+        if (anchor == null || store == null || maxChainlength < 0) {
+            return null;
+        }
+        Sha256Hash cursor = anchor.getHash();
+        Set<Sha256Hash> visited = new HashSet<>();
+        while (cursor != null && visited.add(cursor)) {
+            Block block = store.get(cursor);
+            long chainlength = -1L;
+            Sha256Hash prev = null;
+            if (block != null) {
+                if (block.getBlockType() == BlockType.BLOCKTYPE_INITIAL) {
+                    return cursor;
+                }
+                if (block.getTransactions() != null && !block.getTransactions().isEmpty()) {
+                    try {
+                        RewardInfo ri = new RewardInfo()
+                                .parseChecked(block.getTransactions().get(0).getData());
+                        if (ri != null) {
+                            chainlength = ri.getChainlength();
+                            prev = ri.getPrevRewardHash();
+                        }
+                    } catch (Exception ignore) {
+                        // Fall through to the durable branch fact.
+                    }
+                }
+            }
+            if (chainlength < 0) {
+                BranchFacts.BeaconFact fact = BranchFacts.read(cursor, store);
+                if (fact != null) {
+                    chainlength = fact.chainlength();
+                    prev = fact.prevReward();
+                }
+            }
+            if (chainlength < 0) {
+                return null;
+            }
+            if (chainlength <= maxChainlength) {
+                return cursor;
+            }
+            if (prev == null || Sha256Hash.ZERO_HASH.equals(prev)) {
+                return null;
+            }
+            cursor = prev;
+        }
+        return null;
+    }
+
+    /** Block-anchor overload of {@link #seatValidatorsForEpoch(long, Sha256Hash, BlockStoreInterface, long)}. */
+    public static List<StakeRecord> seatValidatorsForEpoch(long epoch, Block anchor,
+            BlockStoreInterface store, long slotsPerEpoch) throws BlockStoreException {
+        return anchor == null ? new java.util.ArrayList<>()
+                : seatValidatorsForEpoch(epoch, anchor.getHash(), store, slotsPerEpoch);
+    }
+
+    /**
      * N3 (2026-11-30 review): the highest FINALIZED checkpoint epoch at or near
      * {@code chainEpoch} that is a pure function of {@code beacon}'s reward
      * ancestry.
@@ -898,6 +1026,33 @@ public class SlotService {
         return boundaryConsumerChainEpoch(boundary, store, slotsPerEpoch) >= 0;
     }
 
+    /**
+     * Copy records that already passed branch lifecycle filtering so seat
+     * selection sees plain membership facts. The store's mutable
+     * {@code exiting}/{@code slashed} columns describe this node's local apply
+     * position, not the branch, and must not remove a validator from a frozen
+     * seat snapshot.
+     */
+    private static List<StakeRecord> chainMembershipCopies(List<StakeRecord> records) {
+        List<StakeRecord> copies = new java.util.ArrayList<>(records.size());
+        for (StakeRecord record : records) {
+            if (record == null) {
+                continue;
+            }
+            StakeRecord copy = new StakeRecord(record.getPubkey(), record.getAmount(),
+                    record.getWithdrawalCredentials());
+            copy.setActivatedEpoch(record.getActivatedEpoch());
+            copy.setWithdrawableEpoch(record.getWithdrawableEpoch());
+            copy.setRandaoCommitment(record.getRandaoCommitment());
+            copy.setBlockHash(record.getBlockHash());
+            copy.setTxHash(record.getTxHash());
+            copy.setLeaseEndEpoch(record.getLeaseEndEpoch());
+            copy.setRefundLock(record.isRefundLock());
+            copies.add(copy);
+        }
+        return copies;
+    }
+
     private static byte[] encodeValidatorSnapshot(List<StakeRecord> active) {
         StringBuilder sb = new StringBuilder();
         for (StakeRecord v : active) {
@@ -993,6 +1148,13 @@ public class SlotService {
         }
         if (eligible == null || eligible.isEmpty()) {
             return;
+        }
+        if (boundaryBeacon != null) {
+            // The ancestry read already excluded branch exits/slashes. Clear
+            // this node's mutable lifecycle flags on the copies so seat
+            // eligibility depends only on that branch membership, never on a
+            // locally-applied (possibly unconfirmed) exit/slash column.
+            eligible = chainMembershipCopies(eligible);
         }
         // Seat selection is a branch-keyed state machine: the seat/lease list
         // frozen for epoch-1 on this ancestry is the previous state, and the
@@ -1174,6 +1336,10 @@ public class SlotService {
             if (eligible == null || eligible.isEmpty()) {
                 return null;
             }
+            // See snapshotValidatorsForEpoch: the ancestry read is the branch
+            // membership fact; mutable local lifecycle columns must not remove
+            // a seated validator from the derived set.
+            eligible = chainMembershipCopies(eligible);
             // The derived read must produce the SAME seat state the writer
             // would freeze: a lease-aware transition from the prior epoch's
             // branch-keyed snapshot, or a staggered-lease bootstrap when there

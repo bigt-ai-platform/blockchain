@@ -1345,7 +1345,8 @@ public class GhostService {
             // confirmation state.
             BlockStoreInterface readStore = net.bigtai.server.service.base.ReferenceVerdicts
                     .validationView(store, validationBase());
-            List<StakeRecord> active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
+            List<StakeRecord> active = net.bigtai.server.service.SlotService
+                    .seatValidatorsForEpoch(epoch, tip, readStore, slotsPerEpoch);
             if (active != null) {
                 for (StakeRecord record : active) {
                     if (record == null || record.getPubkey() == null) {

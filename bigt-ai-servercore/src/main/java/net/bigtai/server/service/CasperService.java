@@ -3423,8 +3423,10 @@ public class CasperService {
         // epoch+1 would otherwise include an exit confirmed after the start and
         // un-finalize an epoch; it also disagreed with the local checkpoint path
         // (`votedStakeFromChain`, which reads at the checkpoint hash).
-        List<StakeRecord> sourceActive = store.getActiveStakeDepositsOnAncestry(epoch, source);
-        List<StakeRecord> targetActive = store.getActiveStakeDepositsOnAncestry(epoch + 1, target);
+        List<StakeRecord> sourceActive = SlotService.seatValidatorsForEpoch(epoch, source, store,
+                slotsPerEpoch);
+        List<StakeRecord> targetActive = SlotService.seatValidatorsForEpoch(epoch + 1, target, store,
+                slotsPerEpoch);
         if (sourceActive == null || sourceActive.isEmpty()
                 || targetActive == null || targetActive.isEmpty()) {
             return false;
@@ -3587,7 +3589,11 @@ public class CasperService {
      */
     private List<StakeRecord> checkpointStakeSet(BlockStoreInterface store, long epoch,
             Sha256Hash checkpointHash) throws Exception {
-        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, checkpointHash);
+        long slotsPerEpoch = networkParameters != null && networkParameters.getSlotsPerEpoch() > 0
+                ? networkParameters.getSlotsPerEpoch()
+                : SlotService.SLOTS_PER_EPOCH_DEFAULT;
+        List<StakeRecord> active = SlotService.seatValidatorsForEpoch(epoch, checkpointHash, store,
+                slotsPerEpoch);
         if (active == null || active.isEmpty()) {
             return active == null ? new ArrayList<>() : active;
         }
@@ -3791,7 +3797,8 @@ public class CasperService {
             // absolute value) so those intervening transitions survive.
             // L0-5: the basis is the active set on the boundary beacon's chain,
             // not this node's mutable slashed/exiting/confirmed columns.
-            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, boundaryBeacon.getHash());
+            List<StakeRecord> active = SlotService.seatValidatorsForEpoch(epoch, boundaryBeacon,
+                    store, slotsPerEpoch);
             if (active == null) {
                 active = new ArrayList<>();
             }
@@ -4383,7 +4390,9 @@ public class CasperService {
             return null;
         }
         // L0-5: chain-derived active set, as in isEpochFinalized.
-        List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(epoch, boundaryBeacon.getHash());
+        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+        List<StakeRecord> active = SlotService.seatValidatorsForEpoch(epoch, boundaryBeacon, store,
+                slotsPerEpoch);
         if (active == null) {
             active = new ArrayList<>();
         }
@@ -4394,7 +4403,6 @@ public class CasperService {
             stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
             total = total.add(weight);
         }
-        long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
         VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
                 included, boundaryBeacon.getHash(), slotsPerEpoch, store, null, 0L,
                 networkParameters);
@@ -5238,14 +5246,14 @@ public class CasperService {
         if (branchChainlength < epochEnd) {
             return null;
         }
-        return loadStakeWeights(store, targetEpoch, branchTip);
+        return loadStakeWeights(store, targetEpoch, branchTip, slotsPerEpoch);
     }
 
     private static StakeWeights loadStakeWeights(BlockStoreInterface store, long epoch,
-            Sha256Hash anchor) {
+            Sha256Hash anchor, long slotsPerEpoch) {
         List<StakeRecord> active;
         try {
-            active = store.getActiveStakeDepositsOnAncestry(epoch, anchor);
+            active = SlotService.seatValidatorsForEpoch(epoch, anchor, store, slotsPerEpoch);
         } catch (Exception e) {
             throw new TransientCheckException("justification stake read failed at epoch " + epoch, e);
         }

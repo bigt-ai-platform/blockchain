@@ -953,8 +953,8 @@ public final class PosTransitionService {
         Sha256Hash anchor = confirmingBeacon != null ? confirmingBeacon.getHash()
                 : block.getPrevBlockHash();
         try {
-            java.util.List<net.bigtai.core.StakeRecord> set = store.getActiveStakeDepositsOnAncestry(
-                    epoch, anchor);
+            java.util.List<net.bigtai.core.StakeRecord> set = SlotService.seatValidatorsForEpoch(
+                    epoch, anchor, store, slotsPerEpoch);
             active = set == null ? 0L : set.size();
         } catch (Exception e) {
             // K6: a failed active-set read is not "no churn used".

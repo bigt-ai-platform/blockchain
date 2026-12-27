@@ -3712,7 +3712,8 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new TransientCheckException(
 						"reward recipient epoch is not derivable from the beacon ancestry");
 			}
-			__eligible = store.getActiveStakeDepositsOnAncestry(__chainEpoch, __rewardParent.getHash());
+			__eligible = net.bigtai.server.service.SlotService.seatValidatorsForEpoch(__chainEpoch,
+					__rewardParent.getHash(), store, networkParameters.getSlotsPerEpoch());
 			if (__eligible == null || __eligible.isEmpty()) {
 				// VAL-N10 (2026-12-15 review): the genesis-seed fallback is a
 				// bootstrap rule only. After the chain has finalized, an empty
@@ -3829,9 +3830,11 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			// L0-5: the cap is the active stake of THIS beacon's chain epoch on
 			// its own ancestry, not of this node's local tip with its mutable
 			// slashed/exiting/confirmed columns. An empty set applies no cap.
-			for (net.bigtai.core.StakeRecord v : store.getActiveStakeDepositsOnAncestry(
-					rewardInfo.getChainlength() / networkParameters.getSlotsPerEpoch(),
-					rewardInfo.getPrevRewardHash())) {
+			for (net.bigtai.core.StakeRecord v : net.bigtai.server.service.SlotService
+					.seatValidatorsForEpoch(
+							rewardInfo.getChainlength() / networkParameters.getSlotsPerEpoch(),
+							rewardInfo.getPrevRewardHash(), store,
+							networkParameters.getSlotsPerEpoch())) {
 				activeStake = activeStake.add(v.getAmount());
 			}
 			// Deterministic recomputation: the reward must equal the sum of fee

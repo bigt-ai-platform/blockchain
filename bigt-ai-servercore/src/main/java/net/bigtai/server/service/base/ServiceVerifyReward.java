@@ -728,7 +728,8 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 				? ReferenceVerdicts.validationView(store, this) : store;
 		java.util.List<net.bigtai.core.StakeRecord> active;
 		try {
-			active = readStore.getActiveStakeDepositsOnAncestry(epoch, tip);
+			active = net.bigtai.server.service.SlotService.seatValidatorsForEpoch(epoch, tip,
+					readStore, networkParameters.getSlotsPerEpoch());
 		} catch (net.bigtai.server.data.TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {

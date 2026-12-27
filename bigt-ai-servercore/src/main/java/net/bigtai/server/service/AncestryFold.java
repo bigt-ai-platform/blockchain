@@ -1977,8 +1977,8 @@ public final class AncestryFold {
         }
         long seedActive = 0L;
         try {
-            List<StakeRecord> active = store.getActiveStakeDepositsOnAncestry(applyEpoch,
-                    confirmingBeacon.getHash());
+            List<StakeRecord> active = SlotService.seatValidatorsForEpoch(applyEpoch,
+                    confirmingBeacon.getHash(), store, slots);
             seedActive = active == null ? 0L : active.size();
         } catch (TransientCheckException e) {
             throw e;
