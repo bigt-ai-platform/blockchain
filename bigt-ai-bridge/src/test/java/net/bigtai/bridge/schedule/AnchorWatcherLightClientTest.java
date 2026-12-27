@@ -139,9 +139,9 @@ class AnchorWatcherLightClientTest {
             AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
 
             watcher.watchAnchors();
-            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS,
+            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
                     anchorService.requests.size(),
-                    "one pass must bound unconfirmed verification attempts");
+                    "one pass must bound verification attempts");
             assertFalse(fake.anchors.containsKey(honestHash),
                     "the honest row is reached on a later rotated pass, not starved forever");
 
@@ -150,8 +150,88 @@ class AnchorWatcherLightClientTest {
                     "the rotated next pass reaches and adopts the honest unconfirmed anchor");
             assertTrue(fake.anchors.get(honestHash).isConfirmed());
             assertTrue(anchorService.requests.size()
-                    <= 2 * AnchorWatcherService.MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS,
+                    <= 2 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
                     "every pass stays bounded");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void confirmedRowFloodSharesTheBoundedRotatedBudget() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        Sha256Hash honestHash = Sha256Hash.of("lc-honest-low-confirmed-flood".getBytes());
+        List<AnchorRecord> rows = new ArrayList<>();
+        rows.add(row(params, honestHash, 5L, false));
+        for (int i = 0; i < 20; i++) {
+            rows.add(row(params, Sha256Hash.of(("lc-confirmed-junk-" + i).getBytes()),
+                    10L + i, true));
+        }
+        HttpServer server = anchorsServer(rows);
+        try {
+            TestBridgeStore fake = baseStore();
+            CountingAnchorService anchorService = new CountingAnchorService(honestHash);
+            AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
+
+            watcher.watchAnchors();
+            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                    anchorService.requests.size(),
+                    "a confirmed=true flood must not bypass the single verification budget");
+            assertFalse(fake.anchors.containsKey(honestHash),
+                    "the honest unconfirmed row is reached by rotation on a later pass");
+
+            watcher.watchAnchors();
+            assertTrue(fake.anchors.containsKey(honestHash),
+                    "rotation reaches the honest row despite the confirmed-row flood");
+            assertTrue(fake.anchors.get(honestHash).isConfirmed());
+            assertTrue(anchorService.requests.size()
+                    <= 2 * AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                    "every pass stays bounded");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void changingHashUnconfirmedFloodAdvancesBySortedPosition() throws Exception {
+        TestParams params = new TestParams();
+        params.setBridgeLightClientEnabled(true);
+        Sha256Hash honestHash = Sha256Hash.of("lc-honest-changing-flood".getBytes());
+        AtomicInteger pass = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/getAnchors", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            List<AnchorRecord> rows = new ArrayList<>();
+            rows.add(row(params, honestHash, 5L, false));
+            int p = pass.incrementAndGet();
+            for (int i = 0; i < 20; i++) {
+                rows.add(row(params, Sha256Hash.of(("lc-changing-" + p + "-" + i).getBytes()),
+                        10L + i, false));
+            }
+            byte[] response = Json.jsonmapper().writeValueAsBytes(rows);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            TestBridgeStore fake = baseStore();
+            CountingAnchorService anchorService = new CountingAnchorService(honestHash);
+            AdoptingWatcher watcher = watcher(params, server, fake, anchorService);
+
+            watcher.watchAnchors();
+            assertEquals(AnchorWatcherService.MAX_LIGHT_CLIENT_ANCHOR_CHECKS,
+                    anchorService.requests.size());
+            assertFalse(fake.anchors.containsKey(honestHash),
+                    "the honest row is behind the first rotating window");
+
+            watcher.watchAnchors();
+            assertTrue(fake.anchors.containsKey(honestHash),
+                    "when the previous row hash changes every pass, the sorted-position cursor "
+                            + "still advances and reaches the honest row");
+            assertTrue(fake.anchors.get(honestHash).isConfirmed());
         } finally {
             server.stop(0);
         }

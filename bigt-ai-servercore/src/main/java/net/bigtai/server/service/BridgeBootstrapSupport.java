@@ -102,6 +102,16 @@ public final class BridgeBootstrapSupport {
             throw new IllegalStateException(
                     "a chain store is required to derive a checkpoint bridge bootstrap");
         }
+        // C5 (latest review): an operator-supplied epoch must be FINALIZED on the
+        // confirmed ancestry, never merely confirmed. Otherwise a recovery
+        // bootstrap could pin an unfinalized, reorgable checkpoint as an L1
+        // trust anchor.
+        long latestFinalized = latestFinalizedEpoch(params, store);
+        if (latestFinalized < 0 || epoch > latestFinalized) {
+            throw new IllegalStateException(
+                    "bridge checkpoint epoch " + epoch + " is not finalized (latest finalized "
+                            + "epoch " + latestFinalized + ")");
+        }
         long slotsPerEpoch = params.getSlotsPerEpoch();
         long chainlength = BridgeLightClientCommitments.checkpointChainlength(epoch,
                 slotsPerEpoch);

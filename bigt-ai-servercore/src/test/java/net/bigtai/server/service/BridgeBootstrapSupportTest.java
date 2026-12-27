@@ -3,6 +3,7 @@ package net.bigtai.server.service;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
@@ -143,8 +144,8 @@ public class BridgeBootstrapSupportTest {
         checkpointReward.setBlockHash(boundary.getHash());
         checkpointReward.setChainLength(chainlength);
 
-        BlockStoreInterface store = checkpointStore(epoch, chainlength, boundary,
-                checkpointReward, prevReward, active);
+        BlockStoreInterface store = checkpointStore(params, epoch, chainlength, boundary,
+                checkpointReward, prevReward, active, epoch);
 
         String spec = BridgeBootstrapSupport.checkpointSpec(params, store, epoch);
         String[] parts = spec.split(":", 3);
@@ -174,9 +175,43 @@ public class BridgeBootstrapSupportTest {
                 params, store,
                 ("{\"epoch\":" + epoch + ",\"latestFinalized\":true}")
                         .getBytes(StandardCharsets.UTF_8)));
+        BlockStoreInterface noFinalityStore = checkpointStore(params, epoch, chainlength,
+                boundary, checkpointReward, prevReward, active, null);
         assertThrows(IllegalStateException.class, () -> BridgeBootstrapSupport.specForRequest(
-                params, store, "{\"latestFinalized\":true}".getBytes(StandardCharsets.UTF_8)),
+                params, noFinalityStore,
+                "{\"latestFinalized\":true}".getBytes(StandardCharsets.UTF_8)),
                 "a chain with no confirmed tip yet cannot derive a finalized recovery checkpoint");
+    }
+
+    @Test
+    public void explicitEpochBootstrapRejectsAnUnfinalizedCheckpoint() throws Exception {
+        TestParams params = new TestParams();
+        long finalizedEpoch = 3L;
+        long requestedEpoch = 4L;
+        long chainlength = finalizedEpoch * params.getSlotsPerEpoch();
+        List<StakeRecord> active = List.of(seed(String.format("%064x", 0x33), 1_000L));
+        Sha256Hash prevReward = Sha256Hash.of("unfinalized-checkpoint-prev".getBytes());
+        RewardInfo rewardInfo = new RewardInfo(prevReward, new HashSet<>(), chainlength);
+        rewardInfo.setValidatorSetHash(BridgeValidatorSetCommitment.hashStakeRecords(active));
+        Block boundary = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setDataClassName("RewardInfo");
+        rewardTx.setData(rewardInfo.toByteArray());
+        boundary.addTransaction(rewardTx);
+        TXReward checkpointReward = new TXReward();
+        checkpointReward.setBlockHash(boundary.getHash());
+        checkpointReward.setChainLength(chainlength);
+        BlockStoreInterface store = checkpointStore(params, finalizedEpoch, chainlength,
+                boundary, checkpointReward, prevReward, active, finalizedEpoch);
+
+        IllegalStateException rejected = assertThrows(IllegalStateException.class,
+                () -> BridgeBootstrapSupport.specForRequest(params, store,
+                        ("{\"epoch\":" + requestedEpoch + "}")
+                                .getBytes(StandardCharsets.UTF_8)));
+        assertTrue(rejected.getMessage().contains("not finalized"),
+                "an explicit epoch above the finalized checkpoint must be refused: "
+                        + rejected.getMessage());
     }
 
     private static StakeRecord seed(String pubkeyHex, long amount) {
@@ -226,9 +261,36 @@ public class BridgeBootstrapSupportTest {
                 });
     }
 
-    private static BlockStoreInterface checkpointStore(long epoch, long chainlength,
-            Block boundary, TXReward checkpointReward, Sha256Hash prevReward,
-            List<StakeRecord> active) {
+    private static BlockStoreInterface checkpointStore(TestParams params, long epoch,
+            long chainlength, Block boundary, TXReward checkpointReward,
+            Sha256Hash prevReward, List<StakeRecord> active, Long finalizedEpoch) {
+        Block tipBlock = null;
+        TXReward tipReward = null;
+        Sha256Hash tipHash = null;
+        byte[] fold = null;
+        if (finalizedEpoch != null) {
+            long tipChainlength = chainlength + 1;
+            RewardInfo tipInfo = new RewardInfo(boundary.getHash(), new HashSet<>(),
+                    tipChainlength);
+            tipBlock = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                    BlockType.BLOCKTYPE_BEACON.name(), tipChainlength, 0);
+            Transaction tipTx = new Transaction(params);
+            tipTx.setDataClassName("RewardInfo");
+            tipTx.setData(tipInfo.toByteArray());
+            tipBlock.addTransaction(tipTx);
+            tipHash = tipBlock.getHash();
+            tipReward = new TXReward();
+            tipReward.setBlockHash(tipHash);
+            tipReward.setChainLength(tipChainlength);
+            fold = ("V|1\nH|" + tipHash + "|" + tipChainlength + "|" + finalizedEpoch
+                    + "|" + finalizedEpoch + "|1\n").getBytes(StandardCharsets.UTF_8);
+        }
+        final Block finalTipBlock = tipBlock;
+        final TXReward finalTipReward = tipReward;
+        final Sha256Hash finalTipHash = tipHash;
+        final byte[] finalFold = fold;
+        final String foldKey = finalTipHash == null ? null
+                : "fold_" + Utils.HEX.encode(finalTipHash.getBytes());
         return (BlockStoreInterface) Proxy.newProxyInstance(
                 BridgeBootstrapSupportTest.class.getClassLoader(),
                 new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
@@ -237,7 +299,11 @@ public class BridgeBootstrapSupportTest {
                             return ((Number) args[0]).longValue() == chainlength
                                     ? checkpointReward : null;
                         case "get":
-                            return boundary.getHash().equals(args[0]) ? boundary : null;
+                            if (boundary.getHash().equals(args[0])) {
+                                return boundary;
+                            }
+                            return finalTipHash != null && finalTipHash.equals(args[0])
+                                    ? finalTipBlock : null;
                         case "getActiveStakeDepositsOnAncestryAtPosition":
                             if (((Number) args[0]).longValue() == epoch
                                     && prevReward.equals(args[1])
@@ -246,7 +312,10 @@ public class BridgeBootstrapSupportTest {
                             }
                             return List.of();
                         case "getMaxConfirmedReward":
-                            return null;
+                            return finalTipReward;
+                        case "getPosState":
+                            return finalFold != null && "ancckpt".equals(args[0])
+                                    && foldKey.equals(args[1]) ? finalFold : null;
                         case "toString":
                             return "BootstrapCheckpointStore";
                         case "hashCode":

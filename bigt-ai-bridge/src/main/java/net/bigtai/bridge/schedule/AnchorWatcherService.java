@@ -51,20 +51,23 @@ public class AnchorWatcherService {
     private static final Logger logger = LoggerFactory.getLogger(AnchorWatcherService.class);
 
     /**
-     * C1 (2026-12-26 review): in light-client mode the endpoint's "confirmed"
-     * flag is only an availability hint, so even a row reported unconfirmed is
-     * verified. Unconfirmed rows are checked after confirmed rows and capped
-     * per pass so a hostile endpoint cannot starve honest rows with a flood of
-     * fabricated unconfirmed anchors.
+     * C1 (latest review): in light-client mode the endpoint's "confirmed" flag
+     * is only an availability hint, never proof, so ALL rows (confirmed and
+     * unconfirmed) share ONE bounded, rotated verification budget per pass.
+     * A hostile endpoint flooding fabricated confirmed rows can no longer
+     * consume the pass deadline before an honest unconfirmed row is checked.
      */
-    static final int MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS = 16;
+    static final int MAX_LIGHT_CLIENT_ANCHOR_CHECKS = 16;
 
     /**
-     * C1: rotation cursor for unconfirmed verification. Each pass starts after
-     * the last unconfirmed row it checked, so a hostile endpoint flooding
-     * unconfirmed rows cannot keep one honest unconfirmed anchor out forever.
+     * C1: rotation state for the bounded light-client verification budget.
+     * The hash lets the next pass resume after the last checked row; when a
+     * hostile endpoint changes row hashes every pass so that hash is absent,
+     * the monotonic sorted-position cursor advances the window instead of
+     * resetting to the newest rows forever.
      */
-    private volatile String lastUnconfirmedAnchorHash;
+    private volatile String lastLightClientAnchorHash;
+    private volatile long lightClientVerificationCursor;
 
     @Autowired
     private AnchorConfiguration anchorConfiguration;
@@ -149,16 +152,18 @@ public class AnchorWatcherService {
                     fetchedHashes.add(row.getBlockHash().toString());
                 }
             }
-            // C1 (2026-12-26 review): the endpoint's "confirmed" flag is a relay
-            // hint, never proof. In light-client mode verify every candidate
-            // (confirmed rows first) so a stale or lying endpoint cannot suppress
-            // adoption of an L0-finalized anchor.
+            // C1 (latest review): the endpoint's "confirmed" flag is a relay
+            // hint, never proof. In light-client mode every candidate shares one
+            // bounded, rotated verification budget so a flood of fabricated
+            // confirmed rows cannot starve an honest unconfirmed row.
+            LightClientVerificationOrder verifyPlan = lightClientMode
+                    ? lightClientVerificationOrder(l0Anchors)
+                    : null;
             java.util.List<AnchorRecord> verifyOrder = lightClientMode
-                    ? lightClientVerificationOrder(l0Anchors, lastUnconfirmedAnchorHash)
-                    : l0Anchors;
+                    ? verifyPlan.rows : l0Anchors;
             long verifyDeadlineNanos = System.nanoTime()
                     + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(5_000L);
-            int unconfirmedChecks = 0;
+            int lightClientChecks = 0;
             for (AnchorRecord l0Anchor : verifyOrder) {
                 if (l0Anchor == null) {
                     continue;
@@ -182,10 +187,16 @@ public class AnchorWatcherService {
                     }
                     continue;
                 }
-                boolean verifyUnconfirmed = lightClientMode && !l0Anchor.isConfirmed();
-                if (verifyUnconfirmed
-                        && unconfirmedChecks >= MAX_LIGHT_CLIENT_UNCONFIRMED_ANCHOR_CHECKS) {
-                    continue;
+                if (lightClientMode) {
+                    if (lightClientChecks >= MAX_LIGHT_CLIENT_ANCHOR_CHECKS) {
+                        logger.debug("Deferring remaining L0 anchor rows to the next watch pass "
+                                + "(light-client verification budget reached)");
+                        break;
+                    }
+                    lightClientChecks++;
+                    lastLightClientAnchorHash = l0Anchor.getBlockHash() == null
+                            ? null : l0Anchor.getBlockHash().toString();
+                    lightClientVerificationCursor = verifyPlan.startPosition + lightClientChecks;
                 }
                 // Re-check even the fetch-floor height: a legacy confirmed row
                 // may not have been adopted, and a sibling at that height can
@@ -193,11 +204,6 @@ public class AnchorWatcherService {
                 // Do not trust remote records blindly: revalidate the
                 // signature, SPV proof and burn before persisting.
                 if (lightClientMode) {
-                    if (verifyUnconfirmed) {
-                        unconfirmedChecks++;
-                        lastUnconfirmedAnchorHash = l0Anchor.getBlockHash() == null
-                                ? null : l0Anchor.getBlockHash().toString();
-                    }
                     net.bigtai.bridge.L0AnchorVerdict verdict;
                     try {
                         verdict = anchorService.verifyL0AnchorRecord(l0Anchor, l0Urls, store,
@@ -316,51 +322,64 @@ public class AnchorWatcherService {
                 networkParameters.getChainId(), sinceHeight, jsonmapper);
     }
 
+    /** One rotated light-client verification order plus where it starts. */
+    private static final class LightClientVerificationOrder {
+        final List<AnchorRecord> rows;
+        final long startPosition;
+
+        LightClientVerificationOrder(List<AnchorRecord> rows, long startPosition) {
+            this.rows = rows;
+            this.startPosition = startPosition;
+        }
+    }
+
     /**
-     * C1: verify endpoint-claimed-confirmed rows first, then unconfirmed rows
-     * newest-first. This ordering keeps honest confirmed anchors ahead of a
-     * hostile endpoint's unconfirmed flood while still allowing a valid
-     * finalized proof to be adopted when every endpoint reports it unconfirmed.
+     * C1: one deterministic newest-first order over ALL rows regardless of the
+     * endpoint's confirmed flag, rotated past the previously checked row. When
+     * a hostile endpoint changes hashes every pass so the previous row is
+     * absent, the rotation advances by the saved sorted position instead of
+     * resetting to the newest rows.
      */
-    private static List<AnchorRecord> lightClientVerificationOrder(List<AnchorRecord> rows,
-            String afterHash) {
-        List<AnchorRecord> confirmed = new java.util.ArrayList<>();
-        List<AnchorRecord> unconfirmed = new java.util.ArrayList<>();
+    private LightClientVerificationOrder lightClientVerificationOrder(
+            List<AnchorRecord> rows) {
+        List<AnchorRecord> sorted = new java.util.ArrayList<>();
         if (rows != null) {
             for (AnchorRecord row : rows) {
-                if (row == null) {
-                    continue;
-                }
-                if (row.isConfirmed()) {
-                    confirmed.add(row);
-                } else {
-                    unconfirmed.add(row);
+                if (row != null) {
+                    sorted.add(row);
                 }
             }
         }
-        unconfirmed.sort(java.util.Comparator
+        sorted.sort(java.util.Comparator
                 .comparingLong(AnchorRecord::getL1Height).reversed()
                 .thenComparing(r -> r.getBlockHash() == null ? ""
-                        : r.getBlockHash().toString()));
-        if (afterHash != null && !unconfirmed.isEmpty()) {
-            int after = -1;
-            for (int i = 0; i < unconfirmed.size(); i++) {
-                AnchorRecord row = unconfirmed.get(i);
-                if (row.getBlockHash() != null
-                        && afterHash.equals(row.getBlockHash().toString())) {
-                    after = i;
+                        : r.getBlockHash().toString())
+                .thenComparing(r -> r.getChainId() == null ? "" : r.getChainId())
+                .thenComparing(r -> r.getL1RewardHeadHash() == null ? ""
+                        : r.getL1RewardHeadHash().toString())
+                .thenComparing(r -> r.isConfirmed() ? 1 : 0));
+        if (sorted.isEmpty()) {
+            return new LightClientVerificationOrder(List.of(), 0L);
+        }
+        int total = sorted.size();
+        int start = -1;
+        if (lastLightClientAnchorHash != null) {
+            for (int i = 0; i < total; i++) {
+                Sha256Hash hash = sorted.get(i).getBlockHash();
+                if (hash != null && lastLightClientAnchorHash.equals(hash.toString())) {
+                    start = (i + 1) % total;
                     break;
                 }
             }
-            if (after >= 0 && after + 1 < unconfirmed.size()) {
-                List<AnchorRecord> rotated = new java.util.ArrayList<>(unconfirmed.size());
-                rotated.addAll(unconfirmed.subList(after + 1, unconfirmed.size()));
-                rotated.addAll(unconfirmed.subList(0, after + 1));
-                unconfirmed = rotated;
-            }
         }
-        confirmed.addAll(unconfirmed);
-        return confirmed;
+        if (start < 0) {
+            start = (int) Math.floorMod(lightClientVerificationCursor, (long) total);
+        }
+        List<AnchorRecord> rotated = new java.util.ArrayList<>(total);
+        for (int i = 0; i < total; i++) {
+            rotated.add(sorted.get((start + i) % total));
+        }
+        return new LightClientVerificationOrder(rotated, start);
     }
 
     /**

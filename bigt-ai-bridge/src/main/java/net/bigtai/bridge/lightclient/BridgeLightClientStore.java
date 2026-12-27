@@ -560,6 +560,14 @@ public final class BridgeLightClientStore {
         if (start == null) {
             throw new BridgeLightClientException("missing trusted bridge light-client state");
         }
+        // C5 (latest review): a recovery bootstrap carries ZERO_HASH only as
+        // the "not committed here" placeholder. A finality link must commit to
+        // a real confirmed-block root; accepting ZERO_HASH let an update claim
+        // finalization of the bootstrap epoch itself.
+        if (finalizedRoot == null || Sha256Hash.ZERO_HASH.equals(finalizedRoot)) {
+            throw new BridgeLightClientException(
+                    "finalized checkpoint is missing its confirmed-block root");
+        }
         if (certificates == null || certificates.isEmpty() || certificates.get(0) == null) {
             throw new BridgeLightClientException(
                     "bridge proof has no finality link for checkpoint epoch " + finalizedEpoch);

@@ -112,7 +112,9 @@ public class BridgeLightClientDrillDbTest {
             checkpoints[i] = Sha256Hash.of(("bridge-drill-cp-" + i).getBytes());
             roots[i] = Sha256Hash.of(("bridge-drill-root-" + i).getBytes());
         }
-        // The bootstrap state's confirmed-block root is the zero hash.
+        // The bootstrap state's confirmed-block root is the zero hash
+        // placeholder, which is never a valid finalization root; every proof
+        // below finalizes a later checkpoint with a real root.
         roots[0] = Sha256Hash.ZERO_HASH;
         String bootstrap = "0:" + checkpoints[0] + ":" + Utils.HEX.encode(validatorSet.toByteArray());
         params.setBridgeBootstrapStates(Map.of(SOURCE_CHAIN, bootstrap));
@@ -218,11 +220,11 @@ public class BridgeLightClientDrillDbTest {
 
         // 2. Lagging node B applies the same history in a different order.
         BridgeLightClientState bFirst = BridgeLightClientStore.verifyFinalizedChain(
-                SOURCE_CHAIN, List.of(certificates.get(0)), 0, checkpoints[0], roots[0],
+                SOURCE_CHAIN, chain(0, 1), 1, checkpoints[1], roots[1],
                 params, nodeB);
         BridgeLightClientStore.apply(SOURCE_CHAIN, bFirst,
                 Sha256Hash.of("B-anchor-1".getBytes()), nodeB);
-        assertEquals(1, state(nodeB).getEpoch());
+        assertEquals(2, state(nodeB).getEpoch());
         BridgeLightClientState bSecond = BridgeLightClientStore.verifyFinalizedChain(
                 SOURCE_CHAIN, chain(0, 1, 2), 2, checkpoints[2], roots[2], params, nodeB);
         BridgeLightClientStore.apply(SOURCE_CHAIN, bSecond,

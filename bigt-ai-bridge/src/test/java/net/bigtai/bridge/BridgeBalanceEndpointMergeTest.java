@@ -228,6 +228,59 @@ class BridgeBalanceEndpointMergeTest {
         return Json.jsonmapper().writeValueAsBytes(Map.of("outputs", List.of(outputs)));
     }
 
+    /**
+     * C1 (latest review): a lying first endpoint returning a large fabricated
+     * balance flood with slow block replies must not consume the poll budget
+     * before the honest endpoint's real lock is reached.
+     */
+    private static final class SlowFloodEndpoint implements AutoCloseable {
+        final HttpServer server;
+        final AtomicInteger balanceRequests = new AtomicInteger();
+        final AtomicInteger blockRequests = new AtomicInteger();
+
+        SlowFloodEndpoint(List<UTXO> outputs, Block block, long blockDelayMs)
+                throws Exception {
+            byte[] balances = Json.jsonmapper().writeValueAsBytes(
+                    Map.of("outputs", outputs));
+            byte[] blockResponse = Json.jsonmapper().writeValueAsBytes(Map.of(
+                    "dataHex", Utils.HEX.encode(block.bitcoinSerialize())));
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/getBalances", exchange -> {
+                balanceRequests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, balances.length);
+                exchange.getResponseBody().write(balances);
+                exchange.close();
+            });
+            server.createContext("/getBlockByHash", exchange -> {
+                blockRequests.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                if (blockDelayMs > 0) {
+                    try {
+                        Thread.sleep(blockDelayMs);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, blockResponse.length);
+                exchange.getResponseBody().write(blockResponse);
+                exchange.close();
+            });
+            server.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
     private record Fixture(TestParams params, TestBridgeStore fake, Address vaultAddress,
             Script vaultScript, Block lockBlock, Transaction lockTx, UTXO lockUtxo,
             byte[] lockBalancesJson, byte[] emptyBalancesJson, BridgeService service,
@@ -454,6 +507,37 @@ class BridgeBalanceEndpointMergeTest {
             assertEquals(0, f.saver().saved.size(),
                     "a lock reported by no endpoint must not mint");
             assertTrue(hiding.balanceRequests.get() >= 1);
+        }
+    }
+
+    @Test
+    void lyingEndpointFakeFloodDoesNotStarveTheHonestLock() throws Exception {
+        Fixture f = fixture();
+        List<UTXO> fakes = new ArrayList<>();
+        for (int i = 0; i < BridgeService.MAX_BALANCE_OUTPUTS_PER_ENDPOINT; i++) {
+            UTXO fake = copyUtxo(f.lockUtxo(), true, f.lockUtxo().getValue());
+            fake.setHash(Sha256Hash.of(("flood-tx-" + i).getBytes()));
+            fake.setBlockHash(Sha256Hash.of(("flood-block-" + i).getBytes()));
+            fake.setIndex(0);
+            fakes.add(fake);
+        }
+        try (SlowFloodEndpoint lying = new SlowFloodEndpoint(fakes, f.lockBlock(), 15L);
+                L0Endpoint honest = new L0Endpoint(f.lockBalancesJson(), f.lockBlock())) {
+            AnchorConfiguration anchorConfig = anchorConfiguration(f.service());
+            anchorConfig.setL0Urls(List.of(lying.base(), honest.base()));
+
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(8), () -> {
+                try {
+                    f.service().processPegInFromL0(f.fake().proxy());
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }, "the honest lock must be reached without waiting behind the fabricated flood");
+
+            assertEquals(1, f.saver().saved.size(),
+                    "the honest lock must mint exactly once despite the lying flood");
+            assertTrue(honest.balanceRequests.get() >= 1,
+                    "the honest endpoint must be queried");
         }
     }
 

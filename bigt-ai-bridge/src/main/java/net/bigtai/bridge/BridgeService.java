@@ -119,6 +119,12 @@ public class BridgeService {
     static final long BRIDGE_POLL_BUDGET_MS =
             Long.getLong("bridge.pollBudgetMs", 10_000L);
     static final String BALANCE_CURSOR_SERVICE = "bridge_balance_cursor";
+    /**
+     * C1 (latest review): rotate the round-robin candidate order first so no
+     * single configured endpoint is always processed first on every poll.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger balanceEndpointRotation =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     @Autowired
     private BridgeConfiguration bridgeConfiguration;
@@ -2326,13 +2332,45 @@ public class BridgeService {
         }
 
         long pollDeadlineNanos = System.nanoTime() + BRIDGE_POLL_BUDGET_MS * 1_000_000L;
-        List<UTXO> outputs = getRemoteBalances(l0Urls, store, pollDeadlineNanos);
+        // C1 (latest review): getRemoteBalances returns a round-robin
+        // interleave of every endpoint's candidates, and each candidate is
+        // charged to its source endpoint's fair work share below, so a lying
+        // first endpoint's fabricated outputs cannot consume the poll budget
+        // before the honest endpoint's lock is processed.
+        List<BalanceCandidate> candidates = getRemoteBalances(l0Urls, store, pollDeadlineNanos);
+        java.util.Set<String> sourceEndpoints = new java.util.HashSet<>();
+        for (BalanceCandidate candidate : candidates) {
+            if (candidate != null && candidate.endpoint != null) {
+                sourceEndpoints.add(candidate.endpoint);
+            }
+        }
+        long processingBudgetNanos = Math.max(1L,
+                pollDeadlineNanos - System.nanoTime());
+        long perEndpointShareNanos = Math.max(L0_REQUEST_TIMEOUT_MS * 1_000_000L,
+                processingBudgetNanos / Math.max(1, sourceEndpoints.size()));
+        java.util.Map<String, Long> endpointWorkNanos = new java.util.HashMap<>();
         java.util.Set<String> issuedOutpoints = new java.util.HashSet<>();
-        for (UTXO output : outputs) {
-            if (System.nanoTime() >= pollDeadlineNanos) {
+        for (BalanceCandidate balanceCandidate : candidates) {
+            UTXO output = balanceCandidate == null ? null : balanceCandidate.utxo;
+            if (output == null) {
+                continue;
+            }
+            long candidateStartNanos = System.nanoTime();
+            if (candidateStartNanos >= pollDeadlineNanos) {
                 logger.debug("Peg-in poll deadline reached; remaining locks deferred to next poll");
                 break;
             }
+            String sourceEndpoint = balanceCandidate.endpoint;
+            long endpointUsedNanos = endpointWorkNanos.getOrDefault(sourceEndpoint, 0L);
+            if (endpointUsedNanos >= perEndpointShareNanos) {
+                logger.debug("Deferring remaining L0 lock candidates from {} after its fair "
+                        + "work share ({} ms) to the next poll", sourceEndpoint,
+                        endpointUsedNanos / 1_000_000L);
+                continue;
+            }
+            long candidateDeadlineNanos = Math.min(pollDeadlineNanos,
+                    candidateStartNanos + Math.max(1L,
+                            perEndpointShareNanos - endpointUsedNanos));
             try {
                 String outpointKey = output.getBlockHashHex() + ":" + output.getIndex();
                 if (issuedOutpoints.contains(outpointKey)) {
@@ -2365,7 +2403,7 @@ public class BridgeService {
                 // a reorg after minting would leave wrapped supply unbacked.
                 if (!lightClientMode && bridgeConfiguration.isRequireFinality()
                         && !isLockFinalizedOnL0(l0Urls, output.getBlockHashHex(),
-                                pollDeadlineNanos)) {
+                                candidateDeadlineNanos)) {
                     logger.debug("Vault lock {}:{} not yet finalized on L0, deferring mint",
                             output.getBlockHash(), output.getIndex());
                     continue;
@@ -2375,7 +2413,7 @@ public class BridgeService {
                 // requested one — the block hash is a commitment to its content,
                 // so a MITM/compromised L0 cannot return a fabricated block.
                 Block remoteBlock = getRemoteBlock(l0Urls, output.getBlockHashHex(),
-                        pollDeadlineNanos);
+                        candidateDeadlineNanos);
                 if (remoteBlock.getTransactions() == null || remoteBlock.getTransactions().isEmpty()) {
                     continue;
                 }
@@ -2440,7 +2478,7 @@ public class BridgeService {
                 if (lightClientMode) {
                     bridgeProof = fetchVerifiedL0Proof(l0Urls, output.getBlockHash(),
                             lockTxIndex, output.getTxHash(), l0BranchStates,
-                            pollDeadlineNanos);
+                            candidateDeadlineNanos);
                     if (bridgeProof == null) {
                         logger.debug("Vault lock {}:{} has no finalized L0 light-client proof yet, "
                                 + "deferring mint", output.getBlockHash(), output.getIndex());
@@ -2467,6 +2505,9 @@ public class BridgeService {
                         output.getValue().toString(), address);
             } catch (Exception e) {
                 logger.warn("Failed to process peg-in from L0", e);
+            } finally {
+                endpointWorkNanos.merge(sourceEndpoint,
+                        System.nanoTime() - candidateStartNanos, Long::sum);
             }
         }
     }
@@ -2943,7 +2984,48 @@ public class BridgeService {
                 : networkParameters.getChainId()).getHash160();
     }
 
-    private List<UTXO> getRemoteBalances(java.util.List<String> l0Urls,
+    private static final class BalanceCandidate {
+        final UTXO utxo;
+        final String endpoint;
+
+        BalanceCandidate(UTXO utxo, String endpoint) {
+            this.utxo = utxo;
+            this.endpoint = endpoint;
+        }
+    }
+
+    /**
+     * C1 (latest review): returns a round-robin interleave of every endpoint's
+     * candidates (rotating which endpoint leads each poll) rather than
+     * appending a lying first endpoint's whole reply ahead of an honest
+     * endpoint's lock.
+     */
+    private List<BalanceCandidate> interleaveBalanceCandidates(
+            java.util.List<java.util.List<BalanceCandidate>> perEndpoint) {
+        if (perEndpoint == null || perEndpoint.isEmpty()) {
+            return new ArrayList<>();
+        }
+        int endpointCount = perEndpoint.size();
+        int offset = Math.floorMod(balanceEndpointRotation.getAndIncrement(), endpointCount);
+        int maxRows = 0;
+        for (java.util.List<BalanceCandidate> rows : perEndpoint) {
+            if (rows != null) {
+                maxRows = Math.max(maxRows, rows.size());
+            }
+        }
+        List<BalanceCandidate> interleaved = new ArrayList<>();
+        for (int row = 0; row < maxRows; row++) {
+            for (int i = 0; i < endpointCount; i++) {
+                java.util.List<BalanceCandidate> rows = perEndpoint.get((offset + i) % endpointCount);
+                if (rows != null && row < rows.size()) {
+                    interleaved.add(rows.get(row));
+                }
+            }
+        }
+        return interleaved;
+    }
+
+    private List<BalanceCandidate> getRemoteBalances(java.util.List<String> l0Urls,
             BlockStoreInterface store, long pollDeadlineNanos) throws Exception {
         // Balance lookup is keyed on the output address' hash160, which for an
         // M-of-N vault is the P2SH hash of the redeem script — NOT the hash160 of
@@ -2967,11 +3049,13 @@ public class BridgeService {
                 bases.add(base);
             }
         }
-        java.util.List<UTXO> candidates = new java.util.ArrayList<>();
+        java.util.List<java.util.List<BalanceCandidate>> endpointCandidates =
+                new java.util.ArrayList<>();
         boolean anySuccess = false;
         Exception lastFailure = null;
         for (int endpointIndex = 0; endpointIndex < bases.size(); endpointIndex++) {
             String base = bases.get(endpointIndex);
+            java.util.List<BalanceCandidate> endpointRows = new java.util.ArrayList<>();
             long now = System.nanoTime();
             if (now >= pollDeadlineNanos) {
                 lastFailure = new IllegalStateException("balance poll deadline exceeded");
@@ -3067,7 +3151,7 @@ public class BridgeService {
                             lastKey = rowKey;
                             if (utxo.getValue() != null
                                     && utxo.getValue().getValue().signum() > 0) {
-                                candidates.add(utxo);
+                                endpointRows.add(new BalanceCandidate(utxo, base));
                             }
                         }
                         if (reachedEnd) {
@@ -3091,7 +3175,7 @@ public class BridgeService {
                                 || utxo.getValue().getValue().signum() <= 0) {
                             continue;
                         }
-                        candidates.add(utxo);
+                        endpointRows.add(new BalanceCandidate(utxo, base));
                     }
                     String nextCursor = r.getNextTxHash() != null && r.getNextIndex() != null
                             ? r.getNextTxHash() + ":" + r.getNextIndex()
@@ -3123,11 +3207,12 @@ public class BridgeService {
                 lastFailure = e;
                 logger.debug("L0 balance fetch failed from {}: {}", base, e.getMessage());
             }
+            endpointCandidates.add(endpointRows);
         }
         if (!anySuccess && lastFailure != null) {
             throw lastFailure;
         }
-        return candidates;
+        return interleaveBalanceCandidates(endpointCandidates);
     }
 
     /** True only when {@code next} is a well-formed cursor strictly after {@code current}. */

@@ -755,3 +755,25 @@ can still withhold releases (liveness limit; separate keyless vault design).
 
 Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
 (twenty-eighth pass).
+
+### Review fixes (2026-12-27, twenty-ninth pass: latest review findings 1-4)
+
+Baseline: `fb605256a` plus this pass's working tree. No production
+deployment, fresh-genesis cut, image push or node reset was run from agent
+work. No consensus acceptance rule or schema changed.
+
+| Finding | Fix | Tests / mutation evidence |
+|---|---|---|
+| **1 (high)** C1 anchor verification: confirmed-row flood consumed the budget and changing-hash flood reset the rotation | `AnchorWatcherService` uses ONE bounded, rotated budget (16) over ALL light-client rows regardless of the endpoint `confirmed` flag; rotation resumes after the last checked row hash and falls back to the saved sorted position when hashes change every pass. | `AnchorWatcherLightClientTest` (5). Mutations: disabling the budget fails 3/5; resetting the absent-hash cursor fails the changing-hash flood test. |
+| **2 (high)** C1 peg-in: endpoint-ordered candidates let a lying first endpoint consume the poll budget | `BridgeService.getRemoteBalances` round-robin interleaves candidates with source endpoint tags (rotating the lead endpoint each poll); `processPegInFromL0` charges each candidate to its source endpoint's fair work share and bounds the candidate deadline. | `BridgeBalanceEndpointMergeTest#lyingEndpointFakeFloodDoesNotStarveTheHonestLock` (1000 fake UTXOs + slow block replies). Mutation reverting the interleave + work share fails with timeout. |
+| **3 (medium)** C5 zero-root finalization at a recovery bootstrap | `BridgeLightClientStore.verifyFinalizedFromInternal` rejects null/`ZERO_HASH` finalized confirmed-block roots; `verifyChainTo` keeps ZERO-as-absent. `BridgeLightClientDrillDbTest` fixture now finalizes a later epoch with a real root. | `BridgeCheckpointBootstrapRecoveryTest#updateCannotClaimZeroRootFinalizationAtTheRecoveryBootstrapEpoch` (shared verifier + L1 update `checkFull`); DB drill. Mutation removing the zero-root check fails the new test. |
+| **4 (medium)** C5 explicit `{"epoch":N}` bootstrap was not required to be finalized | `BridgeBootstrapSupport.checkpointSpec` requires epoch > 0 to be at/below `latestFinalizedEpoch`; epoch 0 and `{"latestFinalized":true}` unchanged. | `BridgeBootstrapSupportTest#explicitEpochBootstrapRejectsAnUnfinalizedCheckpoint`; mutation removing the gate fails its message assertion. |
+
+**C6/C7/C8 remain open (not changed in this pass):** Phase 4
+per-L1-generation bootstrap replay is still approval-gated and unimplemented;
+L1-only resets remain refused. The deployed-stack `RemoteBridgeDrillIT` with
+the C2 attack has not been run (no agent deployment). Vault M-of-N operators
+can still withhold releases (liveness limit; separate keyless vault design).
+
+Verification: see `plan/verification/2026-12-25-bridge-review/README.md`
+(twenty-ninth pass).

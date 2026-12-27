@@ -1295,3 +1295,44 @@ was run from agent work. No consensus acceptance rule or schema changed.
   twenty-seventh pass. l1-order-server, l1-payment-server, l1-social-server
   and the contract modules were compiled by the package build but their tests
   were not rerun in this pass.
+
+## Twenty-ninth pass (2026-12-27): latest review findings 1-4 addressed
+
+Baseline: `fb605256a` plus this pass's working tree. No production
+deployment, fresh-genesis cut, image push or deployed-stack drill was run
+from agent work. No consensus acceptance rule or schema changed.
+
+| Finding | Fix / evidence |
+|---|---|
+| **1 (high)** C1 light-client anchor verification still let a fabricated `confirmed=true` flood consume the budget, and a changing-hash flood reset the unconfirmed rotation cursor | `AnchorWatcherService.watchAnchors` now puts ALL light-client rows (confirmed and unconfirmed, flag ignored) into one deterministic newest-first order and applies one bounded, rotated budget (`MAX_LIGHT_CLIENT_ANCHOR_CHECKS = 16`) per pass. The rotation resumes after the last checked row hash when present, and advances by the saved sorted position when the previous hash is absent. Tests: `AnchorWatcherLightClientTest` (5: confirmed flood shares the budget and rotates to the honest unconfirmed row; changing-hash unconfirmed flood advances by sorted position; existing confirmed=false/confirmed=true-unproven/unconfirmed-flood cases). Mutations: disabling the budget failed 3/5 tests; resetting the absent-hash cursor to position 0 failed `changingHashUnconfirmedFloodAdvancesBySortedPosition`. |
+| **2 (high)** C1 peg-in candidates were appended endpoint by endpoint, so a lying first endpoint's fake outputs or slow block replies consumed the poll budget before the honest lock | `BridgeService.getRemoteBalances` now round-robin interleaves every endpoint's candidates (rotating which endpoint leads each poll) and tags each candidate with its source endpoint. `processPegInFromL0` charges each candidate to its source endpoint's fair work share (`max(L0_REQUEST_TIMEOUT_MS, remaining / sourceEndpoints)`) and bounds each candidate's block/proof deadline, so the honest lock is minted promptly and a lying endpoint cannot consume the whole budget. Test: `BridgeBalanceEndpointMergeTest#lyingEndpointFakeFloodDoesNotStarveTheHonestLock` (1000 fabricated UTXOs after a slow lying endpoint; honest lock still mints once). Mutation: reverting both the interleave and the fair work share made the flood test fail with an 8s timeout; the interleave alone already moves the honest candidate to the second processing slot while the share guard bounds the residual lying work. |
+| **3 (medium)** C5 accepted zero-root finalization at a non-zero recovery bootstrap | `BridgeLightClientStore.verifyFinalizedFromInternal` now rejects `finalizedRoot == null || ZERO_HASH.equals(finalizedRoot)`; `verifyChainTo`'s empty-chain ZERO-as-absent behavior is unchanged. `BridgeCheckpointBootstrapRecoveryTest#updateCannotClaimZeroRootFinalizationAtTheRecoveryBootstrapEpoch` exercises both the shared verifier and L1 `L1CrosstangleHandler.checkFull` update validation. The DB drill fixture `BridgeLightClientDrillDbTest` was updated to finalize a later epoch with a real root instead of finalizing epoch 0 against the zero bootstrap placeholder. Mutation: removing the zero-root check failed the new update-path test (`Expected BridgeLightClientException ... nothing was thrown`). |
+| **4 (medium)** C5 explicit `{"epoch":N}` bootstrap did not require a finalized checkpoint | `BridgeBootstrapSupport.checkpointSpec` now requires `epoch > 0` to be at/below `latestFinalizedEpoch(params, store)` before deriving any checkpoint spec. Epoch-0 and `{"latestFinalized":true}` behavior is unchanged. Test: `BridgeBootstrapSupportTest#explicitEpochBootstrapRejectsAnUnfinalizedCheckpoint` (finalized epoch 3, explicit epoch 4 refused with `not finalized`). Mutation: removing the finality gate failed that test because the old path reported `checkpoint is unavailable at epoch 4` instead of a finality refusal. |
+
+### Verification (this pass)
+
+- Targeted bridge regressions:
+  `mvn -q -pl bigt-ai-bridge -am -Dtest='AnchorWatcherLightClientTest,BridgeCheckpointBootstrapRecoveryTest,BridgeBalanceEndpointMergeTest,BridgeLightClientProducerTest' -Dsurefire.failIfNoSpecifiedTests=false test`
+  -> 25 tests, 0 failures, 0 errors.
+- `mvn -q -pl bigt-ai-servercore -am -Dtest='BridgeBootstrapSupportTest' -Dsurefire.failIfNoSpecifiedTests=false test`
+  -> 5 tests, 0 failures, 0 errors.
+- `mvn -q -pl bigt-ai-bridge -am -Dtest='BridgeLightClientDrillDbTest' -Dsurefire.failIfNoSpecifiedTests=false test`
+  -> passed after the drill fixture stopped finalizing epoch 0 against the zero root.
+- Mutations: see the finding rows above; all four fixes were reverted individually
+  (the C1 peg-in fix as its interleave + work-share unit) and each new
+  regression failed before restoring the tree.
+- `mvn -q -DskipTests package` -> exit 0 (full reactor).
+- `helper/check-layer-deps.sh` -> `layer-dependency guard: OK`.
+- `git diff --check` -> clean.
+- `mvn -B -Pcontract verify` with PostgreSQL (local PostgreSQL reachable for
+  the Java tests) -> **BUILD SUCCESS**, 32:32 min, **2943 tests, 0 failures,
+  0 errors, 27 skipped** (fresh surefire/failsafe reports; one stale
+  04:01-session `RemoteBridgeDrillIT` surefire report was excluded):
+  bigt-ai-core 556 (8 skipped), bigt-ai-servercore 1374, bigt-ai-bridge 283,
+  layer0-server 384 (11 skipped), l1-order-server 246 (8 skipped),
+  l1-payment-server 4, l1-social-server 62, bigt-ai-evm 27,
+  l1-contract-server 7.
+- No production scripts changed, so `helper/prod/reset-guards-test.sh` was not
+  rerun; no production deployment, fresh-genesis cut or deployed-stack drill
+  was performed. `BridgeLightClientDrillDbTest` ran against PostgreSQL and
+  passed.
