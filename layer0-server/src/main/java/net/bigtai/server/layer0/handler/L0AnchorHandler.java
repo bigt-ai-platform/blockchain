@@ -741,7 +741,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
 			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states;
 			if (prev == null) {
 				states = net.bigtai.bridge.lightclient.BridgeLightClientStore
-						.bootstrapStates(parsed.getChainId(), params);
+						.bootstrapStates(parsed.getChainId(), params, store);
 			} else {
 				states = net.bigtai.bridge.lightclient.BridgeLightClientStore
 						.branchStates(parsed.getChainId(), prev, params, store);
@@ -775,7 +775,7 @@ public class L0AnchorHandler implements BlockTypeHandler {
 					throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
 							"Cannot read branch light-client state for " + anchor.getChainId());
 				}
-				target = verifyAnchorFromBranchStates(anchor, states, params);
+				target = verifyAnchorFromBranchStates(anchor, states, params, store);
 			} else if (confirmingBeacon != null) {
 				throw new net.bigtai.bridge.lightclient.BridgeLightClientException(
 						"Cannot read branch light-client state for " + anchor.getChainId());
@@ -804,10 +804,14 @@ public class L0AnchorHandler implements BlockTypeHandler {
 	private net.bigtai.bridge.lightclient.BridgeLightClientState verifyAnchorFromBranchStates(
 			LayerAnchor anchor,
 			java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states,
-			NetworkParameters params)
+			NetworkParameters params, BlockStoreInterface store)
 			throws Exception {
+		java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStarts =
+				store == null ? null
+						: net.bigtai.bridge.lightclient.BridgeLightClientStore
+								.trustedBootstraps(anchor.getChainId(), params, store);
 		return net.bigtai.bridge.lightclient.BridgeLightClientStore
-				.verifyFinalizedFromStates(anchor.getChainId(), states,
+				.verifyFinalizedFromStates(anchor.getChainId(), states, trustedStarts,
 						anchor.getCertificates(), anchor.getCheckpointEpoch(),
 						anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(), params);
 	}

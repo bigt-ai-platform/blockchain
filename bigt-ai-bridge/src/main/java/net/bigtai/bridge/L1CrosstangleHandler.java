@@ -577,13 +577,18 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                     java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states;
                     if (prev == null) {
                         states = net.bigtai.bridge.lightclient.BridgeLightClientStore
-                                .bootstrapStates(candidate.sourceChainId, networkParameters);
+                                .bootstrapStates(candidate.sourceChainId, networkParameters,
+                                        ctx.store());
                     } else {
                         states = net.bigtai.bridge.lightclient.BridgeLightClientStore
                                 .branchIssuanceStates(candidate.sourceChainId, prev,
                                         networkParameters, ctx.store());
                     }
-                    target = verifyCandidateFromBranchStates(candidate, states);
+                    java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
+                            trustedStarts = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                    .trustedBootstraps(candidate.sourceChainId,
+                                            networkParameters, ctx.store());
+                    target = verifyCandidateFromBranchStates(candidate, states, trustedStarts);
                 } else {
                     target = net.bigtai.bridge.lightclient.BridgeLightClientStore.verifyFinalizedChain(
                             candidate.sourceChainId, candidate.certificates,
@@ -613,11 +618,12 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
      */
     private net.bigtai.bridge.lightclient.BridgeLightClientState verifyCandidateFromBranchStates(
             ApplyCandidate candidate,
-            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states)
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> states,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStarts)
             throws Exception {
         // C1: confirmation uses the exact shared verifier validation used.
         return net.bigtai.bridge.lightclient.BridgeLightClientStore
-                .verifyFinalizedFromStates(candidate.sourceChainId, states,
+                .verifyFinalizedFromStates(candidate.sourceChainId, states, trustedStarts,
                         candidate.certificates, candidate.checkpointEpoch,
                         candidate.checkpointHash, candidate.confirmedRoot, networkParameters);
     }
@@ -1467,11 +1473,16 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
             // C1: the lock's checkpoint E must be FINAL, not merely justified:
             // the chain must carry a supermajority link out of E.
             if (branchStates != null) {
+                java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
+                        trustedStarts = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                .trustedBootstraps(proof.getSourceChainId(),
+                                        networkParameters, store);
                 // C1: the ONE shared verifier (recent-start window + conflict
                 // rejection), not a per-call historical start lookup.
                 net.bigtai.bridge.lightclient.BridgeLightClientStore
                         .verifyFinalizedFromStates(proof.getSourceChainId(), branchStates,
-                                proof.getCertificates(), proof.getCheckpointEpoch(),
+                                trustedStarts, proof.getCertificates(),
+                                proof.getCheckpointEpoch(),
                                 proof.getCheckpointHash(), proof.getConfirmedRoot(),
                                 networkParameters);
             } else {
@@ -1612,11 +1623,15 @@ public class L1CrosstangleHandler implements BlockTypeHandler {
                 // uses (recent-start window + branch conflict rejection). Calling
                 // verifyFinalizedFrom here accepted an update that confirmation
                 // then rejected, blocking its beacon.
+                java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
+                        trustedStarts = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                .trustedBootstraps(update.getSourceChainId(),
+                                        networkParameters, store);
                 target = net.bigtai.bridge.lightclient.BridgeLightClientStore
                         .verifyFinalizedFromStates(update.getSourceChainId(), branchStates,
-                                update.getCertificates(), update.getCheckpointEpoch(),
-                                update.getCheckpointHash(), update.getConfirmedRoot(),
-                                networkParameters);
+                                trustedStarts, update.getCertificates(),
+                                update.getCheckpointEpoch(), update.getCheckpointHash(),
+                                update.getConfirmedRoot(), networkParameters);
                 net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
                         branchStates.get(branchStates.size() - 1);
                 if (target.getEpoch() <= branchLatest.getEpoch()) {

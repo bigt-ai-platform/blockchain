@@ -838,19 +838,25 @@ public abstract class NetworkParameters {
 			}
 			String chainId = trimmed.substring(0, eq).trim();
 			String spec = trimmed.substring(eq + 1).trim();
-			String[] parts = spec.split(":", 3);
-			if (parts.length != 3 || parts[0].isEmpty() || parts[1].length() != 64
-					|| parts[2].isEmpty()) {
-				throw new IllegalArgumentException(
-						"malformed bridge bootstrap state for " + chainId);
-			}
-			try {
-				Long.parseLong(parts[0]);
-				HEX.decode(parts[1]);
-				HEX.decode(parts[2]);
-			} catch (RuntimeException invalid) {
-				throw new IllegalArgumentException(
-						"malformed bridge bootstrap state for " + chainId, invalid);
+			// A recovery advance may keep the historical epoch-0 spec beside
+			// the new checkpoint (0:...:...|5:...:...); both segments use the
+			// same epoch:checkpoint:validator-set format.
+			for (String segment : spec.split("\\|")) {
+				String trimmedSegment = segment.trim();
+				String[] parts = trimmedSegment.split(":", 3);
+				if (parts.length != 3 || parts[0].isEmpty() || parts[1].length() != 64
+						|| parts[2].isEmpty()) {
+					throw new IllegalArgumentException(
+							"malformed bridge bootstrap state for " + chainId);
+				}
+				try {
+					Long.parseLong(parts[0]);
+					HEX.decode(parts[1]);
+					HEX.decode(parts[2]);
+				} catch (RuntimeException invalid) {
+					throw new IllegalArgumentException(
+							"malformed bridge bootstrap state for " + chainId, invalid);
+				}
 			}
 			if (states.put(chainId, spec) != null) {
 				throw new IllegalArgumentException(

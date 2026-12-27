@@ -2321,9 +2321,12 @@ public class BridgeService {
         // A node whose local current row is orphaned or ahead would otherwise
         // emit a consensus-invalid mint and consume the poll budget.
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> l0BranchStates = null;
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> l0TrustedStarts = null;
         if (lightClientMode) {
             try {
                 l0BranchStates = bridgeBranchStates(store);
+                l0TrustedStarts = net.bigtai.bridge.lightclient.BridgeLightClientStore
+                        .trustedBootstraps("L0", networkParameters, store);
             } catch (Exception unavailable) {
                 logger.debug("L0 branch light-client state is unavailable; deferring peg-in: {}",
                         unavailable.getMessage());
@@ -2477,7 +2480,7 @@ public class BridgeService {
                 byte[] bridgeProof = null;
                 if (lightClientMode) {
                     bridgeProof = fetchVerifiedL0Proof(l0Urls, output.getBlockHash(),
-                            lockTxIndex, output.getTxHash(), l0BranchStates,
+                            lockTxIndex, output.getTxHash(), l0BranchStates, l0TrustedStarts,
                             candidateDeadlineNanos);
                     if (bridgeProof == null) {
                         logger.debug("Vault lock {}:{} has no finalized L0 light-client proof yet, "
@@ -2722,13 +2725,14 @@ public class BridgeService {
     private byte[] fetchVerifiedL0Proof(java.util.List<String> l0Urls,
             Sha256Hash lockBlockHash, int txIndex, Sha256Hash expectedTxHash,
             java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates,
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStarts,
             long pollDeadlineNanos) {
         // C2 (2026-12-26 review): candidate starts come from the CONFIRMED
         // branch state, not node-local current/history. Validation of the mint
         // uses branchIssuanceStates, so a proof built on an orphaned local row
         // could only produce a block every node rejects.
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
-                candidateLightClientStarts(branchStates);
+                candidateLightClientStarts(branchStates, trustedStarts);
         if (starts.isEmpty()) {
             return null;
         }
@@ -2763,7 +2767,8 @@ public class BridgeService {
                                 }
                                 net.bigtai.bridge.lightclient.BridgeLightClientStore
                                         .verifyFinalizedFromStates(proof.getSourceChainId(),
-                                                branchStates, proof.getCertificates(),
+                                                branchStates, trustedStarts,
+                                                proof.getCertificates(),
                                                 proof.getCheckpointEpoch(),
                                                 proof.getCheckpointHash(), proof.getConfirmedRoot(),
                                                 networkParameters);
@@ -2817,6 +2822,9 @@ public class BridgeService {
             }
             net.bigtai.bridge.lightclient.BridgeLightClientState branchLatest =
                     branchStates.get(branchStates.size() - 1);
+            java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStarts =
+                    net.bigtai.bridge.lightclient.BridgeLightClientStore
+                            .trustedBootstraps("L0", networkParameters, store);
             long now = System.currentTimeMillis();
             if (branchLatest.getEpoch() == lastUpdateBaseEpoch
                     && branchLatest.getCheckpointHash().toString().equals(lastUpdateBaseHash)
@@ -2830,7 +2838,7 @@ public class BridgeService {
             // recent-start window; an out-of-window start can never pass the
             // shared verifier, so it is not even requested.
             java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
-                    candidateLightClientStarts(branchStates);
+                    candidateLightClientStarts(branchStates, trustedStarts);
             Object[] verifiedUpdate = new Object[1];
             net.bigtai.bridge.lightclient.BridgeLightClientState[] verifiedTarget =
                     new net.bigtai.bridge.lightclient.BridgeLightClientState[1];
@@ -2867,7 +2875,7 @@ public class BridgeService {
                                             net.bigtai.bridge.lightclient.BridgeLightClientStore
                                                     .verifyFinalizedFromStates(
                                                             update.getSourceChainId(),
-                                                            branchStates,
+                                                            branchStates, trustedStarts,
                                                             update.getCertificates(),
                                                             update.getCheckpointEpoch(),
                                                             update.getCheckpointHash(),
@@ -2946,24 +2954,49 @@ public class BridgeService {
      */
     private java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
             candidateLightClientStarts(
-                    java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates) {
+                    java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> branchStates,
+                    java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> trustedStarts) {
         java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> starts =
                 new java.util.ArrayList<>();
-        if (branchStates == null || branchStates.isEmpty()) {
+        if ((branchStates == null || branchStates.isEmpty())
+                && (trustedStarts == null || trustedStarts.isEmpty())) {
             return starts;
         }
         net.bigtai.bridge.lightclient.BridgeLightClientState latest =
-                branchStates.get(branchStates.size() - 1);
+                branchStates != null && !branchStates.isEmpty()
+                        ? branchStates.get(branchStates.size() - 1) : null;
         long maxLag = net.bigtai.bridge.lightclient.BridgeLightClientStore
                 .maxStartLagEpochs(networkParameters);
+        java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState> combined =
+                new java.util.ArrayList<>();
+        if (trustedStarts != null) {
+            combined.addAll(trustedStarts);
+        }
+        if (branchStates != null) {
+            combined.addAll(branchStates);
+        }
+        combined.sort(java.util.Comparator
+                .comparingLong(
+                        (net.bigtai.bridge.lightclient.BridgeLightClientState s) -> s.getEpoch())
+                .reversed()
+                .thenComparing(s -> s.getCheckpointHash() == null ? ""
+                        : s.getCheckpointHash().toString(),
+                        java.util.Comparator.reverseOrder()));
+        if (latest == null && !combined.isEmpty()) {
+            latest = combined.get(0);
+        }
         java.util.Set<String> seen = new java.util.HashSet<>();
-        for (int i = branchStates.size() - 1;
-                i >= 0 && starts.size() < MAX_LIGHT_CLIENT_START_ATTEMPTS; i--) {
-            net.bigtai.bridge.lightclient.BridgeLightClientState state = branchStates.get(i);
+        for (net.bigtai.bridge.lightclient.BridgeLightClientState state : combined) {
+            if (starts.size() >= MAX_LIGHT_CLIENT_START_ATTEMPTS) {
+                break;
+            }
             if (state == null || state.getCheckpointHash() == null) {
                 continue;
             }
-            if (latest.getEpoch() - state.getEpoch() > maxLag) {
+            // Trusted recovery bootstraps ahead of the branch's proven latest
+            // stay eligible (negative difference); stale historical starts
+            // outside the window are skipped.
+            if (latest != null && latest.getEpoch() - state.getEpoch() > maxLag) {
                 continue;
             }
             String key = state.getEpoch() + "|" + state.getCheckpointHash();

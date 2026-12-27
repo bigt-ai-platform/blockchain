@@ -418,4 +418,65 @@ class BridgeBootstrapStartupTest {
         assertTrue(error.getMessage().contains("ahead of the configured recovery bootstrap"),
                 error.getMessage());
     }
+
+    @Test
+    void recoveryBootstrapBehindProvenStateWithMatchingHistoryIsRefused() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        Sha256Hash oldCheckpoint = Sha256Hash.of("c5-match-history-old".getBytes());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                params(oldCheckpoint.toString(), set));
+        Sha256Hash cp5 = Sha256Hash.of("c5-match-history-recovery-5".getBytes());
+        BridgeLightClientState matching5 = new BridgeLightClientState("L0", 5, cp5,
+                Sha256Hash.of("c5-match-history-root-5".getBytes()), set);
+        BridgeLightClientState proven6 = new BridgeLightClientState("L0", 6,
+                Sha256Hash.of("c5-match-history-proven-6".getBytes()),
+                Sha256Hash.of("c5-match-history-root-6".getBytes()), set);
+        store.savePosState(BridgeLightClientStore.SERVICE,
+                BridgeLightClientStore.historyKey("L0", 5, cp5),
+                BridgeLightClientStore.encode(matching5));
+        store.savePosState(BridgeLightClientStore.SERVICE,
+                BridgeLightClientStore.currentKey("L0"),
+                BridgeLightClientStore.encode(proven6));
+
+        TestParams recovery = new TestParams();
+        recovery.setBridgeLightClientEnabled(true);
+        recovery.setBridgeBootstrapStates(Map.of("L0", "5:" + cp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        BlockStoreException error = assertThrows(BlockStoreException.class,
+                () -> BridgeLightClientStore.assertStoredBootstrapMatches(store, recovery),
+                "a historical checkpoint matching the recovery epoch must not hide a proven "
+                        + "state ahead of it");
+        assertTrue(error.getMessage().contains("ahead of the configured recovery bootstrap"),
+                error.getMessage());
+    }
+
+    @Test
+    void recoveryAdvancePreservesPreRecoveryBootstrapForHistoricalReplay() throws Exception {
+        ValidatorSetSnapshot set = validatorSet();
+        Sha256Hash oldCheckpoint = Sha256Hash.of("c5-history-old-bootstrap".getBytes());
+        Map<String, byte[]> pos = new HashMap<>();
+        BlockStoreInterface store = posStore(pos);
+        BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                params(oldCheckpoint.toString(), set));
+
+        Sha256Hash cp5 = Sha256Hash.of("c5-history-recovery-5".getBytes());
+        TestParams recovery = new TestParams();
+        recovery.setBridgeLightClientEnabled(true);
+        recovery.setBridgeBootstrapStates(Map.of("L0", "5:" + cp5 + ":"
+                + Utils.HEX.encode(set.toByteArray())));
+        assertDoesNotThrow(() -> BridgeLightClientStore.assertStoredBootstrapMatches(store,
+                recovery));
+
+        List<BridgeLightClientState> trusted =
+                BridgeLightClientStore.trustedBootstraps("L0", recovery, store);
+        assertEquals(2, trusted.size(),
+                "the pre-recovery bootstrap must be retained beside the recovery checkpoint");
+        assertEquals(0L, trusted.get(0).getEpoch());
+        assertEquals(5L, trusted.get(1).getEpoch());
+        assertEquals(oldCheckpoint, trusted.get(0).getCheckpointHash(),
+                "the retained pre-recovery checkpoint must be the original epoch-0 bootstrap");
+        assertEquals(cp5, trusted.get(1).getCheckpointHash());
+    }
 }

@@ -86,12 +86,15 @@ with the stored bootstrap marker, stored current state, history/journal rows or
 any full branch snapshot). A light client older than the withdrawal delay may
 advance to a strictly newer finalized recovery spec
 (`getBridgeBootstrapState` with `{"latestFinalized":true}`) set identically on
-every node; see `helper/prod/reset.md` "Recovery bootstrap advance". A missing or partly
+every node; see `helper/prod/reset.md` "Recovery bootstrap advance". The
+advancing store keeps its pre-recovery bootstrap for historical replay; a
+freshly synced node must be given both checkpoints in one entry, oldest first
+(`chainId=0:<genesis>:<set>|N:<checkpoint>:<set>`). A missing or partly
 configured bootstrap on a store that already holds light-client state for a
 source chain is refused the same way, and a restart without the variable
-exported inherits it from the live container. Side-by-side old/new generations
-for historical-anchor replay are not implemented and remain an approval-gated
-L0 change; L1-only resets stay refused. Bootstrap states are handshake facts,
+exported inherits it from the live container. Full per-L1-generation
+side-by-side replay is not implemented and remains an approval-gated L0
+change; L1-only resets stay refused. Bootstrap states are handshake facts,
 not part of the genesis hash, so they can be added after the cut; without them
 the bridge fails closed and a mismatch between nodes breaks the handshake.
 ORDER also needs `anchor.l0Url`/`anchor.l0Urls` pointing at the fresh L0.

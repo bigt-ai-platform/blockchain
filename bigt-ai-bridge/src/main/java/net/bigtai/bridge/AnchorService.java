@@ -1164,18 +1164,25 @@ public class AnchorService {
         }
         try {
             if (branchStates != null) {
+                java.util.List<net.bigtai.bridge.lightclient.BridgeLightClientState>
+                        trustedStarts = store == null || networkParameters == null ? null
+                                : net.bigtai.bridge.lightclient.BridgeLightClientStore
+                                        .trustedBootstraps(anchor.getChainId(),
+                                                networkParameters, store);
                 // C1: the ONE shared verifier (recent-start window + conflict
                 // rejection) used by mint, update, anchor and confirmation.
                 if (enforceRecentStart) {
                     net.bigtai.bridge.lightclient.BridgeLightClientStore
                             .verifyFinalizedFromStates(anchor.getChainId(), branchStates,
-                                    anchor.getCertificates(), anchor.getCheckpointEpoch(),
+                                    trustedStarts, anchor.getCertificates(),
+                                    anchor.getCheckpointEpoch(),
                                     anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
                                     networkParameters);
                 } else {
                     net.bigtai.bridge.lightclient.BridgeLightClientStore
                             .verifyConfirmedFromStates(anchor.getChainId(), branchStates,
-                                    anchor.getCertificates(), anchor.getCheckpointEpoch(),
+                                    trustedStarts, anchor.getCertificates(),
+                                    anchor.getCheckpointEpoch(),
                                     anchor.getL1RewardHeadHash(), anchor.getConfirmedRoot(),
                                     networkParameters);
                 }
