@@ -25,7 +25,7 @@ import net.bigtai.core.UTXO;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQConstants;
-import net.bigtai.params.MainNetParams;
+import net.bigtai.layer0.params.Layer0Params;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.ReqCmd;
 import net.bigtai.response.GetBalancesResponse;
@@ -187,7 +187,14 @@ public class GenesisPayoutTool {
     }
 
     private static GenesisPayoutTool setup(boolean needSeeds) throws Exception {
-        NetworkParameters params = MainNetParams.get();
+        // The node builds its genesis from Layer0Params. MainNetParams lacks the
+        // L0 anchor signers and vault scripts, which are part of the genesis hash.
+        NetworkParameters params = new Layer0Params();
+        String validators = System.getenv("GENESIS_VALIDATORS");
+        if (validators == null || validators.trim().isEmpty()) {
+            System.err.println("WARN: GENESIS_VALIDATORS is not set. It is part of the genesis hash, so "
+                    + "EXPECTED_GENESIS will not match a chain that was cut with a validator list");
+        }
         String pubkeys = System.getenv("GENESIS_PUBKEYS");
         if (pubkeys == null || pubkeys.isEmpty()) {
             System.err.println("ABORT: GENESIS_PUBKEYS not set (\"p0,p1,p2\" in genesisPub order)");
@@ -667,7 +674,20 @@ public class GenesisPayoutTool {
         throw new IllegalStateException("signer not in genesisPub order");
     }
 
+    /** Refuse a progress file written for another genesis (an earlier cut). */
+    private void requireProgressForThisGenesis() throws Exception {
+        Map<String, Object> prog = readProgress();
+        if (prog == null) return;
+        String local = localGenesis().getHashAsString();
+        if (!local.equals(String.valueOf(prog.get("genesis")))) {
+            System.err.println("ABORT: " + progressFile + " belongs to genesis " + prog.get("genesis")
+                    + ", not " + local + ". Move it away before paying out a new chain");
+            System.exit(2);
+        }
+    }
+
     private void phasePayout() throws Exception {
+        requireProgressForThisGenesis();
         List<UtilGeneseBlock.GenesisOutput> rows = activeRows(loadCsv());
         int batches = (rows.size() + batchRows - 1) / batchRows;
         BigInteger sum = BigInteger.ZERO;
@@ -795,7 +815,11 @@ public class GenesisPayoutTool {
             }
         }
         System.out.println("PAYOUT COMPLETE: " + rows.size() + " rows in " + batches
-                + " batches — run verify, then destroy the genesis seeds");
+                + " batches. Run verify next");
+        if (in != null) {
+            System.out.println("REMAINING_SAT=" + in.value + " is still held by the ceremony multisig. "
+                    + "Do NOT destroy the genesis seeds: that would make it unspendable forever");
+        }
     }
 
     /** Batch that follows the batch whose confirmed change equals

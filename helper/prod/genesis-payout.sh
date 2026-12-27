@@ -32,7 +32,9 @@
 #   MATURITY_DEPTH coinbase-maturity/finality gate (default 100)
 #
 # Ceremony order: prod.sh reset/up -> genesis (record) -> preflight ->
-# payout -> verify -> destroy the genesis seeds.
+# payout -> verify. Keep the genesis seeds while any supply remains in the
+# multisig (REMAINING_SAT), see l0-reset.md §6. Set GENESIS_VALIDATORS to the L0
+# list on every call: it is part of the genesis hash.
 #
 # Usage:
 #   genesis-payout.sh genesis|preflight|payout|verify|resume <txHash>
