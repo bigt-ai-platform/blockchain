@@ -89,7 +89,7 @@ public final class SnapshotRecords {
             }
             requireFixed32(entry.root, "module root");
         }
-        Writer w = new Writer();
+        Writer w = new Writer().u32(sorted.size());
         for (SnapshotFloor.ModuleEntry entry : sorted) {
             w.str(entry.name).raw(entry.root);
         }

@@ -123,6 +123,7 @@ class SnapshotRecordsTest {
         entries.add(new ModuleEntry("lookback", 1L, hash(32), new byte[32], 0L, 0L));
 
         byte[] body = concat(
+                u32(3),
                 u32(5), utf8("alpha"), hash(31),
                 u32(8), utf8("lookback"), hash(32),
                 u32(4), utf8("zeta"), hash(30));
