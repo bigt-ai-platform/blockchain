@@ -346,7 +346,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **canonical `blocks.slot` and `posvalidators` `_chain` rules defined**: PASS - R27/A.12; shared/legacy/sibling exclusion and missing-`_chain` defer
 - **cross-store import journal/two-phase protocol and crash matrix**: PASS - R24/A.10; B24 added in plan and cleanup-inventory
 - **header/txreward window cleanup and `lookback:hdrchain` anchor**: PASS - R20/A.9/B23; permanently-carried full-state list explicit
-- **coverage manifest golden fixture verified independently**: PASS - 291 bytes, `schemaVersion = 0x00010001`, digest `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`
+- **coverage manifest golden fixture verified independently**: PASS (historical eleventh-pass value; superseded by twelfth-pass fixture A 432 bytes / `2f78330d...` - see `Twelfth review pass checks`) - 291 bytes, `schemaVersion = 0x00010001`, digest `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`
 - **coverage-manifest.md mirrored**: PASS - 47/47 tables, 36/36 services, 90/90 A.8 entries, class counts tables 4/27/16 and services 5/18/9/4
 - **cleanup-inventory.md mirrored**: PASS - B17/B18 updated, B23/B24 added, `snapfloor` exception listed
 - **latest-review-findings.md and README.md have tenth-pass sections**: PASS - C1-C12 dispositions and code facts
@@ -363,8 +363,8 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 ## Eleventh review pass checks (2026-12-28)
 
 - **A.8 window policies equal A.4 derivation**: PASS - `orders`/`outputs` = `partial-window`; `spend_index`/`posvalidators`/`slotmap`/`blocks`/`txreward`/`brfact` = `R15-windowed`; no A.8 full-state entry in the A.4 window table; A.8 consistency check (6) asserts equality
-- **A.13 windowPolicy code 5 defined**: PASS - `partial-window` -> 5 with exact label map; golden fixture A (291 bytes) and fixture B (634 bytes) digests re-verified
-- **Floor membership index defined**: PASS - `snapfloor/membership` (`FloorMembership`: root/coverage/chainlength + sorted module roots `leafCount`/`nodeCount`/`keySetDigest`) and `snapfloor/mtree_<module>` (`FloorSmtImage`: sorted leaf/internal node image) with R21 membership proof
+- **A.13 windowPolicy code 5 defined**: PASS (fixture A/B values historical; superseded by twelfth-pass 432/645-byte fixtures) - `partial-window` -> 5 with exact label map; golden fixture A (291 bytes) and fixture B (634 bytes) digests re-verified at eleventh pass
+- **Floor membership index defined**: PASS (historical; twelfth pass replaces `FloorSmtImage`/`nodeCount` with compact leaf-only `FloorMembershipImage`/`imageBytes`) - `snapfloor/membership` (`FloorMembership`: root/coverage/chainlength + sorted module roots `leafCount`/`nodeCount`/`keySetDigest`) and `snapfloor/mtree_<module>` (`FloorSmtImage`: sorted leaf/internal node image) with R21 membership proof
 - **SnapshotFloor conditional `floorSource` fields defined**: PASS - `floorSource=0` uses `snapshotId=snapshotCommitment=ZERO_HASH`, `chunkManifestRoot=ZERO_HASH`, `chunkCount=0`, local `leafCount`; `floorSource=1` requires non-zero imported values; mismatches fail closed
 - **`floor_<C>` D| cross-check computable**: PASS - R17/§5.2/A.10/B17/B24 use `D|<stateRoot>|<snapshotId>|<snapshotCommitment>|<coverageDigest>`, both ZERO for local floors
 - **A.11 request/response protocol complete**: PASS - common `(version, frameKind, requestId, snapshotId)` header; REQUEST/RESPONSE payloads for `snapreq`/`snapoff`/`snapbod`/`snapmnf`/`snapchnk`/`snapprf`/`snapabs`/`snapqc`/`snaprej`; `snapprf` leaf `keyMaterial`+`valueBytes`+siblings; `snapabs` full `keyMaterial`; wrong frameKind/requestId/snapshotId rejected code 4/10
@@ -374,7 +374,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **A.13 `keyColumns` rules defined**: PASS - column-keyed table; `ROW_HASH` table = included columns; service = `["key"]`; container `table:pos_state` = `["key"]`; synthetic empty
 - **`table:pos_state` concrete domain tag**: PASS - literal `pos_state` container tag (no placeholder); leaf tags `pos_state:<service>` from service rows
 - **Signed module-selection manifest defined**: PASS - exact `ModuleSelectionManifest` bytes, ML-DSA-87 authority signature via genesis-pinned `moduleSetAuthorityPubkey`, Node-local `settings/moduleSelection` persistence, `moduleSetVersion` derivation
-- **Golden fixture B added**: PASS - ROW_HASH table `matching`, service `fee`, container `table:pos_state`; 634 bytes; digest `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`
+- **Golden fixture B added**: PASS (historical eleventh-pass digest; superseded by twelfth-pass 645-byte fixture B with `service` key column) - ROW_HASH table `matching`, service `fee`, container `table:pos_state`; 634 bytes; digest `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`
 - **§16.3 regression tests added for all eleventh-pass findings**: PASS
 - **§16.12 eleventh-pass disposition table present with 6 findings**: PASS
 - **latest-review-findings.md has eleventh review pass section**: PASS
@@ -383,5 +383,30 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0
 - **plan remains design-only; no production code changed**: PASS
 - **unrelated helper/test working-tree changes preserved**: PASS
+
+**Overall: PASS**
+
+
+## Twelfth review pass checks (2026-12-28)
+
+- **Fixture A consistent with A.2/A.8 and digest regenerated**: PASS - 432 bytes, digest `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`; `blocks` keyEncoding `A.1 + A.4`, atC `A.6/A.4/R27`, seven included and five excluded columns in DDL order; generated field-by-field fixture-vs-A.2/A.8 check added (A.8 check 7, §16.3)
+- **Fixture B pos_state service column classified and digest regenerated**: PASS - 645 bytes, digest `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`; `keyColumns ["service","key"]`; all five `pos_state` DDL columns classified exactly once
+- **Independent Python recomputation matches pinned fixture A/B**: PASS - canonical `coverageManifestBytes` prior to edits verified at 291/634 bytes and post-edit at 432/645 bytes with SHA-256 prefixes `BIGT-COVERAGE-V1`
+- **Floor membership image compact (no depth-256 node image)**: PASS - A.10 `FloorMembershipImage` stores sorted `(keyMaterial, valueHash)` leaves only; exact formula `42 + sum(36 + keyMaterialLen_i)`; caps `snapshot.maxFloorImageBytes = 512 MiB`, `snapshot.maxFloorImageLeaves = 8,000,000`; 1M-leaf scale test/benchmark assigned to Phase 0.5/3b
+- **R21 floor-distance bound reconciled with AncestryFold**: PASS - minimum `F.cl >= C.cl - W_confirmed`, max 4687-hop R18 walk; `MAX_ANCESTRY_WALK=4096` per-segment with `MAX_ANCESTRY_SEGMENTS=1024` (total 4,194,304 at `AncestryFold.java:439`); boundary tests added
+- **Oversize leaf rule and caps defined**: PASS - canonical leaf record, `MAX_KEY_MATERIAL_BYTES=64 KiB`, `MAX_CANONICAL_LEAF_BYTES=24 MiB`, single-leaf chunk <=24 MiB + 4 KiB, single-leaf proof page <=24 MiB + 16 KiB, >24 MiB export fails closed; all below 32 MiB P2P default; tests added
+- **Local-floor marker consistency fixed**: PASS - markers equal current floor identity (`snapshotId=ZERO_HASH` for `floorSource=0`), local floor advance upserts markers before core floor commit, non-ACTIVE-absent recovery reconciles idempotently (no stale-marker fatal defer); import-then-local-floor-advance crash tests added
+- **Fresh-node ModuleSelectionManifest source defined**: PASS - mandatory genesis bundle + authenticated `snapbod` carrier (64 KiB cap, total 1,118,208 bytes), signature/chain/body/installed-module verification and persistence; forged/missing/body-mismatch tests added
+- **snapvote aligns with §4.1 SnapshotVote**: PASS - canonical SnapshotVote payload (full 2592-byte pubkey + checkpointChainlength, 7305 payload / 7344 frame <= 8192), digest recomputed, body/anchor field reconstruction, mismatch/conflict rejection; tests updated
+- **Durable headerChainDigest anchor tied to B23**: PASS - `snapfloor/hdranchain_<anchorChainlength>` `HeaderChainAnchor` (82 bytes) seeded with floor and committed before B23 delete; missing/mismatched anchor refuses deletion/defers restoration; crash recovery tests added
+- **A.8 `snapfloor` prefix list includes `hdranchain_`**: PASS
+- **A.2 `blocks` excluded columns in DDL order; A.2 `snapshot_apply_state` marker semantics updated**: PASS
+- **A.10/A.11/A.13/B23/B24 mirrored in coverage-manifest.md, cleanup-inventory.md, latest-review-findings.md**: PASS
+- **§16.13 twelfth-pass disposition table present with 9 findings**: PASS
+- **§16.3 tests updated for all nine twelfth-pass findings**: PASS
+- **§13.1 gate checklist includes fixture digests, compact image, manifest carrier, oversize caps, durable anchor**: PASS
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
+- **layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0 (see README twelfth-pass verification)
 
 **Overall: PASS**

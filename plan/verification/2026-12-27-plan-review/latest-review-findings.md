@@ -270,3 +270,57 @@ Checks run for the eleventh pass:
   P2P default and the leaf-chunk-only 1 MiB cap.
 - Plan remains design-only; no production code changed; unrelated
   helper/test working-tree changes preserved.
+
+## Twelfth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `4e77ef96b` plus the twelfth-pass working-tree edits. Code
+facts were re-checked in the same tree. All nine findings (3 High, 6 Medium)
+are dispositioned in plan §16.13 and covered by §16.3 tests. This section
+supersedes the eleventh-pass fixture A/B byte counts/digests and the
+`FloorSmtImage`/`nodeCount` description recorded in earlier historical
+sections.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 (High) | A.13 fixture A was not derivable from Appendix A: fixture used `keyEncoding A.1`, `atCPredicate A.6/A.4`, `includedColumns ["chainlength","slot"]`, `excludedColumns ["confirmed","solid"]`, while A.8 has `A.1 + A.4`/`A.6/A.4/R27` and A.2 has seven included/five excluded `blocks` columns; README/acceptance claimed fixture A unchanged/verified | plan A.2 `blocks` row vs A.8 `table:blocks` row vs A.13 fixture A before this pass; canonical generator reproduced old 291-byte digest from the inconsistent fixture only | A.2 `blocks` excluded columns reordered to DDL order (`block`, `chainlengthlastupdate`, `confirmed`, `solid`, `inserttime`); fixture A uses exact A.8 labels (`A.1 + A.4`, `A.1`, `A.6/A.4/R27`, windowPolicy 1) and A.2 seven included/five excluded columns; regenerated fixture A = 432 bytes, digest `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`; A.8 consistency check (7) and §16.3 add a generated field-by-field fixture-vs-source comparison and digest pin; acceptance/README/coverage updated |
+| 2 (High) | `snapfloor/mtree_<module>` stored a depth-256 sparse Merkle tree node image (`nodeCount`) whose size is quadratic in practical state size (~`N*(256-log2 N)` nodes, ~236M nodes/~15 GB at 1M leaves) in one `pos_state` value atomically with every floor change | A.10 before this pass (`FloorSmtImage`, `nodeCount`, depth-256 `INTERNAL` entries); §4.2 depth-256 tree; R21 membership by stored path | A.10 replaces `FloorSmtImage` with compact leaf-only `FloorMembershipImage` (`u16 version`, `32 moduleRoot`, `u64 leafCount`, sorted leaves `u32 keyMaterialLen \|\| keyMaterial \|\| 32 valueHash`; no internal nodes); exact linear size formula `42 + sum(36 + keyMaterialLen_i)` bytes; caps `snapshot.maxFloorImageBytes = 512 MiB` and `snapshot.maxFloorImageLeaves = 8,000,000`; `FloorMembership` commits `imageBytes`, `leafCount`, `keySetDigest`, `moduleRoot`; validation recomputes keyHash/sort/keySetDigest/SMT root; R21 membership is binary search in verified sorted leaves; Phase 0.5/3b benchmark and 1M-leaf scale test added; R21/R24/§4.3/§5.2/A.3/A.10/§16.3/manifest/acceptance updated |
+| 3 (High) | No oversize-leaf rule; `CHUNK_MAX_BYTES = 1 MiB`, `snapchnk = CHUNK_MAX_BYTES + 4096`, `snapprf` cap 8 MiB cannot carry included values near `MAX_DEFAULT_BLOCK_SIZE = 20 MiB` (`userdata.data`, `evm_receipt.receipt`) | `NetworkParameters.java:624` (`20 * 1024 * 1024`); plan A.2 `userdata.data`/`evm_receipt.receipt`; §4.2 chunk and proof-page rules | Added canonical leaf record `u32 keyMaterialLen \|\| keyMaterial \|\| u32 valueLen \|\| valueBytes`, `MAX_KEY_MATERIAL_BYTES = 64 KiB`, `MAX_CANONICAL_LEAF_BYTES = 24 MiB`; leaf > cap fails snapshot export closed; leaf >1 MiB and <=24 MiB is a single-leaf chunk (`leafCount=1`, never mixed); `snapshot.maxChunkMessageBytes = MAX_CANONICAL_LEAF_BYTES + 4096`; `snapchnk`/`snapprf` rows updated; `snapprf` packs whole leaves to 8 MiB with actual `leafCount` and single-leaf proof page cap `MAX_CANONICAL_LEAF_BYTES + 16384`; over-cap/truncated/duplicate tests and Phase 3c targets updated |
+| 4 (Medium) | `snapshot_apply_state` markers became permanently inconsistent when local `snapfloor/floor` advanced (`floorSource=0`, `snapshotId=ZERO_HASH`) after an import: markers kept imported id/checkpoint and pre-`PREPARED` recovery treated mismatch as fatal defer | A.10 marker rules before this pass; A.10 local-floor commit paragraph wrote floor/membership/mtree with `snapshotId=ZERO_HASH` without updating markers; crash matrix pre-`PREPARED` row | R24/A.10/§5.1/§5.2/B24 define marker identity as current floor (`(snapshotId, checkpointHash, checkpointChainlength)`, `snapshotId=ZERO_HASH` for `floorSource=0`); local floor advance upserts every store's marker before the core floor transaction; when no non-ACTIVE journal exists, marker mismatches are reconciled idempotently to current floor (never fatal stale-marker defer); pre-`PREPARED` crash row and §16.3 add import-then-local-floor-advance crash tests before/after core floor commit |
+| 5 (Medium) | Fresh snapshot-sync node had no defined authenticated source for `ModuleSelectionManifest`: A.13 persisted it in `settings/moduleSelection` and said maybe supplied from genesis config; TrustAnchor/FSS/A.11 carried neither | A.13 persistence bullet before this pass; A.11 wire rows had no manifest message; §5.1 step 3 verified coverage digest against local manifest only | A.13 makes signed `ModuleSelectionManifest` mandatory in the genesis/chain-parameter bundle and carries it authenticated in `snapbod` (`u32 manifestLen + bytes`, `snapshot.maxModuleSelectionBytes = 64 KiB`, `snapbod` cap `1,118,208`); fresh node with no local `settings/moduleSelection` obtains/verifies signature with genesis-pinned `moduleSetAuthorityPubkey`, chain/era/genesis/parameters binding, equality with body `modules` map and installed modules, persists; missing/forged/conflicting rejects no writes; §5.1 step 3/Phase 3c/A.11/§16.3 tests updated |
+| 6 (Medium) | A.13 container `table:pos_state` left `service` DDL column unclassified (`keyColumns ["key"]`, excluded only `id`/`service_key_md5`) | A.2 `pos_state` DDL (`id`, `service`, `key`, `value`, `service_key_md5`); A.13 fixture B before this pass | A.13 container rule sets `keyColumns = ["service","key"]` (A.2 composite leaf key order; `service` classified as key/tag-source), included `["value"]`, excluded `["id","service_key_md5"]`; A.8/§16.3 assert every `pos_state` DDL column classified exactly once; fixture B regenerated = 645 bytes, digest `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc` |
+| 7 (Medium) | A.11 `snapvote` frame disagreed with §4.1 `SnapshotVote`/`SnapshotQC`: carried `signerPubkeyHash`, `snapshotVoteDigest`, no `validatorPubkey`, no `checkpointChainlength`; assembler reconstruction undefined | §4.1 `SnapshotVote` (`version`, `snapshotCommitment`, `checkpointHash`, `checkpointChainlength`, `checkpointEpoch`, `validatorPubkey u32 len + 2592`, signature 4627); A.11 `snapvote` row before this pass | A.11 `snapvote` payload is now exact canonical `SnapshotVote` after common frame header (version, commitment, checkpoint hash, `checkpointChainlength`, epoch, `validatorPubkeyLen=2592` + pubkey, 4627-byte signature; 7305-byte payload, 7344-byte frame <= 8192); `snapshotVoteDigest` recomputed, signer looked up by full pubkey in pinned anchor set, checkpoint fields reconstructed/validated against verified body/anchor (mismatch code 7/8), `snapshotId` bound, conflict code 9; §4.1/A.11/§16.3 tests updated |
+| 8 (Medium) | `headerChainDigest` maintenance had no durable anchor tied to B23 deletion; floor copy is at floor checkpoint `F` only; crash between computing root at C and writing floor at/above C leaves headers needed for `lookback:hdrchain` deleted | A.10 `SnapshotFloor` header anchor fields; B23 before this pass allowed deletion once in-root `hdrchain_anchor`/fold covered range; §5.2/R20 only described in-root digest | Added immutable durable `HeaderChainAnchor` records at `snapfloor/hdranchain_<anchorChainlength>` (82 bytes: version, checkpointChainlength, checkpointHash, anchorChainlength, headerChainDigest); seeded atomically with floor on import/local floor commit; B23 deletes require record committed in a durable core transaction before the delete transaction; missing/mismatched record refuses deletion and defers restoration; R20/§5.2/A.3/A.4/A.8/A.10/B23/B24/coverage/cleanup/§16.3 updated with crash-after-root-compute tests |
+| 9 (Medium) | R21 said R18 walk is bounded by `MAX_ANCESTRY_WALK = 4096` and called `W_confirmed = 4688` larger; code has 4096 per segment with `MAX_ANCESTRY_SEGMENTS = 1024` (total 4,194,304 at `AncestryFold.java:439`), and a true 4096 bound cannot prove retained owners in `(F.cl, C.cl-4096]` even with `F.cl >= C.cl-4688` | `AncestryFold.java:52` `MAX_ANCESTRY_WALK=4096`, `:54` `MAX_ANCESTRY_SEGMENTS=1024`, `:332-338` segment reset, `:439` total cap; `BlockPruneService.java:48-49` keep window 4688 | R21/A.6 define the real floor-distance rule: minimum `F.cl >= C.cl - W_confirmed`; walk covers at most `W_confirmed - 1 = 4687` hops from C to highest owner `> F.cl`; `MAX_ANCESTRY_WALK` is per-segment with 1024 segments = 4,194,304 total, not the R21 bound; R18 walk MUST support full 4687-hop boundary or defer on missing header; §16.3 adds boundary tests at `F.cl = C.cl - W_confirmed` (`F.cl+1` owner succeeds across >4096 hops, `F.cl` floor member, `C.cl-W-1` floor defers, missing header defers) |
+
+### Twelfth review pass checks run
+
+- Independent Python recomputation of the canonical coverage manifest from the
+  A.13 specification: fixture A = 432 bytes / `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`
+  (was 291 / `017dda3e...`); fixture B = 645 bytes / `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`
+  (was 634 / `352b4d57...`); fixture A `blocks` labels/columns now equal A.2/A.8 exactly, fixture B `pos_state` keyColumns include `service`.
+- Compact image size formula: `FloorMembershipImage` has no internal-node
+  entries and `imageBytes = 42 + sum(36 + keyMaterialLen_i)`; 1M leaves with
+  32-byte keyMaterial is ~68 MB linear (no depth-256 node table). A.10 caps
+  `snapshot.maxFloorImageBytes = 512 MiB`, `snapshot.maxFloorImageLeaves = 8,000,000`.
+- Oversize leaf arithmetic: worst-case 20 MiB state value fits
+  `MAX_CANONICAL_LEAF_BYTES = 24 MiB`; single-leaf chunk frame <=
+  24 MiB + 4 KiB, single-leaf proof page <= 24 MiB + 16 KiB, both below the
+  32 MiB P2P default; worst-case QC remains 4,738,294 bytes <= 8 MiB.
+- Wire `snapvote` arithmetic: canonical `SnapshotVote` payload 7305 bytes +
+  39-byte common header = 7344 <= 8192; includes full 2592-byte
+  `validatorPubkey` and `checkpointChainlength`.
+- Marker/local-floor lifecycle: `snapshot_apply_state` identity equals current
+  floor for both `floorSource=0/1`; local-floor marker upsert precedes core
+  floor commit; no non-ACTIVE journal -> idempotent reconciliation; tests
+  added for crash before/after core commit after an import.
+- Durable anchor ordering: `hdranchain_<anchorChainlength>` defined with exact
+  82-byte layout, key suffix check, formula
+  `max(0, checkpointChainlength - W_confirmed) - 1`, seeded with floor, and
+  required committed before B23 delete; B23/B24 updated.
+- Floor-distance boundary: `W_confirmed=4688`, permitted floor
+  `F.cl >= C.cl - 4688`, max needed R18 walk = 4687 hops (>4096 per-segment but
+  supported by 1024-segment walk); tests cover boundary and missing-header
+  defer.
+- Manifest/fixture/source consistency and markdown table checks run after
+  edits (see `acceptance-checks.md` twelfth-pass section and `README.md`).

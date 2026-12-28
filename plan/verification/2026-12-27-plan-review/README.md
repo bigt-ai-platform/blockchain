@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through eleventh review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through twelfth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -16,6 +16,10 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   pass sections below record the tree state at the time of each pass; the
   eleventh pass is fully committed in `44a2e3f4b` and NOT left as a
   working-tree-only edit.
+- Twelfth-pass working tree: docs-only edits on top of `44a2e3f4b`
+  (uncommitted in the current tree; no twelfth-pass commit hash is asserted).
+  The plan and verification artifacts are edited in place; no production
+  code is changed.
 - Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
@@ -406,7 +410,9 @@ and acceptance checks updated:
    `stateCoverageDigest`, version composition (`schemaVersion = 0x00010001`,
    settings version `08`/core version 1 plus probes), per-module versions and
    a golden layout fixture (291 bytes, digest
-   `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`).
+   `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`;
+   regenerated in the twelfth pass after the A.2/A.8 consistency correction,
+   see the twelfth-pass section).
 5. C5: A.9 gives full key/value/domain/class/at-C/window definitions for
    `lookback:ckpt`, `lookback:just`, `lookback:eq`, `lookback:finality` and
    `lookback:hdrchain`, with golden tests and unknown-kind fail-closed.
@@ -451,7 +457,8 @@ and acceptance checks updated:
   `schemaVersion = 0x00010001`.
 - Verification commands: `helper/check-layer-deps.sh` exit 0; `mvn -q
   -DskipTests package` exit 0; `mvn -B verify` exit 0 (BUILD SUCCESS, all 8
-  modules, 31:07).
+  modules, 31:07). (Fixture A/B values in this tenth-pass subsection are
+  historical and superseded by the twelfth-pass 432/645-byte fixtures.)
 - Plan remains design-only; no production code changed; unrelated helper/test
   working-tree changes preserved.
 
@@ -469,8 +476,8 @@ disposition table.
 | Fact | Evidence |
 |---|---|
 | A.4 window predicates for `outputs`/`orders` (unspent always, spent `spender.cl >= C.cl - W_confirmed`), `spend_index` (`confirmedchainlength >= C.cl - W_confirmed`), `posvalidators`/`slotmap` (epoch/slot windows) | plan Appendix A.4 window table; A.8 previously marked all five `full-state`, contradicting A.4/R15 and A.13's `windowPolicy` mapping |
-| A.13 golden manifest fixture A | independent SHA-256 recomputation: 291 bytes, `stateCoverageDigest = 017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`; unchanged by this pass |
-| A.13 golden manifest fixture B (new) | independent recomputation: 634 bytes, `stateCoverageDigest = 352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3` (ROW_HASH table `matching`, service `fee`, container `table:pos_state`) |
+| A.13 golden manifest fixture A | independent SHA-256 recomputation: 291 bytes, `stateCoverageDigest = 017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`; unchanged by this pass (superseded by the corrected 432-byte fixture A in the twelfth pass) |
+| A.13 golden manifest fixture B (new) | independent recomputation: 634 bytes, `stateCoverageDigest = 352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3` (ROW_HASH table `matching`, service `fee`, container `table:pos_state`) (superseded by the 645-byte fixture B in the twelfth pass) |
 | `floor_<C>` format previously had `D\|` without `snapshotCommitment` | plan §5.2/R17 before this pass; A.10 required matching `snapshotCommitment` against it, so the cross-check was not computable |
 | Local floor (`floorSource=0`, Phase 3b) has no snapshot body/chunk manifest | plan §4/§5.2/Phase 3b design; `SnapshotFloor` required `snapshotId`/`snapshotCommitment`/`chunkManifestRoot`/chunk counters unconditionally |
 | ML-DSA-87 signature size for `snapvote` cap | `PQConstants.java:48` (4627 bytes; corroborated in the page-4 facts table above) |
@@ -489,7 +496,8 @@ disposition table.
    and §16.3 updated.
 2. **Floor contract incomplete/inconsistent.** A.10 adds
    `snapfloor/membership` (`FloorMembership`) and `snapfloor/mtree_<module>`
-   (`FloorSmtImage`) with exact encodings, verification (`moduleRoot`/
+   (`FloorSmtImage`; replaced by compact leaf-only `FloorMembershipImage`
+   in the twelfth pass) with exact encodings, verification (`moduleRoot`/
    `keySetDigest`/counts) and R21 keyHash membership proof; conditional
    `floorSource` semantics fix `floorSource=0` to `snapshotId =
    snapshotCommitment = ZERO_HASH`, `chunkManifestRoot = ZERO_HASH`,
@@ -571,3 +579,132 @@ and verification artifacts; consistency checks (tables 49/49, services 36/36,
 A.8 entries 92/92, markdown table columns, golden fixture digests) pass; plan
 remains design-only; unrelated working-tree changes (`helper/prod/*`,
 `layer0-server` genesis test) were preserved and are not part of the commit.
+
+## Twelfth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `4e77ef96b` ("docs(plan): record eleventh snapshot review
+evidence") plus the twelfth-pass working-tree edits (uncommitted). Code facts
+were re-checked in the same tree. All nine findings (3 High, 6 Medium) are
+dispositioned in plan §16.13 and covered by §16.3 tests;
+`latest-review-findings.md` carries the same disposition table.
+
+### Twelfth review pass facts checked
+
+| Fact | Evidence |
+|---|---|
+| Fixture A source contradiction | plan A.2 `blocks` row, A.8 `table:blocks` row and A.13 fixture A before this pass disagreed on labels (`A.1` vs `A.1 + A.4`, `A.6/A.4` vs `A.6/A.4/R27`) and on column lists (2 included / 2 excluded vs A.2's 7 included / 5 excluded); a generator using the old fixture fields reproduced the old 291-byte digest but did not match Appendix A. After correcting the fixture to the exact A.2/A.8 fields, independent recomputation gives 432 bytes / `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045` |
+| Fixture B `pos_state` column classification | plan A.2 `pos_state` DDL has five columns `id`, `service`, `key`, `value`, `service_key_md5`; old A.13 `keyColumns ["key"]` left `service` unclassified. Corrected `keyColumns ["service","key"]`, included `["value"]`, excluded `["id","service_key_md5"]`; independent recomputation gives 645 bytes / `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc` |
+| Compact floor-membership image size | old depth-256 node-storing image had `N*(256-log2 N)` internal nodes (~236M nodes / ~15 GB at 1M leaves); new `FloorMembershipImage` stores leaf-only `(keyMaterial,valueHash)` records and has exact size `42 + sum_i (36 + keyMaterialLen_i)`, linear O(N); caps `snapshot.maxFloorImageBytes = 512 MiB`, `snapshot.maxFloorImageLeaves = 8,000,000` |
+| Oversize leaf and message caps | `NetworkParameters.java:624` sets `MAX_DEFAULT_BLOCK_SIZE = 20 * 1024 * 1024`; `userdata.data`/`evm_receipt.receipt` can approach it. `MAX_CANONICAL_LEAF_BYTES = 24 MiB`, `MAX_KEY_MATERIAL_BYTES = 64 KiB`; `snapchnk` cap 24 MiB + 4 KiB, single-leaf proof cap 24 MiB + 16 KiB, `snapbod` cap 1 MiB + 64 KiB + 4 KiB = 1,118,208; all below the 32 MiB P2P default (`P2PNodeConfig.java:34-35`) |
+| Floor-distance walk bound | `W_confirmed = 4688`; minimum floor `F.cl >= C.cl - W_confirmed` means at most 4687 hops from C to the highest owner `> F.cl`; `AncestryFold.MAX_ANCESTRY_WALK = 4096` (`AncestryFold.java:52`) is per segment with `MAX_ANCESTRY_SEGMENTS = 1024` (`:54`), total 4,194,304 (`:439`), not the R21 bound |
+| `snapvote` canonical size | `PQConstants.java:34` ML-DSA-87 pubkey 2592 bytes, `:48` signature 4627 bytes; canonical §4.1 `SnapshotVote` payload is 7305 bytes and with the 39-byte common frame header is 7344 bytes <= 8192 `snapshot.maxVoteBytes` |
+| `settings` row for manifest persistence | `PostgreSQLFullBlockStore.java:33-37` `settings(name varchar(32) PRIMARY KEY, settingvalue BYTEA)`; `moduleSelection` (15 chars) fits and A.13 verifies/persists the signed manifest there |
+| Prior plan revision commit | `4e77ef96b`, parent of this pass; eleventh implementation/plan commit `44a2e3f4b`, tenth `0a551a7e0` |
+
+### Twelfth review pass resolutions
+
+1. **Fixture A source inconsistency (High).** A.2 `blocks` excluded columns
+   reordered to DDL order; A.13 fixture A now uses the exact A.8 labels
+   (`A.1 + A.4`, `A.1`, `A.6/A.4/R27`, windowPolicy 1) and all seven
+   included/five excluded `blocks` columns; fixture A regenerated to 432
+   bytes / `2f78330d...1045`; A.8 consistency check (7) and §16.3 add a
+   generated field-by-field fixture-vs-source comparison and digest pin.
+2. **Depth-256 node image (High).** A.10 replaces `FloorSmtImage`/`nodeCount`
+   with the compact leaf-only `FloorMembershipImage` (sorted
+   `(keyMaterial, valueHash)` leaves, `imageBytes`), exact size formula,
+   512 MiB / 8,000,000-leaf caps, repaired root/`keySetDigest` validation and
+   binary-search membership; R21/R24/§4.3/§5.2/Phase 3b/A.3/A.10/§16.3,
+   manifest/acceptance/README updated; 1M-leaf scale test and benchmark
+   assigned.
+3. **Oversize leaf (High).** R26/§4.2/§5.3/A.11 define the canonical leaf
+   record, `MAX_KEY_MATERIAL_BYTES = 64 KiB`, `MAX_CANONICAL_LEAF_BYTES = 24
+   MiB`, single-leaf chunks for leaves >1 MiB, `snapchnk` cap 24 MiB + 4 KiB,
+   whole-leaf `snapprf` packing with actual `leafCount` and single-leaf proof
+   cap 24 MiB + 16 KiB, export fail-closed above 24 MiB; over-cap/truncated/
+   duplicate tests and Phase 3c targets updated.
+4. **Marker inconsistency after local floor advance (Medium).** R24/A.10/§5.1
+   steps 4/7/§5.2/B24 define marker identity as the current floor
+   (`(snapshotId, checkpointHash, checkpointChainlength)`;
+   `snapshotId = ZERO_HASH` for `floorSource = 0`); local floor advance upserts
+   all store markers before the core floor transaction; when no non-`ACTIVE`
+   journal exists, marker mismatches (or markers with no floor) are
+   reconciled/cleared idempotently, never a fatal stale-marker defer; crash
+   matrix and import-then-local-floor-advance crash tests added.
+5. **Unauthenticated fresh-node `ModuleSelectionManifest` source (Medium).**
+   A.13 makes the signed manifest mandatory in the genesis/chain-parameter
+   bundle and A.11 carries it in `snapbod` (`u32 manifestLen + bytes`, cap
+   `snapshot.maxModuleSelectionBytes = 64 KiB`, total `snapbod` cap
+   1,118,208); fresh nodes verify signature with the genesis-pinned
+   `moduleSetAuthorityPubkey`, chain/era/genesis/parameters binding, equality
+   with persisted `settings/moduleSelection`, body `modules` and installed
+   modules, then persist; §5.1 step 3/Phase 3c/§16.3 tests updated.
+6. **`table:pos_state` unclassified `service` column (Medium).** A.13 sets
+   `keyColumns ["service","key"]`, included `["value"]`, excluded
+   `["id","service_key_md5"]`, so all five DDL columns are classified once;
+   A.8/§16.3 assert the invariant; fixture B regenerated to 645 bytes /
+   `4dd0cc72...a0ddc`.
+7. **`snapvote` wire mismatch (Medium).** A.11 `snapvote` now carries the
+   exact §4.1 canonical `SnapshotVote` (version, commitment, checkpoint hash,
+   `checkpointChainlength`, epoch, 2592-byte pubkey with length, 4627-byte
+   signature); digest is recomputed, signer/checkpoint fields reconstructed
+   and validated against the verified anchor/body, `snapshotId` bound,
+   conflicting votes rejected with code 9; payload/frame 7305/7344 <= 8192.
+8. **Durable B23 header anchor (Medium).** A.10 adds immutable
+   `HeaderChainAnchor` records at `snapfloor/hdranchain_<anchorChainlength>`
+   (82 bytes: version, checkpointChainlength, checkpointHash,
+   anchorChainlength, headerChainDigest), seeded with the floor and written
+   in a durable core transaction before any B23 header/`txreward` deletion;
+   missing/mismatched anchor refuses deletion and defers restoration;
+   R20/§5.2/A.3/A.4/A.8/A.10/B23/B24/coverage/cleanup updated with crash
+   recovery tests.
+9. **R21 walk bound arithmetic (Medium).** R21/A.6 define the real rule:
+   `F.cl >= C.cl - W_confirmed` and at most 4687 hops from C to the highest
+   retained owner; `MAX_ANCESTRY_WALK = 4096` per segment x 1024 segments is
+   the code budget, not the floor bound; the R18 walk must support the full
+   4687-hop boundary or defer on a missing header; boundary/missing-header
+   tests and a generated consistency check added.
+
+### Twelfth review pass verification
+
+Commands run on the twelfth-pass working tree (docs-only changes on top of
+`4e77ef96b`; no production code changed):
+
+- `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
+- Independent Python doc/fixture check (`check_docs.py`) -> `ALL DOC CHECKS
+  PASS`: A.2 49 unique tables, A.3 36 unique services, A.8 92 unique entries;
+  fixtures A/B recomputed `432 / 2f78330d...1045` and `645 /
+  4dd0cc72...a0ddc`; Markdown table column counts consistent across plan,
+  coverage, cleanup, acceptance, README and latest-review-findings (escaped
+  `\|` handled).
+- `git diff --check` on the plan and review artifacts -> exit **0**.
+- `mvn -q -DskipTests package` -> exit **0** (8 s, 2026-12-28).
+- `mvn -B verify` -> exit **0** (`BUILD SUCCESS`, all 8 modules, 35:29 min, finished 2026-12-28T12:35:04+01:00).
+
+Artifact SHA-256 hashes (computed from the twelfth-pass working tree; this
+README is not self-hashed):
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan/consensus-state-snapshot-history-compaction.md` | `15eb9449bec5eccef5897cfa56ab7b0acb2a097df632365ccd5d60655332cb16` |
+| `plan/verification/2026-12-27-plan-review/coverage-manifest.md` | `37c8d5a25fb478b5f20f9a786cd22bb9cc3bf6622e7172f496736345957e5537` |
+| `plan/verification/2026-12-27-plan-review/cleanup-inventory.md` | `4bcd09769f94ba8d9a9f5009062ecd3a3cd098fd63afaf51a42bbbc1ce7fea09` |
+| `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `9dbee0c4d3d656a4f70838133f311fce54633b047be4a43ae4ff8d7a629d1d0b` |
+| `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `7d647ec44d6f67db008fc784ae84119c62566720919652e246f0e371c320b62d` |
+
+Changed files in the twelfth-pass working tree (relative to `4e77ef96b`;
+unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
+are pre-existing and untouched):
+
+- `plan/consensus-state-snapshot-history-compaction.md`
+- `plan/verification/2026-12-27-plan-review/README.md`
+- `plan/verification/2026-12-27-plan-review/acceptance-checks.md`
+- `plan/verification/2026-12-27-plan-review/cleanup-inventory.md`
+- `plan/verification/2026-12-27-plan-review/coverage-manifest.md`
+- `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
+
+Final twelfth-pass status: **PASS** - all nine findings resolved in the plan
+and verification artifacts; consistency checks (tables 49/49, services 36/36,
+A.8 entries 92/92, markdown table columns, golden fixture digests 432/645)
+pass; plan remains design-only; unrelated working-tree changes (`helper/prod/*`,
+`layer0-server` genesis test) were preserved and are not part of this work.

@@ -1,7 +1,7 @@
 # Consensus state snapshots, history compaction and prod-reset integration
 
 **Status: plan only. No code, no running-chain change.**
-Date: 2026-12-23. Revised: 2026-12-27 (second review pass), 2026-12-28 (third through eleventh review passes).
+Date: 2026-12-23. Revised: 2026-12-27 (second review pass), 2026-12-28 (third through twelfth review passes).
 Review baseline: `plan/consensus-state-snapshot-history-compaction-review.md` inspected
 `3dfe81826` (2026-12-23). This revision was fact-checked against
 `bfa404d11` (2026-12-27) and re-checked in the tree at plan revision commit
@@ -9,8 +9,9 @@ Review baseline: `plan/consensus-state-snapshot-history-compaction-review.md` in
 in the fifth-pass working tree (2026-12-28), in the sixth-pass working
 tree (2026-12-28), in the seventh-pass working tree (2026-12-28), in the
 eighth-pass working tree (2026-12-28), in the ninth-pass working tree
-(2026-12-28), in the tenth-pass working tree (2026-12-28) and in the
- eleventh-pass working tree (2026-12-28); the evidence is in
+(2026-12-28), in the tenth-pass working tree (2026-12-28), in the
+ eleventh-pass working tree (2026-12-28) and in the twelfth-pass working
+ tree (2026-12-28); the evidence is in
 `plan/verification/2026-12-27-plan-review/README.md` and
 `plan/verification/2026-12-27-plan-review/latest-review-findings.md`.
 Related: `helper/prod/l0-reset.md`, `helper/prod/reset-order.md`,
@@ -30,7 +31,7 @@ could conflict, this table wins. Each rule has exactly one statement here.
 | R3 | **Anchor validity, freshness and scope.** The anchor is **operator-trusted as finalized** (it carries no verifiable finality certificate in Phase 3c; a fresh node has no chain to check it against). A fresh node MUST recompute `validatorSetRoot` from the pinned `validatorSet` entries using the exact R16/Appendix A.5 validator-module leaf encoding and require equality with the anchor field and, for `C == A`, `modules["validator"].root`; the validator set must be sorted by raw pubkey bytes, have no duplicates, and contain 1..`MAX_ACTIVE_VALIDATORS` (1024) entries for an anchor/QC. Valid iff `version`, `schemaVersion`, `ruleVersion`, `chainId`, `eraId`, `genesisHash`, `parametersDigest` match; the snapshot checkpoint is exactly the anchor checkpoint (`C == A`: equal `checkpointHash`, `checkpointChainlength`, `checkpointSlot`, `checkpointEpoch`, `validatorSetRoot`); and `0 <= currentSlot - anchor.checkpointSlot <= WITHDRAWAL_DELAY_SLOTS` (8192 slots, `StakeService.java:69`, equal to `WITHDRAWAL_DELAY_SLOTS / slotsPerEpoch` = **1024 epochs** at 8 slots/epoch, `MainNetParams.java:67`). **`C > A` and `C < A` are refused.** Phase 3c accepts only `C == A`; a `C > A` path requires a separately specified, versioned `AnchorChain` message and verification algorithm with test vectors and negative tests (not prose) and is not part of Phase 3c. A missing, stale, malformed or mismatched anchor refuses snapshot sync and falls back to full sync. |
 | R4 | **Checkpoint selector.** At a beacon `B` with chain epoch `e = chainlength / slotsPerEpoch`, epoch-start is decided only from the retained `blocks.slot` header (or the already-validated `SlotData.getSlot()` for a new beacon): `beaconSlot % slotsPerEpoch == 0`. The selector MUST NOT call `SlotService.isEpochStartBeacon` (`SlotService.java:679-696`), which decodes the body through `SlotDataCodec.decode` and returns `false` on every exception (including `PubkeyLookupException` from a missing `ValidatorPubkeyIndex`, `SlotDataCodec.java:429-438`) and on a blanked body; that would make a node missing state compute `NONE`/`ZERO_HASH`. The committed checkpoint `C` is the latest finalized checkpoint **strictly below `e`** (`C.epoch < e`) on `B`'s own reward ancestry. Compute it with `CasperService.finalityOnAncestry(B.hash, chainlength, store, slotsPerEpoch, e - 1)` (or a new `finalizedAnchorOnAncestryBelow(..., maxExclusiveEpoch = e)` helper that re-checks `anchor.epoch < e` and derives the boundary with `epochBoundaryHash`), never with the bare `finalizedAnchorOnAncestry` helper's `tipChainlength / slotsPerEpoch` epoch: that helper can return an anchor at epoch `e` when `chainlength % slotsPerEpoch != 0`, and `finalityOnAncestry` caps at `min(e, (chainlength - 1) / slotsPerEpoch)`. `checkpointSlot` MUST come from a retained source, never from a prunable block body: a new deterministic `blocks.slot` header column populated at admission from the signed SlotData (`SlotDataCodec` is not called on a prunable body; `slotOf` returns `-1` when the body is blanked) or, for the snapshot floor, the verified `snapfloor/floor` metadata record (R24, A.10). `blocks.slot` canonical values are fixed by R27: signed slot for BEACON blocks, exactly `-1` for non-BEACON blocks; a BEACON row with `slot = -1` or a missing/unreadable floor record is **defer** (`TransientCheckException`), never a committed `-1`. Never read the node-local checkpoint map (`getLastFinalizedCheckpoint()`, `CasperService.java:1158`). Before the first finalized epoch the commitment is `ZERO_HASH`. During a finality stall the selector repeats the same `C` and commitment. Incomplete/unreadable ancestry defers the read; missing retained slot/floor metadata and missing pubkey state are defer, never `NONE`. Tests cover a non-multiple `chainlength`, a blanked-body selector with retained slot, a non-BEACON block with canonical `slot = -1`, and a missing-pubkey-index path that must defer rather than return `NONE`. |
 | R5 | **Invalid vs defer.** Wrong commitment, wrong `stateRoot`, wrong `checkpointHash`, missing or invalid QC, validator set mismatch, wrong chain/era/genesis/parameters, unknown schema/rule version or `snapshotRuleVersion` is **Invalid or refused with no writes**. Missing or unreadable local state (store error, missing parent header, incomplete ancestry, missing retained checkpoint slot/floor metadata) is **defer/retry**. A wrong root is never deferred. |
-| R6 | **Coverage rule.** Every table created by a store and every `pos_state` service (and every key prefix when a service is split by prefix) is classified exactly once in Appendix A as **Include**, **Derived-recompute**, **Node-local**, **Drop**, or **Mixed (prefix-split)**. Every key must match exactly one listed prefix or class; an unknown table, service, key prefix, column or schema version fails closed. Every table/service/prefix and synthetic module entry also has exactly one namespace, module and domain tag in Appendix A.8/A.2/A.3 (R19); an entry with no namespace/domain tag fails closed. `ancckpt` is Derived-recompute (best-effort cache, debug-skipped at `AncestryCheckpointIndex.java:253-256`, cleared on unwind). Because `AncestryFold.walkFacts` and `finalityOnAncestry` terminate only at an `ancckpt` fold or genesis (`AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`), a snapshot import MUST seed a verified floor terminator at `C` from the verified `snapfloor/floor` record (R24/A.10; the deterministic `floor_<C>` record in R17/§5.2, derived from the imported signed lookback state) so `walkFacts`/`finalityOnAncestry` terminate at `C` without pre-floor bodies or pre-window `brfact` rows; readers also accept the verified floor terminator. `blocks` and `txreward` are windowed Include (R20/A.4) with pre-window header history committed by the canonical `lookback` `hdrchain_anchor` entry (R23/A.9); `lookback` module entries are defined in R23/A.9 and included in the root; `brfact` is a windowed Include (R15, Appendix A.4) and `spend_index` is Include. `settings` is Node-local metadata and is validated separately against `schemaVersion`; the planned `snapfloor` service (`floor`, `journal`, `membership`, `mtree_<module>`) is Node-local (R24/A.10), and the planned Node-local tables `snapshot_staging` and `snapshot_apply_state` (A.10) hold staging and applied-marker state in every store implementing the import capability. Each A.8 `Window policy` label equals the A.4 derivation: `partial-window` only for `orders` and `outputs` (unspent always, spent R15-windowed), `R15-windowed` for the other A.4 window rows, `mixed (A.4/A.7)` for mixed-prefix services and the `pos_state` container, `not-in-root` for Node-local/Derived entries, `artifact-metadata` for `manifest:<module>`; a mismatch fails closed. `casper`, `attestation` and `duty` are Node-local (`casper` finality/vote caches, `attestation` gossip receive cache, `duty` validator-local slashing-protection guard including the `snapshot_vote_*` guard, R25); `pos` is Mixed with Node-local `slotsight_`/`usedslot_` prefixes and Include chain-derived bridge prefixes; `randao` is Mixed with Include canonical `fseed`/`fsep` singletons and Derived-recompute `withheld_*` diagnostic rows; `leak` is Mixed with Node-local `pending_<epoch>` and windowed Include leak keys. `slash` (gossip equivocation vote history), `consensusinvalid` (invalid-block verdict cache), the `stake_bonds` service (`seeded_at_epoch` local scan marker) and the `withdraw` `cursor` key are Node-local; `valkey` is Derived-recompute from on-ancestry `stake_deposits`. `attestation_votes`, `social_groups`, `social_group_members` and `subtangle_permission` are Node-local. `ancckpt` and `spend_index` keep their single classes above. Every Include table/service has exactly one state-at-C predicate and root filter/window per R18/R21, R15 and Appendix A.4/A.6/A.7. |
+| R6 | **Coverage rule.** Every table created by a store and every `pos_state` service (and every key prefix when a service is split by prefix) is classified exactly once in Appendix A as **Include**, **Derived-recompute**, **Node-local**, **Drop**, or **Mixed (prefix-split)**. Every key must match exactly one listed prefix or class; an unknown table, service, key prefix, column or schema version fails closed. Every table/service/prefix and synthetic module entry also has exactly one namespace, module and domain tag in Appendix A.8/A.2/A.3 (R19); an entry with no namespace/domain tag fails closed. `ancckpt` is Derived-recompute (best-effort cache, debug-skipped at `AncestryCheckpointIndex.java:253-256`, cleared on unwind). Because `AncestryFold.walkFacts` and `finalityOnAncestry` terminate only at an `ancckpt` fold or genesis (`AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`), a snapshot import MUST seed a verified floor terminator at `C` from the verified `snapfloor/floor` record (R24/A.10; the deterministic `floor_<C>` record in R17/§5.2, derived from the imported signed lookback state) so `walkFacts`/`finalityOnAncestry` terminate at `C` without pre-floor bodies or pre-window `brfact` rows; readers also accept the verified floor terminator. `blocks` and `txreward` are windowed Include (R20/A.4) with pre-window header history committed by the canonical `lookback` `hdrchain_anchor` entry (R23/A.9); `lookback` module entries are defined in R23/A.9 and included in the root; `brfact` is a windowed Include (R15, Appendix A.4) and `spend_index` is Include. `settings` is Node-local metadata and is validated separately against `schemaVersion`; the planned `snapfloor` service (`floor`, `journal`, `membership`, `mtree_<module>`, `hdranchain_<anchorChainlength>`) is Node-local (R24/A.10), and the planned Node-local tables `snapshot_staging` and `snapshot_apply_state` (A.10) hold staging and applied-marker state in every store implementing the import capability. Each A.8 `Window policy` label equals the A.4 derivation: `partial-window` only for `orders` and `outputs` (unspent always, spent R15-windowed), `R15-windowed` for the other A.4 window rows, `mixed (A.4/A.7)` for mixed-prefix services and the `pos_state` container, `not-in-root` for Node-local/Derived entries, `artifact-metadata` for `manifest:<module>`; a mismatch fails closed. `casper`, `attestation` and `duty` are Node-local (`casper` finality/vote caches, `attestation` gossip receive cache, `duty` validator-local slashing-protection guard including the `snapshot_vote_*` guard, R25); `pos` is Mixed with Node-local `slotsight_`/`usedslot_` prefixes and Include chain-derived bridge prefixes; `randao` is Mixed with Include canonical `fseed`/`fsep` singletons and Derived-recompute `withheld_*` diagnostic rows; `leak` is Mixed with Node-local `pending_<epoch>` and windowed Include leak keys. `slash` (gossip equivocation vote history), `consensusinvalid` (invalid-block verdict cache), the `stake_bonds` service (`seeded_at_epoch` local scan marker) and the `withdraw` `cursor` key are Node-local; `valkey` is Derived-recompute from on-ancestry `stake_deposits`. `attestation_votes`, `social_groups`, `social_group_members` and `subtangle_permission` are Node-local. `ancckpt` and `spend_index` keep their single classes above. Every Include table/service has exactly one state-at-C predicate and root filter/window per R18/R21, R15 and Appendix A.4/A.6/A.7. |
 | R7 | **Cleanup and retention rule.** Every delete or prune path in `BlockStoreService`, `DatabaseFullBlockStore`, `BlockPruneService`, `SlotService`, `CasperService` and `SlashingService` is bounded by the finalized checkpoint (using the R15 window and R18 predicate) or listed as an explicit exception in Appendix B. Deletion uses the same position predicate as the root filter; nodes that lag cleanup keep extra rows that the root computation filters out. No wall-clock deletion of Include rows. Node-local caches (`casper` prefixes, `attestation`, `duty`, `pos` sightings, `attestation_votes`, `slash` vote history, `leak` `pending_*`, `consensusinvalid`/`reject`, `stake_bonds` service marker, `withdraw` `cursor`) are excluded from the root; their cleanup is an explicit Node-local exception (B7a, B8/B8a/B8b/B8c, B14, B18, B19, B20, B21, B22) and may use local floors, but must retain the lookback needed to serve consensus. Block-keyed `leak` `owner_`/`leakburn_` rows use the block header chainlength boundary (B15). The prune floor is persisted no later than the deletions it advertises. `p2p.prunedBelow` is derived dynamically from the persisted floor, not from a static env value. The branch-rollback unwind paths in B10 (`StakeService.clearBranchLedgersForBeacon`, `clearStakeConfirmationsForBeacon`, `clearBranchEffectFactsForBeacon`) are explicit non-time-based exceptions and must refuse to unwind at or below finalized `C`. |
 | R8 | **Option B is deferred and out of scope of this plan.** Option B (consensus era rebase) is kept as a separate design only in `plan/consensus-era-rebase.md`, with explicit entry criteria (A proven, a need beyond history size, separate approved design, explicit operator approval and fresh genesis). No B work starts from this plan. |
 | R9 | **Kafka retention and replay.** The deployed default is **3 days**: `KAFKA_RETENTION_MS="${KAFKA_RETENTION_MS:-259200000}"` (`helper/prod/kafka/prod-kafka.sh:95-97`, applied at `:519` and `:528-532`; `helper/prod/prod.md:155,613,993`). Helper comments still claiming a negative retention or unbounded retention (`helper/prod/l0-reset.md:52`, `helper/prod/prod-order.sh:414,2577,2588`, `helper/prod/prod-social.sh:1535`) are stale documentation, not the deployed configuration. Kafka is a bounded transport, not the archive. DB floor and consumer-group offsets must be aligned, and pre-floor replay is impossible or explicitly suppressed. |
@@ -44,13 +45,13 @@ could conflict, this table wins. Each rule has exactly one statement here.
 | R17 | **Floor terminator.** Snapshot import seeds one `ancckpt` record `floor_<checkpointHashHex>` in the exact `V\|2` line format of §5.2 (checkpoint fields, `highestFinalizedEpoch`, finality flag, windowed `B\|`/`C\|`/`E\|` rows, and FSS binding `D\|<stateRoot>\|<snapshotId>\|<snapshotCommitment>\|<coverageDigest>`), derived from the verified `snapfloor/floor` record (R24/A.10) and the imported signed lookback/windowed state. It is distinct from the cumulative `fold_` records (`AncestryCheckpointIndex.load` never treats it as a `Fold`). `AncestryFold.walkFacts`/`AncestryFold.walk` and `CasperService.finalityOnAncestry` stop at it (reader path §5.2); a `positionBound` below its `C.cl - W_confirmed` window returns a deterministic pruned/deferred result, never a silent partial fold. `ancckpt` stays Derived-recompute and `floor_<C>` is not in the root; a missing/corrupt terminator or a `snapfloor/floor`/`floor_<C>` mismatch on a snapshot node defers and never walks to genesis over missing bodies. `floor_<C>` is cleared only by import rollback before ACTIVE or by atomic replacement with a strictly higher verified floor (B17/B24), never by time cleanup or branch unwind. |
 | R18 | **State-at-C row predicate and mutable flags.** For an Include row, the committed-ancestry predicate is exact and mandatory: (a) its owning/confirming/claiming block is on the unique committed reward ancestry of `C` (`ancestry(C)`, proven by walking retained `blocks` headers / `txreward` links from `C`, never by local `blocks.confirmed`/`solid` flags; below a verified floor use R21 floor membership), (b) its chainlength is `<= C.cl`, (c) any spend/claim/burn reference is also on `ancestry(C)` at `<= C.cl` (otherwise the canonical at-C state is unspent/unclaimed/unburned), and (d) its R15 window (Appendix A.4) holds if windowed. Rows from unconfirmed blocks, non-chain/orphan blocks, side branches (`chainlength < 0` or not on `ancestry(C)`), or blocks above `C.cl` are never in the root. Mutable local validation flags `blocks.confirmed`, `blocks.solid`, `outputs.confirmed`, `txreward.confirmed` and the `confirmed` boolean of `orders`, `tokens`, `ordercancel`, `contractevent`, `contracteventcancel`, `contractresult`, `orderresult` and `anchor` are excluded from leaf values; `spent`, `spenderblockhash`, `claimed`, `claimblockhash`, `burned_at`, `burned_by` and lifecycle fields are leaf values only as canonical state at `C`, never raw local flags. Every Include table's owner field, canonicalized columns and planned schema support are listed in Appendix A.6; every Include `pos_state` row's canonical position/membership source, including canonical singletons, is listed in Appendix A.7 (A.3/A.4 give the class and window). A table, service, prefix or key with no deterministic predicate is not Include. Missing header/ancestry link for an expected Include row is defer (R5); an unknown table/key prefix still fails closed (R6). `blocks.slot` and legacy `posvalidators` rows follow R27; `blocks`/`txreward` windowing follows R20. |
 | R19 | **Leaf domain separation and namespace map.** Every leaf key has a domain tag in addition to `keyBytes`: `keyMaterial = u16(len(domainTag)) \|\| domainTag UTF-8 \|\| keyBytes`, and `keyHash = SHA256(0x02 \|\| namespaceHash \|\| keyMaterial)`. Domain tags are the SQL table name for table leaves, `pos_state:<service>` for `pos_state` service leaves, `validator-module` for the validator module, `lookback:<kind>` for each A.9 lookback entry kind, and `manifest:<module>` for manifest leaves. Namespaces are `core`, `bridge`, `token`, `stake`, `lookback`, `validator`, `module:<name>` and `manifest:<module>`; each table/service/prefix and synthetic entry has exactly one namespace, module and domain tag in Appendix A.8 (mirrored in A.2/A.3). An unknown, duplicate, namespace-less or domain-less entry fails closed. Table/service identity is therefore inside every leaf hash: `blocks.hash` and `txreward.blockhash`, `tokens.blockhash`, `anchor.blockHash`, `contractevent.blockhash` and other same-width keys cannot collide. Golden tests cover named same-width collisions and verify `stateCoverageDigest` commits the namespace/domain map (R22/A.13). |
-| R20 | **Header, reward-ledger and append-only state policy.** `blocks` headers and `txreward` rows are **windowed Include** under R15: root rows and snapshot rows have `chainlength >= C.cl - W_confirmed` (plus R18/R21 membership). Pre-window header history is committed by one canonical `lookback` singleton `hdrchain_anchor` (domain `lookback:hdrchain`, A.9) carrying `(version u16, anchorChainlength i64, headerChainDigest 32)` for `anchorChainlength = max(0, C.cl - W_confirmed) - 1`; `headerChainDigest(-1) = SHA256("BIGT-HDR-CHAIN-EMPTY-V1")` and `headerChainDigest(n) = SHA256("BIGT-HDR-CHAIN-V1" \|\| u64(n) \|\| headerHash(n) \|\| headerChainDigest(n-1))` over the canonical reward-chain header on `ancestry(C)` at chainlength `n`. A full node maintains/validates the digest incrementally; a snapshot node imports it authenticated by `stateRoot`/QC; a missing/mismatched digest defers. `userdata`, `evm_receipt`, `security_snapshot`, `anchor` and `stake_bond_burns` (and any other full-state table not windowed in A.4) are **permanently carried full-state**: they have no time/chain window and grow with chain activity, not header count; their bytes/rows and the effect on the 25% snapshot target are measured in the Phase 0.5 baseline and the target is met or explicitly re-ratified in `plan/verification/<date>-phase0.5/README.md`. No snapshot leaf is allowed to make header history O(chain length). |
-| R21 | **Floor membership below the floor.** A node has one verified floor record `F` (`snapfloor/floor`, R24/A.10) with `F.cl <= C.cl`; a snapshot-import node obtains it from the verified snapshot, a full node from a verified local floor commit. For an Include row at `C`: an owner block that is retained and `> F.cl` uses the R18 ancestry walk (bounded by `MAX_ANCESTRY_WALK = 4096`; the retained window `W_confirmed = 4688` is larger, and a node whose floor is older than `C.cl - W_confirmed` must advance the floor or defer/pruned before serving a root); an owner at or below `F.cl` (or below the retained window) is a **floor-member** iff it was materialized in the verified floor baseline at `F` (verified against `F.stateRoot` / its module SMT roots and recorded in the local floor membership index `snapfloor/membership` + `snapfloor/mtree_<module>`: the row's canonical `keyHash` has a `LEAF` entry in the module's floor SMT image whose root/keySetDigest matches `FloorMembership`/`SnapshotFloor`) and its canonical at-C lifecycle/consumption fields are computed from retained ancestry transitions in `(F.cl, C.cl]` without a pre-floor header walk. A row not in the floor baseline and with no retained-ancestry proof is excluded; a missing floor record/membership proof/index is **defer** (R5), never an assumption. Windowed rows below `C.cl - W_confirmed` are excluded by R15; windowed rows above the floor use R18. `floor_<F>` terminates folds and the floor membership index replaces ancestry proof below `F`; two nodes with the same `C` and same verified floor compute identical membership. |
-| R22 | **Coverage manifest, `schemaVersion` and golden vectors.** `schemaVersion` is a canonical `u32` = `(SNAPSHOT_SCHEMA_FORMAT_VERSION << 16) \| MODULE_SCHEMA_SET_VERSION`, where `SNAPSHOT_SCHEMA_FORMAT_VERSION = 1` and `MODULE_SCHEMA_SET_VERSION` comes from the signed module-selection manifest defined in A.13 (`ModuleSelectionManifest`: canonical bytes, ML-DSA-87 signature by the genesis-pinned module-set authority key, persisted in Node-local `settings` row `moduleSelection`, and binding the chain's `parametersDigest` (which commits the genesis-pinned authority key); baseline 1, incremented on any selected-module or compiled module-version change). It is not the mutable PostgreSQL migration string: the compiled `coreSchemaVersion` is 1 at baseline, mapped to `settings.version == "08"` (settings version code 8; mapping `"03"→3, "05"→5, "06"→6, "07"→7, "08"→8`) plus the Phase 1 additive column/index probes; an unknown/missing string or probe fails closed. Each module carries its own compiled `version u32` in `modules[module].version`; unknown/mismatched module versions are refused. `stateCoverageDigest = SHA256("BIGT-COVERAGE-V1" \|\| coverageManifestBytes)` over the canonical manifest in A.13, which sorts every table, service/prefix and synthetic entry exactly once with class, namespace, module, domain tag, key/value encoding, window policy, at-C predicate and column lists, plus `schemaVersion`, `coreSchemaVersion`, `settingsVersionCode`, `moduleSetVersion` and the sorted module-version map. A.13 defines the exact byte layout, `keyColumns` derivations (column-keyed tables, `ROW_HASH` tables, service entries, synthetic entries), the concrete `pos_state` container domain tag `pos_state`, the `windowPolicy` code mapping (including code 5 `partial-window`) and golden digest vectors; two independent stores/implementations must compute the same digest, and an unknown/extra/missing entry fails closed. |
+| R20 | **Header, reward-ledger and append-only state policy.** `blocks` headers and `txreward` rows are **windowed Include** under R15: root rows and snapshot rows have `chainlength >= C.cl - W_confirmed` (plus R18/R21 membership). Pre-window header history is committed by one canonical `lookback` singleton `hdrchain_anchor` (domain `lookback:hdrchain`, A.9) carrying `(version u16, anchorChainlength i64, headerChainDigest 32)` for `anchorChainlength = max(0, C.cl - W_confirmed) - 1`; `headerChainDigest(-1) = SHA256("BIGT-HDR-CHAIN-EMPTY-V1")` and `headerChainDigest(n) = SHA256("BIGT-HDR-CHAIN-V1" \|\| u64(n) \|\| headerHash(n) \|\| headerChainDigest(n-1))` over the canonical reward-chain header on `ancestry(C)` at chainlength `n`. A full node maintains/validates the digest incrementally; a snapshot node imports it authenticated by `stateRoot`/QC; a missing/mismatched digest defers. `userdata`, `evm_receipt`, `security_snapshot`, `anchor` and `stake_bond_burns` (and any other full-state table not windowed in A.4) are **permanently carried full-state**: they have no time/chain window and grow with chain activity, not header count; their bytes/rows and the effect on the 25% snapshot target are measured in the Phase 0.5 baseline and the target is met or explicitly re-ratified in `plan/verification/<date>-phase0.5/README.md`. No snapshot leaf is allowed to make header history O(chain length). Before any B23 deletion of headers/`txreward` below a cutoff, the node durably persists the matching `HeaderChainAnchor` record in `snapfloor/hdranchain_<anchorChainlength>` (R24/A.10) in the core store; the in-root `lookback:hdrchain` entry alone is not a durable anchor for deletion ordering (B23). |
+| R21 | **Floor membership below the floor.** A node has one verified floor record `F` (`snapfloor/floor`, R24/A.10) with `F.cl <= C.cl`; a snapshot-import node obtains it from the verified snapshot, a full node from a verified local floor commit. For an Include row at `C`: an owner block that is retained and `> F.cl` uses the R18 ancestry walk over retained headers within the required floor distance: the minimum permitted floor is `F.cl >= C.cl - W_confirmed` (a node whose floor is older than `C.cl - W_confirmed` must advance the floor or defer/pruned before serving a root), so the walk covers at most `W_confirmed - 1 = 4687` hops from `C` to the highest owner `> F.cl`; `AncestryFold.MAX_ANCESTRY_WALK = 4096` (`AncestryFold.java:52`) is the per-segment budget of `AncestryFold.walk` with `MAX_ANCESTRY_SEGMENTS = 1024` (`:54`, total `MAX_ANCESTRY_SEGMENTS * MAX_ANCESTRY_WALK = 4,194,304` at `:439`), not the R21 floor-distance bound, and the R18 walk MUST support the full `W_confirmed - 1 = 4687`-hop boundary (or defer if any header in the interval is missing); an owner at or below `F.cl` (or below the retained window) is a **floor-member** iff it was materialized in the verified floor baseline at `F` (verified against `F.stateRoot` / its module SMT roots and recorded in the local floor membership index `snapfloor/membership` + the compact leaf-only `snapfloor/mtree_<module>` `FloorMembershipImage`: the row's canonical `keyHash` is present in the module's verified sorted leaf set whose `keySetDigest`/`leafCount`/`imageBytes` match `FloorMembership`/`SnapshotFloor` and whose recomputed SMT root equals the module root; no per-node SMT node image is stored) and its canonical at-C lifecycle/consumption fields are computed from retained ancestry transitions in `(F.cl, C.cl]` without a pre-floor header walk. A row not in the floor baseline and with no retained-ancestry proof is excluded; a missing floor record/membership proof/index is **defer** (R5), never an assumption. Windowed rows below `C.cl - W_confirmed` are excluded by R15; windowed rows above the floor use R18. `floor_<F>` terminates folds and the floor membership index replaces ancestry proof below `F`; two nodes with the same `C` and same verified floor compute identical membership. |
+| R22 | **Coverage manifest, `schemaVersion` and golden vectors.** `schemaVersion` is a canonical `u32` = `(SNAPSHOT_SCHEMA_FORMAT_VERSION << 16) \| MODULE_SCHEMA_SET_VERSION`, where `SNAPSHOT_SCHEMA_FORMAT_VERSION = 1` and `MODULE_SCHEMA_SET_VERSION` comes from the signed module-selection manifest defined in A.13 (`ModuleSelectionManifest`: canonical bytes, ML-DSA-87 signature by the genesis-pinned module-set authority key, mandatory in the genesis/chain-parameter bundle and also carried authenticated in the `snapbod` response, cached in Node-local `settings` row `moduleSelection`, and binding the chain's `parametersDigest` (which commits the genesis-pinned authority key); baseline 1, incremented on any selected-module or compiled module-version change). It is not the mutable PostgreSQL migration string: the compiled `coreSchemaVersion` is 1 at baseline, mapped to `settings.version == "08"` (settings version code 8; mapping `"03"→3, "05"→5, "06"→6, "07"→7, "08"→8`) plus the Phase 1 additive column/index probes; an unknown/missing string or probe fails closed. Each module carries its own compiled `version u32` in `modules[module].version`; unknown/mismatched module versions are refused. `stateCoverageDigest = SHA256("BIGT-COVERAGE-V1" \|\| coverageManifestBytes)` over the canonical manifest in A.13, which sorts every table, service/prefix and synthetic entry exactly once with class, namespace, module, domain tag, key/value encoding, window policy, at-C predicate and column lists, plus `schemaVersion`, `coreSchemaVersion`, `settingsVersionCode`, `moduleSetVersion` and the sorted module-version map. A.13 defines the exact byte layout, `keyColumns` derivations (column-keyed tables, `ROW_HASH` tables, service entries, synthetic entries), the concrete `pos_state` container domain tag `pos_state`, the `windowPolicy` code mapping (including code 5 `partial-window`) and golden digest vectors; two independent stores/implementations must compute the same digest, and an unknown/extra/missing entry fails closed. |
 | R23 | **Lookback module leaves.** The `lookback` module root (`modules["lookback"].root`, namespace `lookback`) contains exactly the canonical chain-derived entries defined in A.9 (`ckpt`, `just`, `eq`, `finality`, `hdrchain_anchor`), each with a domain tag, fixed key/value encoding, at-C derivation from `ancestry(C)`, and R15 window `epoch >= E_chain(C) - W_epoch` or the header window for `hdrchain_anchor`. They are Include and deterministically derived; no Node-local `casper` cache, local finality map or gossip subset is a leaf. `lookbackRoot` is rebuilt from these entries on snapshot import; `casper` `ckpt_`/`ceq_`/`jstate_` are re-derived caches. A missing/unreadable required entry defers; an unknown `lookback:<kind>` fails closed. |
-| R24 | **Snapshot floor metadata and import journal.** The authoritative floor metadata is one Node-local `pos_state` service `snapfloor` (A.10): key `floor` holds `SnapshotFloor`, key `journal` holds `ImportJournal`, key `membership` holds `FloorMembership` and keys `mtree_<module>` hold the per-module floor SMT images; staged rows and applied markers live in the planned Node-local tables `snapshot_staging` / `snapshot_apply_state` (A.10), created in every store implementing `SnapshotImportStore`. `floor` contains the checkpoint fields, `stateRoot`, `snapshotId`, `snapshotCommitment`, `stateCoverageDigest`, `schemaVersion`, `ruleVersion`, chain identity, a `floorSource` flag and the header anchor digest. `floorSource=0` is a locally verified floor with no snapshot body: `snapshotId = snapshotCommitment = ZERO_HASH`, every module entry has `chunkManifestRoot = ZERO_HASH` and `chunkCount = 0`, and `leafCount` is the local module leaf count at `F`; `floorSource=1` is a snapshot import with non-zero snapshot id/commitment, chunk manifest root and chunk count from the verified body/modules. `floor` is read by the selector and R21 membership, validated against the matching `floor_<checkpointHashHex>` terminator (`H\|` checkpoint/finality fields and `D\|<stateRoot>\|<snapshotId>\|<snapshotCommitment>\|<coverageDigest>`, both sides `ZERO_HASH` for `floorSource=0`), and missing/corrupt/mismatched state defers. Snapshot import uses the two-phase staging protocol in A.10: per-store staging, journal `PREPARED` (no live change), single commit point `COMMITTED`, idempotent per-store swap with local applied markers, then atomic `floor`/`membership`/`mtree_<module>` write + journal `ACTIVE`; reads refuse outside `ACTIVE`, a pre-`COMMITTED` crash discards staging with live untouched, and a post-`COMMITTED` crash recovers by rolling forward idempotently. `snapfloor` is never in the root; cleanup never clears it; it is replaced only by a strictly higher verified floor (or cleared with rollback/reset before ACTIVE). |
+| R24 | **Snapshot floor metadata and import journal.** The authoritative floor metadata is one Node-local `pos_state` service `snapfloor` (A.10): key `floor` holds `SnapshotFloor`, key `journal` holds `ImportJournal`, key `membership` holds `FloorMembership`, keys `mtree_<module>` hold the compact leaf-only per-module `FloorMembershipImage` (O(N) leaves only; no depth-256 internal-node image), and keys `hdranchain_<anchorChainlength>` hold durable `HeaderChainAnchor` records; staged rows and applied markers live in the planned Node-local tables `snapshot_staging` / `snapshot_apply_state` (A.10), created in every store implementing `SnapshotImportStore`. `floor` contains the checkpoint fields, `stateRoot`, `snapshotId`, `snapshotCommitment`, `stateCoverageDigest`, `schemaVersion`, `ruleVersion`, chain identity, a `floorSource` flag and the header anchor digest. `floorSource=0` is a locally verified floor with no snapshot body: `snapshotId = snapshotCommitment = ZERO_HASH`, every module entry has `chunkManifestRoot = ZERO_HASH` and `chunkCount = 0`, and `leafCount` is the local module leaf count at `F`; `floorSource=1` is a snapshot import with non-zero snapshot id/commitment, chunk manifest root and chunk count from the verified body/modules. `floor` is read by the selector and R21 membership, validated against the matching `floor_<checkpointHashHex>` terminator (`H\|` checkpoint/finality fields and `D\|<stateRoot>\|<snapshotId>\|<snapshotCommitment>\|<coverageDigest>`, both sides `ZERO_HASH` for `floorSource=0`), and missing/corrupt/mismatched state defers. Snapshot import uses the two-phase staging protocol in A.10: per-store staging, journal `PREPARED` (no live change), single commit point `COMMITTED`, idempotent per-store swap with local applied markers, then atomic `floor`/`membership`/`mtree_<module>` write + journal `ACTIVE`; reads refuse outside `ACTIVE`, a pre-`COMMITTED` crash discards staging with live untouched, and a post-`COMMITTED` crash recovers by rolling forward idempotently. `snapfloor` is never in the root; cleanup never clears it; it is replaced only by a strictly higher verified floor (or cleared with rollback/reset before ACTIVE). A local floor advance (`floorSource=0`) updates every store's `snapshot_apply_state` marker to `(ZERO_HASH, target checkpoint hash, target checkpoint chainlength)` before the core floor transaction, and marker validation is reconciled idempotently to the current floor when no non-ACTIVE journal exists (A.10/B24). |
 | R25 | **Snapshot-vote guard.** The validator-local `duty` service gains key `snapshot_vote_<sha256(pubkey)>_<epoch>` with canonical value `(version u16, checkpointEpoch i64, checkpointHash 32, snapshotVoteDigest 32, snapshotCommitment 32)` (A.12). Before returning a snapshot-vote signature, a validator atomically reads and writes the guard: absent -> write guard then sign; same digest for the same checkpoint -> idempotent; different digest or same checkpoint with a different commitment -> refuse and log equivocation; unreadable/error -> fail closed (no signature). The guard is Node-local, never carried in a snapshot/root, survives restart, and is reset on snapshot import; a restored validator refuses snapshot-vote signing for checkpoints at or below the imported floor and for other checkpoints until an explicit per-validator out-of-band guard import/operator acknowledgement, while normal proposal/attestation is unaffected (off-consensus duty). Cleanup may clear the guard only on explicit local key rotation/operator reset (B18). |
-| R26 | **Snapshot wire protocol and control-message caps.** A.11 defines the versioned P2P message catalogue with a common `(version, frameKind, requestId, snapshotId)` frame header and exact request/response payloads for `snapreq`/`snapoff`/`snapbod`/`snapmnf`/`snapchnk`/`snapprf`/`snapabs`/`snapqc`/`snapvote`/`snaprej`, the `NODE_SNAPSHOT` service bit (`1L << 11`), `(snapshotId, module, chunkIndex)` addressing, manifest pagination and inclusion proofs, chunk/proof verification (proof responses carry the leaf key material/domain tag and value needed to recompute `keyHash`; absence requests carry the full `keyMaterial`), `snapvote` transport/validation and QC assembly, resume/timeouts, duplicates/malformed rejection, and capability-bit semantics. The 1 MiB cap is for **leaf chunk bytes** (`CHUNK_MAX_BYTES`), not for control frames: QC (`snapshot.maxQcBytes = 8 MiB`), manifest pages (`snapshot.maxManifestBytes = 8 MiB`), proof pages (`snapshot.maxProofBytes = 8 MiB`), body (`snapshot.maxBodyBytes = 1 MiB`) and rejection and `snapvote` (8 KiB) frames are exempt from the leaf-chunk cap and each has its own declared cap below the 32 MiB P2P default (`P2PNodeConfig.java:34-35`, `P2PRelayService.java:79-80`); the QC worst case 4,738,294 bytes fits the 8 MiB QC cap. Unknown version/snapshotId/module/chunk index, over-cap, truncated, duplicate-conflicting or malformed frames reject with no writes. |
+| R26 | **Snapshot wire protocol and control-message caps.** A.11 defines the versioned P2P message catalogue with a common `(version, frameKind, requestId, snapshotId)` frame header and exact request/response payloads for `snapreq`/`snapoff`/`snapbod`/`snapmnf`/`snapchnk`/`snapprf`/`snapabs`/`snapqc`/`snapvote`/`snaprej`, the `NODE_SNAPSHOT` service bit (`1L << 11`), `(snapshotId, module, chunkIndex)` addressing, manifest pagination and inclusion proofs, chunk/proof verification (proof responses carry the leaf key material/domain tag and value needed to recompute `keyHash`; absence requests carry the full `keyMaterial`), `snapvote` transport/validation and QC assembly, resume/timeouts, duplicates/malformed rejection, and capability-bit semantics. The 1 MiB cap is for **leaf chunk bytes** (`CHUNK_MAX_BYTES`), not for control frames: QC (`snapshot.maxQcBytes = 8 MiB`), manifest pages (`snapshot.maxManifestBytes = 8 MiB`), proof pages (`snapshot.maxProofBytes = 8 MiB`), body (`snapshot.maxBodyBytes = 1 MiB`) and rejection and `snapvote` (8 KiB) frames are exempt from the leaf-chunk cap and each has its own declared cap below the 32 MiB P2P default (`P2PNodeConfig.java:34-35`, `P2PRelayService.java:79-80`); the QC worst case 4,738,294 bytes fits the 8 MiB QC cap. Unknown version/snapshotId/module/chunk index, over-cap, truncated, duplicate-conflicting or malformed frames reject with no writes. The protocol also fixes `MAX_CANONICAL_LEAF_BYTES = 24 MiB` (canonical leaf record includes key material and value; a leaf larger than `CHUNK_MAX_BYTES` up to this cap is carried alone in a single-leaf chunk; a leaf above the cap fails export closed), `snapbod` carries the authenticated `ModuleSelectionManifest` (fresh-node source when no local `settings/moduleSelection` exists), `snapvote` carries the full canonical `SnapshotVote` of §4.1 (validator pubkey and `checkpointChainlength` included, `snapshotVoteDigest` recomputed rather than trusted), and `snapchnk`/single-leaf `snapprf` caps are `MAX_CANONICAL_LEAF_BYTES + 4096`/`MAX_CANONICAL_LEAF_BYTES + 16384`, all below the 32 MiB P2P default. |
 | R27 | **`blocks.slot` and legacy `posvalidators` canonical values.** For `blocks`: a BEACON block admitted by v6 code has `slot = signed SlotData.getSlot()` (>= 0); every non-BEACON block has canonical `slot = -1` and no body scan; a BEACON row with `slot = -1`/missing (legacy/migrated/pruned-body store) is unreadable state for root computation and selector (**defer**, never a committed `-1`). Migration sets the additive column default `-1`; retained BEACON bodies may be backfilled before pruning only when the signed SlotData is present, and any remaining `-1` BEACON row defers. For `posvalidators`: root membership is exactly the boundary-keyed `validators_<epoch>_<boundaryBeacon>_chain` row where `boundaryBeacon` is the canonical epoch-boundary beacon on `ancestry(C)` for that epoch and the epoch is in the R15 window; the shared `validators_<epoch>` row and legacy `validators_<epoch>_<boundaryBeacon>` key (without `_chain`) are excluded from the root/import, and a missing canonical `_chain` row for an in-window epoch with a canonical boundary on `ancestry(C)` is defer (fresh v6 code writes `_chain`, `SlotService.chainScopedSnapshot`). Sibling-branch/off-ancestry boundary rows are excluded. |
 
 ## 1. Problem
@@ -780,16 +781,9 @@ Authenticated tree and proofs:
   `spend_index`,
   non-active validators absent from the active set, deleted module rows and
   dropped services.
-- Deterministic chunking: collect leaves sorted by `keyHash` ascending;
-  split into chunks of at most `CHUNK_MAX_BYTES = 1,048,576` canonical leaf
-  bytes or `CHUNK_MAX_LEAVES = 4096` leaves, whichever comes first. The 1 MiB
-  bound is **leaf chunk bytes only**; QC, manifest-page, proof-page, body and
-  rejection control frames are separate messages with their own caps in
-  A.11/R26 (`snapshot.maxQcBytes`, `snapshot.maxManifestBytes`,
-  `snapshot.maxProofBytes`, `snapshot.maxBodyBytes`) and are exempt from this
-  cap. A chunk
-  is `chunkBytes = canonical ordered leaves`; `chunkHash =
-  SHA256("BIGT-CHUNK-V1" || chunkBytes)`.
+- Canonical leaf record: one leaf is serialized as `u32(keyMaterialLen) || keyMaterial || u32(valueLen) || valueBytes` (`keyMaterial = u16(len(domainTag)) || domainTag || keyBytes`, R19). `MAX_KEY_MATERIAL_BYTES = 64 KiB` and `MAX_CANONICAL_LEAF_BYTES = 24 MiB` (`25,165,824` bytes) are protocol constants; a leaf record above `MAX_CANONICAL_LEAF_BYTES` is not representable in schema v1 and snapshot export fails closed (no partial/truncated snapshot); this covers the maximum encoded column values such as `userdata.data` and `evm_receipt.receipt` up to `MAX_DEFAULT_BLOCK_SIZE = 20 MiB` (`NetworkParameters.java:624`) plus row overhead. A key material above `MAX_KEY_MATERIAL_BYTES` fails closed as malformed.
+- Deterministic chunking: collect leaves sorted by `keyHash` ascending; normal chunks hold at most `CHUNK_MAX_BYTES = 1,048,576` canonical leaf-record bytes or `CHUNK_MAX_LEAVES = 4096` leaves, whichever comes first. A single leaf whose canonical record exceeds `CHUNK_MAX_BYTES` (but is `<= MAX_CANONICAL_LEAF_BYTES`) is placed alone in its own chunk (`leafCount = 1`, `rawBytes = leaf record bytes`); an oversize leaf is never mixed with another leaf in one chunk. The 1 MiB bound is **leaf chunk bytes only**; QC, manifest-page, proof-page, body and rejection control frames are separate messages with their own caps in A.11/R26 (`snapshot.maxQcBytes`, `snapshot.maxManifestBytes`, `snapshot.maxProofBytes`, `snapshot.maxBodyBytes`, `snapshot.maxModuleSelectionBytes`, `snapchnk = MAX_CANONICAL_LEAF_BYTES + 4096`, `snapbod = snapshot.maxBodyBytes + snapshot.maxModuleSelectionBytes + 4096`) and are exempt from this cap. A chunk is `chunkBytes = canonical ordered leaves`; `chunkHash = SHA256("BIGT-CHUNK-V1" || chunkBytes)`.
+- Proof page sizing: a `snapprf` response packs whole leaves from `firstLeafIndex` in ascending leaf order while the serialized response stays `<= snapshot.maxProofBytes = 8 MiB`, returning the actual `leafCount` (`1..`requested) and echoing `firstLeafIndex`; the client continues at `firstLeafIndex + leafCount`. If the leaf at `firstLeafIndex` has a canonical leaf record `> snapshot.maxProofBytes` (and `<= MAX_CANONICAL_LEAF_BYTES`), the server returns exactly that single leaf in a single-leaf proof page with cap `snapshot.maxSingleLeafProofBytes = MAX_CANONICAL_LEAF_BYTES + 16384` (leaf record plus `256 * 32` SMT siblings and framing); a page that cannot fit even its first leaf within the applicable cap is a server error/reject, never a truncated response. All proof/chunk caps remain below the 32 MiB P2P default (`P2PNodeConfig.java:34-35`, `P2PRelayService.java:79-80`).
 - Top-level chunk manifest per module: ordered entries
   `{index u32, firstKeyHash 32, lastKeyHash 32, leafCount u32, rawBytes u32,
   chunkHash 32}`, with `chunkManifestRoot = SMT root over the manifest entry
@@ -1025,11 +1019,18 @@ Sync procedure:
    `schemaVersion`/module versions), the chunk manifest and every
    content-addressed chunk via the A.11/R26 frames (`snapoff`, `snapbod`,
    `snapmnf`, `snapchnk`, `snapprf`, `snapqc`), and every membership proof
-   needed for import. Verify every Include row's leaf key includes its A.8
-   domain tag/namespace and that the rebuilt module SMT root equals
-   `modules[module].root`. A forged validator set, wrong root, missing QC,
-   invalid/over-cap control frame, partial chunk or conflicting checkpoint
-   aborts with no writes.
+   needed for import. Obtain the signed `ModuleSelectionManifest` from the
+   mandatory genesis/chain-parameter bundle or, on a fresh node with no local
+   `settings/moduleSelection`, from the `snapbod` response; verify its
+   ML-DSA-87 signature with the genesis-pinned `moduleSetAuthorityPubkey`,
+   its `chainId`/`eraId`/`genesisHash`/`parametersDigest` binding, and exact
+   equality of its module names/versions with the snapshot body and the local
+   installed modules, then persist it in `settings/moduleSelection` (A.13); a
+   missing, forged or mismatched manifest rejects with no writes. Verify every
+   Include row's leaf key includes its A.8 domain tag/namespace and that the
+   rebuilt module SMT root equals `modules[module].root`. A forged validator
+   set, wrong root, missing QC, invalid/over-cap control frame, partial chunk
+   or conflicting checkpoint aborts with no writes.
 4. Import with the A.10/R24 two-phase staging protocol (never directly into
    the live store): validate and write every module store's staging area
    (including the verified floor baseline used by R21); write the coordinator
@@ -1044,9 +1045,11 @@ Sync procedure:
    checkpoint fields, `stateRoot`, `snapshotId`, `snapshotCommitment`,
    `stateCoverageDigest`, `schemaVersion`, `ruleVersion`, chain identity,
    floor-source flag and header anchor digest), `snapfloor/membership` and
-   every `snapfloor/mtree_<module>`, seed `floor_<C>`, and advance
-   `snapfloor/journal` to `ACTIVE` in the core store transaction. Reads and
-   duty stay refused outside `ACTIVE`. Reset all Node-local caches to a
+   every compact leaf-only `snapfloor/mtree_<module>` (`FloorMembershipImage`),
+   the durable `snapfloor/hdranchain_<anchorChainlength>` `HeaderChainAnchor`
+   record for the floor `headerAnchorChainlength`/digest, seed `floor_<C>`, and
+   advance `snapfloor/journal` to `ACTIVE` in the core store transaction.
+   Reads and duty stay refused outside `ACTIVE`. Reset all Node-local caches to a
    clean state: do not import `casper`, `attestation`, `duty`, `pos`
    `slotsight_`/`usedslot_`, `attestation_votes`, `social_groups`,
    `social_group_members` or `subtangle_permission` rows from the snapshot;
@@ -1073,9 +1076,14 @@ Sync procedure:
    orphan `snapshot_staging.snapshot_id` values when no `PREPARED` journal is
    durable) and leave the live store untouched; on a crash after `COMMITTED`,
    recovery rolls forward deterministically to `ACTIVE` (A.10/B24), never
-   leaving a partial cross-store swap readable. A corrupt/mismatched
-   `snapfloor/floor`, `membership`/`mtree_<module>` or `floor_<C>` record
-   defers and never falls back to a genesis walk.
+   leaving a partial cross-store swap readable. When no non-`ACTIVE` journal
+   exists, `snapshot_apply_state` markers are reconciled idempotently to the
+   current `snapfloor/floor` identity (including after a local floor advance,
+   whose markers are `(ZERO_HASH, floor checkpoint hash, floor checkpoint
+   chainlength)`). A corrupt/mismatched `snapfloor/floor`,
+   `membership`/`mtree_<module>` or `floor_<C>` record defers and never falls
+   back to a genesis walk; a missing/mismatched durable
+   `hdranchain_<anchorChainlength>` record defers pruning.
 
 The existing store factory/module split is preserved: `BlockStoreInterface`
 stays chain-agnostic; core UTXO/stake/token/bridge import lives in the module
@@ -1132,17 +1140,38 @@ authoritative Node-local `snapfloor/floor` record (R24/A.10), which also
 supplies `checkpointSlot`, the floor baseline for R21 and the import journal.
 For a full-state Include row whose owner block is at/below `F.cl` or below the
 retained header window, membership is the R21 floor-membership predicate
-(verified floor baseline indexed by `snapfloor/membership` and
-`snapfloor/mtree_<module>`, plus canonical transitions above `F`), not an
-ancestry walk over pruned headers. A node whose floor is older than
-`C.cl - W_confirmed`, or whose floor record/membership index is missing or
-inconsistent with `floor_<C>`, defers/pruned before serving a root; it never
-guesses membership or falls back to genesis. The floor advances only to a
-strictly higher verified checkpoint (new `snapfloor/floor`, `membership` and
-`mtree_<module>` atomically replacing the old ones and the `floor_<C>`
-terminator); an old floor is never rolled back. A locally derived floor
-(Phase 3b, `floorSource = 0`) uses the same records with `snapshotId =
-snapshotCommitment = ZERO_HASH` and zero module chunk fields (A.10).
+(verified floor baseline indexed by `snapfloor/membership` and the compact
+leaf-only `snapfloor/mtree_<module>` `FloorMembershipImage`, plus canonical
+transitions above `F`), not an ancestry walk over pruned headers. A node whose
+floor is older than `C.cl - W_confirmed`, or whose floor
+record/membership index is missing or inconsistent with `floor_<C>`, defers/pruned
+before serving a root; it never guesses membership or falls back to genesis.
+The floor advances only to a strictly higher verified checkpoint (new
+`snapfloor/floor`, `membership` and `mtree_<module>` atomically replacing the
+old ones and the `floor_<C>` terminator); an old floor is never rolled back.
+A locally derived floor (Phase 3b, `floorSource = 0`) uses the same records
+with `snapshotId = snapshotCommitment = ZERO_HASH` and zero module chunk
+fields (A.10). A local floor advance first upserts every store's
+`snapshot_apply_state` marker to `(ZERO_HASH, target checkpoint hash, target
+checkpoint chainlength)` in each store transaction and then writes
+`floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>`/
+`floor_<C>` in the core transaction; a crash before the core commit leaves the
+old floor authoritative and recovery normalizes the markers back to it, a
+crash after the commit finds matching markers, and no stale imported marker
+survives an import-then-local-floor-advance transition (A.10/B24).
+
+**Durable header-chain anchor (B23).** Before deleting any `blocks` header or
+`txreward` row below `C.cl - W_confirmed`, the node must have (a) the in-root
+`lookback:hdrchain` digest for `C` and (b) a committed durable
+`snapfloor/hdranchain_<anchorChainlength>` `HeaderChainAnchor` record
+(`anchorChainlength = max(0, C.cl - W_confirmed) - 1`, A.10) in the core
+store. The anchor record is written in its own durable transaction before the
+delete transaction; a crash between root computation and floor/delete leaves
+the anchor digest recoverable and headers that still exist, and a crash after
+the delete recovers by reading the durable anchor rather than recomputing a
+digest over deleted headers. If the durable record is missing or mismatched,
+header/`txreward` deletion is refused (B23) and root/lookback restoration
+defers; the digest is never guessed from a partial header range.
 
 **Floor terminator record (R17).** The record is stored in `ancckpt` at key
 `floor_<checkpointHashHex>`; it is NOT a `Fold` record and
@@ -1185,10 +1214,11 @@ check `loadFloor(store, cursor)`; use its `highestFinalizedEpoch` and
   from the imported Include modules (`stake_deposits`, `pos_state`,
   `lookback`), never from the terminator's windowed `B|/C|/E|` rows. Full-state
   rows below the floor use the R21 floor-membership index
-  (`snapfloor/membership` + `snapfloor/mtree_<module>`, A.10) backed by the
-  verified floor baseline; a missing/corrupt `membership`/`mtree_<module>`,
-  `floor_<C>` or `snapfloor/floor` on a snapshot node defers/pruned, never
-  falls back to a genesis walk over missing bodies. Clearing rules are B17/B24: only import rollback before
+  (`snapfloor/membership` + compact leaf-only `snapfloor/mtree_<module>`, A.10)
+  backed by the verified floor baseline; a missing/corrupt
+  `membership`/`mtree_<module>`, `floor_<C>` or `snapfloor/floor` on a
+  snapshot node defers/pruned, never falls back to a genesis walk over missing
+  bodies. Clearing rules are B17/B24: only import rollback before
   `COMMITTED`/`ACTIVE` or atomic replacement by a strictly higher floor, never
   time cleanup or branch unwind.
 
@@ -1236,8 +1266,8 @@ check `loadFloor(store, cursor)`; use its `highestFinalizedEpoch` and
   re-advertise/update path (or a controlled reconnect) rather than only a
   config change. Snapshot serving uses the A.11/R26 wire catalogue and caps
   (`snapreq`/`snapoff`/`snapbod`/`snapmnf`/`snapchnk`/`snapprf`/`snapabs`/`snapqc`/
-  `snaprej`; leaf chunk <= 1 MiB, manifest/proof pages <= 8 MiB, QC <= 8 MiB,
-  body <= 1 MiB), pagination, hash verification, rate limits and an explicit
+  `snaprej`; normal leaf chunk <= 1 MiB, single oversize leaf chunk <= `MAX_CANONICAL_LEAF_BYTES = 24 MiB` with `snapchnk` cap 24 MiB + 4 KiB, manifest/proof pages <= 8 MiB (single-leaf proof page <= 24 MiB + 16 KiB), QC <= 8 MiB,
+  body <= 1 MiB with manifest carrier <= 1 MiB + 64 KiB + 4 KiB), pagination, hash verification, rate limits and an explicit
   age policy; it advertises `NODE_SNAPSHOT` (`1L << 11`) only while a verified
   floor snapshot is being served.
 - Kafka policy (R9): the deployed default is 3 days, 259200000 ms
@@ -1332,7 +1362,7 @@ implementation target here.
 | Area | Candidate locations | Notes |
 |---|---|---|
 | State encoding/root | `bigt-ai-core` state/root codecs; no module imports | deterministic binary encoding, R19 domain tags/namespace map, golden vectors, SMT proofs/chunks, A.9 lookback leaves, R20 `hdrchain_anchor`, R21 floor membership |
-| Snapshot SPI/import/export | `bigt-ai-servercore` service interface + `StoreFactory` wiring; module stores implement | `BlockStoreInterface` stays chain-agnostic; module capabilities only; `snapfloor` `floor`/`journal`/`membership`/`mtree_<module>` (R24/A.10); `snapshot_staging`/`snapshot_apply_state` tables; staging/import capability and crash recovery (R24) |
+| Snapshot SPI/import/export | `bigt-ai-servercore` service interface + `StoreFactory` wiring; module stores implement | `BlockStoreInterface` stays chain-agnostic; module capabilities only; `snapfloor` `floor`/`journal`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` (R24/A.10); `snapshot_staging`/`snapshot_apply_state` tables; staging/import capability and crash recovery (R24) |
 | Consensus commitment/validation | `ServiceBaseCheck`, `ServiceVerifyReward`, `SlotData`, `SlotDataCodec`, `BeaconCommitment`, `NetworkParameters` | fresh genesis/explicit approval; v6 codec, v5 removed, `snapshotRuleVersion`, no activation gates; R27 slot/posvalidators rules; R25 snapshot-vote guard; R12 L0 release boundary |
 | Fold/finality/election floor | `AncestryFold`, `AncestryCheckpointIndex`, `SlotService`, `CasperService` | compact floor replacing 200k cap; `stakesnap` base + checkpoint ancestry check; R21 below-floor membership and `floor_<C>`/`snapfloor/floor` consistency; consensus-read (R1) |
 | Pruning job | store maintenance/`PostgreSQLFullBlockStore`, `ServerConfiguration` retention config, `BlockPruneService` | batched, crash-safe, resumable; floor persisted no later than deletion; R20 `blocks`/`txreward` window + B23; keep manifest/QC/anchor digest |
@@ -1357,8 +1387,8 @@ commands and exit codes. The Docker scripts exist at
 | **1. Canonical encoding, state at C, root** (no consensus wire change yet) | Phase 0.5 green + state-at-C mechanism chosen | Deterministic codecs and SMT roots for core/UTXO, tokens/stablecoins, stake/validator/leak/lookback, bridge/vault and selected modules; every leaf uses the exact Appendix A column/key manifest with the R19 domain tag and A.8 namespace map (including excluded wall-clock/surrogate columns: `evm_receipt.inserttime` and `orderresult.inserttime` excluded; `matching`/`contractresult` block-time `inserttime` included) and the R18/R21/Appendix A.6 state-at-C predicate (committed ancestry at `<= C.cl` or floor membership; no unconfirmed/orphan/side-branch rows; mutable `blocks.confirmed`/`solid`/`outputs.confirmed`/table `confirmed` flags excluded; canonical `spent`/spender/claim/burn/lifecycle values); planned additive `blocks.slot` and `matching.blockhash`/`chainlength`; R20 `blocks`/`txreward` window and A.9 `hdrchain_anchor`; R23/A.9 lookback leaf entries with golden vectors; R22/A.13 coverage manifest canonical bytes, `schemaVersion` composition and golden digest vector; R27 canonical `blocks.slot`/non-BEACON/legacy-posvalidators rules; R24/A.10 `snapfloor` floor metadata record (selector read path); R15 root filter/window applied after R18/R21 at `C`; node-local tables/services (`casper`, `attestation`, `duty`, `pos` sightings, `attestation_votes`, social/subtangle, `snapfloor`) excluded and caches reset/rebuilt on import; per-validator duty/snapshot-vote guard out-of-band path; golden vectors; proof/chunk generators; state-at-C implementation with tests across pruned/unpruned, differing cleanup stages, unconfirm/reconfirm, restart, two independent stores, two nodes at different tip/finality/gossip states, unconfirmed/orphan/side-branch rows at the tip and mutable flag toggles; negative tests for tampered/missing/duplicate rows, absent rows, spent outputs, unknown schema/column, node-local fields, same-width key collisions (`blocks.hash`/`txreward.blockhash`/`tokens.blockhash`/`anchor.blockHash`/`contractevent.blockhash`), below-floor token/UTXO/stake rows after import at `C0` then `C1` (R21); snapshot import seeds the `floor_<C>` terminator record (R17) from `snapfloor/floor` and `walkFacts`/`finalityOnAncestry` terminate without pre-floor bodies or pre-window `brfact`; `brfact` root window; selector slot from retained `blocks.slot`/`snapfloor/floor` | `mvn -B verify`; DB integration tests in `bigt-ai-servercore`/`l1-order-server`; `helper/check-layer-deps.sh` | Identical root on two independent PostgreSQL stores, across restart/replay/unconfirm/reconfirm, pruned vs unpruned, different cleanup progress, different tip/confirmation stages and different node-local cache/gossip states; unknown schema/namespace/domain fails closed; every included/excluded column and predicate matches Appendix A; no included leaf contains a wall-clock or mutable validation flag | `plan/verification/<date>-phase1/` | Root time targets: incremental confirm/unconfirm update p95 <= 5 ms; epoch-boundary emission p95 <= 250 ms; full root recompute <= 60 s on the recorded ORDER baseline; 0 nondeterministic roots across 10 runs; manifest conformance test covers 49/49 tables (47 baseline + planned `snapshot_staging`/`snapshot_apply_state`) and 36/36 services (35 baseline + planned `snapfloor`) plus A.9/A.13 synthetic entries; `stateCoverageDigest` equals the A.13 golden layout/vector |
 | **2. Consensus commitment/validation** (fresh genesis, explicit approval) | Phase 1 green; approval for consensus change; fresh-genesis plan | `SlotData.snapshotCommitment` with `copyWithoutProposerSignature` and compact codec/structural-reader updates (R12), codec v6 (v5 removed), `snapshotRuleVersion` in parameter digest, `ServiceBaseCheck`/`ServiceVerifyReward` validation, selector strict-below-`e` helper, retained `blocks.slot`/`snapfloor/floor` slot source with pruned-body, non-BEACON `-1`, missing-slot/floor and missing-pubkey-index defer tests and no `isEpochStartBeacon` body decode (R4/R27), snapshot vote message/duty and `SnapshotQC` encode/verify/bitmap/size caps with LSB-first bitmap and ascending-signature-order tests (R14), durable `snapshot_vote_<sha256(pubkey)>_<epoch>` guard with restart/restore/fail-closed tests (R25/A.12), canonical `posvalidators` `_chain` membership and sibling/legacy tests (R27/A.7), validator-module leaf golden vectors plus negative tests and anchor validator-set-root recomputation/full equality-field tests (R16/A.5), Invalid-vs-defer matrix, forged-set/stale-anchor negative tests, two-node equivalence, reorg/finality-boundary tests, L0 release-boundary pinning evidence (R12) | `mvn -B verify`; targeted tests; one coordinated fresh-genesis test mesh | Wrong root/commitment/QC/anchor/schema rejects as Invalid or refuses; missing local state or retained slot/floor defers and never commits `-1`; no partial writes; old v5 codec rejected; `snapshotCommitment` included in `BeaconCommitment` via copy+codec; snapshot votes are domain-separated and do not use existing attestations; a conflicting snapshot vote is refused after restart/restore; selector never commits `-1`; L0 image/artifact pin is recorded and no mixed v5/v6 L0 mesh exists | `plan/verification/<date>-phase2/` | 100% of failure-matrix rows covered by a named test; QC worst-case <= 4,738,294 bytes and below the 8 MiB `snapshot.maxQcBytes` cap; snapshot-vote guard refuses conflicting digest and fails closed; no activation height/toggle |
 | **3a. A-local-pre operational hardening** | Phase 0 decisions; any consensus change still gated | `p2p.prunedBelow` dynamic update path (re-advertise/reconnect), finality-bounded `cleanUpDo` with `prunedPriceTicker` kept disabled, R15 C-derived Include-row cleanup windows (`outputs`/`spend_index`/`orders`/`brfact`/`posvalidators`/`slotmap`/`withdraw`/`leak`), node-local cache exceptions for `casper`/`attestation`/`pos` sightings/duty (`B7a`/`B8*`/`B14`/`B18`/`B19`), block-keyed `leak` `owner_`/`leakburn_` cleanup, `pruneLeakKeys` exception rules, different-cleanup-stage and two-node root parity tests, deterministic RPC/API errors for pruned history, preflight report/downgrade policy, Kafka offset bootstrap/pre-floor replay suppression, archive policy, helper doc corrections | `mvn -B verify`; `helper/check-layer-deps.sh`; `helper/fulltest/run-tests.sh`; `helper/fulltest/fault-drill-5.sh`; `helper/fulltest/seed-outage-drill.sh`; `helper/fulltest/leak-drill-5.sh` | All suites/drills pass; no consensus verdict change; P2P floor matches persisted floor; pre-floor Kafka replay impossible; Include cleanup uses the same R18+R15 predicate as the root filter; node-local cache cleanup never changes the root | `plan/verification/<date>-phase3a/` (`run-tests.log`, `fault-drill-5/final-snapshot.txt`, `seed-outage-drill/final-snapshot.txt`, `leak-drill-5/final-snapshot.txt`, `mvn-verify.log.gz`) | Drills exit 0; cleanup never deletes Include rows above finalized checkpoint or outside R15 window; `pruneBlockBytes` coverage tests name every body type; snapshot floor monotonic |
-| **3b. A-local-consensus: compact floor + deeper pruning** (fresh genesis, explicit approval) | Phase 1/2 green; approval for consensus-read fold replacement; Phase 3a green | Compact active-set/lifecycle floor replacing `MAX_CONFIRMED_BLOCKS`; retained `blocks.slot` additive header column, `snapfloor/floor` floor metadata and R21 floor membership index; floor advancement rule and `floor_<C>` consistency; **R20 `blocks`/`txreward` window cleanup (B23)**; regression past the cap for validation and `AncestryCheckpointIndex`; floor-aware readers; expanded `pruneBlockBytes` coverage per approved policy; deterministic pruned/deferred errors; `AncestryCheckpointIndex` remains derived; seeded floor terminator after snapshot import; two-store/pruned-node equivalence | `mvn -B verify`; DB parity tests (`FoldFirstActiveSetDbTest`, `FoldLedgerEquivalenceTwoStoreDbTest`, `PrunedAnchorSeedParityDbTest`, `SlashingBoundaryPrunedParityDbTest` patterns); `helper/check-layer-deps.sh`; fresh-genesis mesh | Validation and checkpoint writes work past 200,000 confirmed blocks; pruned node agrees with full node in the retention window; old ranges return deterministic results; no state lost; `walkFacts`/`finalityOnAncestry` terminate at the `floor_<C>` terminator with no pre-floor bodies or pre-window `brfact` rows; below-floor full-state rows use R21 membership; `blocks`/`txreward` window cleanup (B23), `brfact` window cleanup (B16) and `floor_<C>` seed (B17) | `plan/verification/<date>-phase3b/` | Regression at cap passes with lowered test cap and >200k simulation; root/ancestry equality 100% on fixture chains; prune keep window >= 4688 until floor tests pass; prune throughput >= 100 chainlengths per scheduled pass (`STEP`) and >= 10,000 rows/min on baseline; >= 95% eligible bodies blanked within one sweep; snapfloor/floor and floor_<C> match |
-| **3c. A-sync: root/QC + snapshot sync + archive serving** (fresh genesis, explicit approval) | Phases 2 and 3b green; mandatory anchor policy, validator-set-root/equality tests and negative tests; Phase 3a Kafka/preflight policy; L0 release-boundary decision (R12) | Snapshot export/import with the R24/A.10 two-phase staging/journal protocol and crash recovery, pinned `TrustAnchor` (operator-trusted as finalized; `C == A` accepted; `C != A`, including `C > A` and `C < A`, refused; validator-set root recomputation and full field equality), snapshot vote collection and `SnapshotQC` verification, R26/A.11 wire catalogue/capability bit/manifest pagination/proof pages, snapshot serving limits/age policy, readiness/read-only/inactive duty rules, node-local cache reset and canonical A.9 lookback rebuild on import, per-validator duty and snapshot-vote guard out-of-band path and fail-closed signing, Kafka/derived-index floor bootstrap, archive preflight report, fallback to full sync; full-state vs incremental harness; L0 pre-v6 pinned-image evidence | `mvn -B verify`; `helper/check-layer-deps.sh`; `helper/fulltest/run-tests.sh`; `helper/fulltest/fault-drill-5.sh`; `helper/fulltest/seed-outage-drill.sh`; `helper/fulltest/leak-drill-5.sh`; snapshot tamper/missing-QC/wrong-anchor/C!=A/crash-at-each-import-stage/root-window/floor-terminator/node-local-cache/cap-violation/duplicate-chunk tests | Fresh node from verified FSS + tail reaches the same state root and tip as full replay, including with different local cleanup stages and different node-local cache/gossip states; snapshot carries no node-local casper/attestation/duty/sighting rows and a restored validator without a guard refuses to sign until reconstructed/imported; forged validator set/wrong anchor/C!=A/partial chunk/over-cap control frame/duplicate-conflicting chunk rejects with no writes; every crash stage either leaves live untouched or recovers deterministically to ACTIVE; all drills pass | `plan/verification/<date>-phase3c/` (`snapshot-sync.log`, `memory-only-node.json`, drill final snapshots, disk/Kafka measurements, `crash-matrix.md`, `l0-release-pin.md`) | Snapshot artifact <= 25% of baseline full-history DB bytes at same checkpoint (R20 target re-ratified in Phase 0.5 if needed); leaf chunk <= 1 MiB with QC/manifest/proof/body control frames within their A.11 caps (QC <= 8 MiB, manifest/proof page <= 8 MiB, body <= 1 MiB); wire bytes <= 1.5x artifact for full-module import (control frames/proof pages measured separately); snapshot sync time <= 25% of full replay; DB growth reduction >= 50% over a 14-day simulated baseline |
+| **3b. A-local-consensus: compact floor + deeper pruning** (fresh genesis, explicit approval) | Phase 1/2 green; approval for consensus-read fold replacement; Phase 3a green | Compact active-set/lifecycle floor replacing `MAX_CONFIRMED_BLOCKS`; retained `blocks.slot` additive header column, `snapfloor/floor` floor metadata and R21 floor membership index (`snapfloor/membership` + compact leaf-only, O(N), no depth-256 node image `snapfloor/mtree_<module>` `FloorMembershipImage` with `MAX_CANONICAL_LEAF_BYTES`/image caps, size formula, 10k/100k/1M-leaf scale benchmark); durable `snapfloor/hdranchain_<anchorChainlength>` records and local-floor `snapshot_apply_state` marker protocol; floor advancement rule and `floor_<C>` consistency; **R20 `blocks`/`txreward` window cleanup (B23) only after durable anchor persistence**; regression past the cap for validation and `AncestryCheckpointIndex`; floor-aware readers; expanded `pruneBlockBytes` coverage per approved policy; deterministic pruned/deferred errors; `AncestryCheckpointIndex` remains derived; seeded floor terminator after snapshot import; two-store/pruned-node equivalence | `mvn -B verify`; DB parity tests (`FoldFirstActiveSetDbTest`, `FoldLedgerEquivalenceTwoStoreDbTest`, `PrunedAnchorSeedParityDbTest`, `SlashingBoundaryPrunedParityDbTest` patterns); `helper/check-layer-deps.sh`; fresh-genesis mesh | Validation and checkpoint writes work past 200,000 confirmed blocks; pruned node agrees with full node in the retention window; old ranges return deterministic results; no state lost; `walkFacts`/`finalityOnAncestry` terminate at the `floor_<C>` terminator with no pre-floor bodies or pre-window `brfact` rows; below-floor full-state rows use R21 membership with the compact leaf-only image and the 4687-hop boundary; `blocks`/`txreward` window cleanup (B23), `brfact` window cleanup (B16) and `floor_<C>` seed (B17); `FloorMembershipImage` size is O(N) within the declared formula/caps (1M-leaf scale test) and startup/proof benchmarks are recorded | `plan/verification/<date>-phase3b/` | Regression at cap passes with lowered test cap and >200k simulation; root/ancestry equality 100% on fixture chains; prune keep window >= 4688 until floor tests pass; prune throughput >= 100 chainlengths per scheduled pass (`STEP`) and >= 10,000 rows/min on baseline; >= 95% eligible bodies blanked within one sweep; snapfloor/floor and floor_<C> match; `FloorMembershipImage` has no stored internal-node image and 1M-leaf scale benchmark meets the declared image-size bound |
+| **3c. A-sync: root/QC + snapshot sync + archive serving** (fresh genesis, explicit approval) | Phases 2 and 3b green; mandatory anchor policy, validator-set-root/equality tests and negative tests; Phase 3a Kafka/preflight policy; L0 release-boundary decision (R12) | Snapshot export/import with the R24/A.10 two-phase staging/journal protocol and crash recovery, pinned `TrustAnchor` (operator-trusted as finalized; `C == A` accepted; `C != A`, including `C > A` and `C < A`, refused; validator-set root recomputation and full field equality), signed `ModuleSelectionManifest` from the mandatory genesis bundle or authenticated `snapbod` carrier for fresh nodes, snapshot vote collection and `SnapshotQC` verification, R26/A.11 wire catalogue/capability bit/manifest pagination/proof pages (including full canonical `SnapshotVote` `snapvote` payload and `MAX_CANONICAL_LEAF_BYTES=24 MiB` single-leaf chunk/single-leaf proof-page caps), snapshot serving limits/age policy, readiness/read-only/inactive duty rules, node-local cache reset and canonical A.9 lookback rebuild on import, per-validator duty and snapshot-vote guard out-of-band path and fail-closed signing, Kafka/derived-index floor bootstrap, archive preflight report, fallback to full sync; full-state vs incremental harness; L0 pre-v6 pinned-image evidence | `mvn -B verify`; `helper/check-layer-deps.sh`; `helper/fulltest/run-tests.sh`; `helper/fulltest/fault-drill-5.sh`; `helper/fulltest/seed-outage-drill.sh`; `helper/fulltest/leak-drill-5.sh`; snapshot tamper/missing-QC/wrong-anchor/C!=A/crash-at-each-import-stage/root-window/floor-terminator/node-local-cache/cap-violation/duplicate-chunk tests | Fresh node from verified FSS + tail reaches the same state root and tip as full replay, including with different local cleanup stages and different node-local cache/gossip states; snapshot carries no node-local casper/attestation/duty/sighting rows and a restored validator without a guard refuses to sign until reconstructed/imported; forged validator set/wrong anchor/C!=A/partial chunk/over-cap control frame/duplicate-conflicting chunk rejects with no writes; every crash stage either leaves live untouched or recovers deterministically to ACTIVE; all drills pass | `plan/verification/<date>-phase3c/` (`snapshot-sync.log`, `memory-only-node.json`, drill final snapshots, disk/Kafka measurements, `crash-matrix.md`, `l0-release-pin.md`) | Snapshot artifact <= 25% of baseline full-history DB bytes at same checkpoint (R20 target re-ratified in Phase 0.5 if needed); normal leaf chunk <= 1 MiB, single oversize leaf chunk <= `MAX_CANONICAL_LEAF_BYTES = 24 MiB`, with QC/manifest/proof/body/manifest-selection control frames within their A.11 caps (QC <= 8 MiB, manifest/proof page <= 8 MiB, single-leaf proof page <= 24 MiB + 16 KiB, body <= 1 MiB + 64 KiB + 4 KiB); fresh-node manifest import verified; wire bytes <= 1.5x artifact for full-module import (control frames/proof pages measured separately); snapshot sync time <= 25% of full replay; DB growth reduction >= 50% over a 14-day simulated baseline |
 | **4. Option B** | Deferred (R8) | Not delivered here; see `plan/consensus-era-rebase.md` | N/A | Not part of this plan | `plan/consensus-era-rebase.md` | No B work without separate approved design, explicit approval and fresh genesis |
 
 **Baseline measurement task (Phase 0.5).** Define and record in one artifact:
@@ -1488,7 +1518,11 @@ in `plan/verification/<date>-phase0.5/README.md`.
     `evm_receipt`, `security_snapshot`, `anchor` and `stake_bond_burns` remain
     permanently carried full-state (activity-driven). The Phase 0.5 baseline
     must measure them and explicitly ratify the 25% snapshot target; a silent
-    assumption that "late" state is small is not allowed.
+    assumption that "late" state is small is not allowed. The local floor
+    membership image is the compact leaf-only `FloorMembershipImage` (O(N)
+    leaves; no depth-256 internal-node image), and its size accounting/caps
+    and startup/proof costs are measured in Phase 0.5/3b; B23 deletion also
+    requires the durable `snapfloor/hdranchain_<anchorChainlength>` record.
 11. **Below-floor membership.** R21 floor membership must be backed by a
     verified floor baseline and canonical transitions above `F`; a missing or
     inconsistent `snapfloor/floor`/`floor_<C>`/membership index defers, and a
@@ -1671,8 +1705,11 @@ genesis and a coordinated-image decision. Do not start either below its gates:
       manifests/chunks match; no tampered/missing rows; R15 window predicates
       are identical in the root and cleanup paths; R19 table/service domain
       tags and the A.8 namespace map are present and collision-tested; R22/A.13
-      `stateCoverageDigest`/`schemaVersion` golden vectors match; R20
-      header/txreward window + `hdrchain_anchor` and the Phase 0.5 baseline
+      `stateCoverageDigest`/`schemaVersion` golden vectors match and every
+      golden fixture entry is field-checked against its A.2/A.8 source row
+      (fixture A 432 bytes / `2f78330d...1045`; fixture B 645 bytes /
+      `4dd0cc72...a0ddc`); R20 header/txreward window + `hdrchain_anchor`,
+      durable `snapfloor/hdranchain_<n>` records, and the Phase 0.5 baseline
       ratify the size target.
 - [ ] Every consensus reader (`AncestryFold`, finality/justification,
       election, leak, fork-choice) is snapshot-floor-aware and tested on a
@@ -1680,9 +1717,11 @@ genesis and a coordinated-image decision. Do not start either below its gates:
       verified `floor_<C>` terminator (R17; no pre-floor bodies or pre-window
       `brfact` rows); the 200k confirmed-list cap and `cleanUpDo`
       finality/R15 bound are fixed (R1); R21 below-floor membership is backed
-      by a verified `snapfloor/floor` + floor baseline/membership index and the
-      floor-advancement rule is enforced; R23/A.9 lookback entries rebuild the
-      `casper` caches deterministically.
+      by a verified `snapfloor/floor` + compact leaf-only O(N)
+      `FloorMembershipImage` membership index (linear size formula/caps and
+      1M-leaf scale benchmark) and the floor-advancement marker protocol is
+      enforced; R23/A.9 lookback entries rebuild the `casper` caches
+      deterministically; the 4687-hop floor-distance boundary test passes.
 - [ ] Retention is >= max(attestation lookback, finality lag, bootstrap
       finality lag, leak windows, activation/churn, withdrawal/challenge
       window) plus margin; archive nodes and Kafka retention policy are
@@ -1692,16 +1731,26 @@ genesis and a coordinated-image decision. Do not start either below its gates:
       after commit, so the manifest/QC is retained.
 - [ ] P2P advertises the real persisted pruned floor (dynamic, not static
       `p2p.prunedBelow=0`)/snapshot capability; peers never ask for a range
-      below the floor; A.11/R26 snapshot wire frames and caps (leaf chunk
-      <= 1 MiB; QC/manifest/proof/body control caps; pagination; malformed
-      rejection) are implemented and `NODE_SNAPSHOT` is advertised only while
-      serving; R25 snapshot-vote guard is durable and fail-closed; Kafka
-      cannot replay pre-floor blocks into a pruned module store (R9).
+      below the floor; A.11/R26 snapshot wire frames and caps (normal leaf
+      chunk <= 1 MiB, single oversize leaf <= `MAX_CANONICAL_LEAF_BYTES = 24
+      MiB`, `snapchnk` <= 24 MiB + 4 KiB, proof pages <= 8 MiB or single-leaf <=
+      24 MiB + 16 KiB, QC <= 8 MiB, `snapbod` <= 1,118,208 with the signed
+      `ModuleSelectionManifest`; pagination; malformed rejection) are
+      implemented and `NODE_SNAPSHOT` is advertised only while serving; a
+      fresh node obtains and verifies the genesis-bundle or `snapbod`
+      module-selection manifest; `snapvote` carries the exact canonical
+      `SnapshotVote`; R25 snapshot-vote guard is durable and fail-closed;
+      Kafka cannot replay pre-floor blocks into a pruned module store (R9).
 - [ ] Preflight policy (R10) is implemented: archive report verified or
       explicit operator downgrade recorded with warning/metric.
 - [ ] Snapshot import uses the R24/A.10 two-phase `snapfloor/journal` protocol
       with crash tests at each stage; no partial cross-store swap is readable;
       missing/corrupt/cleared `snapfloor/floor` or `floor_<C>` defers/pruned.
+- [ ] B23 header/`txreward` deletion requires the durable
+      `snapfloor/hdranchain_<max(0,C.cl-W_confirmed)-1>` `HeaderChainAnchor`
+      committed before the delete transaction; a crash after root computation
+      and before floor/anchor write recovers the digest; missing/mismatched
+      anchor refuses deletion and defers restoration.
 - [ ] L0 release boundary (R12) is decided and recorded: L0 production is
       pinned to a pre-v6 image/core artifact or a separately approved L0
       fresh-genesis cut is scheduled; no mixed v5/v6 L0 mesh and no L0
@@ -2065,7 +2114,15 @@ Each test is named here and assigned to a phase in §8:
   sibling/off-ancestry row, and a missing/corrupt floor membership index are
   excluded/defer as specified; a node with `F.cl` older than
   `C.cl - W_confirmed` defers/advances; a full node with a verified local floor
-  computes the same root as a snapshot-import node.
+  computes the same root as a snapshot-import node; the floor-distance boundary
+  is tested at `F.cl = C.cl - W_confirmed` (permitted): a row owned at
+  `F.cl + 1` (4687 hops) is proven by the R18 walk (not limited to the
+  4096-step per-segment `MAX_ANCESTRY_WALK`), a row owned at `F.cl` uses floor
+  membership, a row owned below `F.cl` is excluded/floor-member per R21, a
+  floor at `C.cl - W_confirmed - 1` defers/requires floor advance, and a
+  missing header inside `(F.cl, C.cl]` defers. `AncestryFold.MAX_ANCESTRY_WALK`
+  is asserted to be per-segment (`MAX_ANCESTRY_SEGMENTS = 1024`, total
+  4,194,304 at `AncestryFold.java:439`) rather than the R21 bound.
 - R22/A.13 coverage tests: the canonical coverage manifest byte layout has a
   golden digest vector, includes every table/service/prefix/synthetic entry
   with class, namespace, module, domain tag, window policy, key/value
@@ -2090,7 +2147,15 @@ Each test is named here and assigned to a phase in §8:
   `PREPARED`, during staging, after `PREPARED`, after `COMMITTED` before any
   store swap, between store swaps, before `floor` and before `ACTIVE` each
   either leave live untouched (pre-`COMMITTED`) or recover idempotently to
-  `ACTIVE` (post-`COMMITTED`) with no partial cross-store swap readable.
+  `ACTIVE` (post-`COMMITTED`) with no partial cross-store swap readable;
+  import at `S` then local floor advance (`floorSource=0`) updates every
+  store's `snapshot_apply_state` marker to `(ZERO_HASH, target checkpoint
+  hash/chainlength)` and crashes before and after the core floor commit
+  recover with no stale imported marker and no fatal marker defer;
+  `snapfloor/hdranchain_<anchorChainlength>` records the exact A.10
+  `HeaderChainAnchor` for every floor/prune boundary, a missing/mismatched
+  record refuses B23 deletion and defers restoration, and a crash after root
+  computation/before floor write leaves the durable anchor recoverable.
 - R25 snapshot-vote guard tests: `duty/snapshot_vote_<sha256(pubkey)>_<epoch>` stores
   the A.12 record; restart preserves it and refuses a second/conflicting
   checkpoint digest; same digest is idempotent; unreadable guard fails closed
@@ -2099,14 +2164,27 @@ Each test is named here and assigned to a phase in §8:
   until an explicit per-validator out-of-band import/ack; proposal/attestation
   duties are unaffected.
 - R26 wire/control tests: worst-case `SnapshotQC` 4,738,294 bytes fits
-  `snapshot.maxQcBytes = 8 MiB`; a leaf chunk <= 1 MiB and manifest/proof pages
-  <= 8 MiB/body <= 1 MiB pass; over-cap, truncated, extra, duplicate-conflicting,
+  `snapshot.maxQcBytes = 8 MiB`; a leaf chunk <= 1 MiB, single oversize leaf
+  chunk (value between 1 MiB and 24 MiB, e.g. a 20 MiB `userdata.data` /
+  `evm_receipt.receipt` leaf) <= `MAX_CANONICAL_LEAF_BYTES = 24 MiB` in its
+  own `leafCount=1` chunk with `snapchnk` cap 24 MiB + 4 KiB, and
+  manifest/proof pages <= 8 MiB / body <= 1 MiB + manifest <= 64 KiB + 4 KiB
+  pass; a canonical leaf record >24 MiB fails snapshot export closed (no
+  truncated artifact); `snapprf` packs whole leaves up to the 8 MiB page cap
+  and returns fewer than requested, a first leaf >8 MiB returns exactly one
+  leaf <= 24 MiB + 16 KiB, and a page that cannot fit its first leaf rejects
+  rather than truncates; over-cap, truncated, extra, duplicate-conflicting,
   wrong-version, wrong-snapshotId, wrong-module or out-of-range chunk-index
   frames reject with no writes; manifest entries verify against
   `chunkManifestRoot`; full-module import rebuilds the SMT root and compares to
   `modules[module].root`; a light query verifies `snapprf` pages; resume after
   a dropped chunk requests only missing indices; duplicate chunks with equal
-  hash are idempotent and conflicting ones reject.
+  hash are idempotent and conflicting ones reject; `snapbod` carries and
+  verifies the signed `ModuleSelectionManifest` for a fresh node and rejects
+  a forged/absent/body-mismatched manifest; `snapvote` payload is exactly the
+  canonical `SnapshotVote` (full 2592-byte pubkey + `checkpointChainlength`
+  + signature, <= 8192 bytes) and mismatched checkpoint/module/body fields
+  reject with no writes.
 - R27 `blocks.slot`/legacy `posvalidators` tests: a BEACON block has signed
   `slot >= 0`; a non-BEACON block has canonical `slot = -1` (no body scan);
   a migrated/legacy BEACON row with `slot = -1` defers root/selector; migration
@@ -2130,16 +2208,22 @@ Each test is named here and assigned to a phase in §8:
   mismatch fails closed; the coverage manifest windowPolicy codes match
   (`partial-window` = 5).
 - floor-membership index and floor-source tests: `snapfloor/membership`
-  (`FloorMembership`) and `snapfloor/mtree_<module>` (`FloorSmtImage`)
+  (`FloorMembership`) and `snapfloor/mtree_<module>` (`FloorMembershipImage`,
+  compact leaf-only O(N) image: no stored depth-256 internal-node image)
   round-trip their exact A.10 encodings; `keySetDigest`/`leafCount`/
-  `nodeCount`/`moduleRoot` match `floor.stateRoot` and module roots; a
-  below-floor row with a `LEAF` entry and valid 256-level path is a member
-  and an absent keyHash at/below `F.cl` is excluded; a corrupt/missing/mismatch
-  `membership`/`mtree_<module>` defers; `floorSource=0` (local floor) requires
-  `snapshotId=snapshotCommitment=ZERO_HASH` and zero `chunkManifestRoot`/
-  `chunkCount` (non-zero fails), `floorSource=1` requires non-zero values
-  matching the imported body; the `floor_<C>` `D|` line carries
-  `stateRoot|snapshotId|snapshotCommitment|coverageDigest` and a
+  `imageBytes`/`moduleRoot` match `floor.stateRoot` and module roots; every
+  leaf's recomputed `keyMaterial`/`keyHash` is sorted ascending and unique and
+  the recomputed SMT root equals the module root; a below-floor row whose
+  `keyHash` is present in the verified sorted leaf set is a member (binary
+  search) and an absent keyHash at/below `F.cl` is excluded; a corrupt/missing/
+  mismatch `membership`/`mtree_<module>` or over-cap image defers; a 1M-leaf
+  scale test asserts image size equals the A.10 linear formula
+  (`42 + sum(36 + keyMaterialLen_i)` bytes) and contains no internal-node
+  entries, with startup/proof benchmarks recorded in Phase 0.5/3b; `floorSource=0`
+  (local floor) requires `snapshotId=snapshotCommitment=ZERO_HASH` and zero
+  `chunkManifestRoot`/`chunkCount` (non-zero fails), `floorSource=1` requires
+  non-zero values matching the imported body; the `floor_<C>` `D|` line
+  carries `stateRoot|snapshotId|snapshotCommitment|coverageDigest` and a
   `snapshotCommitment`/`snapshotId` mismatch between floor and `floor_<C>`
   defers (both ZERO_HASH for a local floor).
 - A.11 wire request/response tests: every command's REQUEST form, `frameKind`,
@@ -2148,11 +2232,14 @@ Each test is named here and assigned to a phase in §8:
   rejects with `snaprej` code 4/10 and no writes; `snapprf` responses carry
   `keyMaterial` + `valueBytes` and the proof recomputes `keyHash`/`leafHash`
   against `modules[module].root`; `snapabs` requests carry the full
-  domain-tagged `keyMaterial` and the response echoes it; `snapvote` binds
-  `signerPubkeyHash`/`snapshotCommitment`/`snapshotVoteDigest`/
-  `checkpointEpoch`/`checkpointHash`/0x4627-byte signature, accepts a
-  duplicate identically, rejects an unknown signer/wrong digest/conflicting
-  commitment with code 9 and logs equivocation, and QC assembly uses only
+  domain-tagged `keyMaterial` and the response echoes it; `snapvote` payload is
+  the exact canonical `SnapshotVote` of §4.1 (commitment, checkpoint hash,
+  `checkpointChainlength`, epoch, full 2592-byte `validatorPubkey`, 4627-byte
+  signature), the digest is recomputed from the commitment, `signerPubkeyHash`
+  and all checkpoint fields are reconstructed/validated against the pinned
+  anchor set and verified body/anchor, accepts a duplicate identically,
+  rejects an unknown signer/wrong digest/conflicting commitment/field
+  mismatch with code 9/8/7 and logs equivocation, and QC assembly uses only
   verified votes for one digest in R14 order; vote frame cap 8192 bytes.
 - staging-table and recovery tests: `snapshot_staging` rows round-trip
   `(snapshot_id, store_name, domain, row_ordinal, leaf_key, leaf_value,
@@ -2161,24 +2248,40 @@ Each test is named here and assigned to a phase in §8:
   `swapStaged`; a crash before any durable `PREPARED` journal (including
   mid-staging) with orphan `snapshot_staging.snapshot_id` rows is recovered by
   enumerating distinct `snapshot_id` values and deleting all staging rows in
-  every store, validating markers against `snapfloor/floor` (a mismatching
-  marker defers, never clears); crashes after `PREPARED`, after `COMMITTED`,
-  mid-swap, between stores, before floor write and before `ACTIVE` follow the
-  A.10 matrix; staging rows for the applied snapshot are deleted only after
-  `ACTIVE`; neither table is in root/import and cleanup never deletes them.
-- A.13 fixture-B and module-selection tests: the golden manifest fixture B
-  (ROW_HASH table `matching`, service `fee`, container `table:pos_state`)
-  encodes to 634 bytes with digest
-  `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`; the
-  original 291-byte fixture digest is unchanged; `keyColumns` for ROW_HASH
-  tables equals the included columns list and for services is `["key"]`;
-  `table:pos_state` uses the concrete domain tag `pos_state` (no placeholder);
-  the signed `ModuleSelectionManifest` verifies with the genesis-pinned
-  authority key, requires chain/era/genesis/parameters match, persists in
-  Node-local `settings/moduleSelection`, derives `moduleSetVersion`/
+  every store, then reconciling markers to current `snapfloor/floor` when no
+  non-`ACTIVE` journal exists (idempotent rewrite, no stale-marker fatal defer);
+  crashes after `PREPARED`, after `COMMITTED`, mid-swap, between stores, before
+  floor write and before `ACTIVE` follow the A.10 matrix; staging rows for the
+  applied snapshot are deleted only after `ACTIVE`; neither table is in
+  root/import and cleanup never deletes them; import-then-local-floor-advance
+  crash/restart tests (before and after core floor commit) leave no stale
+  imported marker and serve the local floor.
+- A.13 manifest/fixture and module-selection tests: a generated consistency
+  check compares every golden fixture entry field-by-field with its A.2/A.8
+  source row (`blocks` class/namespace/module/domain/windowPolicy `1`/key
+  `A.1 + A.4`/value `A.1`/at-C `A.6/A.4/R27`, A.2 columns
+  `["height","prevblockhash","prevbranchblockhash","blocktype",
+  "chainlength","confirmingbeacon","slot"]` included,
+  `["block","chainlengthlastupdate","confirmed","solid","inserttime"]`
+  excluded; `lookback:hdrchain` A.9/A.8; `matching` ROW_HASH included list and
+  `["id"]` excluded; `table:pos_state` keyColumns `["service","key"]`,
+  included `["value"]`, excluded `["id","service_key_md5"]`; `fee` service;
+  every table DDL column appears exactly once among key/included/excluded),
+  fixture A (432 bytes, digest
+  `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`) and
+  fixture B (645 bytes, digest
+  `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`);
+  `keyColumns` for ROW_HASH tables equals the included columns list, for
+  services is `["key"]`, and for container `table:pos_state` is
+  `["service","key"]`; `table:pos_state` uses the concrete domain tag
+  `pos_state` (no placeholder); the signed `ModuleSelectionManifest` verifies
+  with the genesis-pinned authority key, requires chain/era/genesis/parameters
+  match, is mandatory in the genesis bundle and accepted from authenticated
+  `snapbod` for a fresh node with no local `settings/moduleSelection`, persists
+  in Node-local `settings/moduleSelection`, derives `moduleSetVersion`/
   `MODULE_SCHEMA_SET_VERSION` and `schemaVersion`, and rejects a
-  forged/missing manifest, a non-monotonic version change, an unknown extra
-  module or a module-version mismatch.
+  forged/missing/body-module-mismatched manifest, a non-monotonic version
+  change, an unknown extra module or a module-version mismatch.
 
 ### 16.4 Third review pass findings (2026-12-28)
 
@@ -2333,6 +2436,36 @@ and `README.md`; manifest/cleanup/acceptance evidence in
 | 5: A.13 manifest not mechanically reproducible: `keyColumns` undefined for `ROW_HASH` tables/services; `table:pos_state` used placeholder domain tag `pos_state:<service> (per-service)`; `MODULE_SCHEMA_SET_VERSION` came from an undefined signed module-selection manifest | resolved (artifact) | R19, R22, Appendix A.8/A.13, §16.3, `coverage-manifest.md` | A.13 defines `keyColumns` rules (column-keyed tables; `ROW_HASH` tables = included columns with `keyBytes = ROW_HASH`; services = `["key"]` with raw key string; container `table:pos_state` = `pos_state` literal container tag, `keyColumns ["key"]`, etc.; synthetic empty); A.8 `table:pos_state` uses concrete domain tag `pos_state`, class container note, `mixed (A.4/A.7)` window policy; added exact `ModuleSelectionManifest` encoding, ML-DSA-87 authority signature with genesis-pinned `moduleSetAuthorityPubkey`, Node-local `settings/moduleSelection` persistence, and `moduleSetVersion`/`MODULE_SCHEMA_SET_VERSION` derivation; golden fixture B (ROW_HASH `matching`, service `fee`, container `pos_state`) = 634 bytes, digest `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`; fixture A (291 bytes) unchanged |
 | 6: Review evidence failed the stated acceptance criterion: README did not name the claimed implementation commit `0a551a7e0`, lacked artifact SHA-256 hashes, and still described later passes as working-tree edits on `f328db3`/`f18e109a7` | resolved (artifact) | `plan/verification/2026-12-27-plan-review/README.md`, `latest-review-findings.md`, `acceptance-checks.md` | README updated with the final implementation commit, exact verification commands and exit codes, artifact SHA-256 hashes, changed-file list, and final eleventh-pass status; earlier baseline text clarified |
 
+
+**Twelfth-pass correction to the eleventh-pass rows above.** The `FloorSmtImage`
+(`nodeCount` full depth-256 internal-node image) and the 291/634-byte fixture
+A/B values in rows 2 and 5 are superseded: A.10 now uses the compact leaf-only
+O(N) `FloorMembershipImage` (`imageBytes` instead of `nodeCount`), adds
+`HeaderChainAnchor` durable records and the local-floor marker protocol, and
+A.13 fixtures A/B were regenerated from the exact A.2/A.8 rows (432 bytes
+digest `2f78330d...1045`; 645 bytes digest `4dd0cc72...a0ddc`). See §16.13.
+
+### 16.13 Twelfth review pass findings (2026-12-28)
+
+Findings from the twelfth review pass are dispositioned here. Evidence and
+code citations are in
+`plan/verification/2026-12-27-plan-review/latest-review-findings.md` and
+`README.md`; manifest/cleanup/acceptance evidence in
+`coverage-manifest.md`, `cleanup-inventory.md` and `acceptance-checks.md`.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| 1 (High): A.13 fixture A inconsistent with A.2/A.8 (`blocks` key/at-C labels and 2/2 abbreviated columns), so the pinned digest was not derived from the specified generator; README/acceptance claimed unchanged/verified | resolved (artifact) | Appendix A.2/A.8/A.13, §16.3, `coverage-manifest.md`, `acceptance-checks.md`, `README.md` | A.2 `blocks` excluded columns are in DDL order; fixture A now uses exact A.8 `Key encoding A.1 + A.4`, `At-C A.6/A.4/R27`, A.2 seven included columns (`height`, `prevblockhash`, `prevbranchblockhash`, `blocktype`, `chainlength`, `confirmingbeacon`, `slot`) and five excluded columns (`block`, `chainlengthlastupdate`, `confirmed`, `solid`, `inserttime`); regenerated fixture A = 432 bytes, digest `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`; A.8 consistency check (7) and §16.3 add a generated field-by-field fixture-vs-A.2/A.8 comparison and digest pin; earlier digests marked historical |
+| 2 (High): `snapfloor/mtree_<module>` stored a depth-256 SMT node image with `nodeCount ~ N*(256-log2 N)` (about 236M nodes / ~15 GB at 1M leaves) in one `pos_state` value written atomically on every floor change | resolved (artifact) | R21, R24, §4.3, §5.2, §8 Phase 3b, Appendix A.3/A.10, §16.3, `coverage-manifest.md`, `acceptance-checks.md` | A.10 replaces `FloorSmtImage` with the compact leaf-only `FloorMembershipImage`: `moduleRoot` + sorted `(keyMaterial, valueHash)` leaves, no stored internal nodes; exact linear size formula `42 + sum(36 + keyMaterialLen_i)` bytes; caps `snapshot.maxFloorImageBytes = 512 MiB` and `snapshot.maxFloorImageLeaves = 8,000,000`; `FloorMembership` commits `imageBytes`/`leafCount`/`keySetDigest`/`moduleRoot`; validation recomputes key hashes/sorted uniqueness/keySetDigest/SMT root; membership is binary search in the verified leaf set; Phase 0.5/3b benchmark at 10k/100k/1M leaves and 1M-leaf scale test added |
+| 3 (High): no oversize-leaf rule; `CHUNK_MAX_BYTES=1 MiB`, `snapchnk=CHUNK_MAX_BYTES+4096` and 8 MiB proof pages cannot carry included values near `MAX_DEFAULT_BLOCK_SIZE=20 MiB` (`userdata.data`, `evm_receipt.receipt`) | resolved (artifact) | R26, §4.2, §5.3, §8 Phase 3c, Appendix A.11, §16.3 | Added canonical leaf record (`u32 keyMaterialLen \|\| keyMaterial \|\| u32 valueLen \|\| valueBytes`), `MAX_KEY_MATERIAL_BYTES = 64 KiB`, `MAX_CANONICAL_LEAF_BYTES = 24 MiB`; leaf > cap fails export closed; leaf >1 MiB and <=24 MiB is a single-leaf chunk (`leafCount=1`) never mixed; `snapshot.maxChunkMessageBytes = MAX_CANONICAL_LEAF_BYTES + 4096`; `snapprf` packs whole leaves up to 8 MiB with actual `leafCount` and a single-leaf proof-page cap `MAX_CANONICAL_LEAF_BYTES + 16384`; all caps below the 32 MiB P2P default; oversize/truncated/over-cap tests and Phase 3c target updated |
+| 4 (Medium): `snapshot_apply_state` markers became permanently inconsistent when a local floor (`floorSource=0`) advanced after an import (markers still carried imported snapshotId/checkpoint; pre-`PREPARED` recovery treated mismatch as fatal) | resolved (artifact) | R24, §5.1 steps 4/7, §5.2, Appendix A.2/A.10/A.13, Appendix B B24, §16.3, `cleanup-inventory.md` | A.10/R24 define marker identity as the current floor (`(snapshotId, checkpointHash, checkpointChainlength)`, `snapshotId=ZERO_HASH` for `floorSource=0`); local floor advance upserts all store markers before the core floor transaction; when no non-ACTIVE journal exists marker mismatches are reconciled idempotently to the current floor (never fatal stale-marker defer); crash matrix/pre-PREPARED row and B24 updated; import-then-local-floor-advance crash/restart tests added before and after core floor commit |
+| 5 (Medium): fresh snapshot-sync node had no authenticated source for `ModuleSelectionManifest` (`settings/moduleSelection` only potentially from genesis config; no anchor/FSS/wire carrier) | resolved (artifact) | R22, R26, §5.1 step 3, §8 Phase 3c, Appendix A.11/A.13, §16.3 | A.13 makes the signed manifest mandatory in the genesis/chain-parameter bundle and carries it authenticated in the `snapbod` response (`u32 manifestLen + bytes`, cap 64 KiB, total `maxBodyMessageBytes = 1,118,208`); fresh nodes verify the ML-DSA-87 signature with the genesis-pinned authority key, chain/era/genesis/parameters binding, equality with any local `settings/moduleSelection`, body `modules` map and installed modules, then persist; missing/forged/body-mismatched rejects no writes; tests added |
+| 6 (Medium): A.13 container `table:pos_state` left the `service` DDL column unclassified (`keyColumns ["key"]`, excluded only `id`/`service_key_md5`) | resolved (artifact) | Appendix A.13, A.2/A.8, §16.3, `coverage-manifest.md` | A.13 container rule sets `keyColumns = ["service","key"]` (A.2 composite leaf key order; `service` classified as key/tag-source), included `["value"]`, excluded `["id","service_key_md5"]`; A.8/§16.3 assert every `pos_state` DDL column appears exactly once; fixture B regenerated to 645 bytes, digest `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc` |
+| 7 (Medium): `snapvote` frame disagreed with §4.1 `SnapshotVote`/`SnapshotQC` (`signerPubkeyHash` only, digest carried, missing `validatorPubkey` and `checkpointChainlength`) | resolved (artifact) | R26, §4.1, Appendix A.11, §16.3 | A.11 `snapvote` payload is now the exact canonical `SnapshotVote` of §4.1 (version, commitment, checkpoint hash, `checkpointChainlength`, epoch, 2592-byte validator pubkey, 4627-byte signature; 7305-byte payload, 7344-byte frame <= 8192 cap); validation recomputes `snapshotVoteDigest`, looks up the signer by full pubkey in the pinned anchor set, reconstructs/validates all checkpoint fields against the verified body/anchor (mismatch rejects code 7/8), binds `snapshotId`, and rejects conflicting votes code 9; tests updated |
+| 8 (Medium): `headerChainDigest` had no durable anchor tied to B23 header deletion; a crash between computing the C root and writing a floor at/above C left headers deleted with no recoverable digest for `lookback:hdrchain` | resolved (artifact) | R20, §5.2, Appendix A.3/A.4/A.8/A.10, Appendix B B23/B24, §16.3, `coverage-manifest.md`, `cleanup-inventory.md` | A.10 adds immutable durable `HeaderChainAnchor` records at `snapfloor/hdranchain_<anchorChainlength>` (exact 82-byte layout: version, checkpointChainlength, checkpointHash, anchorChainlength, headerChainDigest), seeded atomically with floor on import/local floor commit and written in a durable core transaction before any B23 delete; missing/mismatched record refuses deletion and defers restoration; B23/B24/A.4/R20/§5.2/A.8 prefix `hdranchain_` updated; crash-after-root-compute/before-floor and missing-anchor tests added |
+| 9 (Medium): R21 claimed the R18 walk was bounded by `MAX_ANCESTRY_WALK=4096` and called `W_confirmed=4688` larger, but the code budget is per-segment (`MAX_ANCESTRY_SEGMENTS=1024`, total 4,194,304), and a true 4096 bound could not prove retained owners in `(F.cl, C.cl-4096]` even with `F.cl >= C.cl-4688` | resolved (artifact) | R21, Appendix A.6, §16.3, `README.md` | R21/A.6 define the real floor-distance rule: minimum `F.cl >= C.cl - W_confirmed`, walk covers at most `W_confirmed - 1 = 4687` hops from C to highest owner `> F.cl`; their code budget per segment 4096 x 1024 segments = 4,194,304 (`AncestryFold.java:52,54,439`) and the R18 walk MUST support the full 4687-hop boundary or defer on a missing header; boundary tests at `F.cl = C.cl - W_confirmed` (`F.cl+1` owner succeeds across >4096 hops, `F.cl` floor member, `C.cl-W-1` floor defers, missing header defers) added |
+
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
@@ -2394,7 +2527,7 @@ never in the root (node-local, wall-clock, pending or derived helpers).
 | `anchor` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include | bridge | `blockHash` | `chainId` varchar(255) NOT NULL, `eventId` varchar(255), `l1RewardHeadHash` varchar(255) NOT NULL, `l1Height` bigint NOT NULL, `confirmedRoot` varchar(255), `signatureHex` TEXT, `signatureHexList` TEXT, `spvProofHex` TEXT, `burnJson` TEXT | `confirmed` boolean NOT NULL DEFAULT false (local confirmation flag; canonical at-C confirmation derived from `blockHash` on `ancestry(C)`, R18) | Bridge anchor rows; `blockHash` must be on `C` ancestry (`A.6`). Permanently carried full-state (R20): no time/chain window; activity-driven growth measured in the Phase 0.5 baseline. |
 | `attestation_votes` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Node-local | core | n/a | n/a | `blockhash` BYTEA NOT NULL, `pubkey` BYTEA NOT NULL, `weight` BIGINT NOT NULL, `slot` BIGINT NOT NULL, `id` SERIAL PRIMARY KEY, `inserted` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `pubkey_blockhash_md5` UUID NOT NULL | GHOST LMD fork-choice vote view written from gossip on receipt (`GhostService.java:258-303`, `reloadForkChoiceFromStore` `:219-255`), not chain-confirmed; node-local views differ. Reset on import; not in root. |
 | `batchblock` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Node-local | core | n/a | n/a | `hash` BYTEA NOT NULL, `block` BYTEA NOT NULL, `inserttime` TIMESTAMP NOT NULL |  |
-| `blocks` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include (windowed R15, R20) | core | `hash` | `height` bigint NOT NULL, `prevblockhash` BYTEA NOT NULL, `prevbranchblockhash` BYTEA NOT NULL, `blocktype` VARCHAR(50) NOT NULL, `chainlength` bigint NOT NULL, `confirmingbeacon` BYTEA, `slot` bigint NOT NULL DEFAULT -1 (new deterministic header column; R4/R27: signed SlotData slot for BEACON, canonical `-1` for non-BEACON) | `block` BYTEA NOT NULL, `chainlengthlastupdate` bigint NOT NULL, `inserttime` bigint NOT NULL, `confirmed` boolean NOT NULL (mutable local validation flag; excluded R18), `solid` bigint NOT NULL (mutable local validation flag; excluded R18) | Headers/metadata only; body bytes are optional archive/pruned data and never hashed into the state root. Root/snapshot includes only rows on `ancestry(C)`/floor membership with `chainlength >= C.cl - W_confirmed` and `<= C.cl` (R20/A.6); older header history is committed by the A.9 `hdrchain_anchor`; unconfirmed/orphan/side-branch rows are excluded. `slot` is the retained selector source (R27); a BEACON `-1`/missing slot defers and is never accepted as a valid selector slot. |
+| `blocks` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Include (windowed R15, R20) | core | `hash` | `height` bigint NOT NULL, `prevblockhash` BYTEA NOT NULL, `prevbranchblockhash` BYTEA NOT NULL, `blocktype` VARCHAR(50) NOT NULL, `chainlength` bigint NOT NULL, `confirmingbeacon` BYTEA, `slot` bigint NOT NULL DEFAULT -1 (new deterministic header column; R4/R27: signed SlotData slot for BEACON, canonical `-1` for non-BEACON) | `block` BYTEA NOT NULL, `chainlengthlastupdate` bigint NOT NULL, `confirmed` boolean NOT NULL (mutable local validation flag; excluded R18), `solid` bigint NOT NULL (mutable local validation flag; excluded R18), `inserttime` bigint NOT NULL | Headers/metadata only; body bytes are optional archive/pruned data and never hashed into the state root. Root/snapshot includes only rows on `ancestry(C)`/floor membership with `chainlength >= C.cl - W_confirmed` and `<= C.cl` (R20/A.6); older header history is committed by the A.9 `hdrchain_anchor`; unconfirmed/orphan/side-branch rows are excluded. `slot` is the retained selector source (R27); a BEACON `-1`/missing slot defers and is never accepted as a valid selector slot. |
 | `chainblockqueue` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Node-local | core | n/a | n/a | `hash` BYTEA NOT NULL, `block` BYTEA NOT NULL, `chainlength` bigint NOT NULL, `orphan` boolean, `inserttime` bigint NOT NULL, `parent` BYTEA, `source` BYTEA, `qpriority` integer DEFAULT 1 |  |
 | `contractevent` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java` | Include | module:contract | `blockhash`, `collectinghash` | `contracttokenid` TEXT NOT NULL, `targetcoinvalue` BYTEA, `targettokenid` TEXT, `beneficiaryaddress` varchar(255) NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA | `confirmed` boolean NOT NULL (mutable local flag; excluded R18) | `blockhash` on `ancestry(C)`; `spent`/`spenderblockhash` canonical at C from `spenderblockhash` on `ancestry(C)` (A.6). |
 | `contracteventcancel` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java` | Include | module:contract | `blockhash` | `eventblockhash` BYTEA NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `time` bigint NOT NULL | `confirmed` boolean NOT NULL (legacy row-validity flag; excluded R18) | `blockhash` on `ancestry(C)`; canonical spent at C (A.6). |
@@ -2422,7 +2555,7 @@ never in the root (node-local, wall-clock, pending or derived helpers).
 | `security_entitlement` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java` | Include | module:security | `actionid`, `addresshash` | `address` TEXT, `amount` BYTEA NOT NULL, `proof` TEXT, `claimed` boolean NOT NULL DEFAULT false, `claimblockhash` BYTEA, `claimtxhash` BYTEA | none |  |
 | `security_snapshot` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java` | Include | module:security | `actionid` | `tokenid` TEXT NOT NULL, `recordchainlength` BIGINT NOT NULL, `blockhash` BYTEA, `holdercount` BIGINT NOT NULL, `totalamount` BYTEA NOT NULL, `merkleroot` TEXT NOT NULL, `registrarsignature` TEXT | `createdtime` BIGINT NOT NULL | createdtime is System.currentTimeMillis()/1000 (node-local) and excluded. Permanently carried full-state (R20): no time/chain window; activity-driven growth measured in the Phase 0.5 baseline. |
 | `settings` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java` | Node-local | core | n/a | n/a | `name` varchar(32) NOT NULL, `settingvalue` BYTEA |  |
-| `snapshot_apply_state` | planned (A.10; created in every store implementing `SnapshotImportStore`) | Node-local | core | n/a | n/a | `store_name` VARCHAR(64) PRIMARY KEY, `applied_snapshot_id` BYTEA NOT NULL, `applied_checkpoint_hash` BYTEA NOT NULL, `applied_checkpoint_chainlength` BIGINT NOT NULL | Store-local idempotent-swap applied marker written in the same transaction as `swapStaged(snapshotId)`; recovery compares it with the journal/floor. Node-local, never in root/imported, kept with the floor (B24). |
+| `snapshot_apply_state` | planned (A.10; created in every store implementing `SnapshotImportStore`) | Node-local | core | n/a | n/a | `store_name` VARCHAR(64) PRIMARY KEY, `applied_snapshot_id` BYTEA NOT NULL, `applied_checkpoint_hash` BYTEA NOT NULL, `applied_checkpoint_chainlength` BIGINT NOT NULL | Store-local applied-floor marker written in the same transaction as `swapStaged(snapshotId)` or a local floor-advance marker update; equals the current `snapfloor/floor` identity (`snapshotId`, checkpoint hash, chainlength; `snapshotId=ZERO_HASH` for a local `floorSource=0` floor), reconciled idempotently to the current floor when no non-`ACTIVE` journal exists (A.10/B24). Node-local, never in root/imported, kept with the floor. |
 | `snapshot_staging` | planned (A.10; created in every store implementing `SnapshotImportStore`) | Node-local | core | n/a | n/a | `snapshot_id` BYTEA NOT NULL, `store_name` VARCHAR(64) NOT NULL, `domain` VARCHAR(64) NOT NULL, `row_ordinal` BIGINT NOT NULL, `leaf_key` BYTEA NOT NULL, `leaf_value` BYTEA NOT NULL, `row_hash` BYTEA NOT NULL, PRIMARY KEY (`snapshot_id`, `store_name`, `domain`, `leaf_key`) | Per-store import staging area `(snapshotId, storeName)` (R24/A.10); `domain` is the A.8 domain tag, `leaf_key` the A.1 key bytes, `leaf_value` the canonical value bytes, `row_hash` the A.10 stage-row hash. Node-local, never in root/imported; orphan rows are enumerated by `snapshot_id` and discarded on recovery/after `ACTIVE`. |
 | `social_group_members` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Node-local | module:social | n/a | n/a | `group_id` VARCHAR(64) NOT NULL, `member_hash` VARCHAR(64) NOT NULL, `member_did` TEXT NOT NULL, `role` VARCHAR(8) NOT NULL DEFAULT 'member', `status` VARCHAR(16) NOT NULL DEFAULT 'active' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`, "applies at submission"), not block-confirmed; node-local views differ. Reset on import; not in root. |
 | `social_groups` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java` | Node-local | module:social | n/a | n/a | `group_id` VARCHAR(64) PRIMARY KEY, `owner_did` TEXT NOT NULL, `policy` VARCHAR(8) NOT NULL DEFAULT 'open' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`), not block-confirmed; node-local. Reset on import; not in root. |
@@ -2489,7 +2622,7 @@ Node-local, and `randao`/`leak`/`withdraw` are Mixed (prefix-split).
 | `genesis` | Derived-recompute | core | `validators_digest` | UTF-8 genesis-validator-set digest (`GenesisValidatorSeeds.java:157,190,242`) | Validated against configured seeds at startup |
 | `chainlen` | Derived-recompute | lookback | `cl_<chainlength>` | 32-byte beacon hash marker (`ServiceVerifyReward.java:538-541,1301-1302`) | One-confirmed-beacon-per-chainlength marker; rebuilt from headers/lookback |
 | `prune` | Node-local | core | `blocks` | 8-byte big-endian chainlength floor (`BlockPruneService.java:34-35,146,188-191`) | Floor carried in snapshot header, not in state root. Distinct from `snapfloor/floor` (R24/A.10), which is the membership/selector floor. |
-| `snapfloor` | Node-local | core | `floor`, `journal`, `membership`, `mtree_<moduleName>` | canonical `SnapshotFloor` (A.10) for `floor`; canonical `ImportJournal` (A.10) for `journal`; canonical `FloorMembership` (A.10) for `membership`; canonical `FloorSmtImage` (A.10) per module for `mtree_<moduleName>` | Planned Node-local floor metadata, import journal and R21 floor-membership index (R24/A.10). `floor` is authoritative for the selector, R21 floor membership and `floor_<C>` consistency; `journal` drives the two-phase staging/commit protocol; `membership`/`mtree_<moduleName>` are the authenticated floor baseline index (written atomically with `floor`). Never in the root/imported, never cleared by cleanup; replaced only by a strictly higher verified floor. |
+| `snapfloor` | Node-local | core | `floor`, `journal`, `membership`, `mtree_<moduleName>`, `hdranchain_<anchorChainlength>` | canonical `SnapshotFloor` (A.10) for `floor`; canonical `ImportJournal` (A.10) for `journal`; canonical `FloorMembership` (A.10) for `membership`; canonical compact leaf-only `FloorMembershipImage` (A.10) per module for `mtree_<moduleName>`; canonical `HeaderChainAnchor` (A.10) for `hdranchain_<anchorChainlength>` | Planned Node-local floor metadata, import journal, R21 floor-membership index and durable B23 header-chain anchors (R24/A.10). `floor` is authoritative for the selector, R21 floor membership and `floor_<C>` consistency; `journal` drives the two-phase staging/commit protocol; `membership`/`mtree_<moduleName>` are the authenticated compact floor baseline index (written atomically with `floor`); `hdranchain_<n>` records survive header deletion and are written before B23 deletes. Never in the root/imported, never cleared by cleanup; replaced only by a strictly higher verified floor. |
 ### A.4 Deterministic root window at checkpoint C (R15)
 
 All constants are protocol constants derived from chain parameters and the
@@ -2538,8 +2671,8 @@ bridge prefixes (`issuedlock_`, `issuedlockinfo_`, `bridgeburn_`) and
 | `outputs` | unspent rows: full-state; spent rows: spender block chainlength (`spenderblockhash` header) | unspent always included; spent included iff `spender.cl >= C.cl - W_confirmed` | delete spent rows only with `spender.cl < C.cl - W_confirmed` (same predicate as `spend_index`); never delete unspent |
 | `spend_index` | spender block chainlength / `confirmedchainlength` | `confirmedchainlength >= C.cl - W_confirmed` (and spender header in the same range) | delete with the same predicate as spent `outputs`; one transaction with `outputs` (B3) |
 | `orders` (spent rows only) | spender block chainlength (`spenderblockhash`) | unspent always included; spent included iff `spender.cl >= C.cl - W_confirmed` | delete spent orders below `C.cl - W_confirmed`; never unspent; no block-time-only predicate |
-| `blocks` (headers) | block header `chainlength`; header on `ancestry(C)`/floor membership at `<= C.cl` | `chainlength >= C.cl - W_confirmed`; pre-window history is committed by the A.9 `hdrchain_anchor` | delete/blank only headers below `C.cl - W_confirmed` after an `hdrchain_anchor`/fold covers the range (B23); never delete the anchor digest; missing header = defer/keep |
-| `txreward` | reward ledger `chainlength`; row on `ancestry(C)`/floor membership at `<= C.cl` | `chainlength >= C.cl - W_confirmed`; pre-window history is committed by `hdrchain_anchor` | delete below `C.cl - W_confirmed` only with the same predicate (B23); never above the boundary; missing header = defer/keep |
+| `blocks` (headers) | block header `chainlength`; header on `ancestry(C)`/floor membership at `<= C.cl` | `chainlength >= C.cl - W_confirmed`; pre-window history is committed by the A.9 `hdrchain_anchor` | delete/blank only headers below `C.cl - W_confirmed` after the A.9 `hdrchain_anchor` AND a durable `snapfloor/hdranchain_<anchorChainlength>` record (A.10) cover the range (B23); never delete the anchor digest; missing durable anchor/header = defer/keep |
+| `txreward` | reward ledger `chainlength`; row on `ancestry(C)`/floor membership at `<= C.cl` | `chainlength >= C.cl - W_confirmed`; pre-window history is committed by `hdrchain_anchor` | delete below `C.cl - W_confirmed` only with the same predicate and a durable `snapfloor/hdranchain_<anchorChainlength>` record covering the range (B23); never above the boundary; missing header/anchor = defer/keep |
 | `brfact` | key block header chainlength; key block on `ancestry(C)` <= `C.cl` (R18) | `header.chainlength >= C.cl - W_confirmed` | delete below `C.cl - W_confirmed` only after a verified fold/`floor_<C>` covers the deleted range (B16); never import pre-window rows; missing header = defer/keep |
 | `posvalidators` | canonical `validators_<epoch>_<boundaryBeacon>_chain` only (R27); chain epoch parsed from key; canonical boundary beacon on `ancestry(C)` | `epoch >= E_slot(C) - W_epoch` and boundary beacon is the canonical epoch-boundary beacon on `ancestry(C)`; shared `validators_<epoch>`/legacy bare key/sibling rows excluded; missing canonical `_chain` row for an in-window epoch with a canonical boundary defers | delete `< E_slot(C) - W_epoch`; never import shared/legacy/sibling rows |
 | `slotmap` | slot parsed from `beacon_<slot>`; beacon on `ancestry(C)` <= `C.slot` | `slot >= C.slot - W_slot` | delete `< C.slot - W_slot` |
@@ -2616,9 +2749,13 @@ the 25% target is ratified there.
 `ancestry(C)` is the unique committed reward chain ending at the finalized
 checkpoint `C`, proven by walking retained `blocks` headers / `txreward`
 links from `C` (not by mutable local `blocks.confirmed`/`solid` flags) for
-owner blocks above the verified floor `F` and within `MAX_ANCESTRY_WALK`
-(`W_confirmed` retention covers the walk); owner blocks at or below `F.cl`
-or below the retained header window use **R21 floor membership**: the row is
+owner blocks above the verified floor `F` and within the required floor
+distance `F.cl >= C.cl - W_confirmed` (at most `W_confirmed - 1 = 4687` hops
+for an owner `> F.cl`; `AncestryFold.MAX_ANCESTRY_WALK = 4096` is per-segment
+with `MAX_ANCESTRY_SEGMENTS = 1024`, total 4,194,304, and is not the R21
+bound); owner blocks at or below `F.cl`
+or below the retained header window use **R21 floor membership** (the compact
+leaf-only `FloorMembershipImage`): the row is
 included iff it was in the verified floor baseline at `F` and canonical
 transitions in `(F.cl, C.cl]` are applied without a pre-floor header walk. A
 row passes R18/R21 iff its owner/confirming/claiming block is on `ancestry(C)`
@@ -2798,7 +2935,7 @@ Every SQL table, every `pos_state` service and every synthetic module/manifest/l
 | service:`slashout` | service | Include | stake | stake | `pos_state:slashout` | full-state | A.1/A.3 + A.7 | A.1/A.3 (A.7 singleton rules) | A.7 | `<confirmingAnchorHex>\|` |
 | service:`slashprogress` | service | Include | stake | stake | `pos_state:slashprogress` | full-state | A.1/A.3 + A.7 | A.1/A.3 (A.7 singleton rules) | A.7 | `<confirmingAnchorHex>\|` |
 | service:`slotmap` | service | Include | lookback | lookback | `pos_state:slotmap` | R15-windowed | A.1/A.3 + A.7 | A.1/A.3 (A.7 singleton rules) | A.7 | `beacon_` |
-| service:`snapfloor` | service | Node-local | core | core | `pos_state:snapfloor` | not-in-root | none | none | A.10/A.3 | `floor`, `journal`, `membership`, `mtree_` |
+| service:`snapfloor` | service | Node-local | core | core | `pos_state:snapfloor` | not-in-root | none | none | A.10/A.3 | `floor`, `hdranchain_`, `journal`, `membership`, `mtree_` |
 | service:`stake_bonds` | service | Node-local | stake | stake | `pos_state:stake_bonds` | not-in-root | none | none | A.3 | `seeded_at_epoch` |
 | service:`stakeact` | service | Include | stake | stake | `pos_state:stakeact` | full-state | A.1/A.3 + A.7 | A.1/A.3 (A.7 singleton rules) | A.7 | `<stakeBlockHash>:` |
 | service:`stakeconf` | service | Include | stake | stake | `pos_state:stakeconf` | full-state | A.1/A.3 + A.7 | A.1/A.3 (A.7 singleton rules) | A.7 | `<stakeBlockHash>:` |
@@ -2812,9 +2949,9 @@ Every SQL table, every `pos_state` service and every synthetic module/manifest/l
 | synthetic:`manifest:<module>` | synthetic | Include (artifact metadata) | manifest:<module> | <module> | `manifest:<module>` | artifact-metadata | A.11 | A.11 | A.11 | none |
 | synthetic:`validator:leaf` | synthetic | Include | validator | validator | `validator-module` | full-state | A.5 | A.5 | A.5 | none |
 
-**Window policy labels and A.4 equivalence (R15/R19/R22).** The exact `Window policy` labels are `full-state`, `R15-windowed`, `partial-window`, `not-in-root`, `mixed (A.4/A.7)` and `artifact-metadata` (A.13 codes 0..5). `partial-window` means the row is a full-state member while unspent/active and R15-windowed only when consumed/spent; in the current manifest it applies exactly to `orders` and `outputs` (A.4: unspent always included; spent included iff `spender.cl >= C.cl - W_confirmed`). `R15-windowed` applies to every other row of the A.4 window table whose leaf has a pure R15 position predicate (`blocks`, `txreward`, `brfact`, `spend_index`, `posvalidators`, `slotmap`, and the windowed synthetic `lookback:ckpt`/`lookback:just`/`lookback:eq`); `mixed (A.4/A.7)` applies to services with both rooted-windowed and Node-local/Derived prefixes (`withdraw`, `leak`, `pos`, `randao`) and to the `table:pos_state` container whose children have mixed classes; `not-in-root` applies to every Node-local/Derived-recompute entry; `artifact-metadata` applies to `manifest:<module>`. `table:pos_state` is a container entry: its domain tag is the literal `pos_state` (reserved for the container and never used in a leaf; every leaf uses the per-service `pos_state:<service>` from the service entries), its window policy is `mixed (A.4/A.7)`, and its `keyColumns` are `["key"]` with `prefixes=[]`.
+**Window policy labels and A.4 equivalence (R15/R19/R22).** The exact `Window policy` labels are `full-state`, `R15-windowed`, `partial-window`, `not-in-root`, `mixed (A.4/A.7)` and `artifact-metadata` (A.13 codes 0..5). `partial-window` means the row is a full-state member while unspent/active and R15-windowed only when consumed/spent; in the current manifest it applies exactly to `orders` and `outputs` (A.4: unspent always included; spent included iff `spender.cl >= C.cl - W_confirmed`). `R15-windowed` applies to every other row of the A.4 window table whose leaf has a pure R15 position predicate (`blocks`, `txreward`, `brfact`, `spend_index`, `posvalidators`, `slotmap`, and the windowed synthetic `lookback:ckpt`/`lookback:just`/`lookback:eq`); `mixed (A.4/A.7)` applies to services with both rooted-windowed and Node-local/Derived prefixes (`withdraw`, `leak`, `pos`, `randao`) and to the `table:pos_state` container whose children have mixed classes; `not-in-root` applies to every Node-local/Derived-recompute entry; `artifact-metadata` applies to `manifest:<module>`. `table:pos_state` is a container entry: its domain tag is the literal `pos_state` (reserved for the container and never used in a leaf; every leaf uses the per-service `pos_state:<service>` from the service entries), its window policy is `mixed (A.4/A.7)`, and its `keyColumns` are `["service","key"]` (the A.2 composite leaf key columns, classifying `service` as a key column; `includedColumns=["value"]`, `excludedColumns=["id","service_key_md5"]`) with `prefixes=[]`.
 
-**Consistency checks (mandatory in Phase 1).** Generated from A.2/A.3/A.9-A.13: (1) table-entry names equal the 49 DDL table names (47 baseline + `snapshot_staging`/`snapshot_apply_state`), service-entry names equal the 36 services (35 baseline + `snapfloor`), and synthetic entries equal the A.9/validator/manifest patterns; (2) every entry has exactly one non-empty namespace, module and domain tag; (3) every domain tag is unique per kind and matches the `keyMaterial` derivation in R19; (4) every A.3 prefix listed in the Prefixes column has exactly one class; (5) the resulting map is included in `coverageManifestBytes` and `stateCoverageDigest` (R22/A.13); (6) every A.8 `Window policy` equals the A.4 derivation in the paragraph above, asserted by a generated comparison: `outputs`/`orders` = `partial-window`, `spend_index`/`posvalidators`/`slotmap`/`blocks`/`txreward`/`brfact` = `R15-windowed`, no A.8 `full-state` row appears in the A.4 window table, and an unknown label or mismatch fails closed. Any mismatch fails closed.
+**Consistency checks (mandatory in Phase 1).** Generated from A.2/A.3/A.9-A.13: (1) table-entry names equal the 49 DDL table names (47 baseline + `snapshot_staging`/`snapshot_apply_state`), service-entry names equal the 36 services (35 baseline + `snapfloor`), and synthetic entries equal the A.9/validator/manifest patterns; (2) every entry has exactly one non-empty namespace, module and domain tag; (3) every domain tag is unique per kind and matches the `keyMaterial` derivation in R19; (4) every A.3 prefix listed in the Prefixes column has exactly one class; (5) the resulting map is included in `coverageManifestBytes` and `stateCoverageDigest` (R22/A.13); (6) every A.8 `Window policy` equals the A.4 derivation in the paragraph above, asserted by a generated comparison: `outputs`/`orders` = `partial-window`, `spend_index`/`posvalidators`/`slotmap`/`blocks`/`txreward`/`brfact` = `R15-windowed`, no A.8 `full-state` row appears in the A.4 window table, and an unknown label or mismatch fails closed; (7) the A.13 golden fixture entries are compared field-for-field against their A.2/A.8 source rows (block columns/labels/encodings/window code, lookback synthetic row, `matching` ROW_HASH columns, `table:pos_state` keyColumns `["service","key"]`/included/excluded, `fee` service), every DDL column of `pos_state` (`id`, `service`, `key`, `value`, `service_key_md5`) and every fixture table column appears exactly once among keyColumns/includedColumns/excludedColumns, and the recomputed fixture byte lengths/digests equal the pinned A.13 values. Any mismatch fails closed.
 
 ### A.9 Lookback module leaf manifest (R23)
 
@@ -2846,14 +2983,15 @@ targets) are pinned in Phase 1/2 tests.
 
 `pos_state` service `snapfloor` is Node-local (namespace `core`, module
 `core`, domain tag `pos_state:snapfloor`, class Node-local, never in the root
-or imported from a snapshot). It has exactly four key groups:
+or imported from a snapshot). It has exactly five key groups:
 
 | Key | Value | Class / lifecycle |
 |---|---|---|
-| `floor` | canonical `SnapshotFloor` bytes below | Authoritative selector/R21 floor metadata. Never cleared by cleanup; replaced only by a strictly higher verified floor (`floor`, `membership`, `mtree_<module>` and matching `floor_<checkpointHashHex>` installed atomically) or cleared only by explicit import rollback before `COMMITTED`/`ACTIVE` or an operator full-DB reset. Missing/corrupt/mismatched record defers/pruned. |
+| `floor` | canonical `SnapshotFloor` bytes below | Authoritative selector/R21 floor metadata. Never cleared by cleanup; replaced only by a strictly higher verified floor (`floor`, `membership`, `mtree_<module>`, `hdranchain_<anchorChainlength>` and matching `floor_<checkpointHashHex>` installed atomically) or cleared only by explicit import rollback before `COMMITTED`/`ACTIVE` or an operator full-DB reset. Missing/corrupt/mismatched record defers/pruned. |
 | `journal` | canonical `ImportJournal` bytes below | Import coordinator state for the A.10 two-phase staging protocol. `PREPARED`/`COMMITTED`/`ACTIVE` as below; cleared/replaced only by the import recovery rules; never in the root. |
 | `membership` | canonical `FloorMembership` bytes below | R21 floor-membership index header; written in the same transaction as `floor` on local floor commit or import step 5, verified against `floor.stateRoot`/module roots, replaced only with the floor, never in the root/imported, never cleared by cleanup. Missing/corrupt/mismatch defers. |
-| `mtree_<moduleName>` | canonical `FloorSmtImage` bytes below | Authenticated per-module SMT image at the floor used to prove R21 floor membership; same lifecycle/atomicity/validation as `membership`; never in the root/imported; a missing required module image or node defers. |
+| `mtree_<moduleName>` | canonical compact leaf-only `FloorMembershipImage` bytes below | Authenticated per-module floor membership image (O(N) leaves only, no depth-256 internal-node table; verified to `moduleRoot`) used to prove R21 floor membership; same lifecycle/atomicity/validation as `membership`; never in the root/imported; a missing required module image or node defers; over-cap image refuses local materialization/import with a local resource error (never drops leaves). |
+| `hdranchain_<anchorChainlength>` | canonical `HeaderChainAnchor` bytes below (decimal key value equals the record `anchorChainlength`) | Durable B23 header-chain anchor records for every prune/floor boundary; written in a durable core transaction before any header/`txreward` deletion below `anchorChainlength + 1` and seeded atomically with an imported/local floor; never in the root/imported/cleared by time cleanup; retained until operator reset; missing/mismatched record refuses B23 deletion and defers restoration. |
 
 Staged import rows and store-local applied markers are **not** in `snapfloor`
 (the staging area must exist in every module store, including stores without
@@ -2915,8 +3053,11 @@ bytes, non-zero reserved bits fail); require version/schema/rule/parameters
 match the chain; require `floorSource`/`flags` valid and enforce the
 conditional field values above; recompute/verify the floor's
 `stateRoot`/module roots from the imported/verified baseline (snapshot
-import) or local floor commit (local floor); validate `membership` and every
-`mtree_<module>` against `floor` (below); parse the matching
+import) or local floor commit (local floor) using the compact image leaves;
+validate `membership` and every compact `mtree_<module>` against `floor`
+(below); require the matching durable `hdranchain_<anchorChainlength>`
+`HeaderChainAnchor` for `floor.headerAnchorChainlength`/digest (writing it
+atomically on import/local floor commit); parse the matching
 `ancckpt/floor_<checkpointHashHex>` terminator (R17/§5.2) and require exact
 equality of its `H|` checkpoint fields (`checkpointHash`,
 `checkpointChainlength`, `checkpointSlot`, `checkpointEpoch`,
@@ -2927,11 +3068,13 @@ floor and the `D|` line must carry `ZERO_HASH` for `snapshotId` and
 `snapshotCommitment`, for `floorSource = 1` both must carry the same non-zero
 values matching the imported body/id. Require
 `headerAnchorChainlength`/`headerChainDigest` to agree with A.9
-`lookback:hdrchain`; require `headerAnchorChainlength =
-max(0, checkpointChainlength - W_confirmed) - 1`. Any missing, corrupt,
-unreadable or inconsistent record throws `TransientCheckException` (defer), and
+`lookback:hdrchain` (when the root/lookback is present) and with the durable
+`hdranchain_<headerAnchorChainlength>` record; require
+`headerAnchorChainlength = max(0, checkpointChainlength - W_confirmed) - 1`.
+Any missing, corrupt, unreadable or inconsistent record throws
+`TransientCheckException` (defer), and
 never returns `-1`/`NONE`. The selector reads `checkpointSlot` from it only
-after those checks; R21 uses it plus `membership`/`mtree_<module>`. If a
+after those checks; R21 uses it plus the compact membership image. If a
 `journal` record exists with phase != `ACTIVE` or snapshotId/checkpoint fields
 that differ from `floor`, the node refuses to serve state or accept duty
 (defer/read-only). `snapfloor/floor` is independent of `prune/blocks`
@@ -2949,51 +3092,83 @@ module entries sorted by UTF-8 name:
   str moduleName
   32  moduleRoot            # == SnapshotFloor modules[module].root
   u64 leafCount             # == SnapshotFloor modules[module].leafCount == image leafCount
-  u64 nodeCount             # == image nodeCount
+  u64 imageBytes            # == exact byte length of the canonical FloorMembershipImage value
   32  keySetDigest          # SHA256("BIGT-FLOORMEM-V1" || str(moduleName) || u64(leafCount) || keyHash_0 || ... || keyHash_{leafCount-1})
 ```
 
 `keyHash_i` are the raw 32-byte leaf `keyHash` values of the floor baseline
 in ascending unsigned byte order, `str(moduleName) = u32(len) || moduleName`.
 
-**`FloorSmtImage` exact byte layout** (key `snapfloor/mtree_<moduleName>`):
+**`FloorMembershipImage` exact byte layout** (key `snapfloor/mtree_<moduleName>`):
 
 ```
 u16 version = 1
 32  moduleRoot              # == SnapshotFloor modules[module].root
 u64 leafCount
-u64 nodeCount
-node entries sorted ascending unsigned byte order by nodeHash:
-  nodeHash = leafHash (kind 1) or SHA256(0x05 || leftHash || rightHash) (kind 2)
-  u8  kind = 1 LEAF:
-    u32 keyMaterialLen || keyMaterial bytes   # u16(len(domainTag))||domainTag||keyBytes
-    32  valueHash                             # SHA256(0x04 || canonical at-F leaf value)
-    32  leafHash                              # SHA256(0x03 || keyHash || valueHash)
-  u8  kind = 2 INTERNAL:
-    32  leftHash
-    32  rightHash
+leaf records sorted ascending unsigned byte order by keyHash (leafCount entries):
+  u32 keyMaterialLen        # <= MAX_KEY_MATERIAL_BYTES = 65536
+  keyMaterial bytes         # u16(len(domainTag)) || domainTag || keyBytes (R19)
+  32  valueHash             # SHA256(0x04 || canonical at-F leaf value bytes)
 ```
 
-Nodes with the default empty child `ZERO_32` are not stored; a path that runs
-out of stored nodes terminates at an empty subtree (absence). Verification:
-recompute each `leafHash` from `keyMaterial` (computing `keyHash`) and
-`valueHash`, each internal `nodeHash`, the set of leaf key hashes (sorted)
-against `keySetDigest`, counts against `leafCount`/`nodeCount`, and require
-`moduleRoot` equality with `FloorMembership`/`SnapshotFloor`/`stateRoot`. R21
-membership at `C` for a row whose owner is at/below `F.cl`: compute the row's
-canonical `keyMaterial`/`keyHash` from the A.8 domain tag and A.1 key bytes;
-the row is a floor-member iff a `kind = 1 LEAF` entry exists with that
-`keyHash` (no duplicate keys) and its 256-bit path through the stored
-`INTERNAL` nodes reaches `moduleRoot`; at-C value/lifecycle columns are then
-computed from canonical transitions in `(F.cl, C.cl]` (the at-F `valueHash`
-is not required to equal the at-C value). A row whose `keyHash` is absent from
-the floor image and whose owner is at/below `F.cl` is excluded; a missing,
-corrupt or unverifiable `membership`/`mtree_<module>` record is **defer**
+This is a **compact leaf-only** image: no depth-256 SMT internal nodes are
+stored (the previous full node image grew by `N * (256 - log2 N)` nodes).
+Exact size accounting: `imageBytes = 42 + sum_i (36 + keyMaterialLen_i)` bytes
+(header `2 + 32 + 8 = 42`; 4-byte length + 32-byte `valueHash` per leaf).
+Node-local resource caps: `snapshot.maxFloorImageBytes = 512 MiB` per module
+and `snapshot.maxFloorImageLeaves = 8,000,000`; exceeding either refuses the
+local floor materialization/import with a local resource error and never
+drops leaves or changes the state root.
+
+Verification: parse strictly; for every leaf recompute
+`keyHash = SHA256(0x02 || namespaceHash || keyMaterial)` (namespace from the
+A.8 module namespace), require strictly ascending unique `keyHash` values,
+compute `keySetDigest` over the sorted `keyHash` list and compare with
+`FloorMembership`, recompute `leafHash = SHA256(0x03 || keyHash || valueHash)`
+and the module SMT root over all leaves and compare with `moduleRoot`,
+`SnapshotFloor.modules[module].root` and `floor.stateRoot`; require
+`leafCount` and `imageBytes` equality with the actual value. R21 membership at
+`C` for a row whose owner is at/below `F.cl`: compute the row's canonical
+`keyMaterial`/`keyHash` from the A.8 domain tag and A.1 key bytes; the row is a
+floor-member iff that `keyHash` is present in the verified sorted leaf list
+(binary search; duplicates fail closed) and the image passed the root/
+`keySetDigest` checks; at-C value/lifecycle columns are then computed from
+canonical transitions in `(F.cl, C.cl]` (the at-F `valueHash` is not required
+to equal the at-C value). A row whose `keyHash` is absent from the floor image
+and whose owner is at/below `F.cl` is excluded; a missing, corrupt,
+over-cap or unverifiable `membership`/`mtree_<module>` record is **defer**
 (R5), never an assumption. Local floor commit builds both records atomically
 from the locally verified at-F baseline; snapshot import builds them from the
 imported verified leaves. They are never in the root or imported, are never
 cleared by cleanup, and are replaced only with a strictly higher floor or
-cleared only with the floor on rollback/operator reset.
+cleared only with the floor on rollback/operator reset. The image size is
+linear O(N); Phase 0.5/3b benchmarks record image bytes, startup root
+verification and membership lookup at 10k/100k/1M leaves (scale test).
+
+**`HeaderChainAnchor` exact byte layout** (key
+`snapfloor/hdranchain_<anchorChainlength>` with decimal `anchorChainlength`):
+
+```
+u16 version = 1
+i64 checkpointChainlength   # finalized checkpoint C.cl for which the digest was computed
+32  checkpointHash          # finalized checkpoint C hash
+i64 anchorChainlength       # = max(0, checkpointChainlength - W_confirmed) - 1; equals key suffix
+32  headerChainDigest       # headerChainDigest(anchorChainlength) per R20/A.9
+```
+
+Validation requires the key suffix to equal `anchorChainlength`, the formula
+`anchorChainlength = max(0, checkpointChainlength - W_confirmed) - 1`, and
+the digest to match A.9 `lookback:hdrchain` when that lookback root is
+retained and the `hdranchain_<headerAnchorChainlength>` record referenced by
+`SnapshotFloor` (same `anchorChainlength`/digest). Snapshot import and local
+floor commit write the record atomically with `floor`/`membership`/`mtree`.
+Before B23 deletes any `blocks` header or `txreward` row below
+`C.cl - W_confirmed`, the record for `anchorChainlength =
+max(0, C.cl - W_confirmed) - 1` must already be durably committed in the
+core store (own transaction before the delete); a missing/mismatched record
+refuses deletion and defers restoration. Records are Node-local, never in the
+root/imported, never cleared by time cleanup, and retained until operator
+reset (small fixed-width records per finalized checkpoint).
 
 `ImportJournal` exact byte layout:
 
@@ -3048,10 +3223,13 @@ and are enumerated for recovery with `SELECT DISTINCT snapshot_id FROM
 snapshot_staging` in each store; `snapshot_apply_state` is a single row per
 store written in the same transaction as `swapStaged(snapshotId)` (its
 `applied_snapshot_id` and checkpoint fields must equal the journal/floor
-being applied). Neither table is cleared by time cleanup; staging rows are
-deleted for a `snapshotId` after `ACTIVE` and orphan rows by the recovery
-rules below; the applied marker is replaced only by a newer verified import
-and kept with the floor (B24).
+being applied). A local floor advance (`floorSource = 0`) upserts every
+store's marker to `(ZERO_HASH, target checkpoint hash, target checkpoint
+chainlength)` before the core floor transaction. Neither table is cleared by
+time cleanup; staging rows are deleted for a `snapshotId` after `ACTIVE` and
+orphan rows by the recovery rules below; the applied marker always reflects
+the current floor identity and is reconciled idempotently when no
+non-`ACTIVE` journal exists (B24).
 
 **Cross-store two-phase protocol (R24/R11).** All module stores may be
 separate PostgreSQL schemas/databases. Each store implements the capability
@@ -3085,21 +3263,23 @@ Coordinator (core store) protocol:
 5. After every store reports an `snapshot_apply_state` marker with
    `applied_snapshot_id == snapshotId` and matching checkpoint fields,
    atomically write `snapfloor/floor`, `snapfloor/membership`, every
-   `snapfloor/mtree_<module>`, seed `floor_<C>`, and advance `journal` to
-   `ACTIVE` in the core store transaction; only then allow reads and duty.
+   compact `snapfloor/mtree_<module>`, the durable
+   `snapfloor/hdranchain_<anchorChainlength>` record, seed `floor_<C>`, and
+   advance `journal` to `ACTIVE` in the core store transaction; only then
+   allow reads and duty.
 
 Crash/recovery matrix:
 
 | Crash point | Recovery |
 |---|---|
-| Before `PREPARED` (including mid-staging; no durable `journal`) | Recovery enumerates `SELECT DISTINCT snapshot_id FROM snapshot_staging` in every store and deletes **all** `snapshot_staging` rows there (they can only belong to an uncommitted/crashed attempt; no durable `PREPARED` journal exists), and validates `snapshot_apply_state`: every marker must equal current `snapfloor/floor.snapshotId` + checkpoint fields, or no marker may exist when there is no floor; a mismatching marker is a fatal defer (never silently cleared). Live untouched; no journal `snapshotId` is needed. |
-| After `PREPARED`, before `COMMITTED` | Journal `PREPARED` for `S`: discard all `snapshot_staging` rows for every `snapshot_id` (including `S`) in every store, clear journal, validate markers as in the row above; live untouched (the import can be retried from scratch) |
+| Before `PREPARED` (including mid-staging; no durable `journal`) | Recovery enumerates `SELECT DISTINCT snapshot_id FROM snapshot_staging` in every store and deletes **all** `snapshot_staging` rows there (they can only belong to an uncommitted/crashed attempt; no durable `PREPARED` journal exists), then reconciles `snapshot_apply_state` idempotently to the current `snapfloor/floor` identity (`(floor.snapshotId, checkpointHash, checkpointChainlength)`, or deletes markers when no floor exists); a marker ahead of the floor from a crashed local floor advance is rewritten back to the current floor, never treated as a fatal error. Live untouched; no journal `snapshotId` is needed. |
+| After `PREPARED`, before `COMMITTED` | Journal `PREPARED` for `S`: discard all `snapshot_staging` rows for every `snapshot_id` (including `S`) in every store, clear journal, reconcile markers as in the row above; live untouched (the import can be retried from scratch) |
 | After `COMMITTED`, before any `swapStaged` | Keep journal `COMMITTED` with `snapshotId = S`; reads/duty refused; delete any `snapshot_staging` row with `snapshot_id != S` (orphan); roll forward through steps 4-5; per-store swaps are idempotent |
 | Mid-`swapStaged` transaction | Store transaction rolls back or commits atomically; recovery checks the local `snapshot_apply_state` row and skips (marker matches `S`) or reruns (no/mismatched marker) the store swap idempotently |
 | Between store swaps | Recovery continues with unapplied stores in name order; a store with marker `!= S` is recovered before `ACTIVE`; no partial live state is readable because `journal` is not `ACTIVE` |
-| After all stores applied, before `floor` write | Recovery verifies every local `snapshot_apply_state` marker matches `S`, writes `snapfloor/floor` + `membership`/`mtree_<module>` atomically, seeds `floor_<C>`, then sets `ACTIVE` |
-| After `floor` write, before `ACTIVE` | Recovery validates `floor`/`membership`/`mtree_<module>` against `journal`/`floor_<C>` and sets `ACTIVE`; mismatch is a fatal defer/restore, never silent |
-| After `ACTIVE` | Normal serving; `snapfloor/floor`, `membership`/`mtree_<module>` are live; delete `snapshot_staging` rows for `S` and any orphan `snapshot_id`, keep `snapshot_apply_state` |
+| After all stores applied, before `floor` write | Recovery verifies every local `snapshot_apply_state` marker matches `S`, writes `snapfloor/floor` + `membership`/`mtree_<module>` + `hdranchain_<anchorChainlength>` atomically, seeds `floor_<C>`, then sets `ACTIVE` |
+| After `floor` write, before `ACTIVE` | Recovery validates `floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` against `journal`/`floor_<C>` and sets `ACTIVE`; mismatch is a fatal defer/restore, never silent |
+| After `ACTIVE` | Normal serving; `snapfloor/floor`, `membership`/`mtree_<module>`, `hdranchain_<anchorChainlength>` are live; delete `snapshot_staging` rows for `S` and any orphan `snapshot_id`, keep `snapshot_apply_state` |
 
 Recovery never reads or serves a partially swapped live store; a store whose
 `snapshot_apply_state.applied_snapshot_id` is missing or `!= journal.snapshotId`
@@ -3107,9 +3287,15 @@ Recovery never reads or serves a partially swapped live store; a store whose
 stages are idempotent and tested by crash injection (A.12/§16.3). `floor_<C>`
 is seeded from the verified `snapfloor/floor` and A.9 lookback/windowed rows;
 missing/corrupt/clear/mismatch cases are B17/B24. Local floor commit (Phase
-3b, `floorSource = 0`) uses the same `floor`/`membership`/`mtree_<module>` +
-`floor_<C>` atomic write in the core store transaction, with
-`snapshotId = snapshotCommitment = ZERO_HASH` and zero module chunk fields.
+3b, `floorSource = 0`) first upserts every store's `snapshot_apply_state`
+marker to `(ZERO_HASH, target checkpoint hash, target checkpoint chainlength)`
+in each store transaction (aborting if any store fails), then atomically writes
+`floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` +
+`floor_<C>` in the core store transaction, with `snapshotId = snapshotCommitment
+= ZERO_HASH` and zero module chunk fields; a crash before the core commit
+leaves the old floor authoritative and recovery reconciles markers to it, a
+crash after finds matching markers, and no stale imported marker survives an
+import-then-local-floor-advance transition.
 
 ### A.11 Snapshot wire catalogue and control-message caps (R26)
 
@@ -3140,13 +3326,13 @@ echoes a `snapreq` `requestId`; any other unsolicited frame is rejected code 4.
 |---|---|---|
 | `snapreq` | REQUEST (client -> server), `snapshotId = ZERO`: `str chainId; u64 eraId; 32 genesisHash; 32 anchorCheckpointHash; i64 anchorChainlength; i64 anchorEpoch; u32 schemaVersion; u32 ruleVersion; u16 flags = 0`. Response: server sends `snapoff` with the same `requestId` or `snaprej`. No `snapreq` RESPONSE form exists. | `snapshot.maxRequestBytes = 4096` |
 | `snapoff` | RESPONSE (server -> client) to `snapreq`, no REQUEST form: `32 snapshotBodyHash; 32 snapshotCommitment; 32 checkpointHash; i64 checkpointChainlength; i64 checkpointSlot; i64 checkpointEpoch; u32 schemaVersion; u32 ruleVersion; u32 bodyLen; u32 moduleCount; u64 totalLeaves; u64 chunkCount; u32 flags` (bit 0 = QC available, bit 1 = manifest indexed). | 1 KiB |
-| `snapbod` | REQUEST (client -> server): empty payload (common header only, `snapshotId`, `requestId`). RESPONSE: `u32 bodyLen; bodyLen bytes canonical FSS body without QC`. | request 4 KiB; response `snapshot.maxBodyBytes = 1 MiB` |
+| `snapbod` | REQUEST (client -> server): empty payload (common header only, `snapshotId`, `requestId`). RESPONSE: `u32 bodyLen; bodyLen bytes canonical FSS body without QC; u32 manifestLen; manifestLen bytes canonical signed ModuleSelectionManifest` (A.13). A fresh node with no verified local `settings/moduleSelection` uses this authenticated manifest; a node with a persisted manifest requires exact equality; the signature is verified with the genesis-pinned `moduleSetAuthorityPubkey` and chain/era/genesis/parameters binding before any use. | request 4 KiB; response `snapshot.maxBodyMessageBytes = snapshot.maxBodyBytes + snapshot.maxModuleSelectionBytes + 4096` (`bodyLen <= snapshot.maxBodyBytes = 1 MiB`, `manifestLen <= snapshot.maxModuleSelectionBytes = 64 KiB`, total 1,118,208 bytes) |
 | `snapmnf` | REQUEST: `str moduleName; u32 firstIndex; u16 maxEntries` (1..64). RESPONSE: `str moduleName; u32 firstIndex; u16 entryCount` (1..`maxEntries`); `entries[entryCount]: {u32 index, 32 firstKeyHash, 32 lastKeyHash, u32 leafCount, u32 rawBytes, 32 chunkHash}`; `proofs[entryCount]: 256 * 32 siblings` where each proof is the SMT membership path of that entry's leaf (domain `manifest:<module>`, namespace `manifest:<module>`, key = `u32(index)` big-endian, value = the 108-byte canonical entry bytes `{u32 index, 32 firstKeyHash, 32 lastKeyHash, u32 leafCount, u32 rawBytes, 32 chunkHash}`) under `modules[module].chunkManifestRoot`. | `snapshot.maxManifestBytes = 8 MiB` |
-| `snapchnk` | REQUEST: `str moduleName; u32 chunkIndex`. RESPONSE: `str moduleName; u32 chunkIndex; u32 rawBytes; u32 leafCount; 32 chunkHash; rawBytes chunkBytes`. | request 4 KiB; response `snapshot.maxChunkMessageBytes = CHUNK_MAX_BYTES + 4096` (leaf bytes <= 1 MiB) |
-| `snapprf` | REQUEST: `str moduleName; u32 firstLeafIndex; u16 leafCount` (1..256). RESPONSE: `str moduleName; u32 firstLeafIndex; u16 leafCount`; `leaves[leafCount]: {u32 keyMaterialLen; keyMaterial bytes; u32 valueLen; valueBytes; 256 * 32 siblings}` where `keyMaterial = u16(len(domainTag)) \|\| domainTag \|\| keyBytes` (R19) and the siblings are the 256-level SMT path under `modules[module].root`. The client recomputes `keyHash = SHA256(0x02 \|\| namespaceHash \|\| keyMaterial)`, `valueHash = SHA256(0x04 \|\| valueBytes)`, `leafHash = SHA256(0x03 \|\| keyHash \|\| valueHash)` and the root. | request 4 KiB; response `snapshot.maxProofBytes = 8 MiB` |
+| `snapchnk` | REQUEST: `str moduleName; u32 chunkIndex`. RESPONSE: `str moduleName; u32 chunkIndex; u32 rawBytes; u32 leafCount; 32 chunkHash; rawBytes chunkBytes`. Normal chunk `rawBytes <= CHUNK_MAX_BYTES = 1 MiB`; an oversize canonical leaf (`> CHUNK_MAX_BYTES`, `<= MAX_CANONICAL_LEAF_BYTES = 24 MiB`) is returned as a single-leaf chunk (`leafCount = 1`, `rawBytes = leaf record bytes`). | request 4 KiB; response `snapshot.maxChunkMessageBytes = MAX_CANONICAL_LEAF_BYTES + 4096` (24 MiB + 4 KiB) |
+| `snapprf` | REQUEST: `str moduleName; u32 firstLeafIndex; u16 maxLeaves` (1..256). RESPONSE: `str moduleName; u32 firstLeafIndex; u16 leafCount` (`1..maxLeaves`, actual count; the server packs whole leaves from `firstLeafIndex` until the response would exceed `snapshot.maxProofBytes` and returns the actual `leafCount`); `leaves[leafCount]: {u32 keyMaterialLen (<= 64 KiB); keyMaterial bytes; u32 valueLen; valueBytes; 256 * 32 siblings}` where `keyMaterial = u16(len(domainTag)) \|\| domainTag \|\| keyBytes` (R19) and the siblings are the 256-level SMT path under `modules[module].root`. If the canonical leaf record at `firstLeafIndex` exceeds `snapshot.maxProofBytes` (and `<= MAX_CANONICAL_LEAF_BYTES`), the server returns exactly that one leaf (`leafCount = 1`) with cap `snapshot.maxSingleLeafProofBytes = MAX_CANONICAL_LEAF_BYTES + 16384`; a response cannot fit its first leaf within the applicable cap rejects rather than truncating. The client recomputes `keyHash = SHA256(0x02 \|\| namespaceHash \|\| keyMaterial)`, `valueHash = SHA256(0x04 \|\| valueBytes)`, `leafHash = SHA256(0x03 \|\| keyHash \|\| valueHash)` and the root, then continues at `firstLeafIndex + leafCount`. | request 4 KiB; response `snapshot.maxProofBytes = 8 MiB` (or `snapshot.maxSingleLeafProofBytes = MAX_CANONICAL_LEAF_BYTES + 16384` for a single oversize leaf) |
 | `snapabs` | REQUEST: `str moduleName; u32 keyMaterialLen; keyMaterial bytes` (full R19 `keyMaterial`, so both sides compute the same domain-tagged `keyHash`). RESPONSE: `str moduleName; u32 keyMaterialLen; keyMaterial bytes; 256 * 32 siblings; u8 terminal = 1` (`1 = EMPTY`; 0 and other values are malformed). The client recomputes `keyHash` from the echoed `keyMaterial` and verifies the 256-bit path reaches an empty subtree under `modules[module].root`. | request 4 KiB; response `snapshot.maxProofBytes = 8 MiB` |
 | `snapqc` | REQUEST: empty payload. RESPONSE: `u32 qcLen; qcLen bytes SnapshotQC`. | request 4 KiB; response `snapshot.maxQcBytes = 8 MiB` |
-| `snapvote` | REQUEST (validator -> peer/QC assembler, or relay): `32 signerPubkeyHash; 32 snapshotCommitment; 32 snapshotVoteDigest; i64 checkpointEpoch; 32 checkpointHash; u16 signatureLen; signature bytes` (`signatureLen = 4627` for ML-DSA-87, `PQConstants.java:48`). RESPONSE: `u8 status` (`1 = accepted_new`, `2 = accepted_duplicate`); invalid/conflicting votes return `snaprej`. | request `snapshot.maxVoteBytes = 8192`; response 64 B |
+| `snapvote` | REQUEST (validator -> peer/QC assembler, or relay): payload is exactly the canonical `SnapshotVote` record of §4.1 after the common header: `u16 version = 1; 32 snapshotCommitment; 32 checkpointHash; i64 checkpointChainlength; i64 checkpointEpoch; u32 validatorPubkeyLen = 2592; validatorPubkey bytes; 4627-byte signature` (`version` must equal the frame version). `snapshotVoteDigest` is recomputed from `snapshotCommitment` and is not trusted from the wire. RESPONSE: `u8 status` (`1 = accepted_new`, `2 = accepted_duplicate`); invalid/conflicting votes return `snaprej`. | request `snapshot.maxVoteBytes = 8192` (canonical payload 7305 + 39-byte header = 7344 bytes worst case); response 64 B |
 | `snaprej` | REJECT (frameKind = 3, either direction): `u16 code` (1 version, 2 snapshotId, 3 over-cap, 4 malformed, 5 unavailable, 6 rate-limited, 7 proof/manifest mismatch, 8 conflict, 9 vote conflict/unknown signer, 10 unsupported frameKind); `u16 detailLen <= 256; detail bytes UTF-8`. Echoes `requestId` and `snapshotId` (ZERO if unknown). | `snapshot.maxRejectBytes = 1024` |
 
 **Service bit and capability semantics.** Add `P2PServices.NODE_SNAPSHOT =
@@ -3167,8 +3353,7 @@ chunkIndex)` addresses a leaf chunk 0..`modules[module].chunkCount-1`;
 advertised snapshot; a client rejects a response whose `requestId`,
 `snapshotId`, module, index or frameKind differs from its request.
 
-**Manifest retrieval and proof.** `snapbod` gives the body and `modules` map
-(each module includes `chunkCount`). For each module, fetch `snapmnf` pages
+**Manifest retrieval and proof.** `snapbod` gives the body, the `modules` map (each module includes `chunkCount`) and the signed `ModuleSelectionManifest` (A.13). Verify the manifest signature against the genesis-pinned `moduleSetAuthorityPubkey`, its `chainId`/`eraId`/`genesisHash`/`parametersDigest` binding, equality with any persisted `settings/moduleSelection`, and exact equality of its selected module names/versions with the body `modules` map and the local installed modules before using `schemaVersion`/`moduleSetVersion`; missing/forged/extra/mismatched manifest rejects with no writes. For each module, fetch `snapmnf` pages
 starting at `firstIndex=0` until `firstIndex+entryCount == chunkCount`;
 entries must be contiguous, strictly ascending by index, non-overlapping and
 complete; verify each manifest entry's SMT inclusion proof (entry bytes as the
@@ -3190,25 +3375,8 @@ response echoes it and carries the 256-level siblings). `snapqc` is verified
 per R14 over the body/commitment. Any proof/root mismatch, truncated message,
 extra/duplicate chunk, hash conflict, or over-cap frame rejects with no writes.
 
-**Vote transport and QC assembly.** `snapvote` carries the R14 snapshot votes
-between validators/relays and the QC assembler; it is off-consensus and never
-blocks proposal, attestation, confirmation or finality. On receipt:
-(1) recompute `snapshotVoteDigest = SHA256("BIGT-FSS-VOTE-V1" ||
-snapshotCommitment)` and require equality with the field; (2) look up
-`signerPubkeyHash = SHA256(pubkey)` in the pinned anchor validator set (for
-`C == A`; unknown signers reject code 9); (3) verify the ML-DSA-87 signature
-over `snapshotVoteDigest` with that pubkey (wrong length/signature rejects
-code 4/9); (4) require the vote's `(snapshotId, snapshotCommitment,
-snapshotVoteDigest, checkpointEpoch, checkpointHash)` to bind the advertised
-snapshot checkpoint; (5) per signer and checkpoint accept exactly one
-`(snapshotCommitment, snapshotVoteDigest)`; an identical re-send is
-`accepted_duplicate`, and a different digest/commitment for the same
-`checkpointEpoch`/`checkpointHash` rejects code 9 and logs equivocation (the
-local donor validator's own signing guard is R25/A.12); (6) a QC is assembled
-only from verified votes for one snapshot id/commitment with supermajority
-`signedWeight * 3 > totalWeight * 2`, in the R14 canonical index/bitmap/
-signature order; votes for different digests or commitments are never mixed.
-Votes are not persisted in FSS/root state; a peer may relay verified votes.
+**Vote transport and QC assembly.** `snapvote` carries the canonical `SnapshotVote` (§4.1) between validators/relays and the QC assembler; it is off-consensus and never blocks proposal, attestation, confirmation or finality. The common-header `snapshotId` and every payload field must bind the same verified snapshot/body: the assembler reconstructs/validates `(snapshotCommitment, checkpointHash, checkpointChainlength, checkpointEpoch)` from the verified body/anchor (`C == A`) and rejects any mismatch (code 7/8) with no writes; a vote for an unknown/unverified body is held pending until the body is verified or rejected. On receipt:
+(1) parse exact canonical `SnapshotVote`, require its `version` equals the common frame version (1), `validatorPubkeyLen == 2592`, and exact message length; compute `snapshotVoteDigest = SHA256("BIGT-FSS-VOTE-V1" || snapshotCommitment)` and verify the `validatorPubkey` is a member of the pinned anchor validator set (for `C == A`; unknown signer rejects code 9) using `validatorPubkey` (and its SHA-256 as signer identity); (2) verify the ML-DSA-87 signature over `snapshotVoteDigest` with that pubkey (wrong length/signature rejects code 4/9); (3) require `snapshotCommitment == SHA256("BIGT-FSS-COMMIT-V1" || snapshotBodyHash)` for the verified body and exact equality of `checkpointHash`, `checkpointChainlength`, `checkpointEpoch` with the body/anchor checkpoint (mismatch rejects code 7/8 no writes); (4) per signer and checkpoint accept exactly one `(snapshotCommitment, snapshotVoteDigest)`; an identical re-send is `accepted_duplicate`, and a different digest/commitment for the same `checkpointEpoch`/`checkpointHash` rejects code 9 and logs equivocation (the local donor validator's own signing guard is R25/A.12); (5) a QC is assembled only from verified votes for one snapshot id/commitment with supermajority `signedWeight * 3 > totalWeight * 2`, in the R14 canonical index/bitmap/signature order; votes for different digests or commitments are never mixed. Votes are not persisted in FSS/root state; a peer may relay verified votes.
 
 **Resume/timeouts/limits.** Defaults (config-named, protocol-compatible):
 `snapshot.requestTimeoutMs = 10000`, `snapshot.maxRetries = 3` per peer with
@@ -3221,10 +3389,16 @@ chunk with the same hash is idempotent; a different hash rejects the session
 (`snaprej` code 8/abort). If `snapoff` changes snapshotId or the body/QC
 checkpoint binding changes, all staged chunks for the old snapshotId are
 discarded. Unknown commands/versions and malformed lengths are rejected by the
-P2P layer or `snaprej` code 4. All caps (request 4 KiB, reject 1 KiB, chunk
-message `CHUNK_MAX_BYTES + 4096`, body 1 MiB, manifest page 8 MiB, proof page
-8 MiB, QC 8 MiB, vote 8 KiB) are below the 32 MiB P2P default; the 1 MiB
-`CHUNK_MAX_BYTES` cap applies to leaf chunk bytes only.
+P2P layer or `snaprej` code 4. All caps (request 4 KiB, reject 1 KiB, normal
+chunk message `MAX_CANONICAL_LEAF_BYTES + 4096` with normal chunks <= 1 MiB
+and a single oversize leaf <= 24 MiB, body 1 MiB, `snapbod` total 1,118,208
+bytes including the 64 KiB manifest, manifest page 8 MiB, normal proof page
+8 MiB, single-leaf proof page <= `MAX_CANONICAL_LEAF_BYTES + 16384` = 24 MiB +
+16 KiB, QC 8 MiB, vote 8 KiB) are below the 32 MiB P2P default; the 1 MiB
+`CHUNK_MAX_BYTES` cap applies to leaf chunk bytes only. `MAX_KEY_MATERIAL_BYTES
+= 64 KiB` and `MAX_CANONICAL_LEAF_BYTES = 24 MiB` are protocol constants;
+`snapchnk` rawBytes/leafCount and `snapprf` leafCount are re-derived and
+rejected when they exceed the request or the applicable cap.
 
 ### A.12 Snapshot-vote guard, `blocks.slot`, and legacy `posvalidators` rules (R25/R27)
 
@@ -3336,13 +3510,19 @@ moduleSetDigest = SHA256("BIGT-MODULESET-V1" || all bytes before signatureAlgori
   signature with the genesis-pinned authority key and requires exact equality
   of `chainId`, `eraId`, `genesisHash` and `parametersDigest` with the chain
   parameters.
-- **Persistence.** The canonical manifest bytes are persisted in the
-  Node-local `settings` row `name = 'moduleSelection'` (`settings` is
-  Node-local metadata) and may also be supplied at startup from the genesis
-  config; startup and every snapshot import verify the persisted/candidate
-  bytes, the signature, the chain binding and that the module set equals the
-  installed selected modules. Missing, malformed, forged, extra or unknown
-  module/manifest fails closed.
+- **Persistence and fresh-node source.** The canonical manifest bytes are
+  mandatory in the genesis/chain-parameter bundle distributed with the fresh
+  genesis artifact and are also carried in every `snapbod` response (A.11) so
+  a fresh node that has only the genesis-pinned authority key and no local
+  `settings` row obtains the manifest authenticated. The node verifies the
+  signature with `moduleSetAuthorityPubkey`, the `chainId`/`eraId`/
+  `genesisHash`/`parametersDigest` binding, equality with any persisted
+  `settings` row `name = 'moduleSelection'` (`settings` is Node-local
+  metadata), and exact equality of its module names/versions with the
+  snapshot body's `modules` map and the installed selected modules before
+  using it; a valid manifest is persisted in `settings/moduleSelection`.
+  Missing, malformed, forged, extra, conflicting or unknown module/manifest
+  fails closed with no writes.
 - **Version derivation.** `MODULE_SCHEMA_SET_VERSION = manifest.moduleSetVersion`
   (baseline 1) and `schemaVersion = (1 << 16) | moduleSetVersion`. A node's
   compiled expected module-version table (baseline `core = 1`, `lookback = 1`,
@@ -3382,7 +3562,7 @@ CoverageManifest {
     str keyEncoding          # exact A.8 Key encoding label
     str valueEncoding        # exact A.8 Value encoding label
     str atCPredicate         # exact A.8 At-C / predicate label
-    strlist keyColumns       # derived by the rules below: table key columns; ROW_HASH included columns; ["key"] for services/table:pos_state; empty for synthetic
+    strlist keyColumns       # derived by the rules below: table key columns; ROW_HASH included columns; ["key"] for services; ["service","key"] for table:pos_state; empty for synthetic
     strlist includedColumns  # A.2 included columns in DDL order; empty for service/synthetic
     strlist excludedColumns  # A.2 excluded columns in DDL order; empty for service/synthetic
     strlist prefixes         # A.8 Key prefixes in ascending UTF-8 order; empty for tables/synthetic without prefixes
@@ -3407,8 +3587,12 @@ and mechanical:
   empty (the value encoding is in A.3/A.7).
 - **Container `table:pos_state`:** `domainTag = pos_state` (literal container
   tag, never used in a leaf; all leaves use the kind-2 `pos_state:<service>`
-  tags), `keyColumns = ["key"]`, `includedColumns = ["value"]`,
-  `excludedColumns = ["id","service_key_md5"]`, `prefixes = []`.
+  tags), `keyColumns = ["service","key"]` (the A.2 composite leaf key
+  columns in order; `service` is classified as a key/tag-source column, not
+  left unclassified), `includedColumns = ["value"]`,
+  `excludedColumns = ["id","service_key_md5"]`, `prefixes = []`. Every
+  `pos_state` DDL column (`id`, `service`, `key`, `value`,
+  `service_key_md5`) is therefore classified exactly once.
 - **Synthetic entry (kind 3):** all four column lists and prefixes empty; key/
   value encoding is A.9/A.5/A.11.
 
@@ -3426,22 +3610,30 @@ Two independent implementations that produce the same Appendix A map must
 produce byte-identical bytes and the same digest.
 
 **Golden vector (format fixture).** Pin the encoding with this named
-fixture (not a requirement that these are only entries in production):
+fixture (not a requirement that these are only entries in production); every
+field is generated mechanically from the A.2/A.8 source row and a generated
+check compares each fixture entry field-by-field with that source:
 `version=1`, `schemaVersion=0x00010001`, snapshotSchemaFormatVersion=1,
 coreSchemaVersion=1, settingsVersionCode=8, moduleSetVersion=1,
 moduleVersionCount=2 (`core`=1, `lookback`=1), entryCount=2 sorted by kind/name:
-1. kind=1 table `blocks`, class=1, namespace `core`, module `core`, domainTag
-   `blocks`, windowPolicy=1, keyEncoding `A.1`, valueEncoding `A.1`,
-   atCPredicate `A.6/A.4`, keyColumns `["hash"]`, includedColumns
-   `["chainlength","slot"]`, excludedColumns `["confirmed","solid"]`,
-   prefixes `[]`;
-2. kind=3 synthetic `lookback:hdrchain`, class=1, namespace `lookback`, module
-   `lookback`, domainTag `lookback:hdrchain`, windowPolicy=0, keyEncoding
-   `A.9`, valueEncoding `A.9`, atCPredicate `A.9`, all four lists empty.
-The resulting `coverageManifestBytes` is **291 bytes** and
-`stateCoverageDigest = 017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`
+1. kind=1 table `blocks` (A.2/A.8 `table:blocks` row), class=1, namespace
+   `core`, module `core`, domainTag `blocks`, windowPolicy=1 (`R15-windowed`),
+   keyEncoding `A.1 + A.4`, valueEncoding `A.1`, atCPredicate `A.6/A.4/R27`,
+   keyColumns `["hash"]`, includedColumns
+   `["height","prevblockhash","prevbranchblockhash","blocktype",
+   "chainlength","confirmingbeacon","slot"]`, excludedColumns
+   `["block","chainlengthlastupdate","confirmed","solid","inserttime"]`
+   (both column lists in A.2 DDL order), prefixes `[]`;
+2. kind=3 synthetic `lookback:hdrchain` (A.8/A.9 row), class=1, namespace
+   `lookback`, module `lookback`, domainTag `lookback:hdrchain`, windowPolicy=0
+   (`full-state`), keyEncoding `A.9`, valueEncoding `A.9`, atCPredicate `A.9`,
+   all four lists empty.
+The resulting `coverageManifestBytes` is **432 bytes** and
+`stateCoverageDigest = 2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`
 (`SHA256("BIGT-COVERAGE-V1" || bytes)`). `schemaVersion` baseline is
-**0x00010001 (65537)**.
+**0x00010001 (65537)**. (The earlier 291-byte fixture used abbreviated
+`blocks` labels/columns; the twelfth pass regenerates it from the exact
+A.2/A.8 row.)
 
 **Golden vector B (ROW_HASH table, service entry, `table:pos_state`
 container).** `version=1`, `schemaVersion=0x00010001`,
@@ -3457,17 +3649,22 @@ kind/name:
 2. kind=1 table `pos_state`, class=1, namespace `core`, module `core`,
    domainTag `pos_state`, windowPolicy=3, keyEncoding `A.1/A.3 + A.7`,
    valueEncoding `A.1/A.3`, atCPredicate `A.3/A.7 (per service)`, keyColumns
-   `["key"]`, includedColumns `["value"]`, excludedColumns
+   `["service","key"]`, includedColumns `["value"]`, excludedColumns
    `["id","service_key_md5"]`, prefixes `[]`;
 3. kind=2 service `fee`, class=1, namespace `core`, module `core`, domainTag
    `pos_state:fee`, windowPolicy=0, keyEncoding `A.1/A.3 + A.7`,
    valueEncoding `A.1/A.3 (A.7 singleton rules)`, atCPredicate `A.7`,
    keyColumns `["key"]`, all other lists empty.
-The resulting `coverageManifestBytes` is **634 bytes** and
-`stateCoverageDigest = 352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`. The full Appendix A manifest digest generated from
-the Phase 1 implementation is recorded in the Phase 1 evidence and must equal
-the digest computed from A.8/A.13; the fixture and full digest are both
-negative-tested for an unknown/extra/missing entry.
+The resulting `coverageManifestBytes` is **645 bytes** and
+`stateCoverageDigest = 4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`.
+`table:pos_state` now classifies `service` in `keyColumns` (the earlier
+634-byte fixture omitted it and its hash is superseded); every `pos_state`
+DDL column appears exactly once. The full Appendix A manifest digest generated
+from the Phase 1 implementation is recorded in the Phase 1 evidence and must
+equal the digest computed from A.8/A.13; both fixtures and the full digest are
+checked by a generated comparison against their A.2/A.8 source rows and
+negative-tested for an unknown/extra/missing/duplicate entry and for any
+fixture field differing from its source row.
 
 ## Appendix B. Cleanup and retention matrix
 
@@ -3508,5 +3705,5 @@ and not finality-bounded.
 | B20 | `SlashingService.recordVote` / `deleteAttestation` (`slash` service) | `SlashingService.java:47-48,259-290,305-358` | Persists every received gossip attestation under `slash/attv_<pubkey>_<slot>_<targetEpoch>_<targetCheckpoint>`; prunes entries whose target epoch is below the node-local chain-epoch cut `max(0, chainEpoch - PRUNE_LOOKBACK_EPOCHS)` (`PRUNE_LOOKBACK_EPOCHS = 20`, `:47,297,336-347`) and trims to `MAX_VOTE_HISTORY = 4096` (`:48,352-354`); no on-ancestry owner exists for the key | **Node-local explicit exception**: `slash` is a gossip-recorded equivocation vote cache (A.3), never in the root, not imported; its delete path is local-only and must not change the root. Applied slashes remain in Include `posslash`/`posslash_ev`/`slashout`/`slashprogress` and `stake_deposits`. | Per-validator history synchronized; delete is best-effort (failures logged at debug); reset/rebuild on import; no floor/root boundary; idempotent |
 | B21 | `CasperService` `leak/pending_<epoch>` marker writes/deletes | `CasperService.java:3788,3859-3869,3882,3995,6935` | `pending_<epoch>` is written only when local finality/lookback cannot yet evaluate the leak (`:3859-3869`) and deleted when the epoch applies (`:3788,3882,3995,6935`); presence depends on the node's local deferral stage | **Node-local explicit exception**: `leak` `pending_*` is a local deferral marker (A.3), never in the root and not carried; reset on import. Include leak keys keep the R18/R15 bounds (B15). | Delete only after the epoch's deterministic leak result is durably applied; idempotent; local marker deletion cannot change the root; pending marker plus its local basis rows are retained until then |
 | B22 | `BlockStoreService` `reject` / `consensusinvalid` durable verdict caches | `BlockStoreService.java:1185-1198,1206-1268,1341-1376` | `reject` keys exact wire bytes; `consensusinvalid` keys `<blockHash>\|<prevRewardHash>\|<chainlength>` (or DAG/height fallback) with `wire=<artifactKey>;reason=<reason>`; written on invalid admission, never deleted in the tree today | **Node-local explicit exception**: both caches are invalid-block verdicts (A.3), never in the root and not imported; an invalid block is never on any confirmed ancestry so no R18 owner exists. Deterministic revalidation rejects after any local reset. Optional local bounded retention/clear-on-import is allowed and logged. | Node-local max-size/age cap optional; clearing never changes the root; deterministic revalidation must remain the authority; idempotent writes |
-| B23 | `blocks`/`txreward` R15/R20 window cleanup (new path required, none in tree today) | Planned; `DatabaseFullBlockStore.pruneBlockBytes` (B5), `PostgreSQLFullBlockStore`; `blocks`/`txreward` DDL | No current header/txreward window prune; `pruneBlockBytes` blanks bodies only for confirmed TRANSFER/BEACON; headers/`txreward` remain | Delete only `blocks` header rows and `txreward` rows with `chainlength < C.cl - W_confirmed` using the same R18/R21 + R20 predicate as the root filter, and only after the A.9 `hdrchain_anchor` / a verified fold covers the deleted range; never delete the anchor digest or anything above the boundary. Exception: none for pre-window rows | Batched/idempotent key-range deletes; missing/unreadable header keeps the row; root computation filters by window regardless of lag; must not delete headers needed by `floor_<C>`/selector/`hdrchain_anchor` verification; delete order follows R7 floor rules |
-| B24 | `snapfloor` `floor`/`journal`/`membership`/`mtree_<module>` and cross-store import recovery (R24/A.10) | Planned `pos_state` service `snapfloor` (`floor`, `journal`, `membership`, `mtree_<module>`); planned Node-local tables `snapshot_staging` (staging rows) and `snapshot_apply_state` (applied markers); `SnapshotImportStore` capability | No current `snapfloor` service, staging tables or import journal; current reset scripts stop containers/drop DB (B13) | `floor` and its `membership`/`mtree_<module>` index are never cleared by time/cleanup; only written/replaced atomically with a strictly higher verified floor (or a verified local floor, `floorSource=0`, with `snapshotId=snapshotCommitment=ZERO_HASH` and zero chunk fields) or cleared on explicit import rollback before `COMMITTED`/`ACTIVE`/operator full-DB reset. `journal` drives A.10 two-phase protocol: pre-`COMMITTED` crash discards staging (enumerated by `snapshot_staging.snapshot_id` when no durable journal) and leaves live untouched; post-`COMMITTED` crash rolls forward idempotently to `ACTIVE`; reads/duty refuse outside `ACTIVE`. `snapshot_staging` rows for a snapshot are deleted after `ACTIVE`; orphan `snapshot_id` rows are deleted by recovery; `snapshot_apply_state` markers are replaced only by a newer verified import and kept with the floor. Exception: none for live serving | All staging/swap/floor/membership/mtree/journal transitions transactional and idempotent; crash tests at every A.10 matrix point; no partial cross-store swap readable; `floor`/`floor_<C>` (`H\|` + `D\|` including `snapshotId`/`snapshotCommitment`) and `membership`/`mtree_<module>` mismatch defers/pruned; `snapfloor`, `snapshot_staging`, `snapshot_apply_state` Node-local, never in root/imported |
+| B23 | `blocks`/`txreward` R15/R20 window cleanup (new path required, none in tree today) | Planned; `DatabaseFullBlockStore.pruneBlockBytes` (B5), `PostgreSQLFullBlockStore`; `blocks`/`txreward` DDL; durable `snapfloor/hdranchain_<anchorChainlength>` record (A.10) | No current header/txreward window prune; `pruneBlockBytes` blanks bodies only for confirmed TRANSFER/BEACON; headers/`txreward` remain; no durable anchor record exists | Delete only `blocks` header rows and `txreward` rows with `chainlength < C.cl - W_confirmed` using the same R18/R21 + R20 predicate as the root filter, and only after (1) the A.9 `lookback:hdrchain` / verified fold covers the deleted range and (2) the durable `snapfloor/hdranchain_<max(0,C.cl-W_confirmed)-1>` `HeaderChainAnchor` record is committed in the core store. Write the anchor record in a durable core transaction **before** the delete transaction; never delete the anchor digest/record or anything above the boundary. Exception: none for pre-window rows | Batched/idempotent key-range deletes; missing/unreadable header keeps the row; root computation filters by window regardless of lag; missing/mismatched durable anchor refuses deletion and defers restoration (never recompute over deleted headers); must not delete headers needed by `floor_<C>`/selector/`hdrchain_anchor` verification or by a future anchor extension; delete order follows R7 floor rules; crash between root computation and anchor/floor write leaves headers plus recoverable anchor |
+| B24 | `snapfloor` `floor`/`journal`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` and cross-store import recovery (R24/A.10) | Planned `pos_state` service `snapfloor` (`floor`, `journal`, `membership`, `mtree_<module>`, `hdranchain_<anchorChainlength>`); planned Node-local tables `snapshot_staging` (staging rows) and `snapshot_apply_state` (applied markers); `SnapshotImportStore` capability | No current `snapfloor` service, staging tables or import journal; current reset scripts stop containers/drop DB (B13) | `floor` and its compact leaf-only `membership`/`mtree_<module>` index and durable `hdranchain_<n>` records are never cleared by time/cleanup; `floor`/`membership`/`mtree`/anchor records are written/replaced atomically with a strictly higher verified floor (or a verified local floor, `floorSource=0`, with `snapshotId=snapshotCommitment=ZERO_HASH` and zero chunk fields) or cleared on explicit import rollback before `COMMITTED`/`ACTIVE`/operator full-DB reset. `hdranchain_<n>` records are retained until operator reset and written before any B23 deletion they cover. `journal` drives A.10 two-phase protocol: pre-`COMMITTED` crash discards staging (enumerated by `snapshot_staging.snapshot_id` when no durable journal) and leaves live untouched; post-`COMMITTED` crash rolls forward idempotently to `ACTIVE`; reads/duty refuse outside `ACTIVE`. `snapshot_staging` rows for a snapshot are deleted after `ACTIVE`; orphan `snapshot_id` rows are deleted by recovery. `snapshot_apply_state` markers always equal the current floor identity (`snapshotId=ZERO_HASH` for `floorSource=0`) and are updated on every import or local floor advance; when no non-`ACTIVE` journal exists, marker mismatches are reconciled idempotently to the current floor (never a stale-marker fatal defer). Exception: none for live serving | All staging/swap/floor/membership/mtree/anchor/journal transitions transactional and idempotent; crash tests at every A.10 matrix point including import-then-local-floor-advance; no partial cross-store swap readable; `floor`/`floor_<C>` (`H\|` + `D\|` including `snapshotId`/`snapshotCommitment`) and `membership`/`mtree_<module>`/`hdranchain_<n>` mismatch defers/pruned; `snapfloor`, `snapshot_staging`, `snapshot_apply_state` Node-local, never in root/imported |
