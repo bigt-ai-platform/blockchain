@@ -386,6 +386,25 @@ public class BlockService {
 			if (bytes == null)
 				return Optional.empty();
 			Block block = networkParameters.getDefaultSerializer().makeBlock(bytes);
+			// R9: a Kafka record below the persisted prune/snapshot floor is a
+			// superseded replay. Treat it as delivered so the consumer commits
+			// its offset instead of retrying a pruned block forever.
+			BlockStoreInterface replayStore = null;
+			try {
+				replayStore = storeService.getStore();
+				long floor = net.bigtai.kafka.KafkaFloorReplayGuard.persistedFloor(replayStore);
+				if (net.bigtai.kafka.KafkaFloorReplayGuard.shouldSkip(block, floor)) {
+					logger.debug("addConnectedFromKafka skipping pre-floor block {} (chainlength {} below floor {})",
+							block.getHashAsString(), block.getLastMiningRewardBlock(), floor);
+					return Optional.of(block);
+				}
+			} catch (Exception ignore) {
+				// never suppress on a transient store failure
+			} finally {
+				if (replayStore != null) {
+					replayStore.close();
+				}
+			}
 			Optional<Block> added = addConnectedBlock(block, true);
 			if (added.isPresent())
 				return added;
