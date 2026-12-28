@@ -112,6 +112,16 @@ public class BlockPruneService {
             pruneStep(store, finalizedChainLength,
                     Math.max(requiredKeepChainLength(networkParameters),
                             serverConfiguration.getPruneKeepChainLength()));
+            NetworkParameters params = networkParameters != null ? networkParameters : store.getParams();
+            long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 0L;
+            if (slotsPerEpoch > 0) {
+                net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
+                        net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
+                                finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch);
+                if (windowResult.deferred()) {
+                    log.info("R20 window cleanup deferred: {}", windowResult.reason());
+                }
+            }
         } catch (Exception e) {
             log.warn("block prune pass failed: {}", e.toString());
         } finally {

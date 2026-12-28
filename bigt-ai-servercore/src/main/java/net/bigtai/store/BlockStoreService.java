@@ -4503,6 +4503,24 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		store.prunedHistoryUTXO(maxRewardblock);
 		// store.prunedPriceTicker(rewardblock.getTimeSeconds() - 30 *
 		// DaySeconds);
+		// R20/B23 + B16: after the spent-output/order cleanup has used the old
+		// header rows it resolves spender chainlengths from, remove the
+		// pre-window brfact rows (only under a covering fold/floor) and then
+		// the pre-window blocks/txreward rows (only under a verified durable
+		// HeaderChainAnchor). Bounded, idempotent, resumable per pass.
+		long slotsPerEpoch = networkParameters != null ? networkParameters.getSlotsPerEpoch() : 0L;
+		if (slotsPerEpoch > 0) {
+			try {
+				net.bigtai.server.service.HistoryWindowPruner.Result windowResult =
+						net.bigtai.server.service.HistoryWindowPruner.pruneFinalizedWindow(store,
+								finalized.getBlockHash(), finalizedChainLength, slotsPerEpoch);
+				if (windowResult.deferred()) {
+					log.info("R20 window cleanup deferred: {}", windowResult.reason());
+				}
+			} catch (net.bigtai.server.data.TransientCheckException deferred) {
+				log.warn("R20 window cleanup deferred: {}", deferred.getMessage());
+			}
+		}
 
 	}
 

@@ -914,6 +914,33 @@ class SnapshotSyncServiceTest {
         assertNoImport(brush);
     }
 
+    @Test
+    void transportTimeoutDefersWithNoWrites() {
+        Fixture fx = new Fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore store = new FakeStore("core");
+        SnapshotImportCoordinator coordinator =
+                new SnapshotImportCoordinator(core, List.of(store));
+        SnapshotSyncService.Transport failing = (command, requestBytes) -> {
+            throw new SnapshotP2PSyncTransport.SnapshotTimeoutException(
+                    "snapshot request " + command.wireName + " timed out");
+        };
+        SnapshotSyncService service =
+                new SnapshotSyncService(failing, fx.defaultConfig(), coordinator);
+
+        SnapshotSyncService.Result result = service.sync(CURRENT_SLOT);
+
+        assertEquals(SnapshotSyncService.Outcome.DEFERRED, result.outcome());
+        assertTrue(result.reason().contains("timed out"), result.reason());
+        assertEquals(0, core.completionWrites);
+        assertEquals(0, store.stageCalls);
+        assertEquals(0, store.swapCalls);
+        assertEquals(0, store.liveDomains());
+        assertNull(core.floor);
+        assertNull(store.marker);
+        assertFalse(store.hasStaging());
+    }
+
     // ------------------------------------------------------------------
     // SnapshotServingSource caps and rejection codes
     // ------------------------------------------------------------------

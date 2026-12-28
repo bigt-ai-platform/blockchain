@@ -218,6 +218,22 @@ public abstract class AbstractStreamHandler {
     protected abstract void process(KStream<String, byte[]> stream);
 
     /**
+     * Pre-start hook invoked after the Streams configuration is assembled and
+     * before the client is created. Returning {@code false} aborts this start
+     * attempt (the starter/watchdog retries later). Default: allow start.
+     *
+     * <p>{@code auto.offset.reset=earliest} stays configured: when no validated
+     * floor mapping is available the deterministic chainlength/offset replay
+     * guards suppress pre-floor records instead of the consumer failing to
+     * start; when a mapping IS available the handler sets the group offsets at
+     * or above the floor so {@code earliest} never replays pre-floor history.</p>
+     */
+    protected boolean beforeStreamStart(Properties props, String bootstrapServers,
+            String applicationId) {
+        return true;
+    }
+
+    /**
      * True when the record's key is stamped with a foreign chain id
      * ("chainId:payload-key", see KafkaMessageProducer.send). Such records are
      * skipped: one shared broker must never leak another chain's blocks/txs/
@@ -348,12 +364,13 @@ public abstract class AbstractStreamHandler {
         // topics and silently diverge. Refuse to start while another live
         // member owns this group id; the starter thread retries, so a node's
         // own crash-restart stale member clears within the session timeout.
-        if (applicationIdInUse(getApplicationId(), bs)) {
+        String applicationId = getApplicationId();
+        if (applicationIdInUse(applicationId, bs)) {
             return;
         }
         log.info("Starting Kafka stream handler: {} topic={}", getClass().getSimpleName(), topic());
         Properties props = new Properties();
-        props.put(StreamsConfig.APPLICATION_ID_CONFIG, getApplicationId());
+        props.put(StreamsConfig.APPLICATION_ID_CONFIG, applicationId);
         props.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, bs);
         props.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG,
                 "org.apache.kafka.common.serialization.Serdes$StringSerde");
@@ -393,6 +410,17 @@ public abstract class AbstractStreamHandler {
         // s1001 outage, group lag climbing, chain surviving on P2P only).
         props.put("consumer.max.poll.interval.ms", "900000");
         props.put("consumer.max.poll.records", "25");
+
+        // R9 floor-aligned consumer-group offset bootstrap runs after the
+        // config is built and before any client is created. The default hook
+        // is a no-op (auto.offset.reset=earliest + replay guard remain the
+        // safe fallback); BlockStreamHandler overrides it to seek/reset the
+        // block group to the persisted floor mapping and refuse on mismatch.
+        if (!beforeStreamStart(props, bs, applicationId)) {
+            log.warn("Kafka stream handler {} start aborted by pre-start hook",
+                    getClass().getSimpleName());
+            return;
+        }
 
         StreamsBuilder builder = new StreamsBuilder();
         try {

@@ -46,6 +46,41 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     @Autowired
     BlockService blockService;
 
+    /**
+     * Node-local observer of consumed Kafka positions used to bind the
+     * partition/offset corresponding to a completed floor (R9). Optional so
+     * hermetic unit tests can run without a tracker; when absent the marker
+     * stays unbound and ingest falls back to the chainlength replay guard.
+     */
+    @Autowired(required = false)
+    net.bigtai.store.KafkaFloorOffsetTracker floorOffsetTracker;
+
+    /** Node-local store used by the startup floor-offset bootstrap (optional in tests). */
+    @Autowired(required = false)
+    net.bigtai.server.service.StoreService storeService;
+
+    private volatile KafkaFloorOffsetBootstrap.Policy bootstrapPolicy =
+            KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
+
+    // Test seams for the startup bootstrap (no real broker required).
+    net.bigtai.store.BlockStoreInterface bootstrapStore;
+    KafkaFloorOffsetBootstrap.OffsetAdmin bootstrapAdmin;
+    KafkaFloorOffsetBootstrap.PositionSeeker bootstrapSeeker;
+    /** Test seam: derive a block's reward chainlength without real serialization. */
+    java.util.function.ToLongFunction<byte[]> chainlengthObserverParser;
+
+    /** Test seam: inject bootstrap fakes/policy directly. */
+    void setBootstrapSeams(net.bigtai.store.BlockStoreInterface store,
+            KafkaFloorOffsetBootstrap.OffsetAdmin admin,
+            KafkaFloorOffsetBootstrap.PositionSeeker seeker,
+            KafkaFloorOffsetBootstrap.Policy policy) {
+        this.bootstrapStore = store;
+        this.bootstrapAdmin = admin;
+        this.bootstrapSeeker = seeker;
+        this.bootstrapPolicy = policy == null
+                ? KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR : policy;
+    }
+
     private final ConcurrentLinkedQueue<RetryEntry> retryQueue = new ConcurrentLinkedQueue<>();
     private final java.util.concurrent.atomic.AtomicLong retryBytes =
             new java.util.concurrent.atomic.AtomicLong();
@@ -58,6 +93,24 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     /** Test seam: a smaller byte budget keeps the bound check cheap to exercise. */
     BlockStreamHandler(long retryMaxBytes) {
         this.retryMaxBytes = retryMaxBytes;
+    }
+
+    /** Package-private view of a buffered record's preserved Kafka position. */
+    record RetryPosition(String keyHex, int partition, long offset) {
+    }
+
+    /** Positions currently buffered (tests/diagnostics). */
+    java.util.List<RetryPosition> retryPositions() {
+        java.util.List<RetryPosition> out = new java.util.ArrayList<>();
+        for (RetryEntry e : retryQueue) {
+            out.add(new RetryPosition(e.keyHex, e.partition, e.offset));
+        }
+        return out;
+    }
+
+    /** Test seam: install the floor-offset tracker without Spring. */
+    void setFloorOffsetTracker(net.bigtai.store.KafkaFloorOffsetTracker tracker) {
+        this.floorOffsetTracker = tracker;
     }
 
     /** Buffered failed ingest with its attempt counter. */
@@ -81,6 +134,71 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     @Override
     protected String topic() {
         return kafkaConfiguration.getBlockTopic();
+    }
+
+    /**
+     * R9 startup Kafka offset bootstrap: before the block consumer group starts,
+     * align its committed offsets with the persisted floor marker so a new or
+     * lagging group cannot replay pre-floor records into a pruned store.
+     */
+    @Override
+    protected boolean beforeStreamStart(java.util.Properties props, String bootstrapServers,
+            String applicationId) {
+        return bootstrapFloorOffsets(bootstrapServers, applicationId);
+    }
+
+    boolean bootstrapFloorOffsets(String bootstrapServers, String applicationId) {
+        net.bigtai.store.BlockStoreInterface store = bootstrapStore;
+        boolean ownedStore = false;
+        KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin ownedAdmin = null;
+        try {
+            if (store == null) {
+                if (storeService == null) {
+                    return true;
+                }
+                store = storeService.getStore();
+                ownedStore = true;
+            }
+            KafkaFloorOffsetBootstrap.OffsetAdmin admin = bootstrapAdmin;
+            if (admin == null) {
+                ownedAdmin = new KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin(
+                        bootstrapServers, topic());
+                admin = ownedAdmin;
+            }
+            KafkaFloorOffsetBootstrap.Result result = KafkaFloorOffsetBootstrap.bootstrap(
+                    store, topic(), applicationId, admin, bootstrapSeeker, bootstrapPolicy);
+            if (result.refused()) {
+                log.error("{}: aborting block-stream start: {}", getClass().getSimpleName(),
+                        result.reason());
+                return false;
+            }
+            if (result.changedOffsets()) {
+                log.warn("{}: applied {} Kafka floor offset bootstrap action(s)",
+                        getClass().getSimpleName(), result.actions().size());
+            }
+            return true;
+        } catch (Exception e) {
+            // Broker/admin unavailable: keep auto.offset.reset=earliest and rely
+            // on the deterministic chainlength/offset replay guards.
+            log.warn("{}: Kafka floor offset bootstrap skipped: {}",
+                    getClass().getSimpleName(), e.toString());
+            return true;
+        } finally {
+            if (ownedAdmin != null) {
+                try {
+                    ownedAdmin.close();
+                } catch (Exception ignore) {
+                    // best effort
+                }
+            }
+            if (ownedStore && store != null) {
+                try {
+                    store.close();
+                } catch (Exception ignore) {
+                    // best effort
+                }
+            }
+        }
     }
 
     @Override
@@ -116,7 +234,34 @@ public class BlockStreamHandler extends AbstractStreamHandler {
         startReplayLoop();
     }
 
-    private void handleRecord(String key, byte[] bytes, int partition, long offset) {
+    /**
+     * Records the consumed record's Kafka position (partition, offset) and
+     * block chainlength so a later floor completion can bind the deterministic
+     * offset mapping. Never throws; parse failures simply skip the observation
+     * and leave the marker unbound.
+     */
+    private void observePosition(byte[] bytes, int partition, long offset) {
+        net.bigtai.store.KafkaFloorOffsetTracker tracker = this.floorOffsetTracker;
+        if (tracker == null || partition < 0 || offset < 0L || bytes == null) {
+            return;
+        }
+        try {
+            long chainlength;
+            java.util.function.ToLongFunction<byte[]> parser = chainlengthObserverParser;
+            if (parser != null) {
+                chainlength = parser.applyAsLong(bytes);
+            } else {
+                net.bigtai.core.Block block =
+                        networkParameters.getDefaultSerializer().makeBlock(bytes);
+                chainlength = block.getLastMiningRewardBlock();
+            }
+            tracker.record(partition, offset, chainlength);
+        } catch (Throwable ignore) {
+            // unparseable/unsupported record: leave unbound rather than guess
+        }
+    }
+
+    void handleRecord(String key, byte[] bytes, int partition, long offset) {
         if (foreignChainRecord(key))
             return;
         if (!recordWithinBound(bytes)) {
@@ -124,6 +269,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                     bytes == null ? -1 : bytes.length);
             return;
         }
+        observePosition(bytes, partition, offset);
         try {
             String payloadKey = recordKey(key);
             if (!blockService.addConnectedFromKafka(payloadKey.getBytes(), bytes, partition, offset)
@@ -151,6 +297,9 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     }
 
     private void enqueueRetry(String key, byte[] bytes, int partition, long offset) {
+        // Preserve the source partition/offset through the retry buffer so a
+        // replay still binds the same floor mapping (R9).
+        observePosition(bytes, partition, offset);
         if (key == null || !recordWithinBound(bytes)) {
             log.warn("retry buffer: refusing out-of-bounds block record ({})",
                     bytes == null ? -1 : bytes.length);
@@ -212,6 +361,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                     RetryEntry entry = it.next();
                     attempted++;
                     entry.attempts++;
+                    observePosition(entry.bytes, entry.partition, entry.offset);
                     if (blockService.addConnectedFromKafka(entry.key, entry.bytes,
                             entry.partition, entry.offset).isPresent()) {
                         it.remove();

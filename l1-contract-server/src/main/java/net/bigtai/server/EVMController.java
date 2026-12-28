@@ -14,7 +14,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import net.bigtai.evm.EVMLog;
 import net.bigtai.evm.EVMTxReceipt;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.layer1.service.EVMQueryService;
+import net.bigtai.response.ErrorResponse;
+import net.bigtai.server.data.TransientCheckException;
 
 /**
  * EVM RPC endpoints for the Layer-1 contract chain. JSON-RPC-style:
@@ -39,12 +42,17 @@ public class EVMController {
 		String method = (String) request.get("method");
 		List<Object> params = request.get("params") == null ? List.of() : (List<Object>) request.get("params");
 		Map<String, Object> result = new HashMap<>();
-		String error = null;
+		Object error = null;
 		try {
 			Object value = dispatch(method, params);
 			result.put("result", value);
+		} catch (PrunedHistoryException e) {
+			error = rpcError(ErrorResponse.PRUNED_HISTORY, e.getMessage());
+		} catch (TransientCheckException e) {
+			error = rpcError(ErrorResponse.HISTORY_DEFERRED,
+					"history deferred: " + e.getMessage());
 		} catch (Exception e) {
-			error = e.getMessage();
+			error = rpcError(100, e.getMessage());
 		}
 		result.put("jsonrpc", "2.0");
 		result.put("id", request.get("id"));
@@ -52,6 +60,13 @@ public class EVMController {
 			result.put("error", error);
 		}
 		return result;
+	}
+
+	private static Map<String, Object> rpcError(int code, String message) {
+		Map<String, Object> error = new HashMap<>();
+		error.put("code", code);
+		error.put("message", message);
+		return error;
 	}
 
 	private Object dispatch(String method, List<Object> params) throws Exception {

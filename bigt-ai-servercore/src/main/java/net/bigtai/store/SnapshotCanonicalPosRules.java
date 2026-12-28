@@ -758,6 +758,80 @@ final class SnapshotCanonicalPosRules {
         return best != null && best.equals(container) ? Result.included() : Result.excluded();
     }
 
+    /**
+     * A.7 deterministic key binding for {@code slashout}/{@code slashprogress}:
+     * when the key carries an explicit confirming-anchor hash, that anchor must
+     * agree with the ancestry fold's confirming beacon for the slashing block
+     * when one is known. The two key blocks' ancestry membership itself is
+     * checked by the caller before this runs.
+     */
+    Result slashKeyBinding(Sha256Hash slashing, Sha256Hash anchor) {
+        if (slashing == null) {
+            return Result.deferred("slashout-missing-slashing-block");
+        }
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return Result.deferred("slashout-ancestry-unavailable:" + foldDeferReason());
+        }
+        if (anchor != null) {
+            Sha256Hash confirming = fold.confirmingBeacons().get(slashing);
+            if (confirming != null && !confirming.equals(anchor)) {
+                return Result.excluded(); // anchor is not the branch's confirming beacon
+            }
+        }
+        return Result.included();
+    }
+
+    /**
+     * A.7 deterministic applied/noop check for a {@code slashout} row whose key
+     * blocks are on {@code ancestry(C)}.
+     *
+     * <p>The rich outcome values (seized/penalty/mint fields) are written by
+     * the slashing apply path and cannot be replayed here without the full
+     * stake/bond state; they remain bound by the value's slashing-block field
+     * and the key's ancestry position. What is provable deterministically from
+     * the fold is: (a) the key's confirming-anchor binding, (b) an applied
+     * outcome's pubkey agrees with the slashing block's recorded action fact,
+     * and (c) a container that is superseded by a better on-ancestry container
+     * for the same evidence is a deterministic no-op, so an {@code applied}
+     * value for it is excluded. Missing block bodies defers (never fabricates).</p>
+     */
+    Result slashOutcome(Sha256Hash slashing, Sha256Hash anchor, String status, String pubkeyHex) {
+        Result binding = slashKeyBinding(slashing, anchor);
+        if (!binding.include()) {
+            return binding;
+        }
+        Block body;
+        try {
+            body = readBlock(slashing);
+        } catch (TransientCheckException e) {
+            return Result.deferred("slashout-slashing-body:" + e.getMessage());
+        }
+        if (body == null) {
+            return Result.deferred("slashout-slashing-body-missing:" + slashing);
+        }
+        ActionFact af = readActionFact(slashing);
+        if ("applied".equals(status) && af != null && af.kind() == 'L' && af.pubkey() != null
+                && pubkeyHex != null
+                && !normalizeHex(pubkeyHex).equals(hex(af.pubkey()))) {
+            return Result.excluded(); // applied outcome names another validator
+        }
+        Sha256Hash evidence;
+        try {
+            evidence = StakeService.evidenceHashOfBlock(body, store);
+        } catch (RuntimeException e) {
+            evidence = null;
+        }
+        if (evidence != null) {
+            SlashingScan scan = slashingScan();
+            Sha256Hash best = scan.bestByEvidence().get(hex(evidence));
+            if (best != null && !best.equals(slashing) && "applied".equals(status)) {
+                return Result.excluded(); // superseded container is a deterministic noop
+            }
+        }
+        return Result.included();
+    }
+
     private synchronized SlashingScan slashingScan() {
         if (slashingScanResolved) {
             return slashingScan;

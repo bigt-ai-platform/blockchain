@@ -21,7 +21,9 @@ import net.bigtai.evm.MinimalEVMInterpreter;
 import net.bigtai.evm.Word;
 import net.bigtai.evm.WorldState;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.server.service.PrunedHistoryContract;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
@@ -112,11 +114,19 @@ public class EVMQueryService {
 		return hex(res.getReturnData());
 	}
 
-	public EVMTxReceipt getReceipt(String contractTokenid, String evmBlockHashHex) throws BlockStoreException {
+	public EVMTxReceipt getReceipt(String contractTokenid, String evmBlockHashHex)
+			throws BlockStoreException, PrunedHistoryException {
 		BlockStoreInterface store = storeService.getStore();
 		try {
-			byte[] receiptBytes = ContractBlockStore.of(store).getEVMReceipt(Sha256Hash.wrap(evmBlockHashHex));
-			return receiptBytes == null ? null : EVMTxReceipt.parse(receiptBytes);
+			Sha256Hash blockHash = Sha256Hash.wrap(evmBlockHashHex);
+			byte[] receiptBytes = ContractBlockStore.of(store).getEVMReceipt(blockHash);
+			if (receiptBytes == null) {
+				// R10/Phase 3a: distinguish a pruned block's missing receipt
+				// from an ordinary absent receipt instead of returning null.
+				PrunedHistoryContract.assertBlockReadable(store, blockHash, "receipt");
+				return null;
+			}
+			return EVMTxReceipt.parse(receiptBytes);
 		} finally {
 			store.close();
 		}

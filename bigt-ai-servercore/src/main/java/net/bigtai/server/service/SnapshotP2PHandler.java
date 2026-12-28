@@ -35,6 +35,7 @@ public final class SnapshotP2PHandler implements SnapshotTransport {
     private final Map<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
     private volatile SnapshotServingSource source;
     private volatile SnapshotVoteCollector voteCollector;
+    private volatile SnapshotLiveReadiness readiness;
 
     public SnapshotP2PHandler(SnapshotServingSource source,
             SnapshotVoteCollector voteCollector) {
@@ -68,10 +69,21 @@ public final class SnapshotP2PHandler implements SnapshotTransport {
         return voteCollector;
     }
 
+    /** Optional live readiness gate (journal PREPARED/COMMITTED or rebuild). */
+    public void setReadiness(SnapshotLiveReadiness readiness) {
+        this.readiness = readiness;
+    }
+
+    public SnapshotLiveReadiness readiness() {
+        return readiness;
+    }
+
     /** True only when a verified snapshot source is installed/indexed. */
     @Override
     public boolean servingSnapshot() {
-        return source != null;
+        SnapshotLiveReadiness gate = this.readiness;
+        return source != null && (gate == null
+                || gate.isReady(SnapshotLiveReadiness.Operation.SERVING));
     }
 
     @Override
@@ -95,6 +107,17 @@ public final class SnapshotP2PHandler implements SnapshotTransport {
         if (!allowPeer(request.peer())) {
             return reject(payload, request.requestId(), SnapshotWireCodec.CODE_RATE_LIMITED,
                     "snapshot request rate limit exceeded");
+        }
+        SnapshotLiveReadiness gate = this.readiness;
+        if (gate != null) {
+            SnapshotLiveReadiness.Operation operation = command == Command.SNAPVOTE
+                    ? SnapshotLiveReadiness.Operation.READS
+                    : SnapshotLiveReadiness.Operation.SERVING;
+            String reason = gate.notReadyReason(operation);
+            if (reason != null) {
+                return reject(payload, request.requestId(), SnapshotWireCodec.CODE_UNAVAILABLE,
+                        "snapshot serving not ready: " + reason);
+            }
         }
         if (command == Command.SNAPOFF) {
             return reject(payload, request.requestId(),

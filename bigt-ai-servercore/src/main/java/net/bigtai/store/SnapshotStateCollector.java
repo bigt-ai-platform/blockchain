@@ -887,6 +887,8 @@ public final class SnapshotStateCollector {
             return ctx.slashOutcomeLoad;
         }
         if (posSnap != null && posSnap.present) {
+            StateRows.Column keyCol = snap_keyColumn(posSnap);
+            StateRows.Column valueCol = posSnap.includedColumns.get(0);
             for (Row row : posSnap.rows) {
                 RowView rv = new RowView(posSnap, row);
                 String service = asString(rv.key("service"));
@@ -894,77 +896,82 @@ public final class SnapshotStateCollector {
                 if (!"slashout".equals(service) || key == null) {
                     continue;
                 }
-                String[] parts = key.split("\\|", -1);
-                if (parts.length > 2) {
-                    throw new FailClosedException("malformed slashout key " + key);
-                }
-                Sha256Hash slashing;
-                Sha256Hash anchor = null;
-                if (parts.length == 2) {
-                    anchor = parseHashHex(parts[0]);
-                    slashing = parseHashHex(parts[1]);
-                } else {
-                    slashing = parseHashHex(parts[0]);
-                }
-                if (slashing == null || (parts.length == 2 && anchor == null)) {
-                    throw new FailClosedException("malformed slashout key " + key);
-                }
-                OwnerDecision slashDecision = ctx.ancestry.ownerDecision(slashing);
-                if (slashDecision != OwnerDecision.ON_ANCESTRY) {
-                    if (slashDecision == OwnerDecision.DEFER
-                            || slashDecision == OwnerDecision.FLOOR_BASELINE) {
-                        complete = false;
-                        reason = "slashout-slash-ancestry-deferred";
-                    }
+                SlashKey slashKey = parseSlashKey(key);
+                OwnerDecision slashDecision = ctx.ancestry.ownerDecision(slashKey.slashing());
+                OwnerDecision anchorDecision = slashKey.anchor() == null
+                        ? OwnerDecision.ON_ANCESTRY
+                        : ctx.ancestry.ownerDecision(slashKey.anchor());
+                if (slashDecision == OwnerDecision.NOT_ON_ANCESTRY
+                        || anchorDecision == OwnerDecision.NOT_ON_ANCESTRY) {
                     continue;
                 }
-                if (anchor != null) {
-                    OwnerDecision anchorDecision = ctx.ancestry.ownerDecision(anchor);
-                    if (anchorDecision != OwnerDecision.ON_ANCESTRY) {
-                        if (anchorDecision == OwnerDecision.DEFER
-                                || anchorDecision == OwnerDecision.FLOOR_BASELINE) {
-                            complete = false;
-                            reason = "slashout-anchor-ancestry-deferred";
-                        }
-                        continue;
-                    }
+                if (slashDecision == OwnerDecision.DEFER
+                        || anchorDecision == OwnerDecision.DEFER) {
+                    complete = false;
+                    reason = "slashout-ancestry-deferred";
+                    continue;
                 }
                 byte[] value = asBytes(rv.inc("value"));
                 if (value == null) {
                     continue;
                 }
-                String text = new String(value, StandardCharsets.UTF_8);
-                String[] p = text.split("\\|", -1);
-                if (p.length < 20
-                        || (!"applied".equals(p[0]) && !"noop".equals(p[0]))) {
-                    throw new FailClosedException("malformed slashout value for " + key);
-                }
-                Sha256Hash namedSlash = parseHashHex(p[19]);
-                if (namedSlash == null || !namedSlash.equals(slashing)) {
-                    throw new FailClosedException("slashout value block disagrees with key "
-                            + key);
-                }
-                if (!"applied".equals(p[0])) {
+                boolean floorBaseline = slashDecision == OwnerDecision.FLOOR_BASELINE
+                        || anchorDecision == OwnerDecision.FLOOR_BASELINE;
+                boolean allFloor = slashDecision == OwnerDecision.FLOOR_BASELINE
+                        && (slashKey.anchor() == null
+                                || anchorDecision == OwnerDecision.FLOOR_BASELINE);
+                if (floorBaseline && !allFloor) {
+                    complete = false;
+                    reason = "slashout-mixed-floor-position";
                     continue;
                 }
-                try {
-                    BigInteger seized = new BigInteger(p[10]);
-                    BigInteger penalty = new BigInteger(p[11]);
-                    long withdrawable = Long.parseLong(p[15]);
-                    String mint = p[18] == null || "-".equals(p[18]) || p[18].isEmpty() ? null
-                            : normalizeHashHex(p[18]);
-                    String slashBlock = hashHex(slashing);
-                    if (mint == null) {
+                if (floorBaseline) {
+                    // A below-floor slashout row is canonical only when the
+                    // verified floor membership image authenticates its exact
+                    // leaf (key + full outcome value).
+                    StateTree.Leaf leaf = StateRows.rowLeaf("pos_state:slashout",
+                            List.of(keyCol), List.of(key),
+                            List.of(valueCol), List.of((Object) value));
+                    FloorCheck fc = ctx.floorCheck("stake", leaf);
+                    if (fc == FloorCheck.EXCLUDE) {
                         continue;
                     }
-                    if (seized.subtract(penalty).signum() <= 0) {
+                    if (fc == FloorCheck.DEFER) {
+                        complete = false;
+                        reason = "slashout-floor-value-mismatch";
                         continue;
                     }
-                    bySlash.computeIfAbsent(slashBlock, k -> new ArrayList<>())
-                            .add(new SlashOutcomeInfo(mint, slashBlock, withdrawable));
-                } catch (RuntimeException e) {
-                    throw new FailClosedException("malformed slashout value for " + key, e);
                 }
+                ParsedSlashOutcome parsed = parseSlashOutcomeValue(key, slashKey.slashing(), value);
+                if (parsed == null || "__mismatch__".equals(parsed.status())) {
+                    continue;
+                }
+                if (!"applied".equals(parsed.status())) {
+                    continue;
+                }
+                if (!floorBaseline) {
+                    SnapshotCanonicalPosRules.Result canonical = ctx.posRules.slashOutcome(
+                            slashKey.slashing(), slashKey.anchor(), parsed.status(),
+                            parsed.pubkeyHex());
+                    if (canonical.defer()) {
+                        complete = false;
+                        reason = "slashout-canonical-" + canonical.reason();
+                        continue;
+                    }
+                    if (!canonical.include()) {
+                        continue;
+                    }
+                }
+                if (parsed.mintTxHash() == null) {
+                    continue;
+                }
+                if (parsed.seized().subtract(parsed.penalty()).signum() <= 0) {
+                    continue;
+                }
+                String slashBlock = hashHex(slashKey.slashing());
+                bySlash.computeIfAbsent(slashBlock, k -> new ArrayList<>())
+                        .add(new SlashOutcomeInfo(parsed.mintTxHash(), slashBlock,
+                                parsed.withdrawableEpoch()));
             }
         }
         ctx.slashOutcomeLoad = new SlashOutcomeLoad(complete, reason, bySlash);
@@ -1332,7 +1339,7 @@ public final class SnapshotStateCollector {
             case "posslash_ev" -> posRuleDecision(ctx, ctx.posRules.posSlashEv(key, value));
             case "posslash", "posexit" -> posRuleDecision(ctx,
                     ctx.posRules.slashOrExit(name, key, value, legacyStateFor(key, legacyBranchStates)));
-            case "slashout", "slashprogress" -> toRowDecision(slashOutcomeRow(ctx, name, key, value));
+            case "slashout", "slashprogress" -> slashOutcomeRowDecision(ctx, name, key, value);
             case "slotmap" -> toRowDecision(slotmapRow(ctx, key, value));
             case "stakeact", "stakeconf" -> toRowDecision(stakeLedgerRow(ctx, key));
             case "pospreimg" -> toRowDecision(ownerHashRow(ctx, parseHashHex(key)));
@@ -1481,8 +1488,10 @@ public final class SnapshotStateCollector {
         return d;
     }
 
-    private static ServiceDecision slashOutcomeRow(Context ctx, String service, String key,
-            byte[] value) {
+    private record SlashKey(Sha256Hash anchor, Sha256Hash slashing) {
+    }
+
+    private static SlashKey parseSlashKey(String key) {
         String[] parts = key.split("\\|", -1);
         if (parts.length > 2) {
             throw new FailClosedException("malformed slashout/slashprogress key " + key);
@@ -1498,42 +1507,162 @@ public final class SnapshotStateCollector {
         if (slashing == null || (parts.length == 2 && anchor == null)) {
             throw new FailClosedException("malformed slashout/slashprogress key " + key);
         }
-        ServiceDecision d = checkAncestry(ctx, slashing);
-        if (anchor != null) {
-            d = combine(d, checkAncestry(ctx, anchor));
+        return new SlashKey(anchor, slashing);
+    }
+
+    private record ParsedSlashOutcome(String status, String pubkeyHex, BigInteger seized,
+            BigInteger penalty, boolean minted, long burnPosition, long confirmingPosition,
+            long withdrawableEpoch, String mintTxHash, Sha256Hash slashBlock) {
+    }
+
+    /**
+     * Strict shape parse for a {@code slashout} value. Returns null when no
+     * value is stored (the caller treats that as unclassifiable). The rich
+     * fields are validated for canonical shape; the outcome itself is bound to
+     * the key's slashing block separately.
+     */
+    private static ParsedSlashOutcome parseSlashOutcomeValue(String key, Sha256Hash expectedSlash,
+            byte[] value) {
+        if (value == null) {
+            return null;
         }
-        if (d != ServiceDecision.INCLUDE) {
-            return d;
+        String[] p = new String(value, StandardCharsets.UTF_8).split("\\|", -1);
+        if (p.length < 20 || (!"applied".equals(p[0]) && !"noop".equals(p[0]))) {
+            throw new FailClosedException("malformed slashout value for " + key);
         }
-        if ("slashout".equals(service) && value != null) {
-            String[] p = new String(value, StandardCharsets.UTF_8).split("\\|", -1);
-            if (p.length < 20
-                    || (!"applied".equals(p[0]) && !"noop".equals(p[0]))) {
-                throw new FailClosedException("malformed slashout value for " + key);
+        Sha256Hash namedSlash = parseHashHex(p[19]);
+        if (namedSlash == null) {
+            throw new FailClosedException("malformed slashout block hash for " + key);
+        }
+        String pubkeyHex = null;
+        if (!"-".equals(p[1]) && !p[1].isEmpty()) {
+            if (!isHexString(p[1])) {
+                throw new FailClosedException("malformed slashout pubkey for " + key);
             }
-            Sha256Hash namedSlash = parseHashHex(p[19]);
-            if (namedSlash == null) {
-                throw new FailClosedException("malformed slashout block hash for " + key);
+            pubkeyHex = p[1].toLowerCase(Locale.ROOT);
+        }
+        if ("applied".equals(p[0]) && pubkeyHex == null) {
+            throw new FailClosedException("applied slashout missing pubkey for " + key);
+        }
+        BigInteger seized;
+        BigInteger penalty;
+        long withdrawable;
+        try {
+            new BigInteger(p[3]);
+            new BigInteger(p[10]);
+            new BigInteger(p[11]);
+            if (!"-".equals(p[16]) && !p[16].isEmpty()) {
+                new BigInteger(p[16]);
             }
-            if (!namedSlash.equals(slashing)) {
-                return ServiceDecision.EXCLUDE; // value names a different slashing block
+            if (!"-".equals(p[17]) && !p[17].isEmpty()) {
+                new BigInteger(p[17]);
             }
-        } else if ("slashprogress".equals(service) && value != null) {
-            String[] p = new String(value, StandardCharsets.UTF_8).split("\\|", -1);
-            if (p.length != 3) {
-                throw new FailClosedException("malformed slashprogress value for " + key);
+            Long.parseLong(p[5]);
+            Long.parseLong(p[6]);
+            Long.parseLong(p[13]);
+            Long.parseLong(p[14]);
+            seized = new BigInteger(p[10]);
+            penalty = new BigInteger(p[11]);
+            withdrawable = Long.parseLong(p[15]);
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed slashout numeric field for " + key, e);
+        }
+        if (!"true".equals(p[7]) && !"false".equals(p[7])
+                || !"true".equals(p[8]) && !"false".equals(p[8])
+                || !"true".equals(p[12]) && !"false".equals(p[12])) {
+            throw new FailClosedException("malformed slashout flag for " + key);
+        }
+        String mintTx = null;
+        if (!"-".equals(p[18]) && !p[18].isEmpty()) {
+            if (parseHashHex(p[18]) == null) {
+                throw new FailClosedException("malformed slashout mint tx for " + key);
             }
-            try {
-                new BigInteger(p[0]);
-                new BigInteger(p[1]);
-            } catch (NumberFormatException e) {
-                throw new FailClosedException("malformed slashprogress amount for " + key, e);
+            mintTx = p[18].toLowerCase(Locale.ROOT);
+        }
+        if (expectedSlash != null && !namedSlash.equals(expectedSlash)) {
+            return new ParsedSlashOutcome("__mismatch__", pubkeyHex, seized, penalty,
+                    Boolean.parseBoolean(p[12]), Long.parseLong(p[13]), Long.parseLong(p[14]),
+                    withdrawable, mintTx, namedSlash);
+        }
+        return new ParsedSlashOutcome(p[0], pubkeyHex, seized, penalty,
+                Boolean.parseBoolean(p[12]), Long.parseLong(p[13]), Long.parseLong(p[14]),
+                withdrawable, mintTx, namedSlash);
+    }
+
+    private static void validateSlashProgressValue(String key, byte[] value) {
+        if (value == null) {
+            return;
+        }
+        String[] p = new String(value, StandardCharsets.UTF_8).split("\\|", -1);
+        if (p.length != 3) {
+            throw new FailClosedException("malformed slashprogress value for " + key);
+        }
+        try {
+            BigInteger seized = new BigInteger(p[0]);
+            BigInteger penalty = new BigInteger(p[1]);
+            if (seized.signum() < 0 || penalty.signum() < 0) {
+                throw new FailClosedException("negative slashprogress amount for " + key);
             }
-            if (!"true".equals(p[2]) && !"false".equals(p[2])) {
-                throw new FailClosedException("malformed slashprogress minted flag for " + key);
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed slashprogress amount for " + key, e);
+        }
+        if (!"true".equals(p[2]) && !"false".equals(p[2])) {
+            throw new FailClosedException("malformed slashprogress minted flag for " + key);
+        }
+    }
+
+    private static RowDecision slashOutcomeRowDecision(Context ctx, String service, String key,
+            byte[] value) {
+        SlashKey parsed = parseSlashKey(key);
+        SlashKey slashKey = parsed;
+        OwnerDecision slashOwner = ctx.ancestry.ownerDecision(slashKey.slashing());
+        OwnerDecision anchorOwner = slashKey.anchor() == null
+                ? OwnerDecision.ON_ANCESTRY : ctx.ancestry.ownerDecision(slashKey.anchor());
+        if (slashOwner == OwnerDecision.NOT_ON_ANCESTRY
+                || anchorOwner == OwnerDecision.NOT_ON_ANCESTRY) {
+            return RowDecision.EXCLUDE;
+        }
+        if (slashOwner == OwnerDecision.DEFER || anchorOwner == OwnerDecision.DEFER) {
+            ctx.noteDefer(service + "-key-ancestry-deferred");
+            return RowDecision.DEFER;
+        }
+        boolean anyFloor = slashOwner == OwnerDecision.FLOOR_BASELINE
+                || anchorOwner == OwnerDecision.FLOOR_BASELINE;
+        boolean allFloor = slashOwner == OwnerDecision.FLOOR_BASELINE
+                && (slashKey.anchor() == null || anchorOwner == OwnerDecision.FLOOR_BASELINE);
+        if (anyFloor && !allFloor) {
+            ctx.noteDefer(service + "-mixed-floor-position");
+            return RowDecision.DEFER;
+        }
+
+        if ("slashout".equals(service)) {
+            ParsedSlashOutcome outcome = parseSlashOutcomeValue(key, slashKey.slashing(), value);
+            if (outcome != null) {
+                if ("__mismatch__".equals(outcome.status())) {
+                    return RowDecision.EXCLUDE; // value names a different slashing block
+                }
+                if (!allFloor) {
+                    SnapshotCanonicalPosRules.Result canonical = ctx.posRules.slashOutcome(
+                            slashKey.slashing(), slashKey.anchor(), outcome.status(),
+                            outcome.pubkeyHex());
+                    RowDecision ruled = posRuleDecision(ctx, canonical);
+                    if (ruled != RowDecision.INCLUDE) {
+                        return ruled;
+                    }
+                }
+            }
+        } else {
+            validateSlashProgressValue(key, value);
+            if (!allFloor) {
+                SnapshotCanonicalPosRules.Result binding = ctx.posRules.slashKeyBinding(
+                        slashKey.slashing(), slashKey.anchor());
+                RowDecision ruled = posRuleDecision(ctx, binding);
+                if (ruled != RowDecision.INCLUDE) {
+                    return ruled;
+                }
             }
         }
-        return d;
+        return allFloor ? RowDecision.FLOOR : RowDecision.INCLUDE;
     }
 
     private static ServiceDecision slotmapRow(Context ctx, String key, byte[] value) {
@@ -1750,6 +1879,15 @@ public final class SnapshotStateCollector {
             if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
                 return ServiceDecision.EXCLUDE;
             }
+            ParsedLeakBurn leakBurn = parseLeakBurnValue(value);
+            if (leakBurn == null) {
+                // Unreadable value shape: still fail closed on the processing result.
+                ctx.noteDefer("canonical-leak-processing-result-unavailable");
+                return ServiceDecision.DEFER;
+            }
+            if (leakBurn.position() > ctx.cp.chainlength()) {
+                return ServiceDecision.EXCLUDE; // burn position is above C: not yet burned at C
+            }
             ctx.noteDefer("canonical-leak-processing-result-unavailable");
             return ServiceDecision.DEFER;
         }
@@ -1799,6 +1937,23 @@ public final class SnapshotStateCollector {
         if (!SnapshotSelector.inEpochWindow(epoch, ctx.cp.epoch())) {
             return ServiceDecision.EXCLUDE;
         }
+        // Membership refinement: an epoch-keyed leak row can only exist at C
+        // after that epoch's canonical leak boundary has been crossed on
+        // ancestry(C). A future/uncrossed epoch is deterministically absent.
+        SnapshotCanonicalPosRules.LeakBoundary epochBoundary =
+                ctx.posRules.canonicalLeakBoundary(epoch);
+        switch (epochBoundary.state()) {
+            case NOT_CROSSED -> {
+                return ServiceDecision.EXCLUDE;
+            }
+            case UNAVAILABLE -> {
+                ctx.noteDefer(epochPrefix + "-boundary-unavailable:" + epochBoundary.reason());
+                return ServiceDecision.DEFER;
+            }
+            case CROSSED -> {
+                // fall through below
+            }
+        }
         if (epochPrefix.equals("leakb_")) {
             if (value == null || value.length != 32) {
                 throw new FailClosedException("malformed leakb_ boundary value for " + key);
@@ -1838,8 +1993,178 @@ public final class SnapshotStateCollector {
                 }
             }
         }
+        switch (epochPrefix) {
+            case "applied_epoch_", "cover_", "done_", "brevert_" ->
+                    requireLeakMarkerValue(key, value);
+            case "delta_" -> parseLeakDeltaValue(key, value);
+            case "revert_" -> parseNonNegativeDecimal(key, value, "revert");
+            case "baseupto_" -> parseLeakBasisUpto(key, value);
+            case "base_" -> parseLeakBasisValue(key, value);
+            case "fstate_" -> parseLeakFstateValue(key, value);
+            default -> {
+                // leakb_ value/ancestry was already checked above.
+            }
+        }
         ctx.noteDefer("canonical-leak-processing-result-unavailable");
         return ServiceDecision.DEFER;
+    }
+
+    private record ParsedLeakBurn(String pubkeyHex, BigInteger amount, long position) {
+    }
+
+    private static ParsedLeakBurn parseLeakBurnValue(byte[] value) {
+        if (value == null) {
+            return null;
+        }
+        String text = new String(value, StandardCharsets.UTF_8);
+        String[] parts = text.split("\\|", -1);
+        if (parts.length != 3 || !isHexString(parts[0])) {
+            return null;
+        }
+        try {
+            BigInteger amount = new BigInteger(parts[1]);
+            long position = Long.parseLong(parts[2]);
+            if (amount.signum() < 0 || position < 0) {
+                return null;
+            }
+            return new ParsedLeakBurn(parts[0].toLowerCase(Locale.ROOT), amount, position);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static void requireLeakMarkerValue(String key, byte[] value) {
+        if (value == null || value.length != 1 || value[0] != 1) {
+            throw new FailClosedException("malformed leak marker value for " + key);
+        }
+    }
+
+    private static void parseNonNegativeDecimal(String key, byte[] value, String what) {
+        if (value == null) {
+            throw new FailClosedException("missing leak " + what + " value for " + key);
+        }
+        try {
+            BigInteger v = new BigInteger(new String(value, StandardCharsets.UTF_8).trim());
+            if (v.signum() < 0) {
+                throw new FailClosedException("negative leak " + what + " value for " + key);
+            }
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed leak " + what + " value for " + key, e);
+        }
+    }
+
+    private static void parseLeakDeltaValue(String key, byte[] value) {
+        if (value == null) {
+            throw new FailClosedException("missing leak delta value for " + key);
+        }
+        String text = new String(value, StandardCharsets.UTF_8);
+        try {
+            if (text.startsWith("v2:") || text.startsWith("v3:") || text.startsWith("v4:")) {
+                String[] parts = text.split(":", -1);
+                if (parts.length < 4) {
+                    throw new FailClosedException("malformed leak delta record for " + key);
+                }
+                BigInteger pre = new BigInteger(parts[1]);
+                BigInteger reduced = new BigInteger(parts[2]);
+                BigInteger applied = new BigInteger(parts[3]);
+                if (pre.signum() < 0 || reduced.signum() < 0 || applied.signum() < 0) {
+                    throw new FailClosedException("negative leak delta field for " + key);
+                }
+                if ("v4".equals(parts[0])) {
+                    if (parts.length < 13) {
+                        throw new FailClosedException("malformed v4 leak delta for " + key);
+                    }
+                    int burnedCount = Integer.parseInt(parts[12]);
+                    if (burnedCount < 0 || parts.length != 13 + burnedCount) {
+                        throw new FailClosedException("malformed v4 leak burn list for " + key);
+                    }
+                }
+            } else {
+                if (new BigInteger(text.trim()).signum() < 0) {
+                    throw new FailClosedException("negative legacy leak delta for " + key);
+                }
+            }
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed leak delta value for " + key, e);
+        }
+    }
+
+    private static void parseLeakBasisUpto(String key, byte[] value) {
+        if (value == null) {
+            throw new FailClosedException("missing leak baseupto value for " + key);
+        }
+        try {
+            long upto = Long.parseLong(new String(value, StandardCharsets.UTF_8).trim());
+            if (upto < -1L) {
+                throw new FailClosedException("negative leak baseupto value for " + key);
+            }
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed leak baseupto value for " + key, e);
+        }
+    }
+
+    private static void parseLeakBasisValue(String key, byte[] value) {
+        if (value == null) {
+            throw new FailClosedException("missing leak basis value for " + key);
+        }
+        String text = new String(value, StandardCharsets.UTF_8);
+        if (text.isEmpty()) {
+            return;
+        }
+        String[] parts = text.split(";", -1);
+        String previous = null;
+        int lastNonEmpty = parts.length - 1;
+        if (lastNonEmpty >= 0 && parts[lastNonEmpty].isEmpty()) {
+            lastNonEmpty--;
+        }
+        for (int i = 0; i <= lastNonEmpty; i++) {
+            String entry = parts[i];
+            int eq = entry.indexOf('=');
+            if (eq <= 0 || eq + 1 >= entry.length()) {
+                throw new FailClosedException("malformed leak basis entry for " + key);
+            }
+            String pubHex = entry.substring(0, eq);
+            if (!isHexString(pubHex)) {
+                throw new FailClosedException("malformed leak basis pubkey for " + key);
+            }
+            if (previous != null && previous.compareTo(pubHex) >= 0) {
+                throw new FailClosedException("non-canonical leak basis order for " + key);
+            }
+            previous = pubHex;
+            try {
+                if (new BigInteger(entry.substring(eq + 1)).signum() < 0) {
+                    throw new FailClosedException("negative leak basis amount for " + key);
+                }
+            } catch (NumberFormatException e) {
+                throw new FailClosedException("malformed leak basis amount for " + key, e);
+            }
+        }
+    }
+
+    private static void parseLeakFstateValue(String key, byte[] value) {
+        if (value == null) {
+            throw new FailClosedException("missing leak fstate value for " + key);
+        }
+        String text = new String(value, StandardCharsets.UTF_8);
+        String[] parts = text.split(":", -1);
+        if (parts.length != 4) {
+            throw new FailClosedException("malformed leak fstate value for " + key);
+        }
+        if (!parts[0].isEmpty() && parseHashHex(parts[0]) == null) {
+            throw new FailClosedException("malformed leak fstate hash for " + key);
+        }
+        if (!"true".equals(parts[1]) && !"false".equals(parts[1])
+                || !"true".equals(parts[2]) && !"false".equals(parts[2])) {
+            throw new FailClosedException("malformed leak fstate flag for " + key);
+        }
+        try {
+            long finalized = Long.parseLong(parts[3]);
+            if (finalized < -1L) {
+                throw new FailClosedException("negative leak fstate epoch for " + key);
+            }
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed leak fstate epoch for " + key, e);
+        }
     }
 
     private static long parseLeakEpochValue(byte[] value, String scope, Context ctx) {

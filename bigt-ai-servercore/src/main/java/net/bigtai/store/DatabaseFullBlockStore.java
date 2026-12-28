@@ -1727,6 +1727,50 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 		}
 	}
 
+	/**
+	 * R20/B23 pre-window header cleanup. Deletes a bounded, deterministic page of
+	 * {@code blocks} header rows below the caller-verified window boundary. Rows
+	 * with negative chainlength (unconfirmed proposal conflicts / side-branch
+	 * markers) are not reward-chain headers and are left alone.
+	 */
+	@Override
+	public int pruneHeaderRowsBelow(long belowChainLength, int maxRows) throws BlockStoreException {
+		if (belowChainLength <= 0 || maxRows <= 0) {
+			return 0;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM blocks WHERE ctid IN ("
+						+ "SELECT ctid FROM blocks WHERE chainlength >= 0 AND chainlength < ? "
+						+ "ORDER BY chainlength ASC, hash ASC LIMIT ?)")) {
+			s.setLong(1, belowChainLength);
+			s.setInt(2, maxRows);
+			return s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	/**
+	 * R20/B23 pre-window reward-ledger cleanup. Deletes a bounded, deterministic
+	 * page of {@code txreward} rows below the caller-verified window boundary.
+	 */
+	@Override
+	public int pruneRewardRowsBelow(long belowChainLength, int maxRows) throws BlockStoreException {
+		if (belowChainLength <= 0 || maxRows <= 0) {
+			return 0;
+		}
+		try (PreparedStatement s = getConnection().prepareStatement(
+				"DELETE FROM txreward WHERE ctid IN ("
+						+ "SELECT ctid FROM txreward WHERE chainlength >= 0 AND chainlength < ? "
+						+ "ORDER BY chainlength ASC, blockhash ASC LIMIT ?)")) {
+			s.setLong(1, belowChainLength);
+			s.setInt(2, maxRows);
+			return s.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
 	@Override
 	public boolean isBlockPruned(Sha256Hash hash) throws BlockStoreException {
 		try (PreparedStatement s = getConnection()

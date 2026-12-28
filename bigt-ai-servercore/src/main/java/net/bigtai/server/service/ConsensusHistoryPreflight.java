@@ -1,15 +1,8 @@
 package net.bigtai.server.service;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
@@ -42,13 +35,10 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class ConsensusHistoryPreflight {
 
-    private static final Logger log = LoggerFactory.getLogger(ConsensusHistoryPreflight.class);
-
     /** Explicit operator-approved downgrade for stores with pruned block bodies. */
     public static final String PRUNE_DOWNGRADE_PROPERTY = "bigtai.preflight.pruneDowngrade";
     /** Path to an archive preflight report covering the blocks below the prune floor. */
     public static final String ARCHIVE_REPORT_PROPERTY = "bigtai.preflight.archiveReport";
-    private static final AtomicLong PRUNE_DOWNGRADE_COUNT = new AtomicLong();
 
     private ConsensusHistoryPreflight() {
     }
@@ -70,7 +60,22 @@ public final class ConsensusHistoryPreflight {
 
     /** Number of startup runs accepted via the explicit prune downgrade. */
     public static long pruneDowngradeCount() {
-        return PRUNE_DOWNGRADE_COUNT.get();
+        return ConsensusHistoryPreflightPolicy.pruneDowngradeCount();
+    }
+
+    /** Number of startup runs accepted by a canonical archive preflight report. */
+    public static long archiveReportAcceptedCount() {
+        return ConsensusHistoryPreflightPolicy.archiveReportAcceptedCount();
+    }
+
+    /** Number of startup runs accepted by an operator-approved downgrade artifact. */
+    public static long downgradeArtifactAcceptedCount() {
+        return ConsensusHistoryPreflightPolicy.downgradeArtifactAcceptedCount();
+    }
+
+    /** Number of startup runs refused because pruned history had no artifact/downgrade. */
+    public static long prunedStartupRefusedCount() {
+        return ConsensusHistoryPreflightPolicy.prunedStartupRefusedCount();
     }
 
     /**
@@ -114,80 +119,92 @@ public final class ConsensusHistoryPreflight {
                 skippedBodies++;
                 continue; // pruned body: no historical bytes remain to replay
             }
-            Block parsed;
-            try {
-                parsed = params.getDefaultSerializer().makeBlock(raw);
-            } catch (Exception e) {
-                offending.add(new OffendingBlock(hash,
-                        "current block parser rejects stored bytes: " + e.getMessage()));
-                continue;
-            }
-            boolean feeScheduleFailure = false;
-            if (params.isFeeScheduleActive()) {
-                net.bigtai.core.FeeSchedule schedule = params.getFeeSchedule();
-                if (raw.length > schedule.getMaxBlockBytes()) {
-                    offending.add(new OffendingBlock(hash,
-                            "block exceeds fee schedule maxBlockBytes: " + raw.length));
-                    feeScheduleFailure = true;
-                }
-                long totalWeight = 0L;
-                long totalPersistent = 0L;
-                for (Transaction tx : parsed.getTransactions()) {
-                    try {
-                        net.bigtai.core.TransactionFeePolicy.Breakdown b =
-                                net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
-                        totalWeight += b.weight();
-                        totalPersistent += b.persistentPayloadBytes();
-                    } catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
-                        offending.add(new OffendingBlock(hash, "fee policy rejects transaction: "
-                                + e.getMessage()));
-                        feeScheduleFailure = true;
-                        break;
-                    }
-                }
-                if (!feeScheduleFailure && totalPersistent > schedule.getMaxBlockPersistentBytes()) {
-                    offending.add(new OffendingBlock(hash,
-                            "block exceeds fee schedule maxBlockPersistentBytes: " + totalPersistent));
-                    feeScheduleFailure = true;
-                }
-                if (!feeScheduleFailure && totalWeight > schedule.getMaxBlockWeight()) {
-                    offending.add(new OffendingBlock(hash,
-                            "block exceeds fee schedule maxBlockWeight: " + totalWeight));
-                    feeScheduleFailure = true;
-                }
-            } else {
-                for (Transaction tx : parsed.getTransactions()) {
-                    if (ServiceBaseCheck.transactionTooLarge(tx)) {
-                        offending.add(new OffendingBlock(hash,
-                                "transaction exceeds MAX_TX_BYTES: " + tx.getMessageSize()));
-                        break;
-                    }
-                }
-            }
-            long sigOps = 0;
-            try {
-                for (Transaction tx : parsed.getTransactions()) {
-                    sigOps += tx.getSigOpCount();
-                    if (sigOps > NetworkParameters.MAX_BLOCK_SIGOPS) {
-                        offending.add(new OffendingBlock(hash,
-                                "block exceeds MAX_BLOCK_SIGOPS: " + sigOps));
-                        break;
-                    }
-                }
-            } catch (Exception e) {
-                // A malformed script cannot produce a sigop count; the consensus
-                // validator rejects that block too, so report it as offending.
-                offending.add(new OffendingBlock(hash,
-                        "block sigop count is not derivable: " + e.getMessage()));
-            }
-            if (parsed.getBlockType() != null
-                    && parsed.getOptimalEncodingMessageSize() > parsed.getBlockType().getMaxBlockSize()) {
-                offending.add(new OffendingBlock(hash,
-                        "block exceeds its type size ceiling: " + parsed.getOptimalEncodingMessageSize()));
-            }
+            offending.addAll(auditBlockBytes(hash, raw, params));
         }
         offending.sort(Comparator.comparing(o -> o.hash().toString()));
         return new AuditReport(offending, skippedBodies);
+    }
+
+    /**
+     * Applies the current parser, fee/size rule and sigop ceiling to one
+     * retained block body. Shared with the archive preflight report generator
+     * so both audit the same bytes under the same rules.
+     */
+    static List<OffendingBlock> auditBlockBytes(Sha256Hash hash, byte[] raw,
+            NetworkParameters params) {
+        List<OffendingBlock> offending = new ArrayList<>();
+        Block parsed;
+        try {
+            parsed = params.getDefaultSerializer().makeBlock(raw);
+        } catch (Exception e) {
+            offending.add(new OffendingBlock(hash,
+                    "current block parser rejects stored bytes: " + e.getMessage()));
+            return offending;
+        }
+        boolean feeScheduleFailure = false;
+        if (params.isFeeScheduleActive()) {
+            net.bigtai.core.FeeSchedule schedule = params.getFeeSchedule();
+            if (raw.length > schedule.getMaxBlockBytes()) {
+                offending.add(new OffendingBlock(hash,
+                        "block exceeds fee schedule maxBlockBytes: " + raw.length));
+                feeScheduleFailure = true;
+            }
+            long totalWeight = 0L;
+            long totalPersistent = 0L;
+            for (Transaction tx : parsed.getTransactions()) {
+                try {
+                    net.bigtai.core.TransactionFeePolicy.Breakdown b =
+                            net.bigtai.core.TransactionFeePolicy.analyze(tx, schedule);
+                    totalWeight += b.weight();
+                    totalPersistent += b.persistentPayloadBytes();
+                } catch (net.bigtai.core.TransactionFeePolicy.InvalidFeeTransaction e) {
+                    offending.add(new OffendingBlock(hash, "fee policy rejects transaction: "
+                            + e.getMessage()));
+                    feeScheduleFailure = true;
+                    break;
+                }
+            }
+            if (!feeScheduleFailure && totalPersistent > schedule.getMaxBlockPersistentBytes()) {
+                offending.add(new OffendingBlock(hash,
+                        "block exceeds fee schedule maxBlockPersistentBytes: " + totalPersistent));
+                feeScheduleFailure = true;
+            }
+            if (!feeScheduleFailure && totalWeight > schedule.getMaxBlockWeight()) {
+                offending.add(new OffendingBlock(hash,
+                        "block exceeds fee schedule maxBlockWeight: " + totalWeight));
+                feeScheduleFailure = true;
+            }
+        } else {
+            for (Transaction tx : parsed.getTransactions()) {
+                if (ServiceBaseCheck.transactionTooLarge(tx)) {
+                    offending.add(new OffendingBlock(hash,
+                            "transaction exceeds MAX_TX_BYTES: " + tx.getMessageSize()));
+                    break;
+                }
+            }
+        }
+        long sigOps = 0;
+        try {
+            for (Transaction tx : parsed.getTransactions()) {
+                sigOps += tx.getSigOpCount();
+                if (sigOps > NetworkParameters.MAX_BLOCK_SIGOPS) {
+                    offending.add(new OffendingBlock(hash,
+                            "block exceeds MAX_BLOCK_SIGOPS: " + sigOps));
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            // A malformed script cannot produce a sigop count; the consensus
+            // validator rejects that block too, so report it as offending.
+            offending.add(new OffendingBlock(hash,
+                    "block sigop count is not derivable: " + e.getMessage()));
+        }
+        if (parsed.getBlockType() != null
+                && parsed.getOptimalEncodingMessageSize() > parsed.getBlockType().getMaxBlockSize()) {
+            offending.add(new OffendingBlock(hash,
+                    "block exceeds its type size ceiling: " + parsed.getOptimalEncodingMessageSize()));
+        }
+        return offending;
     }
 
     /**
@@ -201,47 +218,7 @@ public final class ConsensusHistoryPreflight {
         if (!offending.isEmpty()) {
             throw new BlockStoreException(offendingMessage(offending));
         }
-        int skipped = report.skippedBodies();
-        if (skipped == 0) {
-            return;
-        }
-        String downgrade = System.getProperty(PRUNE_DOWNGRADE_PROPERTY, "").trim();
-        if ("true".equalsIgnoreCase(downgrade)) {
-            long count = PRUNE_DOWNGRADE_COUNT.incrementAndGet();
-            log.warn("CONSENSUS REPLAY PREFLIGHT PRUNED-BODY DOWNGRADE: {} stored block "
-                    + "body(ies) are pruned/blanked and were NOT audited. Startup is "
-                    + "accepted only because operator-approved downgrade -D{}=true is set; "
-                    + "downgradeCount={}. Set -D{}=<path> with an archive preflight report "
-                    + "to replace this downgrade.", skipped, PRUNE_DOWNGRADE_PROPERTY,
-                    count, ARCHIVE_REPORT_PROPERTY);
-            return;
-        }
-        String archiveReport = System.getProperty(ARCHIVE_REPORT_PROPERTY, "").trim();
-        if (!archiveReport.isEmpty()) {
-            verifyArchiveReport(Path.of(archiveReport), skipped);
-            return;
-        }
-        throw new BlockStoreException("consensus replay preflight INCOMPLETE: " + skipped
-                + " stored block body(ies) are pruned/blanked and could not be audited. "
-                + "Refusing to start silently: provide an archive preflight report with -D"
-                + ARCHIVE_REPORT_PROPERTY + "=<path> covering blocks below the prune floor, "
-                + "or explicitly accept the reduced audit with -D"
-                + PRUNE_DOWNGRADE_PROPERTY + "=true after operator approval.");
-    }
-
-    private static void verifyArchiveReport(Path report, int skipped) throws BlockStoreException {
-        try {
-            if (!Files.isRegularFile(report) || Files.size(report) == 0) {
-                throw new BlockStoreException("consensus replay preflight archive report "
-                        + report + " is missing, not a regular file or empty; " + skipped
-                        + " pruned block body(ies) cannot be audited");
-            }
-        } catch (IOException e) {
-            throw new BlockStoreException("consensus replay preflight cannot read archive "
-                    + "report " + report + " for " + skipped + " pruned block body(ies)", e);
-        }
-        log.info("consensus replay preflight skipped {} pruned block body(ies); accepting "
-                + "archive preflight report {}", skipped, report);
+        ConsensusHistoryPreflightPolicy.evaluate(report.skippedBodies(), store);
     }
 
     private static String offendingMessage(List<OffendingBlock> offending) {

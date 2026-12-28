@@ -41,6 +41,7 @@ import net.bigtai.core.Transaction;
 import net.bigtai.core.Utils;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.exception.NoBlockException;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.exception.VerificationException;
 import net.bigtai.layer0.service.MultiSignService;
 import net.bigtai.layer0.service.MultiSignServiceCreate;
@@ -59,6 +60,7 @@ import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.response.GetTransactionStatusResponse;
 import net.bigtai.response.OkResponse;
 import net.bigtai.server.config.ServerConfiguration;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AccessGrantService;
 import net.bigtai.server.service.AccessPermissionedService;
 import net.bigtai.server.service.BlockSaveService;
@@ -66,6 +68,7 @@ import net.bigtai.server.service.BlockService;
 import net.bigtai.server.service.BlockServiceCreate;
 import net.bigtai.server.service.CacheBlockPrototypeService;
 import net.bigtai.server.service.MempoolService;
+import net.bigtai.server.service.PrunedHistoryContract;
 import net.bigtai.server.service.StoreService;
 import net.bigtai.server.service.SubtanglePermissionService;
 import net.bigtai.server.service.UserDataService;
@@ -509,6 +512,11 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				net.bigtai.core.UTXO output = store.getOutputsWithHexStr(Utils.HEX.decode(parts[0]),
 						Long.parseLong(parts[1]));
 				if (output == null) {
+					// R10/Phase 3a: a missing output whose owner block is below
+					// the floor (or pruned) must not look like an ordinary
+					// empty result.
+					PrunedHistoryContract.assertBlockReadable(store,
+							Sha256Hash.wrap(parts[0]), "output");
 					this.outPrintJSONString(httpServletResponse, ErrorResponse.create(0), watch, reqCmd);
 					break;
 				}
@@ -668,6 +676,14 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 				@SuppressWarnings("unchecked")
 				List<String> hashHexs = (List<String>) request.get("hashHexs");
+				if (hashHexs != null) {
+					for (String hashHex : hashHexs) {
+						if (hashHex != null) {
+							PrunedHistoryContract.assertBlockReadable(store,
+									Sha256Hash.wrap(hashHex), "block");
+						}
+					}
+				}
 				GetBlockListResponse response = this.blockService.getBlocksByHashList(hashHexs, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
@@ -676,7 +692,9 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 				if (request.get("hashHex") != null) {
-					Block block = this.blockService.getBlock(Sha256Hash.wrap(request.get("hashHex").toString()), store);
+					Sha256Hash requestedHash = Sha256Hash.wrap(request.get("hashHex").toString());
+					PrunedHistoryContract.assertBlockReadable(store, requestedHash, "block");
+					Block block = this.blockService.getBlock(requestedHash, store);
 					if (block != null) {
 						if ("true".equals(request.get("text"))) {
 							this.outPrintJSONString(httpServletResponse, GetStringResponse.create(block.toString()),
@@ -702,11 +720,15 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case blocksFromChainLength: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				long startChainlength = Long.valueOf((String) request.get("start"));
+				long endChainlength = Long.valueOf((String) request.get("end"));
+				PrunedHistoryContract.requireRangeReadable(store, "blocks",
+						startChainlength, endChainlength);
 				GetBlockListResponse response;
 				if (request.get("afterHeight") != null) {
 					response = this.blockService.blocksFromChainLength(
-							Long.valueOf((String) request.get("start")),
-							Long.valueOf((String) request.get("end")),
+							startChainlength,
+							endChainlength,
 							Long.valueOf((String) request.get("afterHeight")),
 							(String) request.get("afterHash"),
 							request.get("limit") == null ? null
@@ -714,8 +736,8 @@ public abstract class BaseDispatcherController implements DisposableBean {
 							store);
 				} else {
 					response = this.blockService.blocksFromChainLength(
-							Long.valueOf((String) request.get("start")),
-							Long.valueOf((String) request.get("end")), store);
+							startChainlength,
+							endChainlength, store);
 				}
 
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
@@ -986,6 +1008,14 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			AbstractResponse resp = ErrorResponse.create(ErrorResponse.DENSE_PAGE);
 			resp.setMessage(e.getLocalizedMessage());
 			this.outPrintJSONString(httpServletResponse, resp, watch, reqCmd);
+		} catch (PrunedHistoryException e) {
+			logger.debug("reqCmd : {}: {}", reqCmd, e.getMessage());
+			this.outPrintJSONString(httpServletResponse,
+					PrunedHistoryContract.prunedError(e), watch, reqCmd);
+		} catch (TransientCheckException e) {
+			logger.debug("reqCmd : {}: history deferred: {}", reqCmd, e.getMessage());
+			this.outPrintJSONString(httpServletResponse,
+					PrunedHistoryContract.deferredError(e), watch, reqCmd);
 		} catch (BlockStoreException e) {
 			logger.error("reqCmd : {} from {}, size : {}, started.", reqCmd, httprequest.getRemoteAddr(),
 					bodyByte.length, e);

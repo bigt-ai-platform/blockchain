@@ -107,6 +107,7 @@ public final class SnapshotVoteCollector {
     private final Map<Integer, BigInteger> weightsByIndex;
     private final BigInteger totalWeight;
     private volatile ExpectedSnapshot expected;
+    private volatile SnapshotLiveReadiness readiness;
     private final Map<VoteKey, StoredVote> accepted = new LinkedHashMap<>();
 
     public SnapshotVoteCollector(PQSignatureProvider provider,
@@ -136,6 +137,15 @@ public final class SnapshotVoteCollector {
 
     public ExpectedSnapshot expected() {
         return expected;
+    }
+
+    /** Optional live readiness gate; signing is refused while not ready. */
+    public void setReadiness(SnapshotLiveReadiness readiness) {
+        this.readiness = readiness;
+    }
+
+    public SnapshotLiveReadiness readiness() {
+        return readiness;
     }
 
     /**
@@ -387,6 +397,14 @@ public final class SnapshotVoteCollector {
         if (this.expected != null && !sameBinding(this.expected, expected)) {
             throw reject(SnapshotWireCodec.CODE_VOTE_CONFLICT,
                     "expected snapshot binding differs from the collector binding");
+        }
+        SnapshotLiveReadiness gate = this.readiness;
+        if (gate != null) {
+            String reason = gate.notReadyReason(SnapshotLiveReadiness.Operation.SIGNING);
+            if (reason != null) {
+                throw reject(SnapshotWireCodec.CODE_UNAVAILABLE,
+                        "snapshot vote signing refused: " + reason);
+            }
         }
         try {
             SnapshotVoteGuard.claim(store, validatorPubkey, expected.checkpointEpoch(),

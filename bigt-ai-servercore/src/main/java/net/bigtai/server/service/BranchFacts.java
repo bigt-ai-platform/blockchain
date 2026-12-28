@@ -38,7 +38,7 @@ import net.bigtai.server.service.base.ReferenceVerdicts;
  */
 public final class BranchFacts {
 
-    static final String SERVICE = "brfact";
+    public static final String SERVICE = "brfact";
     private static final String KEY_PREFIX = "b_";
 
     private BranchFacts() {

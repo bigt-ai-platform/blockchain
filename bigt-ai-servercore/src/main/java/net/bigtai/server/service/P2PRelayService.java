@@ -145,6 +145,7 @@ public class P2PRelayService {
     private volatile SnapshotServingSource snapshotSource;
     private volatile SnapshotVoteCollector snapshotVoteCollector;
     private volatile SnapshotP2PHandler snapshotHandler;
+    private volatile SnapshotLiveReadiness snapshotReadiness;
     private volatile byte[] genesisHash = new byte[32];
     private volatile ScheduledExecutorService reannouncer;
     private volatile ScheduledExecutorService syncExecutor;
@@ -187,6 +188,7 @@ public class P2PRelayService {
             SnapshotP2PHandler snapshots = new SnapshotP2PHandler(snapshotSource,
                     snapshotVoteCollector, Math.max(0, snapshotRateLimitPerSecondPerPeer),
                     System::currentTimeMillis);
+            snapshots.setReadiness(snapshotReadiness);
             node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow,
                     snapshots);
             node.start();
@@ -266,6 +268,10 @@ public class P2PRelayService {
         if (handler != null) {
             handler.setSource(source);
             handler.setVoteCollector(voteCollector);
+            handler.setReadiness(snapshotReadiness);
+        }
+        if (voteCollector != null) {
+            voteCollector.setReadiness(snapshotReadiness);
         }
         P2PNode running = node;
         if (running != null) {
@@ -276,6 +282,40 @@ public class P2PRelayService {
 
     public SnapshotP2PHandler snapshotHandler() {
         return snapshotHandler;
+    }
+
+    /**
+     * Installs the live snapshot readiness gate on the P2P handler and the
+     * vote collector. Additive: a null gate disables the check.
+     */
+    public void setSnapshotReadiness(SnapshotLiveReadiness readiness) {
+        this.snapshotReadiness = readiness;
+        SnapshotP2PHandler handler = snapshotHandler;
+        if (handler != null) {
+            handler.setReadiness(readiness);
+        }
+        SnapshotVoteCollector votes = snapshotVoteCollector;
+        if (votes != null) {
+            votes.setReadiness(readiness);
+        }
+    }
+
+    /**
+     * Sets or clears the advertised {@code NODE_SNAPSHOT} service bit. The
+     * P2PNode still withholds the bit unless the installed handler reports a
+     * servable verified snapshot.
+     */
+    public void setSnapshotServing(boolean serving) {
+        P2PNode running = node;
+        if (running != null) {
+            running.setSnapshotServing(serving);
+        }
+    }
+
+    /** True while the node advertises {@code NODE_SNAPSHOT}. */
+    public boolean isSnapshotServing() {
+        P2PNode running = node;
+        return running != null && running.isSnapshotServing();
     }
 
     public void announceBlock(Block block) {

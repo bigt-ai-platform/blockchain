@@ -39,14 +39,15 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
     private final KafkaFloorOffsetMarker.OffsetResolver kafkaOffsetResolver;
 
     public SnapfloorCoreJournal(BlockStoreInterface coreStore) {
-        this(coreStore, floor -> KafkaFloorOffsetMarker.OffsetBinding.UNBOUND);
+        this(coreStore, KafkaFloorOffsetTracker.sharedResolver());
     }
 
     /**
-     * @param kafkaOffsetResolver supplies the Kafka partition/offset that
-     *        corresponds to a newly committed floor; the default leaves the
-     *        marker unbound (the ingest path then falls back to the existing
-     *        pre-floor replay guard until a real position is bound)
+     * @param kafkaOffsetResolver supplies the Kafka partition/offset bindings
+     *        that correspond to a newly committed floor. The default uses the
+     *        node's {@link KafkaFloorOffsetTracker} when installed, otherwise
+     *        leaves the marker unbound (the ingest path then falls back to the
+     *        existing pre-floor replay guard until a real position is bound).
      */
     public SnapfloorCoreJournal(BlockStoreInterface coreStore,
             KafkaFloorOffsetMarker.OffsetResolver kafkaOffsetResolver) {
@@ -56,7 +57,7 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
         this.coreStore = coreStore;
         this.snapfloor = new SnapfloorState(coreStore);
         this.kafkaOffsetResolver = kafkaOffsetResolver == null
-                ? floor -> KafkaFloorOffsetMarker.OffsetBinding.UNBOUND : kafkaOffsetResolver;
+                ? floor -> KafkaFloorOffsetMarker.OffsetBindings.UNBOUND : kafkaOffsetResolver;
     }
 
     @Override
@@ -141,12 +142,12 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
             // marker failure must not abort the authoritative floor commit:
             // the ingest path then falls back to the chainlength replay guard.
             try {
-                KafkaFloorOffsetMarker.OffsetBinding binding = kafkaOffsetResolver.resolve(floor);
+                KafkaFloorOffsetMarker.OffsetBindings binding =
+                        kafkaOffsetResolver.resolve(floor);
                 if (binding == null) {
-                    binding = KafkaFloorOffsetMarker.OffsetBinding.UNBOUND;
+                    binding = KafkaFloorOffsetMarker.OffsetBindings.UNBOUND;
                 }
-                KafkaFloorOffsetMarker.recordFloor(coreStore, floor, binding.partition(),
-                        binding.offset());
+                KafkaFloorOffsetMarker.recordFloor(coreStore, floor, binding);
             } catch (Exception markerFailure) {
                 log.warn("Kafka floor offset marker update failed for floor {} (replay guard fallback): {}",
                         floor.checkpointChainlength, markerFailure.toString());

@@ -500,6 +500,29 @@ public interface BlockStoreInterface {
 	 */
 	int pruneBlockBytes(long fromChainLength, long belowChainLength) throws BlockStoreException;
 
+	/**
+	 * R20/B23: deletes at most {@code maxRows} pre-window header rows from
+	 * {@code blocks} with {@code 0 <= chainlength < belowChainLength}, oldest
+	 * chainlength first. The caller MUST have verified the durable
+	 * {@code snapfloor/hdranchain_<anchorChainlength>} record for the finalized
+	 * checkpoint before calling; this primitive performs no anchor check.
+	 * Missing/unreadable rows are left untouched, the delete is idempotent and
+	 * resumable across passes. Returns the number of header rows deleted.
+	 */
+	default int pruneHeaderRowsBelow(long belowChainLength, int maxRows) throws BlockStoreException {
+		return 0;
+	}
+
+	/**
+	 * R20/B23: deletes at most {@code maxRows} pre-window reward-ledger rows from
+	 * {@code txreward} with {@code 0 <= chainlength < belowChainLength}, oldest
+	 * chainlength first. Same durable-anchor caller contract as
+	 * {@link #pruneHeaderRowsBelow(long, int)}. Returns the number of rows deleted.
+	 */
+	default int pruneRewardRowsBelow(long belowChainLength, int maxRows) throws BlockStoreException {
+		return 0;
+	}
+
 	/** True when the block row exists but its bytes were pruned. */
 	boolean isBlockPruned(Sha256Hash hash) throws BlockStoreException;
 

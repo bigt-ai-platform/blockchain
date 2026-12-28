@@ -11,6 +11,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
@@ -203,7 +204,7 @@ class KafkaFloorOffsetMarkerTest {
                 new FloorTerminator.DigestRow(floor.stateRoot, floor.snapshotId,
                         floor.snapshotCommitment, floor.stateCoverageDigest));
         SnapfloorCoreJournal journal = new SnapfloorCoreJournal(store,
-                f -> new KafkaFloorOffsetMarker.OffsetBinding(2, 777L));
+                f -> KafkaFloorOffsetMarker.OffsetBindings.of(2, 777L));
         journal.writeCompletion(new SnapshotImportCoordinator.Completion(floor, membership,
                 Map.of(), anchor, terminator, null));
 
@@ -235,10 +236,155 @@ class KafkaFloorOffsetMarkerTest {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> KafkaFloorOffsetMarker.Marker.decode(new byte[3]));
         byte[] corrupt = unbound.encode();
-        corrupt[0] = 2;
+        corrupt[0] = 99;
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> KafkaFloorOffsetMarker.Marker.decode(corrupt));
         // Settings name still fits the store's varchar(32) column.
         assertTrue(KafkaFloorOffsetMarker.SETTING_NAME.getBytes(StandardCharsets.UTF_8).length <= 32);
+    }
+
+    @Test
+    void perPartitionBindingsRoundTripMergedAndNeverRewound() throws Exception {
+        SnapshotFloor floor = floor(3);
+        storeFloor(floor);
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, floor,
+                KafkaFloorOffsetMarker.OffsetBindings.of(0, 100L)));
+        // Adding a second partition merges rather than replacing the map.
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, floor,
+                KafkaFloorOffsetMarker.OffsetBindings.of(2, 300L)));
+        KafkaFloorOffsetMarker.Marker marker = KafkaFloorOffsetMarker.load(store).orElseThrow();
+        assertEquals(2, marker.partitionCount());
+        assertEquals(100L, marker.offsetFor(0).longValue());
+        assertEquals(300L, marker.offsetFor(2).longValue());
+        assertEquals(100L, marker.partitionOffsets().get(0).longValue());
+        assertEquals(300L, marker.partitionOffsets().get(2).longValue());
+
+        // Decoding/encoding is canonical and deterministic regardless of input order.
+        java.util.Map<Integer, Long> unsorted = new java.util.LinkedHashMap<>();
+        unsorted.put(2, 300L);
+        unsorted.put(0, 100L);
+        KafkaFloorOffsetMarker.Marker rebuilt = new KafkaFloorOffsetMarker.Marker(
+                floor.checkpointHash, CL, unsorted);
+        assertArrayEquals(marker.encode(), rebuilt.encode());
+        assertArrayEquals(marker.encode(),
+                KafkaFloorOffsetMarker.Marker.decode(marker.encode()).encode());
+
+        // Per-partition no-rewind: a lower offset for an existing partition is refused.
+        assertFalse(KafkaFloorOffsetMarker.recordFloor(store, floor, 0, 90L));
+        assertEquals(100L, KafkaFloorOffsetMarker.load(store).orElseThrow().offsetFor(0).longValue());
+        // A higher offset for the same floor advances that partition.
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, floor, 0, 120L));
+        // A new partition is added; unbound never erases existing bindings.
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, floor, 1, 50L));
+        assertFalse(KafkaFloorOffsetMarker.recordFloor(store, floor,
+                KafkaFloorOffsetMarker.UNBOUND_PARTITION,
+                KafkaFloorOffsetMarker.UNBOUND_OFFSET));
+        assertEquals(3, KafkaFloorOffsetMarker.load(store).orElseThrow().partitionCount());
+
+        assertEquals(KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 0, 120L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.PROCESS_POST_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 0, 121L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 2, 300L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.PROCESS_POST_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 2, 301L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 1, 50L).direction());
+        // A partition with no binding falls back to the chainlength replay guard.
+        assertEquals(KafkaFloorOffsetMarker.Direction.FALLBACK_REPLAY_GUARD,
+                KafkaFloorOffsetMarker.decide(store, 3, 301L).direction());
+
+        // A strictly higher floor replaces the whole partition map.
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, hash(9), CL + 1L,
+                KafkaFloorOffsetMarker.OffsetBindings.of(0, 5L)));
+        KafkaFloorOffsetMarker.Marker advanced =
+                KafkaFloorOffsetMarker.load(store).orElseThrow();
+        assertEquals(1L, advanced.partitionCount());
+        assertEquals(5L, advanced.offsetFor(0).longValue());
+        assertEquals(null, advanced.offsetFor(1));
+        assertEquals(null, advanced.offsetFor(2));
+    }
+
+    @Test
+    void legacyV1SinglePartitionRowDecodesAndMigratesToV2() throws Exception {
+        SnapshotFloor floor = floor(3);
+        storeFloor(floor);
+        byte[] v1 = ByteBuffer.allocate(1 + 32 + 8 + 4 + 8)
+                .put((byte) 1)
+                .put(floor.checkpointHash)
+                .putLong(CL)
+                .putInt(2)
+                .putLong(55L)
+                .array();
+        settings.put(KafkaFloorOffsetMarker.SETTING_NAME, v1);
+
+        KafkaFloorOffsetMarker.Marker decoded =
+                KafkaFloorOffsetMarker.load(store).orElseThrow();
+        assertEquals(2, decoded.partition());
+        assertEquals(55L, decoded.offset());
+        assertTrue(decoded.isBound());
+        assertEquals(KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 2, 55L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.PROCESS_POST_FLOOR,
+                KafkaFloorOffsetMarker.decide(store, 2, 56L).direction());
+        assertEquals(KafkaFloorOffsetMarker.Direction.FALLBACK_REPLAY_GUARD,
+                KafkaFloorOffsetMarker.decide(store, 0, 56L).direction());
+
+        // Legacy v1 unbound row decodes as unbound.
+        byte[] v1Unbound = ByteBuffer.allocate(1 + 32 + 8 + 4 + 8)
+                .put((byte) 1)
+                .put(floor.checkpointHash)
+                .putLong(CL)
+                .putInt(-1)
+                .putLong(-1L)
+                .array();
+        assertFalse(new KafkaFloorOffsetMarker.Marker(new byte[32], 0L,
+                KafkaFloorOffsetMarker.UNBOUND_PARTITION,
+                KafkaFloorOffsetMarker.UNBOUND_OFFSET).isBound());
+        settings.put(KafkaFloorOffsetMarker.SETTING_NAME, v1Unbound);
+        assertFalse(KafkaFloorOffsetMarker.load(store).orElseThrow().isBound());
+
+        // Re-committing the same floor binding migrates the row to v2.
+        settings.put(KafkaFloorOffsetMarker.SETTING_NAME, v1);
+        assertTrue(KafkaFloorOffsetMarker.recordFloor(store, floor, 2, 55L));
+        assertEquals((byte) 2, settings.get(KafkaFloorOffsetMarker.SETTING_NAME)[0]);
+        assertFalse(KafkaFloorOffsetMarker.recordFloor(store, floor, 2, 55L),
+                "v2 row is now idempotent");
+    }
+
+    @Test
+    void markerBoundsAndRejectsNonCanonicalOrOversizedMaps() throws Exception {
+        java.util.Map<Integer, Long> tooMany = new java.util.LinkedHashMap<>();
+        for (int i = 0; i <= KafkaFloorOffsetMarker.MAX_PARTITIONS; i++) {
+            tooMany.put(i, (long) i);
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> new KafkaFloorOffsetMarker.OffsetBindings(tooMany));
+
+        byte[] hash = hash(1);
+        // Oversized count in a v2 header is rejected fail-closed.
+        byte[] oversized = ByteBuffer.allocate(1 + 32 + 8 + 2)
+                .put((byte) 2).put(hash).putLong(CL)
+                .putShort((short) (KafkaFloorOffsetMarker.MAX_PARTITIONS + 1)).array();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> KafkaFloorOffsetMarker.Marker.decode(oversized));
+
+        // Non-strictly-ascending partitions are rejected.
+        byte[] unsorted = ByteBuffer.allocate(1 + 32 + 8 + 2 + 2 * (4 + 8))
+                .put((byte) 2).put(hash).putLong(CL).putShort((short) 2)
+                .putInt(2).putLong(10L)
+                .putInt(1).putLong(20L)
+                .array();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> KafkaFloorOffsetMarker.Marker.decode(unsorted));
+
+        // Negative offset/partition in an entry is rejected.
+        byte[] negative = ByteBuffer.allocate(1 + 32 + 8 + 2 + 4 + 8)
+                .put((byte) 2).put(hash).putLong(CL).putShort((short) 1)
+                .putInt(0).putLong(-5L)
+                .array();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> KafkaFloorOffsetMarker.Marker.decode(negative));
     }
 }

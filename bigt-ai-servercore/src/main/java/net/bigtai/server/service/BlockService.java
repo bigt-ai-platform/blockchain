@@ -58,6 +58,13 @@ public class BlockService {
 	@Autowired
 	BlockStoreService blockgraph;
 
+	/**
+	 * Node-local observer of consumed Kafka block positions (R9). Optional so
+	 * tests that drive offset gating directly do not need a Spring context.
+	 */
+	@Autowired(required = false)
+	protected net.bigtai.store.KafkaFloorOffsetTracker kafkaFloorOffsetTracker;
+
 	@Autowired
 	protected ServerConfiguration serverConfiguration;
 
@@ -400,6 +407,16 @@ public class BlockService {
 			if (bytes == null)
 				return Optional.empty();
 			Block block = networkParameters.getDefaultSerializer().makeBlock(bytes);
+			// R9: observe the consumed position against its block chainlength so
+			// a later floor completion can bind the deterministic offset mapping.
+			net.bigtai.store.KafkaFloorOffsetTracker tracker = kafkaFloorOffsetTracker;
+			if (tracker != null && partition >= 0 && offset >= 0L) {
+				try {
+					tracker.record(partition, offset, block.getLastMiningRewardBlock());
+				} catch (Exception ignore) {
+					// observation is best-effort node-local metadata
+				}
+			}
 			// R9: a Kafka record below the persisted prune/snapshot floor is a
 			// superseded replay. Treat it as delivered so the consumer commits
 			// its offset instead of retrying a pruned block forever.
