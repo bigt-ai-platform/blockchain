@@ -959,6 +959,37 @@ resolve_genesis_validators() { # $1=node-index; sets RESOLVED_GENESIS_VALIDATORS
     RESOLVED_GENESIS_VALIDATORS="$gv"
 }
 
+# Reset preflight: resolve the genesis-validator list from the live mesh before
+# cmd_down removes the containers. An explicit export is authoritative for the
+# re-cut; when unset, every readable live node must agree (a divergent mesh
+# must not be silently normalized to node 0's value).
+preflight_genesis_validators() {
+    if [ -n "${GENESIS_VALIDATORS:-}" ]; then
+        log "reset: using exported GENESIS_VALIDATORS (${#GENESIS_VALIDATORS} chars) for every node"
+        return 0
+    fi
+    local i host cname v first="" first_src="" conflicts="" readable=0
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"; cname="${CNAMES[$i]}"
+        v="$(live_env_value "$host" "$cname" GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || v="$(live_env_value "$host" "$cname" L0_GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || continue
+        readable=$((readable + 1))
+        if [ -z "$first" ]; then
+            first="$v"; first_src="${cname}@${host}"
+        elif [ "$v" != "$first" ]; then
+            conflicts="${conflicts} ${cname}@${host}"
+        fi
+    done
+    if [ "$readable" -eq 0 ]; then
+        die "reset: GENESIS_VALIDATORS is empty — a fresh L0 chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node). Export GENESIS_VALIDATORS or keep the live containers running so reset can inherit it"
+    fi
+    [ -z "$conflicts" ] \
+        || die "reset refused: GENESIS_VALIDATORS differs across the live mesh (${first_src} vs${conflicts}) — a re-cut must not silently normalize a divergent mesh. Export the new GENESIS_VALIDATORS explicitly (or repair the mesh) before resetting"
+    GENESIS_VALIDATORS="$first"
+    log "reset: inherited GENESIS_VALIDATORS from ${first_src} (all ${readable} readable live node(s) agree)"
+}
+
 start_one() { # $1=host-index
     local idx="$1"
     local host="${HOSTS[$idx]}" adv="${ADVS[$idx]}" port="${APORTS[$idx]}" pgc csfx
@@ -1815,38 +1846,110 @@ l0_genesis_hash_tool() { # [$1=genesis CSV override]
         | sed -n 's/^EXPECTED_GENESIS=//p' | head -n 1
 }
 
+# Normalize a genesis hash to lowercase 64-hex; returns 1 on malformed input.
+normalize_genesis_hash() { # $1=hash → lowercase 64-hex
+    local h
+    h="$(printf '%s' "${1:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s' "$h"
+}
+
+# Collect the old L0 genesis hash (blocks.height=0) from every READABLE L0
+# database. A retry after a partial reset may find some databases already
+# dropped; every readable node must still agree, otherwise the old chain is
+# diverged and the reset is refused. Sets OLD_L0_GENESIS_HASH and
+# OLD_L0_GENESIS_SOURCE (empty when no database is readable).
+collect_old_l0_genesis_hash() {
+    local i host pgc dbn raw candidate first="" first_src="" conflicts="" readable=0
+    OLD_L0_GENESIS_HASH=""
+    OLD_L0_GENESIS_SOURCE=""
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"
+        dbn="${DBNS[$i]:-${DB_NAME:-layer0}}"
+        pgc="$(pg_container_of "$i" 2>/dev/null || true)"
+        [ -n "$pgc" ] || continue
+        raw="$(remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d '${dbn}' -tAc \"SELECT encode(hash,'hex') FROM blocks WHERE height=0\"" 2>/dev/null | tr -d '[:space:]')" || true
+        [ -n "$raw" ] || continue
+        if ! candidate="$(normalize_genesis_hash "$raw")"; then
+            die "reset refused: unreadable old L0 genesis hash from ${dbn} on ${host} (got '${raw}')"
+        fi
+        readable=$((readable + 1))
+        if [ -z "$first" ]; then
+            first="$candidate"; first_src="${dbn}@${host}"
+        elif [ "$candidate" != "$first" ]; then
+            conflicts="${conflicts} ${dbn}@${host}=${candidate:0:16}…"
+        fi
+    done
+    [ "$readable" -gt 0 ] || return 1
+    if [ -n "$conflicts" ]; then
+        die "reset refused: the readable L0 databases disagree on the old genesis hash (${first_src}=${first:0:16}… vs${conflicts}) — refusing to reset a diverged mesh"
+    fi
+    OLD_L0_GENESIS_HASH="$first"
+    OLD_L0_GENESIS_SOURCE="${first_src} (${readable} readable database(s))"
+    return 0
+}
+
 # Reset must create a DIFFERENT genesis. The genesis time is a constant, so
 # re-running the same inputs reproduces the old hash: old blocks and old
 # signed payouts would be valid again, and ORDER/SOCIAL refuse the new spec
 # after L0 is already gone. Compare the predicted hash (from the incoming
-# image's classes, see genesis-hash.sh) with the first live L0 database.
+# image's classes, see genesis-hash.sh) with every readable live L0 database.
+# A retry after a partial reset that already dropped every database needs
+# L0_PREVIOUS_GENESIS_HASH=<old hash> (validated 64-hex, must agree with any
+# readable database and must differ from the prediction).
 genesis_hash_preflight() {
-    local host="${HOSTS[0]}" pgc dbn old_hash new_hash
+    local old_hash="" new_hash override="${L0_PREVIOUS_GENESIS_HASH:-}" old_src=""
     local csv_for_hash="${GENESIS_CSV:-}" kept_csv=""
-    pgc="$(pg_container_of 0)" || die "reset refused: cannot locate the postgres container on ${host} for the genesis hash check"
-    [ -n "$pgc" ] || die "reset refused: no postgres container found on ${host} for the genesis hash check"
-    dbn="${DBNS[0]:-${DB_NAME:-layer0}}"
-    old_hash="$(remote "$host" "docker exec ${pgc} psql -U '${DB_USERNAME}' -d '${dbn}' -tAc \"SELECT encode(hash,'hex') FROM blocks WHERE height=0\"" 2>/dev/null | tr -d '[:space:]')" || true
-    [ -n "$old_hash" ] || die "reset refused: cannot read the old L0 genesis hash from ${dbn} on ${host} — refusing to reset without proving the new genesis differs"
+    if [ -n "$override" ]; then
+        old_hash="$(normalize_genesis_hash "$override" || true)"
+        [ -n "$old_hash" ] \
+            || die "reset refused: L0_PREVIOUS_GENESIS_HASH must be a 64-character hex L0 genesis hash (got '${override}')"
+        old_src="L0_PREVIOUS_GENESIS_HASH"
+    fi
+    local old_from_db="" db_src=""
+    if collect_old_l0_genesis_hash; then
+        old_from_db="$OLD_L0_GENESIS_HASH"
+        db_src="$OLD_L0_GENESIS_SOURCE"
+    fi
+    if [ -n "$old_from_db" ] && [ -n "$old_hash" ] && [ "$old_from_db" != "$old_hash" ]; then
+        die "reset refused: L0_PREVIOUS_GENESIS_HASH=${old_hash:0:16}… conflicts with the readable L0 database ${db_src}=${old_from_db:0:16}… — refusing to reset with a wrong old genesis hash"
+    fi
+    if [ -z "$old_hash" ]; then
+        old_hash="$old_from_db"
+        old_src="$db_src"
+    fi
+    [ -n "$old_hash" ] \
+        || die "reset refused: cannot read the old L0 genesis hash from any L0 database (${HOSTS[*]}) — refusing to reset without proving the new genesis differs. On a retry after a partial reset, export L0_PREVIOUS_GENESIS_HASH=<old L0 genesis hash>"
     # A deliberately kept /data/l0-genesis.csv (ALLOW_STALE_GENESIS=true) is
     # still mounted by start_one, so the predicted hash must include its bytes.
-    if [ -z "$csv_for_hash" ] && [ "${ALLOW_STALE_GENESIS:-false}" = "true" ] \
-        && remote "$host" "test -s '${L0_GENESIS_REMOTE}'" 2>/dev/null; then
-        kept_csv="$(mktemp "${TMPDIR:-/tmp}/l0-reset-kept-genesis.XXXXXX")"
-        remote "$host" "cat '${L0_GENESIS_REMOTE}'" > "$kept_csv" 2>/dev/null || true
-        if [ ! -s "$kept_csv" ]; then
-            rm -f "$kept_csv"
-            die "reset refused: cannot read kept ${L0_GENESIS_REMOTE} on ${host} for the genesis hash check"
+    if [ -z "$csv_for_hash" ] && [ "${ALLOW_STALE_GENESIS:-false}" = "true" ]; then
+        local i kept_host saw_kept=false
+        for i in "${!HOSTS[@]}"; do
+            kept_host="${HOSTS[$i]}"
+            remote "$kept_host" "test -s '${L0_GENESIS_REMOTE}'" 2>/dev/null || continue
+            saw_kept=true
+            kept_csv="$(mktemp "${TMPDIR:-/tmp}/l0-reset-kept-genesis.XXXXXX")"
+            remote "$kept_host" "cat '${L0_GENESIS_REMOTE}'" > "$kept_csv" 2>/dev/null || true
+            if [ -s "$kept_csv" ]; then
+                csv_for_hash="$kept_csv"
+                break
+            fi
+            rm -f "$kept_csv"; kept_csv=""
+        done
+        if [ "$saw_kept" = true ] && [ -z "$kept_csv" ]; then
+            die "reset refused: cannot read kept ${L0_GENESIS_REMOTE} on any host for the genesis hash check"
         fi
-        csv_for_hash="$kept_csv"
     fi
     new_hash="$(l0_genesis_hash_tool "$csv_for_hash" || true)"
     [ -z "$kept_csv" ] || rm -f "$kept_csv"
+    if [ -n "$new_hash" ]; then
+        new_hash="$(normalize_genesis_hash "$new_hash" || true)"
+    fi
     [ -n "$new_hash" ] || die "reset refused: cannot predict the new L0 genesis hash (run helper/prod/genesis-hash.sh with the incoming image classes, or set L0_GENESIS_HASH_CMD for a deliberate override)"
     if [ "$old_hash" = "$new_hash" ]; then
         die "reset refused: the incoming image would create the SAME L0 genesis ${new_hash} — a reset must change the genesis hash (change genesisTag(), the validator list, vault/anchor config or GENESIS_CSV)"
     fi
-    log "reset: new L0 genesis ${new_hash:0:16}… differs from old ${old_hash:0:16}…"
+    log "reset: new L0 genesis ${new_hash:0:16}… differs from old ${old_hash:0:16}… (old hash from ${old_src:-unknown})"
 }
 
 # Reset preflight (2026-12-26 review): every host's postgres must be running
@@ -1918,14 +2021,8 @@ cmd_reset() {
     # list, and the list is part of the genesis hash. Inherit the running
     # mesh's value when the operator did not export one, then refuse to drop
     # anything without it: the app would fail at startup on every node after
-    # the old chain is already gone.
-    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
-        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" GENESIS_VALIDATORS)" || true
-        [ -n "${GENESIS_VALIDATORS:-}" ] \
-            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" L0_GENESIS_VALIDATORS)" || true
-    fi
-    [ -n "${GENESIS_VALIDATORS:-}" ] \
-        || die "reset: GENESIS_VALIDATORS is empty — a fresh L0 chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
+    # the old chain is already gone. Every readable live node must agree.
+    preflight_genesis_validators
     # A stale staged distribution is the classic reset mistake: GENESIS_CSV is
     # empty, but /data/l0-genesis.csv still holds the PREVIOUS distribution and
     # start_one mounts it. Refuse unless the operator deliberately keeps it.

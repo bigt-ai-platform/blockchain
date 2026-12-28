@@ -7,6 +7,37 @@
 # cached-image fallback/single pull reuse, and genesis5 explicit-tag refusal.
 # Run from the repo root or any directory.
 set -u
+
+# Keep caller reset/deploy variables from leaking into the stub harness (an
+# exported ORDER_GENESIS_CSV exits prod-order.sh during load, a stale
+# L0_GENESIS_HASH_CMD/GENESIS_CSV/BRIDGE_VAULTS_* changes other tests).
+for _v in GENESIS_CSV GENESIS_VALIDATORS L0_GENESIS_VALIDATORS L0_GENESIS_CSV \
+    L0_GENESIS_HASH_CMD L0_EXEC_JAR IMAGE_TAG L0_IMAGE ORDER_IMAGE SOCIAL_IMAGE \
+    ALLOW_GENESIS_CHANGE ALLOW_STALE_GENESIS ALLOW_NO_APIKEY ALLOW_NO_VALIDATOR \
+    ALLOW_SINGLE_HOST_QUORUM ALLOW_KAFKA_PURGE_SKIP ALLOW_SKIP_BIG_SNAPSHOT \
+    ALLOW_NO_L1_BOOTSTRAP ALLOW_CARRYOVER_UNSAFE ALLOW_BIG_SNAPSHOT_DIVERGENCE \
+    L0_PREVIOUS_GENESIS_HASH L0_RESET_WITH_L1 ORDER_RESET_WITH_L0 \
+    SOCIAL_RESET_WITH_L0 ORDER_RESET_KEEP_BIG ORDER_RESET_CARRYOVER \
+    ORDER_GENESIS_CSV GENESIS_KEYDIR GENESIS_SEEDS GENESIS_PUBKEYS \
+    BRIDGE_BOOTSTRAP_STATES L0_DUTY_MIGRATE_ARGS ORDER_DUTY_MIGRATE_ARGS \
+    SOCIAL_DUTY_MIGRATE_ARGS SERVER_APIKEY SERVER_NET DB_PASSWORD DB_USERNAME \
+    DB_NAME POS_VALIDATOR_KEY POS_VALIDATOR_KEYS POS_VALIDATOR_KEYFILE \
+    POS_VALIDATOR_KEY_PASSWORD_FILE POS_DUTY RUN_KAFKA KAFKA_PURGE_SCRIPT \
+    BRIDGE_VAULT_PUBKEY BRIDGE_VAULT_PRIKEY BRIDGE_VAULT_PUBKEYS \
+    BRIDGE_VAULT_PRIKEYS BRIDGE_VAULT_M BRIDGE_VAULT_OPERATOR_PRIKEYS \
+    BRIDGE_VAULT_OPERATOR_URLS BRIDGE_L0_URL BRIDGE_ISSUANCE_PUBKEY \
+    BRIDGE_ISSUANCE_PRIKEY BRIDGE_TRUSTED_L0_SOURCE NOTIFY_ENABLED NOTIFY_CHAIN \
+    NOTIFY_NODES NOTIFY_HMAC_KEY NOTIFY_HMAC_KEY_FILE NOTIFY_REQUIRE_SIGNATURE \
+    UPGRADE_ORDER L1_BOOTSTRAP_PUBKEYS L1_BOOTSTRAP_SAT ORDER_INIT_PEGIN \
+    ORDER_PREVIOUS_L0_GENESIS SOCIAL_PREVIOUS_L0_GENESIS \
+    POS_WEAKSUBJECTIVITYCHECKPOINT L0_GENESIS_ALLOW_JAR_MISMATCH; do
+    unset "$_v" 2>/dev/null || true
+done
+for _v in $(compgen -e 2>/dev/null | grep -E '^BRIDGE_VAULTS_' || true); do
+    unset "$_v" 2>/dev/null || true
+done
+unset _v
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PROD="$ROOT/helper/prod"
 export TOPOLOGY_ENV="${TOPOLOGY_ENV:-$PROD/topology.env}"
@@ -906,17 +937,28 @@ t_social_pull_before_down() {
         cmd_down() { echo down >> "$wd/trace"; }
         reset_db() { echo db >> "$wd/trace"; }
         purge_kafka() { echo kafka >> "$wd/trace"; }
-        cmd_up() { echo up >> "$wd/trace"; }
+        cmd_up() {
+            echo up >> "$wd/trace"
+            printf '%s\n' "${SOCIAL_DUTY_MIGRATE_ARGS:-}" > "$wd/duty"
+        }
         ( cmd_reset --yes ) > "$wd/out" 2>&1
         echo "rc=$?" >> "$wd/out"
     )
     out="$(cat "$wd/out")"
     rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
     trace="$(cat "$wd/trace" 2>/dev/null || true)"
-    if [ "$rc" = "0" ] \
-        && [ "$(printf '%s\n' "$trace" | sed -n '1p')" = "pull" ] \
-        && [ "$(printf '%s\n' "$trace" | sed -n '2p')" = "down" ] \
-        && printf '%s\n' "$trace" | grep -qx 'up'; then
+    local pline dline bline kline uline
+    pline="$(printf '%s\n' "$trace" | grep -n '^pull$' | head -1 | cut -d: -f1)"
+    dline="$(printf '%s\n' "$trace" | grep -n '^down$' | head -1 | cut -d: -f1)"
+    bline="$(printf '%s\n' "$trace" | grep -n '^db$' | head -1 | cut -d: -f1)"
+    kline="$(printf '%s\n' "$trace" | grep -n '^kafka$' | head -1 | cut -d: -f1)"
+    uline="$(printf '%s\n' "$trace" | grep -n '^up$' | head -1 | cut -d: -f1)"
+    if [ "$rc" = "0" ] && [ -n "$pline" ] && [ -n "$dline" ] && [ -n "$bline" ] \
+        && [ -n "$kline" ] && [ -n "$uline" ] \
+        && [ "$pline" -lt "$dline" ] && [ "$dline" -lt "$bline" ] \
+        && [ "$bline" -lt "$kline" ] && [ "$kline" -lt "$uline" ] \
+        && grep -q 'pos.duty.migrateLegacy=true' "$wd/duty" \
+        && grep -q 'pos.duty.migrateLegacyFloorEpoch=0' "$wd/duty"; then
         pass "F3 SOCIAL reset pulls the pinned image before cmd_down"
     else
         fail "F3 SOCIAL reset pulls the pinned image before cmd_down" "out=$out trace=$trace"
@@ -953,7 +995,10 @@ t_prod_reset_preflights_before_down() {
         pg_container_of() { echo pg; }
         remote() { echo drop >> "$wd/trace"; }
         KAFKA_PURGE_SCRIPT="$wd/kafka.sh"
-        cmd_up() { echo up >> "$wd/trace"; }
+        cmd_up() {
+            echo up >> "$wd/trace"
+            printf '%s\n' "${L0_DUTY_MIGRATE_ARGS:-}" > "$wd/duty"
+        }
         printf '#!/bin/sh\necho kafka_purge >> "%s"\n' "$wd/trace" > "$wd/kafka.sh"
         chmod +x "$wd/kafka.sh"
         ( cmd_reset --yes ) > "$wd/out" 2>&1
@@ -962,10 +1007,23 @@ t_prod_reset_preflights_before_down() {
     out="$(cat "$wd/out")"
     rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
     trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    local gline qline pline kline dline sline dropline upline
+    gline="$(printf '%s\n' "$trace" | grep -n '^genesis$' | head -1 | cut -d: -f1)"
+    qline="$(printf '%s\n' "$trace" | grep -n '^quorum$' | head -1 | cut -d: -f1)"
+    pline="$(printf '%s\n' "$trace" | grep -n '^pull$' | head -1 | cut -d: -f1)"
+    kline="$(printf '%s\n' "$trace" | grep -n '^kafka_check$' | head -1 | cut -d: -f1)"
+    dline="$(printf '%s\n' "$trace" | grep -n '^down$' | head -1 | cut -d: -f1)"
+    sline="$(printf '%s\n' "$trace" | grep -n '^stage$' | head -1 | cut -d: -f1)"
+    dropline="$(printf '%s\n' "$trace" | grep -n '^drop$' | head -1 | cut -d: -f1)"
+    upline="$(printf '%s\n' "$trace" | grep -n '^up$' | head -1 | cut -d: -f1)"
     if [ "$rc" = "0" ] \
-        && [ "$(printf '%s\n' "$trace" | sed -n '1,6p' | tr '\n' ',')" = "genesis,quorum,pull,kafka_check,down,stage," ] \
-        && printf '%s\n' "$trace" | grep -qx 'drop' \
-        && printf '%s\n' "$trace" | grep -qx 'up'; then
+        && [ -n "$gline" ] && [ -n "$qline" ] && [ -n "$pline" ] && [ -n "$kline" ] \
+        && [ -n "$dline" ] && [ -n "$sline" ] && [ -n "$dropline" ] && [ -n "$upline" ] \
+        && [ "$gline" -lt "$qline" ] && [ "$qline" -lt "$pline" ] && [ "$pline" -lt "$kline" ] \
+        && [ "$kline" -lt "$dline" ] && [ "$dline" -lt "$sline" ] && [ "$sline" -lt "$dropline" ] \
+        && [ "$dropline" -lt "$upline" ] \
+        && grep -q 'pos.duty.migrateLegacy=true' "$wd/duty" \
+        && grep -q 'pos.duty.migrateLegacyFloorEpoch=0' "$wd/duty"; then
         pass "preflight L0 reset validates genesis/quorum/pull/Kafka before cmd_down, stages genesis after"
     else
         fail "preflight L0 reset validates genesis/quorum/pull/Kafka before cmd_down, stages genesis after" "out=$out trace=$trace"
@@ -1313,7 +1371,10 @@ t_order_reset_preflights_before_down() {
         reset_db() { echo drop >> "$wd/trace"; }
         remote() { echo remote >> "$wd/trace"; }
         purge_kafka() { echo kafka_purge >> "$wd/trace"; }
-        cmd_up() { echo up >> "$wd/trace"; }
+        cmd_up() {
+            echo up >> "$wd/trace"
+            printf '%s\n' "${ORDER_DUTY_MIGRATE_ARGS:-}" > "$wd/duty"
+        }
         ( cmd_reset --yes ) > "$wd/out" 2>&1
         echo "rc=$?" >> "$wd/out"
     )
@@ -1332,7 +1393,9 @@ t_order_reset_preflights_before_down() {
         && [ -n "$down_line" ] && [ -n "$drop_line" ] && [ -n "$purge_line" ] \
         && [ "$pull_line" -lt "$quorum_line" ] && [ "$quorum_line" -lt "$kafka_line" ] \
         && [ "$kafka_line" -lt "$down_line" ] && [ "$down_line" -lt "$drop_line" ] \
-        && [ "$drop_line" -lt "$purge_line" ] && [ "$purge_line" -lt "$up_line" ]; then
+        && [ "$drop_line" -lt "$purge_line" ] && [ "$purge_line" -lt "$up_line" ] \
+        && grep -q 'pos.duty.migrateLegacy=true' "$wd/duty" \
+        && grep -q 'pos.duty.migrateLegacyFloorEpoch=0' "$wd/duty"; then
         pass "preflight ORDER reset pulls and validates quorum/Kafka before cmd_down"
     else
         fail "preflight ORDER reset pulls and validates quorum/Kafka before cmd_down" "out=$out trace=$trace"
@@ -1432,15 +1495,16 @@ t_prod_order_db_password_refusal() {
 t_order_social_cached_image_fallback() {
     local wd out script label
     wd="$(mktemp -d)"
-    for label in "prod-order.sh" "prod-social.sh"; do
+    for label in "prod.sh" "prod-order.sh" "prod-social.sh"; do
         script="$PROD/$label"
+        rm -f "$wd/log"
         out="$(
             set +e
             load_funcs "$script" "$wd/funcs.sh" || exit 90
             source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
             set +e
             IMAGE_TAG=0.6.126
-            log() { :; }
+            log() { printf '%s\n' "$*" >> "$wd/log"; }
             remote() {
                 case "$*" in
                     *"docker pull"*) return 1 ;;
@@ -1451,10 +1515,12 @@ t_order_social_cached_image_fallback() {
             ensure_image host >/dev/null 2>&1
             printf 'rc=%s\n' "$?"
         )"
-        if [ "$(printf '%s\n' "$out" | tail -1)" = "rc=0" ]; then
+        if [ "$(printf '%s\n' "$out" | tail -1)" = "rc=0" ] \
+            && grep -q 'WARN.*reusing the cached image' "$wd/log" 2>/dev/null; then
             pass "latest $label ensure_image falls back to the cached pinned tag"
         else
-            fail "latest $label ensure_image falls back to the cached pinned tag" "$out"
+            fail "latest $label ensure_image falls back to the cached pinned tag" \
+                "$out log=$(cat "$wd/log" 2>/dev/null)"
         fi
         # No cached image: both pull and inspect fail.
         out="$(
@@ -1517,7 +1583,8 @@ t_order_social_start_one_reuses_image() {
             echo "rc=$?" > "$wd/rc"
         )
         out="$(cat "$wd/rc" 2>/dev/null) $(cat "$wd/trace" 2>/dev/null || true)"
-        if [ "$out" = "rc=0 " ]; then
+        if [ "$out" = "rc=0 " ] \
+            && ! grep -q 'pos.duty.migrateLegacy' "$wd/run" 2>/dev/null; then
             pass "latest $label start_one reuses the pre-down pinned image pull"
         else
             fail "latest $label start_one reuses the pre-down pinned image pull" "$out $(tail -3 "$wd/log" 2>/dev/null)"
@@ -2467,9 +2534,9 @@ t_social_pg_preflight_readonly() {
 t_prod_genesis_agreement_preflight_before_down() {
     local wd scenario out rc trace scan_sum
     wd="$(mktemp -d)"
-    for scenario in differ agree; do
+    for scenario in differ agree partial; do
         rm -f "$wd/trace" "$wd/out"
-        if [ "$scenario" = differ ]; then
+        if [ "$scenario" = differ ] || [ "$scenario" = partial ]; then
             scan_sum=''
         else
             scan_sum="$(printf '%064d' 0 | tr '0' 'c')"
@@ -2522,6 +2589,10 @@ t_prod_genesis_agreement_preflight_before_down() {
                             else
                                 printf '%064d\n' 0 | tr '0' 'b'
                             fi
+                        elif [ "$scenario" = partial ]; then
+                            if [ "$host" = h1 ]; then
+                                printf '%064d\n' 0 | tr '0' 'c'
+                            fi
                         else
                             printf '%s\n' "$scan_sum"
                         fi
@@ -2539,14 +2610,22 @@ t_prod_genesis_agreement_preflight_before_down() {
         out="$(cat "$wd/out")"
         rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
         trace="$(cat "$wd/trace" 2>/dev/null || true)"
-        if [ "$scenario" = differ ]; then
+        if [ "$scenario" = differ ] || [ "$scenario" = partial ]; then
             if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'genesis CSV disagreement across hosts' \
                 && printf '%s\n' "$trace" | grep -qx 'scan:h1' \
                 && printf '%s\n' "$trace" | grep -qx 'scan:h2' \
                 && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
-                pass "L0 reset refuses divergent kept genesis files before cmd_down"
+                if [ "$scenario" = partial ]; then
+                    pass "L0 reset refuses a partially staged kept genesis file before cmd_down"
+                else
+                    pass "L0 reset refuses divergent kept genesis files before cmd_down"
+                fi
             else
-                fail "L0 reset refuses divergent kept genesis files before cmd_down" "out=$out trace=$trace"
+                if [ "$scenario" = partial ]; then
+                    fail "L0 reset refuses a partially staged kept genesis file before cmd_down" "out=$out trace=$trace"
+                else
+                    fail "L0 reset refuses divergent kept genesis files before cmd_down" "out=$out trace=$trace"
+                fi
             fi
         else
             if [ "$rc" = "0" ] \
@@ -2563,6 +2642,727 @@ t_prod_genesis_agreement_preflight_before_down() {
     rm -rf "$wd"
 }
 
+# ---- Latest review: coordinated reset acknowledgement and L0 bridge bootstrap --
+t_coordinated_ack_and_bootstrap_refusal() {
+    local wd label script out rc trace pattern
+    wd="$(mktemp -d)"
+    for label in "prod.sh" "prod-order.sh" "prod-social.sh"; do
+        script="$PROD/$label"
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            cmd_down() { echo down >> "$wd/trace"; }
+            reset_db() { echo drop >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() { echo remote >> "$wd/trace"; }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out" 2>/dev/null || true)"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        case "$label" in
+            prod.sh) pattern='L0_RESET_WITH_L1' ;;
+            prod-order.sh) pattern='ORDER_RESET_WITH_L0' ;;
+            prod-social.sh) pattern='SOCIAL_RESET_WITH_L0' ;;
+        esac
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q "$pattern" \
+            && [ -z "$trace" ]; then
+            pass "$label reset refuses the coordinated cut without its acknowledgement"
+        else
+            fail "$label reset refuses the coordinated cut without its acknowledgement" "out=$out trace=$trace"
+        fi
+    done
+    rm -f "$wd/trace" "$wd/out"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        BRIDGE_BOOTSTRAP_STATES='ordermatch=0:aa:set'
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        remote() { echo remote >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out" 2>/dev/null || true)"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'BRIDGE_BOOTSTRAP_STATES is still set' \
+        && [ -z "$trace" ]; then
+        pass "L0 reset refuses a carried-over BRIDGE_BOOTSTRAP_STATES before cmd_down"
+    else
+        fail "L0 reset refuses a carried-over BRIDGE_BOOTSTRAP_STATES before cmd_down" "out=$out trace=$trace"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: stale staged genesis CSV is refused unless explicitly kept --
+t_stale_genesis_gate() {
+    local wd scenario out rc trace
+    wd="$(mktemp -d)"
+    for scenario in refuse allow; do
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            L0_RESET_WITH_L1=true
+            IMAGE_TAG=0.6.126
+            GENESIS_VALIDATORS="validator:1"
+            GENESIS_CSV=""
+            SERVER_APIKEY=api
+            POS_VALIDATOR_KEY=val
+            BRIDGE_VAULT_PUBKEYS=vpub
+            BRIDGE_VAULT_M=2
+            RUN_KAFKA=false
+            unset ALLOW_STALE_GENESIS BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+            if [ "$scenario" = allow ]; then
+                ALLOW_STALE_GENESIS=true
+            fi
+            capture_live_node_config() { :; }
+            validate_genesis_local() { :; }
+            check_quorum_layout() { echo quorum >> "$wd/trace"; }
+            pull_all() { echo pull >> "$wd/trace"; }
+            kafka_purge_preflight() { :; }
+            reset_pg_preflight() { :; }
+            stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            pg_container_of() { echo pg; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() {
+                case "$*" in
+                    *"test -s '/data/l0-genesis.csv'"*) return 0 ;;
+                    *"DROP DATABASE"*) echo drop >> "$wd/trace"; return 0 ;;
+                esac
+                return 0
+            }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out" 2>/dev/null || true)"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$scenario" = refuse ]; then
+            if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'still has a staged' \
+                && [ -z "$trace" ]; then
+                pass "L0 reset refuses a stale staged genesis CSV before cmd_down"
+            else
+                fail "L0 reset refuses a stale staged genesis CSV before cmd_down" "out=$out trace=$trace"
+            fi
+        else
+            if [ "$rc" = "0" ] \
+                && printf '%s\n' "$trace" | grep -qx 'down' \
+                && printf '%s\n' "$trace" | grep -qx 'drop' \
+                && printf '%s\n' "$trace" | grep -qx 'stage' \
+                && printf '%s\n' "$trace" | grep -qx 'up'; then
+                pass "L0 reset keeps a stale staged genesis CSV when ALLOW_STALE_GENESIS=true"
+            else
+                fail "L0 reset keeps a stale staged genesis CSV when ALLOW_STALE_GENESIS=true" "out=$out trace=$trace"
+            fi
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: the real mesh-wide quorum layout guard on Mainnet -------
+t_real_quorum_layout_refusal() {
+    local wd label script out rc
+    wd="$(mktemp -d)"
+    for label in "prod.sh" "prod-order.sh"; do
+        script="$PROD/$label"
+        for scenario in reduced reduced_optout balanced; do
+            rm -f "$wd/out" "$wd/log"
+            (
+                set +e
+                load_funcs "$script" "$wd/funcs.sh" || exit 90
+                source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+                set +e
+                HOSTS=(h1 h1 h2)
+                ADVS=(a1 a2 a3)
+                MODES=(validator validator validator)
+                APORTS=(8080 8080 8080)
+                PGCS=(pg1 pg2 pg3)
+                CNAMES=(c1 c2 c3)
+                SCNames=(c1 c2 c3)
+                DBNS=(db1 db2 db3)
+                SERVER_NET=Mainnet
+                log() { printf '%s\n' "$*" >> "$wd/log"; }
+                remote() { return 1; }
+                if [ "$scenario" = balanced ]; then
+                    HOSTS=(h1 h2 h3)
+                fi
+                if [ "$scenario" = reduced_optout ]; then
+                    ALLOW_SINGLE_HOST_QUORUM=true
+                fi
+                ( check_quorum_layout ) > "$wd/out" 2>&1
+                echo "rc=$?" >> "$wd/out"
+            )
+            out="$(cat "$wd/out" 2>/dev/null || true)"
+            rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+            if [ "$scenario" = reduced ]; then
+                if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'reduced quorum layout'; then
+                    pass "$label real quorum layout refuses 3 nodes on 2 hosts on Mainnet"
+                else
+                    fail "$label real quorum layout refuses 3 nodes on 2 hosts on Mainnet" "out=$out"
+                fi
+            elif [ "$scenario" = reduced_optout ]; then
+                if [ "$rc" = "0" ] && grep -q 'reduced quorum layout explicitly accepted' "$wd/log" 2>/dev/null; then
+                    pass "$label real quorum layout accepts reduced hosts with ALLOW_SINGLE_HOST_QUORUM=true"
+                else
+                    fail "$label real quorum layout accepts reduced hosts with ALLOW_SINGLE_HOST_QUORUM=true" "out=$out"
+                fi
+            else
+                if [ "$rc" = "0" ]; then
+                    pass "$label real quorum layout accepts 3 distinct Mainnet hosts"
+                else
+                    fail "$label real quorum layout accepts 3 distinct Mainnet hosts" "out=$out"
+                fi
+            fi
+        done
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: Mainnet API-key and validator-key reset gates -----------
+t_mainnet_apikey_and_validator_refusals() {
+    local wd label scenario out rc trace
+    wd="$(mktemp -d)"
+    : > "$wd/genesis.csv"
+    for label in "prod.sh" "prod-order.sh"; do
+        for scenario in no_apikey no_apikey_allow no_validator no_validator_allow; do
+            rm -f "$wd/trace" "$wd/out"
+            (
+                set +e
+                load_funcs "$PROD/$label" "$wd/funcs.sh" || exit 90
+                source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+                set +e
+                unset ALLOW_NO_APIKEY ALLOW_NO_VALIDATOR SERVER_APIKEY POS_VALIDATOR_KEY \
+                    BRIDGE_BOOTSTRAP_STATES POS_WEAKSUBJECTIVITYCHECKPOINT
+                SERVER_NET=Mainnet
+                POS_DUTY=true
+                if [ "$label" = "prod.sh" ]; then
+                    L0_RESET_WITH_L1=true
+                    IMAGE_TAG=0.6.126
+                    GENESIS_VALIDATORS="validator:1"
+                    GENESIS_CSV="$wd/genesis.csv"
+                    BRIDGE_VAULT_PUBKEYS=vpub
+                    BRIDGE_VAULT_M=2
+                    RUN_KAFKA=false
+                    capture_live_node_config() { :; }
+                    validate_genesis_local() { :; }
+                    check_quorum_layout() { echo quorum >> "$wd/trace"; }
+                    pull_all() { echo pull >> "$wd/trace"; }
+                    kafka_purge_preflight() { :; }
+                    reset_pg_preflight() { :; }
+                    stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+                    cmd_down() { echo down >> "$wd/trace"; }
+                    pg_container_of() { echo pg; }
+                    cmd_up() { echo up >> "$wd/trace"; }
+                    remote() {
+                        case "$*" in
+                            *"test -s"*) return 1 ;;
+                            *"DROP DATABASE"*) echo drop >> "$wd/trace"; return 0 ;;
+                        esac
+                        return 0
+                    }
+                else
+                    ORDER_RESET_WITH_L0=true
+                    ORDER_RESET_KEEP_BIG=0
+                    ORDER_INIT_PEGIN=0
+                    IMAGE_TAG=0.6.126
+                    GENESIS_VALIDATORS="validator:1"
+                    BRIDGE_VAULT_PUBKEYS=vpub
+                    BRIDGE_VAULT_M=2
+                    previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+                    l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+                    snapshot_big() { return 0; }
+                    capture_live_genesis_bootstrap() { :; }
+                    init_setup_preflight() { :; }
+                    init_setup_require_bootstrap() { :; }
+                    capture_live_node_config() { :; }
+                    pull_image() { echo pull >> "$wd/trace"; }
+                    check_quorum_layout() { echo quorum >> "$wd/trace"; }
+                    kafka_purge_preflight() { :; }
+                    reset_pg_preflight() { :; }
+                    cmd_down() { echo down >> "$wd/trace"; }
+                    reset_db() { echo drop >> "$wd/trace"; }
+                    purge_kafka() { :; }
+                    cmd_up() { echo up >> "$wd/trace"; }
+                    remote() {
+                        case "$*" in
+                            *"test -s"*) return 1 ;;
+                        esac
+                        return 0
+                    }
+                fi
+                case "$scenario" in
+                    no_apikey) SERVER_APIKEY=""; POS_VALIDATOR_KEY=val ;;
+                    no_apikey_allow) SERVER_APIKEY=""; POS_VALIDATOR_KEY=val; ALLOW_NO_APIKEY=true ;;
+                    no_validator) SERVER_APIKEY=api; POS_VALIDATOR_KEY="" ;;
+                    no_validator_allow) SERVER_APIKEY=api; POS_VALIDATOR_KEY=""; ALLOW_NO_VALIDATOR=true ;;
+                esac
+                ( cmd_reset --yes ) > "$wd/out" 2>&1
+                echo "rc=$?" >> "$wd/out"
+            )
+            out="$(cat "$wd/out" 2>/dev/null || true)"
+            rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+            trace="$(cat "$wd/trace" 2>/dev/null || true)"
+            case "$scenario" in
+                no_apikey)
+                    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -qE 'has no API key from env or live container|SERVER_APIKEY is not set' \
+                        && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+                        pass "$label Mainnet reset refuses a missing API key before cmd_down"
+                    else
+                        fail "$label Mainnet reset refuses a missing API key before cmd_down" "out=$out trace=$trace"
+                    fi ;;
+                no_apikey_allow)
+                    if [ "$rc" = "0" ] && printf '%s\n' "$trace" | grep -qx 'down' \
+                        && printf '%s\n' "$trace" | grep -qx 'drop' \
+                        && printf '%s\n' "$trace" | grep -qx 'up'; then
+                        pass "$label Mainnet reset continues without an API key with ALLOW_NO_APIKEY=true"
+                    else
+                        fail "$label Mainnet reset continues without an API key with ALLOW_NO_APIKEY=true" "out=$out trace=$trace"
+                    fi ;;
+                no_validator)
+                    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'no resolvable validator key' \
+                        && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up)$'; then
+                        pass "$label Mainnet reset refuses a missing validator key before cmd_down"
+                    else
+                        fail "$label Mainnet reset refuses a missing validator key before cmd_down" "out=$out trace=$trace"
+                    fi ;;
+                no_validator_allow)
+                    if [ "$rc" = "0" ] && printf '%s\n' "$trace" | grep -qx 'down' \
+                        && printf '%s\n' "$trace" | grep -qx 'drop' \
+                        && printf '%s\n' "$trace" | grep -qx 'up'; then
+                        pass "$label Mainnet reset continues without a validator key with ALLOW_NO_VALIDATOR=true"
+                    else
+                        fail "$label Mainnet reset continues without a validator key with ALLOW_NO_VALIDATOR=true" "out=$out trace=$trace"
+                    fi ;;
+            esac
+        done
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: ORDER reset refuses the retired KEEP_BIG=1 carry-over ----
+t_order_keep_big_reset_refused() {
+    local wd out rc trace
+    wd="$(mktemp -d)"
+    (
+        set +e
+        load_funcs "$PROD/prod-order.sh" "$wd/order-funcs.sh" || exit 90
+        source "$wd/order-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        ORDER_RESET_WITH_L0=true
+        ORDER_RESET_KEEP_BIG=1
+        ORDER_RESET_CARRYOVER=1
+        IMAGE_TAG=0.6.126
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        remote() { echo remote >> "$wd/trace"; }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out" 2>/dev/null || true)"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'ORDER_RESET_KEEP_BIG=1' \
+        && [ -z "$trace" ]; then
+        pass "ORDER reset refuses ORDER_RESET_KEEP_BIG=1 before any destructive step"
+    else
+        fail "ORDER reset refuses ORDER_RESET_KEEP_BIG=1 before any destructive step" "out=$out trace=$trace"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: GENESIS_VALIDATORS preflight in all three resets --------
+t_validator_list_preflight_all_scripts() {
+    local wd label script scenario out rc trace
+    wd="$(mktemp -d)"
+    for label in "prod.sh" "prod-order.sh" "prod-social.sh"; do
+        script="$PROD/$label"
+        for scenario in differ agree explicit; do
+            rm -f "$wd/out"
+            (
+                set +e
+                unset GENESIS_VALIDATORS L0_GENESIS_VALIDATORS
+                load_funcs "$script" "$wd/funcs.sh" || exit 90
+                source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+                set +e
+                unset GENESIS_VALIDATORS L0_GENESIS_VALIDATORS
+                HOSTS=(h1 h2)
+                ADVS=(a1 a2)
+                CNAMES=(c1 c2)
+                SCNames=(c1 c2)
+                if [ "$scenario" = agree ]; then
+                    live_env_value() { echo shared:1; }
+                elif [ "$scenario" = explicit ]; then
+                    GENESIS_VALIDATORS="exported:1"
+                    live_env_value() {
+                        case "$1" in
+                            h1) echo v1:1 ;;
+                            *) echo v2:1 ;;
+                        esac
+                    }
+                else
+                    live_env_value() {
+                        case "$1" in
+                            h1) echo v1:1 ;;
+                            *) echo v2:1 ;;
+                        esac
+                    }
+                fi
+                if [ "$scenario" = differ ]; then
+                    ( preflight_genesis_validators ) > "$wd/out" 2>&1
+                    rc=$?
+                else
+                    preflight_genesis_validators > "$wd/out" 2>&1
+                    rc=$?
+                fi
+                printf 'rc=%s\nvalue=%s\n' "$rc" "${GENESIS_VALIDATORS:-}" >> "$wd/out"
+            )
+            out="$(cat "$wd/out" 2>/dev/null || true)"
+            rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+            if [ "$scenario" = differ ]; then
+                if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'GENESIS_VALIDATORS differs across'; then
+                    pass "$label preflight refuses differing live GENESIS_VALIDATORS"
+                else
+                    fail "$label preflight refuses differing live GENESIS_VALIDATORS" "out=$out"
+                fi
+            elif [ "$scenario" = agree ]; then
+                if [ "$rc" = "0" ] && printf '%s\n' "$out" | grep -qx 'value=shared:1' \
+                    && printf '%s' "$out" | grep -q 'all 2 readable live node(s) agree'; then
+                    pass "$label preflight inherits agreeing GENESIS_VALIDATORS from the live mesh"
+                else
+                    fail "$label preflight inherits agreeing GENESIS_VALIDATORS from the live mesh" "out=$out"
+                fi
+            else
+                if [ "$rc" = "0" ] && printf '%s\n' "$out" | grep -qx 'value=exported:1' \
+                    && printf '%s' "$out" | grep -q 'using exported GENESIS_VALIDATORS'; then
+                    pass "$label preflight keeps the exported GENESIS_VALIDATORS authoritative"
+                else
+                    fail "$label preflight keeps the exported GENESIS_VALIDATORS authoritative" "out=$out"
+                fi
+            fi
+        done
+        # cmd_reset refuses a divergent live mesh before any destructive step.
+        rm -f "$wd/trace" "$wd/out"
+        (
+            set +e
+            unset GENESIS_VALIDATORS L0_GENESIS_VALIDATORS
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            unset GENESIS_VALIDATORS L0_GENESIS_VALIDATORS
+            IMAGE_TAG=0.6.126
+            HOSTS=(h1 h2)
+            ADVS=(a1 a2)
+            CNAMES=(c1 c2)
+            SCNames=(c1 c2)
+            MODES=(validator validator)
+            APORTS=(8080 8080)
+            DBNS=(db1 db2)
+            PGCS=(pg1 pg2)
+            case "$label" in
+                prod.sh) L0_RESET_WITH_L1=true ;;
+                prod-order.sh)
+                    ORDER_RESET_WITH_L0=true
+                    ORDER_RESET_KEEP_BIG=0
+                    ORDER_INIT_PEGIN=0
+                    SERVER_APIKEY=api
+                    previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+                    l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; } ;;
+                prod-social.sh)
+                    SOCIAL_RESET_WITH_L0=true
+                    previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+                    l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; } ;;
+            esac
+            live_env_value() {
+                case "$1" in
+                    h1) echo v1:1 ;;
+                    *) echo v2:1 ;;
+                esac
+            }
+            pull_all() { echo pull >> "$wd/trace"; }
+            pull_image() { echo pull >> "$wd/trace"; }
+            cmd_down() { echo down >> "$wd/trace"; }
+            reset_db() { echo drop >> "$wd/trace"; }
+            purge_kafka() { echo kafka >> "$wd/trace"; }
+            stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+            cmd_up() { echo up >> "$wd/trace"; }
+            remote() { echo remote >> "$wd/trace"; }
+            ( cmd_reset --yes ) > "$wd/out" 2>&1
+            echo "rc=$?" >> "$wd/out"
+        )
+        out="$(cat "$wd/out" 2>/dev/null || true)"
+        rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+        trace="$(cat "$wd/trace" 2>/dev/null || true)"
+        if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'GENESIS_VALIDATORS differs across' \
+            && [ -z "$trace" ]; then
+            pass "$label reset refuses differing live GENESIS_VALIDATORS before cmd_down"
+        else
+            fail "$label reset refuses differing live GENESIS_VALIDATORS before cmd_down" "out=$out trace=$trace"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: an explicit GENESIS_VALIDATORS reaches every node -------
+t_explicit_validators_passed_to_every_node() {
+    local wd label script out count
+    wd="$(mktemp -d)"
+    for label in "prod.sh" "prod-order.sh" "prod-social.sh"; do
+        script="$PROD/$label"
+        rm -f "$wd/runs"
+        (
+            set +e
+            unset POS_VALIDATOR_KEY POS_VALIDATOR_KEYS POS_VALIDATOR_KEYFILE POS_VALIDATOR_KEY_PASSWORD_FILE
+            load_funcs "$script" "$wd/funcs.sh" || exit 90
+            source "$wd/funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            GENESIS_VALIDATORS="exported:1"
+            POS_VALIDATOR_KEY=valkey
+            SERVER_APIKEY=api
+            BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+            BRIDGE_VAULT_PUBKEYS=''
+            BRIDGE_VAULT_PUBKEY=''
+            POS_WEAKSUBJECTIVITYCHECKPOINT=''
+            PKEYS=()
+            POS_DUTY=true
+            live_env_value() { :; }
+            inherit_mount() { :; }
+            ensure_db() { :; }
+            ensure_image() { :; }
+            ensure_genesis() { :; }
+            ensure_hazelcast_firewall() { :; }
+            ensure_peer_firewall() { :; }
+            ensure_caddy() { :; }
+            if [ "$label" = "prod.sh" ]; then
+                L0_IMAGE_PULLED=true
+            elif [ "$label" = "prod-order.sh" ]; then
+                ORDER_IMAGE_PULLED=true
+            else
+                SOCIAL_IMAGE_PULLED=true
+            fi
+            remote() {
+                case "$*" in
+                    *"docker run"*) printf '%s\n' "$*" >> "$wd/runs"; return 0 ;;
+                    *"test -s"*) return 1 ;;
+                esac
+                return 0
+            }
+            start_one 0 > "$wd/log0" 2>&1 || echo "rc0=$?" >> "$wd/runs"
+            start_one 1 > "$wd/log1" 2>&1 || echo "rc1=$?" >> "$wd/runs"
+        )
+        count="$(grep -c -- "-e GENESIS_VALIDATORS='exported:1'" "$wd/runs" 2>/dev/null || true)"
+        if [ "$count" = "2" ] && ! grep -q '^rc[01]=' "$wd/runs" 2>/dev/null; then
+            pass "$label start_one passes the exported GENESIS_VALIDATORS identically to every node"
+        else
+            fail "$label start_one passes the exported GENESIS_VALIDATORS identically to every node" \
+                "count=$count runs=$(tail -3 "$wd/runs" 2>/dev/null) log0=$(tail -3 "$wd/log0" 2>/dev/null) log1=$(tail -3 "$wd/log1" 2>/dev/null)"
+        fi
+    done
+    rm -rf "$wd"
+}
+
+# ---- Latest review: no-cache pull failure aborts before cmd_down (L0/SOCIAL) --
+t_pull_nocache_and_social_failure_before_down() {
+    local wd out rc trace
+    wd="$(mktemp -d)"
+    : > "$wd/genesis.csv"
+    rm -f "$wd/trace" "$wd/out"
+    (
+        set +e
+        load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+        source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        L0_RESET_WITH_L1=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        GENESIS_CSV="$wd/genesis.csv"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        RUN_KAFKA=false
+        capture_live_node_config() { :; }
+        validate_genesis_local() { :; }
+        check_quorum_layout() { echo quorum >> "$wd/trace"; }
+        kafka_purge_preflight() { :; }
+        reset_pg_preflight() { :; }
+        stage_genesis_agreement() { echo stage >> "$wd/trace"; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        pg_container_of() { echo pg; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        remote() {
+            case "$*" in
+                *"docker pull"*) return 1 ;;
+                *"docker image inspect"*) return 1 ;;
+                *"DROP DATABASE"*) echo drop >> "$wd/trace"; return 0 ;;
+            esac
+            return 0
+        }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out" 2>/dev/null || true)"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'image pull failed' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|stage|drop|up)$'; then
+        pass "L0 reset aborts before cmd_down when the pull fails and no cached image exists"
+    else
+        fail "L0 reset aborts before cmd_down when the pull fails and no cached image exists" "out=$out trace=$trace"
+    fi
+    rm -f "$wd/trace" "$wd/out"
+    (
+        set +e
+        load_funcs "$PROD/prod-social.sh" "$wd/social-funcs.sh" || exit 90
+        source "$wd/social-funcs.sh" >/dev/null 2>&1 || exit 91
+        set +e
+        SOCIAL_RESET_WITH_L0=true
+        IMAGE_TAG=0.6.126
+        GENESIS_VALIDATORS="validator:1"
+        SERVER_APIKEY=api
+        POS_VALIDATOR_KEY=val
+        DB_PASSWORD=explicit-secret
+        BRIDGE_VAULT_PUBKEYS=vpub
+        BRIDGE_VAULT_M=2
+        previous_l0_genesis_hash() { printf '%064d' 0 | tr '0' 'a'; }
+        l0_live_bootstrap_spec() { printf '0:'; printf '%064d' 0 | tr '0' 'b'; printf ':set'; }
+        capture_live_node_config() { :; }
+        capture_live_genesis_bootstrap() { :; }
+        kafka_purge_preflight() { :; }
+        reset_pg_preflight() { :; }
+        cmd_down() { echo down >> "$wd/trace"; }
+        reset_db() { echo drop >> "$wd/trace"; }
+        purge_kafka() { echo kafka >> "$wd/trace"; }
+        cmd_up() { echo up >> "$wd/trace"; }
+        remote() {
+            case "$*" in
+                *"docker pull"*) return 1 ;;
+                *"docker image inspect"*) return 1 ;;
+                *"test -s"*) return 1 ;;
+            esac
+            return 0
+        }
+        ( cmd_reset --yes ) > "$wd/out" 2>&1
+        echo "rc=$?" >> "$wd/out"
+    )
+    out="$(cat "$wd/out" 2>/dev/null || true)"
+    rc="$(printf '%s\n' "$out" | sed -n 's/^rc=//p' | head -1)"
+    trace="$(cat "$wd/trace" 2>/dev/null || true)"
+    if [ "$rc" = "1" ] && printf '%s' "$out" | grep -q 'image pull failed' \
+        && ! printf '%s\n' "$trace" | grep -qE '^(down|drop|up|kafka)$'; then
+        pass "SOCIAL reset aborts before cmd_down when pull_all fails and no cached image exists"
+    else
+        fail "SOCIAL reset aborts before cmd_down when pull_all fails and no cached image exists" "out=$out trace=$trace"
+    fi
+    rm -rf "$wd"
+}
+
+# ---- Latest review: duty-migration args apply to reset, not the next up ------
+t_duty_migrate_args_removed_on_next_up() {
+    local wd mode out rc run
+    wd="$(mktemp -d)"
+    for mode in absent present; do
+        rm -f "$wd/run" "$wd/rc" "$wd/log"
+        (
+            set +e
+            unset L0_DUTY_MIGRATE_ARGS POS_VALIDATOR_KEY POS_VALIDATOR_KEYS \
+                POS_VALIDATOR_KEYFILE POS_VALIDATOR_KEY_PASSWORD_FILE \
+                GENESIS_VALIDATORS L0_GENESIS_VALIDATORS
+            if [ "$mode" = present ]; then
+                L0_DUTY_MIGRATE_ARGS="-Dpos.duty.migrateLegacy=true -Dpos.duty.migrateLegacyFloorEpoch=0"
+            fi
+            load_funcs "$PROD/prod.sh" "$wd/prod-funcs.sh" || exit 90
+            source "$wd/prod-funcs.sh" >/dev/null 2>&1 || exit 91
+            set +e
+            PKEYS=()
+            POS_DUTY=true
+            SERVER_APIKEY=api
+            BRIDGE_BOOTSTRAP_STATES='L0=0:aa:set'
+            BRIDGE_VAULT_PUBKEYS=''
+            BRIDGE_VAULT_PUBKEY=''
+            POS_WEAKSUBJECTIVITYCHECKPOINT=''
+            live_env_value() { :; }
+            inherit_mount() { :; }
+            ensure_image() { :; }
+            ensure_genesis() { :; }
+            ensure_hazelcast_firewall() { :; }
+            ensure_peer_firewall() { :; }
+            ensure_caddy() { :; }
+            remote() {
+                case "$*" in
+                    *"test -s /data/"*"keystore.json"*) return 0 ;;
+                    *"docker run"*) printf '%s\n' "$*" > "$wd/run"; return 0 ;;
+                esac
+                return 0
+            }
+            start_one 0 > "$wd/log" 2>&1
+            echo "rc=$?" > "$wd/rc"
+        )
+        rc="$(cat "$wd/rc" 2>/dev/null || true)"
+        run="$(cat "$wd/run" 2>/dev/null || true)"
+        if [ "$mode" = absent ]; then
+            if [ "$rc" = "rc=0" ] && ! printf '%s' "$run" | grep -q 'pos.duty.migrateLegacy'; then
+                pass "L0 start_one does not carry the reset duty-migration args into a normal up"
+            else
+                fail "L0 start_one does not carry the reset duty-migration args into a normal up" "rc=$rc run=$run"
+            fi
+        else
+            if [ "$rc" = "rc=0" ] \
+                && printf '%s' "$run" | grep -q 'pos.duty.migrateLegacy=true' \
+                && printf '%s' "$run" | grep -q 'pos.duty.migrateLegacyFloorEpoch=0'; then
+                pass "L0 start_one honors duty-migration args set by reset"
+            else
+                fail "L0 start_one honors duty-migration args set by reset" "rc=$rc run=$run"
+            fi
+        fi
+    done
+    rm -rf "$wd"
+}
+
+t_hostile_env_sanitized() {
+    local out rc
+    out="$(env ORDER_GENESIS_CSV=/x BRIDGE_VAULTS_X_VAULTPUBKEYHEX=deadbeef \
+        BRIDGE_VAULTS_X_VAULTM=2 GENESIS_CSV=/nonexistent/genesis.csv \
+        L0_GENESIS_HASH_CMD=/nonexistent/hash.sh GENESIS_VALIDATORS=hostile:1 \
+        L0_EXEC_JAR=/nonexistent/jar \
+        RESET_GUARDS_TEST_ONLY=t_keep_big_zero \
+        bash "$0" 2>&1)" && rc=0 || rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^PASS F3 KEEP_BIG=0'; then
+        pass "reset-guards-test sanitizes hostile caller reset variables"
+    else
+        fail "reset-guards-test sanitizes hostile caller reset variables" "rc=$rc out=$out"
+    fi
+}
+
+if [ -n "${RESET_GUARDS_TEST_ONLY:-}" ]; then
+    "$RESET_GUARDS_TEST_ONLY"
+    echo "reset-guards-test: $PASSED passed, $([ "$FAIL" = 0 ] && echo 0 || echo failed)"
+    exit "$FAIL"
+fi
+
+t_coordinated_ack_and_bootstrap_refusal
+t_stale_genesis_gate
+t_real_quorum_layout_refusal
+t_mainnet_apikey_and_validator_refusals
+t_order_keep_big_reset_refused
+t_validator_list_preflight_all_scripts
+t_explicit_validators_passed_to_every_node
+t_pull_nocache_and_social_failure_before_down
+t_duty_migrate_args_removed_on_next_up
+t_hostile_env_sanitized
 t_keep_big_zero
 t_carryover_guard
 t_legacy_retired

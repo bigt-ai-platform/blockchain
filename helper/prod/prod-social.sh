@@ -701,6 +701,37 @@ notify_preflight() {
     fi
 }
 
+# Reset preflight: resolve the genesis-validator list from the live mesh before
+# cmd_down removes the containers. An explicit export is authoritative for the
+# re-cut; when unset, every readable live node must agree (a divergent mesh
+# must not be silently normalized to node 0's value).
+preflight_genesis_validators() {
+    if [ -n "${GENESIS_VALIDATORS:-}" ]; then
+        log "reset: using exported GENESIS_VALIDATORS (${#GENESIS_VALIDATORS} chars) for every node"
+        return 0
+    fi
+    local i host cname v first="" first_src="" conflicts="" readable=0
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"; cname="${SCNames[$i]}"
+        v="$(live_env_value "$host" "$cname" GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || v="$(live_env_value "$host" "$cname" L0_GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || continue
+        readable=$((readable + 1))
+        if [ -z "$first" ]; then
+            first="$v"; first_src="${cname}@${host}"
+        elif [ "$v" != "$first" ]; then
+            conflicts="${conflicts} ${cname}@${host}"
+        fi
+    done
+    if [ "$readable" -eq 0 ]; then
+        die "reset: GENESIS_VALIDATORS is empty — a fresh SOCIAL chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node). Export GENESIS_VALIDATORS or keep the live containers running so reset can inherit it"
+    fi
+    [ -z "$conflicts" ] \
+        || die "reset refused: GENESIS_VALIDATORS differs across the live mesh (${first_src} vs${conflicts}) — a re-cut must not silently normalize a divergent mesh. Export the new GENESIS_VALIDATORS explicitly (or repair the mesh) before resetting"
+    GENESIS_VALIDATORS="$first"
+    log "reset: inherited GENESIS_VALIDATORS from ${first_src} (all ${readable} readable live node(s) agree)"
+}
+
 # Phase 1 of a zero-downtime upgrade: fetch the image on every host BEFORE
 # anything restarts (parallel pulls; any failure aborts while everything
 # still serves the old version).
@@ -1545,13 +1576,7 @@ cmd_reset() {
     fi
     BRIDGE_BOOTSTRAP_STATES="L0=${fresh_l0_spec}"
     log "reset: fresh L0 bootstrap for SOCIAL: L0=${fresh_l0_spec} (replaces previous L0 genesis ${old_l0_hash})"
-    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
-        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" GENESIS_VALIDATORS)" || true
-        [ -n "${GENESIS_VALIDATORS:-}" ] \
-            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${SCNames[0]}" L0_GENESIS_VALIDATORS)" || true
-    fi
-    [ -n "${GENESIS_VALIDATORS:-}" ] \
-        || die "reset: GENESIS_VALIDATORS is empty — a fresh SOCIAL chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
+    preflight_genesis_validators
     # Finding 1 (2026-12-26 review): capture and validate every per-node input
     # BEFORE cmd_down removes the live containers. Otherwise the fresh chain
     # comes up with no vault/issuance keys, an empty API key or no validator

@@ -40,6 +40,12 @@
 #   genesis-payout.sh genesis|preflight|payout|verify|resume <txHash>
 set -euo pipefail
 
+# UtilGeneseBlock also reads BIGT_AI_GENESIS_CSV / BIGTANGLE_GENESIS_CSV for
+# the NODE's genesis CSV. This tool always recomputes the code-default genesis
+# (GENESIS_CSV below is the payout list, not a genesis distribution), so a
+# stale exported alias must never change the expected genesis / dryrun proof.
+unset BIGT_AI_GENESIS_CSV BIGTANGLE_GENESIS_CSV
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TOOL_DIR="$(cd "$(dirname "$0")" && pwd)/validators"
 KEYDIR="${GENESIS_KEYDIR:-/home/jcui/validators}"
@@ -69,11 +75,32 @@ fi
 
 EXEC_JAR="$(ls "${ROOT}"/layer0-server/target/layer0-server-*-exec.jar 2>/dev/null | sort -V | tail -1 || true)"
 [ -n "$EXEC_JAR" ] || die "no layer0-server exec jar at layer0-server/target/ (run: mvn -q package -DskipTests)"
+JAR_VERSION="$(basename "$EXEC_JAR")"
+case "$JAR_VERSION" in
+    layer0-server-*-exec.jar)
+        JAR_VERSION="${JAR_VERSION#layer0-server-}"
+        JAR_VERSION="${JAR_VERSION%-exec.jar}" ;;
+    *)
+        JAR_VERSION="$(unzip -p "$EXEC_JAR" META-INF/maven/net.bigtai/layer0-server/pom.properties 2>/dev/null \
+            | sed -n 's/^version=//p' | head -n 1 | tr -d '\r')" ;;
+esac
+if [ -n "${IMAGE_TAG:-}" ]; then
+    TAG_VERSION="${IMAGE_TAG%%@*}"
+    TAG_VERSION="${TAG_VERSION#v}"
+    if [ -z "$JAR_VERSION" ] || [ "$JAR_VERSION" != "$TAG_VERSION" ]; then
+        [ "${L0_GENESIS_ALLOW_JAR_MISMATCH:-false}" = "true" ] \
+            || die "predictor jar version '${JAR_VERSION:-unknown}' does not match IMAGE_TAG=${IMAGE_TAG} — build the incoming image's commit (mvn -q package -DskipTests -am -pl layer0-server) or set L0_GENESIS_ALLOW_JAR_MISMATCH=true if the mismatch is deliberate"
+        log "WARN predictor jar version '${JAR_VERSION:-unknown}' != IMAGE_TAG=${IMAGE_TAG} (L0_GENESIS_ALLOW_JAR_MISMATCH=true)"
+    fi
+fi
 CACHE="${TMPDIR:-/tmp}/bigtangle-genesis-payout/cp-$(basename "$EXEC_JAR" .jar)"
-if [ ! -d "${CACHE}/BOOT-INF/classes" ]; then
+JAR_SHA256="$(sha256sum "$EXEC_JAR" | awk '{print $1}')"
+if [ ! -d "${CACHE}/BOOT-INF/classes" ] \
+    || [ "$(cat "${CACHE}/.jar-sha256" 2>/dev/null || true)" != "${JAR_SHA256}" ]; then
     log "unpacking ${EXEC_JAR##*/} -> ${CACHE}"
-    rm -rf "$(dirname "$CACHE")" && mkdir -p "$(dirname "$CACHE")"
+    rm -rf "$CACHE" && mkdir -p "$(dirname "$CACHE")"
     unzip -q "$EXEC_JAR" -d "$CACHE"
+    printf '%s\n' "${JAR_SHA256}" > "${CACHE}/.jar-sha256"
 fi
 CP="${CACHE}/BOOT-INF/classes:${CACHE}/BOOT-INF/lib/*"
 TOOL="${TOOL_DIR}/GenesisPayoutTool.java"

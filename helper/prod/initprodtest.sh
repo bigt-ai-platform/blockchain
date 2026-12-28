@@ -20,6 +20,10 @@
 #   initprodtest.sh e2e --yes
 set -euo pipefail
 
+# Never let a stale node-genesis env alias steer the payout tool's locally
+# recomputed code-default genesis (UtilGeneseBlock reads these two names).
+unset BIGT_AI_GENESIS_CSV BIGTANGLE_GENESIS_CSV
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 KEYDIR="${GENESIS_KEYDIR:-/home/jcui/validators}"
 GENESIS_CSV="${GENESIS_CSV:-${ROOT}/helper/prodsim/genesis/GenesisOutput.csv}"
@@ -63,11 +67,38 @@ check() {
     EXEC_JAR="$(ls "${ROOT}"/layer0-server/target/layer0-server-*-exec.jar 2>/dev/null | sort -V | tail -1 || true)"
     [ -n "$EXEC_JAR" ] || { fail "no layer0-server exec jar (run: mvn -q package -DskipTests)"; \
         log "check done: PASS=$PASS FAIL=$FAIL"; return 1; }
+    local jar_ver tag_ver
+    jar_ver="$(basename "$EXEC_JAR")"
+    case "$jar_ver" in
+        layer0-server-*-exec.jar)
+            jar_ver="${jar_ver#layer0-server-}"
+            jar_ver="${jar_ver%-exec.jar}" ;;
+        *)
+            jar_ver="$(unzip -p "$EXEC_JAR" META-INF/maven/net.bigtai/layer0-server/pom.properties 2>/dev/null \
+                | sed -n 's/^version=//p' | head -n 1 | tr -d '\r')" ;;
+    esac
+    if [ -n "${IMAGE_TAG:-}" ]; then
+        tag_ver="${IMAGE_TAG%%@*}"
+        tag_ver="${tag_ver#v}"
+        if [ -z "$jar_ver" ] || [ "$jar_ver" != "$tag_ver" ]; then
+            if [ "${L0_GENESIS_ALLOW_JAR_MISMATCH:-false}" = "true" ]; then
+                log "WARN predictor jar version '${jar_ver:-unknown}' != IMAGE_TAG=${IMAGE_TAG} (L0_GENESIS_ALLOW_JAR_MISMATCH=true)"
+            else
+                fail "predictor jar version '${jar_ver:-unknown}' does not match IMAGE_TAG=${IMAGE_TAG} — build the incoming image's commit (mvn -q package -DskipTests -am -pl layer0-server) or set L0_GENESIS_ALLOW_JAR_MISMATCH=true if the mismatch is deliberate"
+                log "check done: PASS=$PASS FAIL=$FAIL"
+                return 1
+            fi
+        fi
+    fi
     CP_CACHE="${TMPDIR:-/tmp}/bigtangle-genesis-payout/cp-$(basename "$EXEC_JAR" .jar)"
-    if [ ! -d "${CP_CACHE}/BOOT-INF/classes" ]; then
-        rm -rf "${CP_CACHE%/*}" && mkdir -p "${CP_CACHE%/*}"
+    local jar_sha
+    jar_sha="$(sha256sum "$EXEC_JAR" | awk '{print $1}')"
+    if [ ! -d "${CP_CACHE}/BOOT-INF/classes" ] \
+        || [ "$(cat "${CP_CACHE}/.jar-sha256" 2>/dev/null || true)" != "$jar_sha" ]; then
+        rm -rf "$CP_CACHE" && mkdir -p "${CP_CACHE%/*}"
         unzip -q "$EXEC_JAR" -d "$CP_CACHE" || { fail "cannot unpack $EXEC_JAR"; \
             log "check done: PASS=$PASS FAIL=$FAIL"; return 1; }
+        printf '%s\n' "$jar_sha" > "${CP_CACHE}/.jar-sha256"
     fi
     CP="${CP_CACHE}/BOOT-INF/classes:${CP_CACHE}/BOOT-INF/lib/*"
 

@@ -71,8 +71,10 @@ IMAGE_TAG=<tag> helper/prod/prod-order.sh reset --yes
 
 # 5. After every L1 chain is re-cut, read the new specs with
 #    getBridgeBootstrapState and add L0's source-chain specs to every L0 node:
-#    prod.sh up does not inherit GENESIS_VALIDATORS, and an exported payout
-#    GENESIS_CSV would be installed as genesis (l0-reset.md §3 step 5).
+#    prod.sh up inherits GENESIS_VALIDATORS from the live container (or a
+#    peer), so pass the same list explicitly when your shell/env holds a
+#    different value, and unset an exported payout GENESIS_CSV because up
+#    would install it as genesis (l0-reset.md §3 step 5).
 env -u GENESIS_CSV IMAGE_TAG=<L0 tag> \
 GENESIS_VALIDATORS='<L0 list used by the L0 reset>' \
 BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>' \
@@ -134,9 +136,10 @@ sets `bridgeLightClientEnabled=true` from genesis (`OrderMatchL1Params` and
 L0 vault collateral cannot be preserved across an ORDER re-cut and its genesis
 lock list cannot be built. Both reset scripts refuse these combinations:
 
-- `prod-order.sh reset` refuses `ORDER_RESET_KEEP_BIG=1` (and therefore
-  `ORDER_RESET_CARRYOVER=1`) unconditionally; a coordinated cut requires
-  `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0`.
+- `prod-order.sh reset` refuses `ORDER_RESET_KEEP_BIG=1` unconditionally; a
+  coordinated cut requires `ORDER_RESET_WITH_L0=true ORDER_RESET_KEEP_BIG=0`.
+  `ORDER_RESET_CARRYOVER` is a retired flag ignored by reset (it defaults to
+  `1`; do not rely on it to enable or refuse carry-over).
 - `prod-order-reset.sh reset` (including `--dry-run`) exits non-zero before any
   snapshot, preflight, container, database or topic work with the retirement
   message. Its `snapshot` / `carryover` / `verify` helpers remain read-only or
@@ -177,6 +180,11 @@ starts at 0 BIG and is funded from the fresh L0.
       values listed in `l0-reset.md` "Required configuration for the coordinated
       cut". Every script refuses a missing bridge vault configuration before
       any destructive step.
+- [ ] Set `GENESIS_VALIDATORS` explicitly or leave it unset so all three reset
+      scripts can inherit it from the live mesh. Before `cmd_down` each script
+      checks every readable live node: they must agree, and a divergent or
+      empty mesh refuses. An explicit export is authoritative and is passed
+      identically to every node.
 - [ ] Re-cut L0 first: `L0_RESET_WITH_L1=true IMAGE_TAG=<tag>
       helper/prod/prod.sh reset --yes` (refuses a set
       `BRIDGE_BOOTSTRAP_STATES`), then run the genesis payout ceremony and
@@ -191,14 +199,18 @@ starts at 0 BIG and is funded from the fresh L0.
       carried over because there is no old L0 vault collateral; fund the fresh
       chain from the fresh L0 with `init-setup` or peg-ins. The script pulls
       the pinned image and validates quorum/Kafka before `cmd_down`; the fresh
-      nodes reuse that per-host pull (cached fallback only if present).
+      nodes reuse that per-host pull. A failed pull only continues when the
+      cached copy of the pinned tag is present (WARN, may be stale); it fails
+      before `cmd_down` when neither the pull nor a cached tag exists.
 - [ ] Re-cut SOCIAL in the same window with
       `SOCIAL_RESET_WITH_L0=true SOCIAL_PREVIOUS_L0_GENESIS=<old L0 hash>`
       `IMAGE_TAG=<tag> helper/prod/prod-social.sh reset --yes` (the tag is
       required and pulled before `cmd_down`; the fresh SOCIAL nodes reuse that
-      pulled image, and a registry outage can only fall back to the cached
-      pinned tag when present. Missing API key or bridge vault config is
-      refused before any destructive step).
+      pulled image. A failed pull only continues when the cached copy of the
+      pinned tag is present (WARN, may be stale) and fails before `cmd_down`
+      when neither the pull nor a cached tag exists. Missing API key, validator
+      key, bridge vault config or GENESIS_VALIDATORS agreement is refused
+      before any destructive step).
 - [ ] After all L1 cuts, read the new specs with `getBridgeBootstrapState` and
       add L0's source-chain specs on every L0 node:
       `BRIDGE_BOOTSTRAP_STATES='ordermatch=<ORDER spec>;SOCIAL=<SOCIAL spec>'`

@@ -114,7 +114,8 @@
 #   ORDER_INIT_WAIT_SEC=1800  L0-finality + L1-mint wait per beneficiary
 #   ORDER_RESET_KEEP_BIG=0    REQUIRED for the supported coordinated fresh cut
 #                             (1 = retired legacy carry-over, refused)
-#   ORDER_RESET_CARRYOVER     retired legacy flag (carry-over is refused)
+#   ORDER_RESET_CARRYOVER     retired legacy flag (ignored by reset; carry-over
+#                             is refused via ORDER_RESET_KEEP_BIG=1)
 #   ORDER_BIG_SNAPSHOT_DIR    where the pre-drop audit snapshot is written
 #                             (default helper/prod/big-snapshots)
 #   ORDER_CARRYOVER_HOST_FILE / ORDER_PEG_IN_SKIP_HOST_FILE /
@@ -458,6 +459,9 @@ ORDER_INIT_WAIT_SEC="${ORDER_INIT_WAIT_SEC:-1800}"
 ORDER_CHAIN_ID="${ORDER_CHAIN_ID:-ordermatch}"
 ORDER_BIG_SNAPSHOT_DIR="${ORDER_BIG_SNAPSHOT_DIR:-${PROD_DIR}/big-snapshots}"
 ORDER_RESET_KEEP_BIG="${ORDER_RESET_KEEP_BIG:-1}"        # 0 = old fixed peg-in
+# Legacy bridge re-mint flag (0 = re-mint). Retained for the standalone
+# big-snapshot diagnostics; `reset` ignores it because carry-over is refused
+# through ORDER_RESET_KEEP_BIG=1. It does not enable carry-over on a fresh cut.
 ORDER_RESET_CARRYOVER="${ORDER_RESET_CARRYOVER:-1}"      # 0 = bridge re-mint
 ORDER_RESET_VERIFY_SEC="${ORDER_RESET_VERIFY_SEC:-600}"
 ORDER_RESET_VERIFY_STRICT="${ORDER_RESET_VERIFY_STRICT:-false}"
@@ -864,6 +868,37 @@ notify_preflight() {
         [ "${#key}" -ge 32 ] \
             || die "NOTIFY_REQUIRE_SIGNATURE=true requires NOTIFY_HMAC_KEY (>=32 chars) or NOTIFY_HMAC_KEY_FILE"
     fi
+}
+
+# Reset preflight: resolve the genesis-validator list from the live mesh before
+# cmd_down removes the containers. An explicit export is authoritative for the
+# re-cut; when unset, every readable live node must agree (a divergent mesh
+# must not be silently normalized to node 0's value).
+preflight_genesis_validators() {
+    if [ -n "${GENESIS_VALIDATORS:-}" ]; then
+        log "reset: using exported GENESIS_VALIDATORS (${#GENESIS_VALIDATORS} chars) for every node"
+        return 0
+    fi
+    local i host cname v first="" first_src="" conflicts="" readable=0
+    for i in "${!HOSTS[@]}"; do
+        host="${HOSTS[$i]}"; cname="${CNAMES[$i]}"
+        v="$(live_env_value "$host" "$cname" GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || v="$(live_env_value "$host" "$cname" L0_GENESIS_VALIDATORS 2>/dev/null || true)"
+        [ -n "$v" ] || continue
+        readable=$((readable + 1))
+        if [ -z "$first" ]; then
+            first="$v"; first_src="${cname}@${host}"
+        elif [ "$v" != "$first" ]; then
+            conflicts="${conflicts} ${cname}@${host}"
+        fi
+    done
+    if [ "$readable" -eq 0 ]; then
+        die "reset: GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node). Export GENESIS_VALIDATORS or keep the live containers running so reset can inherit it"
+    fi
+    [ -z "$conflicts" ] \
+        || die "reset refused: GENESIS_VALIDATORS differs across the live mesh (${first_src} vs${conflicts}) — a re-cut must not silently normalize a divergent mesh. Export the new GENESIS_VALIDATORS explicitly (or repair the mesh) before resetting"
+    GENESIS_VALIDATORS="$first"
+    log "reset: inherited GENESIS_VALIDATORS from ${first_src} (all ${readable} readable live node(s) agree)"
 }
 
 # Always ask the registry, and only fall back to the cached image when the
@@ -2587,7 +2622,7 @@ cmd_reset() {
     # collateral to burn against. Only a fresh chain (ORDER_RESET_KEEP_BIG=0)
     # is supported; there is no disabled-bridge carve-out on this image.
     if [ "$ORDER_RESET_KEEP_BIG" = "1" ]; then
-        die "reset refused: legacy carry-over reset is retired — every current ORDER chain enables the bridge light client from genesis, so ORDER_RESET_KEEP_BIG=1 / ORDER_RESET_CARRYOVER=1 has no matching L0 vault collateral. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup)."
+        die "reset refused: legacy carry-over reset is retired — every current ORDER chain enables the bridge light client from genesis, so ORDER_RESET_KEEP_BIG=1 has no matching L0 vault collateral. ORDER_RESET_CARRYOVER is a retired flag ignored by reset. Use ORDER_RESET_KEEP_BIG=0 for a coordinated fresh cut (fund from the fresh L0 with init-setup)."
     fi
     # The flag alone is not proof: verify L0's live genesis really differs from
     # the L0 genesis the running ORDER mesh was using, then pass exactly the
@@ -2627,14 +2662,9 @@ cmd_reset() {
     # running mesh's value when the operator did not export one (a reset keeps
     # the chain's validator set unless deliberately changed), then refuse to
     # drop the databases without it: the app would fail at startup instead, on
-    # every node, after the old chain is already gone.
-    if [ -z "${GENESIS_VALIDATORS:-}" ]; then
-        GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" GENESIS_VALIDATORS)" || true
-        [ -n "${GENESIS_VALIDATORS:-}" ] \
-            || GENESIS_VALIDATORS="$(live_env_value "${HOSTS[0]}" "${CNAMES[0]}" L0_GENESIS_VALIDATORS)" || true
-    fi
-    [ -n "${GENESIS_VALIDATORS:-}" ] \
-        || die "reset: GENESIS_VALIDATORS is empty — a fresh ORDER chain cannot author its first beacon without the bootstrap validator list (<pubkey>:<amountRaw>, identical on every node)"
+    # every node, after the old chain is already gone. Every readable live node
+    # must agree.
+    preflight_genesis_validators
     # Snapshot the BIG ledger BEFORE anything destructive for the audit trail
     # (big-report). A coordinated fresh cut never carries it into genesis.
     if ! snapshot_big 0; then

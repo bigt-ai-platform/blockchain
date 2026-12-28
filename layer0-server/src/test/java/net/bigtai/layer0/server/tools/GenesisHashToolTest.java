@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,7 +17,9 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.GenesisValidators;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
 import net.bigtai.layer0.params.Layer0Params;
 
 /** The offline reset predictor must derive the node's exact L0 genesis hash. */
@@ -78,5 +83,46 @@ public class GenesisHashToolTest {
         assertTrue(output.contains("EXPECTED_GENESIS=" + expected), output);
         assertTrue(output.contains("GENESIS_OUTPUTS=1"), output);
         assertTrue(output.contains("GENESIS_VALUE_SAT=100000000000000000"), output);
+    }
+
+    @Test
+    public void genesisCsvIsDeterministicAndDiffersFromTheCodeDefault() throws Exception {
+        System.setProperty(GenesisValidators.PROPERTY, "cc".repeat(32) + ":32000000000");
+        String codeDefault = GenesisHashTool.genesis().getHashAsString();
+        Path csv = Files.createTempFile("genesis-hash-tool", ".csv");
+        String previousCsvProperty = System.getProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY);
+        try {
+            PQKey payee = PQKey.fromPrivateKeyHex("11".repeat(32));
+            Files.write(csv, List.of(
+                    "address,pubkey,value",
+                    "," + Utils.HEX.encode(payee.getPubKey()) + ",5000"));
+            System.setProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY, csv.toString());
+
+            String first = GenesisHashTool.genesis().getHashAsString();
+            String second = GenesisHashTool.genesis().getHashAsString();
+            assertEquals(first, second, "the CSV genesis prediction must be deterministic");
+            assertNotEquals(codeDefault, first,
+                    "a CSV genesis must not reproduce the code-default genesis hash");
+
+            PrintStream original = System.out;
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            try {
+                System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+                GenesisHashTool.main(new String[0]);
+            } finally {
+                System.setOut(original);
+            }
+            String output = captured.toString(StandardCharsets.UTF_8);
+            assertTrue(output.contains("EXPECTED_GENESIS=" + first), output);
+            assertTrue(output.contains("GENESIS_OUTPUTS=1"), output);
+            assertTrue(output.contains("GENESIS_VALUE_SAT=5000"), output);
+        } finally {
+            if (previousCsvProperty == null) {
+                System.clearProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY);
+            } else {
+                System.setProperty(UtilGeneseBlock.GENESIS_CSV_PROPERTY, previousCsvProperty);
+            }
+            Files.deleteIfExists(csv);
+        }
     }
 }
