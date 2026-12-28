@@ -1,6 +1,6 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 ninth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 tenth pass)
 
-Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the ninth review pass.
+Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the tenth review pass (earlier per-pass results below are historical).
 
 - **stale-claim grep returns nothing**: PASS - []
 - **Kafka cites prod-kafka.sh and 3-day default**: PASS
@@ -89,7 +89,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **orderresult excludes inserttime from included columns**: PASS
 - **blocks planned slot column documented**: PASS
 - **manifest carries same inserttime exclusions**: PASS
-- **all services classified**: PASS - 35
+- **all services classified**: PASS - 36 (35 baseline + planned `snapfloor`)
 - **plan and manifest service sets equal**: PASS - []
 - **no duplicate service rows**: PASS
 - **A.4 window section present in both**: PASS
@@ -327,6 +327,34 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **latest-review-findings.md has ninth review pass section**: PASS
 - **README.md has ninth review pass facts and resolutions**: PASS
 - **plan/manifest table and service counts unchanged**: PASS - 47/47, 35/35
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
+
+**Overall: PASS**
+
+## Tenth review pass checks (2026-12-28)
+
+- **R19-R27 normative rules present once each**: PASS - counts 1/1/1/1/1/1/1/1/1
+- **Appendix A.8 namespace/module/domain map present**: PASS - 90 unique entries: 47 tables + 36 services + 7 synthetic; 0 duplicates; every entry has non-empty namespace, module and domain tag
+- **A.8 table/service sets equal A.2/A.3**: PASS - 47/47 tables, 36/36 services (35 baseline + planned `snapfloor`), diff=[]
+- **A.8 prefixes all appear in A.3 key patterns**: PASS - 0 extra/missing meaningful prefixes
+- **A.2/A.3 Namespace columns match A.8 (container `pos_state` note explicit)**: PASS
+- **A.9-A.13 present and cross-referenced**: PASS - lookback leaves, `snapfloor/floor`+`journal`, wire catalogue, vote guard/slot/posvalidators, coverage manifest/golden vector
+- **lookback leaf entries defined**: PASS - `lookback:ckpt`, `lookback:just`, `lookback:eq`, `lookback:finality`, `lookback:hdrchain`
+- **`snapfloor` planned Node-local service in A.2/A.3/A.8/manifest/cleanup**: PASS - `floor`/`journal`, never root/imported
+- **`duty` snapshot-vote guard durable key defined**: PASS - `snapshot_vote_<sha256(pubkey)>_<epoch>` in R25/A.3/A.12/B18
+- **canonical `blocks.slot` and `posvalidators` `_chain` rules defined**: PASS - R27/A.12; shared/legacy/sibling exclusion and missing-`_chain` defer
+- **cross-store import journal/two-phase protocol and crash matrix**: PASS - R24/A.10; B24 added in plan and cleanup-inventory
+- **header/txreward window cleanup and `lookback:hdrchain` anchor**: PASS - R20/A.9/B23; permanently-carried full-state list explicit
+- **coverage manifest golden fixture verified independently**: PASS - 291 bytes, `schemaVersion = 0x00010001`, digest `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`
+- **coverage-manifest.md mirrored**: PASS - 47/47 tables, 36/36 services, 90/90 A.8 entries, class counts tables 4/27/16 and services 5/18/9/4
+- **cleanup-inventory.md mirrored**: PASS - B17/B18 updated, B23/B24 added, `snapfloor` exception listed
+- **latest-review-findings.md and README.md have tenth-pass sections**: PASS - C1-C12 dispositions and code facts
+- **plan/manifest table and service counts**: PASS - 47/47 tables, 36/36 services
+- **layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0
+- **package build**: PASS - `mvn -q -DskipTests package` exit 0
+- **full verification**: PASS - `mvn -B verify` exit 0, BUILD SUCCESS (8 modules, 31:07)
+- **markdown table column consistency across all six updated docs**: PASS - 0 inconsistent table blocks
 - **plan remains design-only; no production code changed**: PASS
 - **unrelated helper/test working-tree changes preserved**: PASS
 
