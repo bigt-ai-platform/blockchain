@@ -1,0 +1,1033 @@
+package net.bigtai.store;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.AncestryFold;
+import net.bigtai.server.service.StakeService;
+import net.bigtai.utils.Json;
+
+/**
+ * Canonical A.7 membership/canonicalization rules for Include {@code pos_state}
+ * services and stake lifecycle derivation.
+ *
+ * <p>Every rule is evaluated from the committed ancestry fold (facts and
+ * retained block data), never from node-local mutable rows. Missing ancestry
+ * data returns {@link Decision#DEFER}; rows proven off-ancestry or superseded
+ * return {@link Decision#EXCLUDE}. Malformed key/value shapes fail closed by
+ * throwing {@link SnapshotStateCollector.FailClosedException}.</p>
+ */
+final class SnapshotCanonicalPosRules {
+
+    enum Decision {
+        INCLUDE, EXCLUDE, DEFER
+    }
+
+    record Result(Decision decision, String reason) {
+        static Result included() {
+            return new Result(Decision.INCLUDE, null);
+        }
+
+        static Result excluded() {
+            return new Result(Decision.EXCLUDE, null);
+        }
+
+        static Result deferred(String reason) {
+            return new Result(Decision.DEFER,
+                    reason == null || reason.isBlank() ? "canonical-pos-rule-deferred" : reason);
+        }
+
+        boolean include() {
+            return decision == Decision.INCLUDE;
+        }
+
+        boolean exclude() {
+            return decision == Decision.EXCLUDE;
+        }
+
+        boolean defer() {
+            return decision == Decision.DEFER;
+        }
+    }
+
+    /** Whether a legacy ledger key is suppressed by an on-ancestry branch row. */
+    enum LegacyBranchState {
+        NONE, ON_ANCESTRY, DEFER
+    }
+
+    record ActionFact(char kind, byte[] pubkey, BigInteger amount, byte[] withdrawalCredentials,
+            Sha256Hash txHash, long activation, long evaluationEpoch, long bondOutputIndex,
+            byte[] randaoCommitment) {
+    }
+
+    record RandaoMap(boolean complete, Map<String, byte[]> commitments, String reason) {
+    }
+
+    private final BlockStoreInterface store;
+    private final NetworkParameters params;
+    private final Sha256Hash checkpoint;
+    private final long chainlength;
+    private final long slotsPerEpoch;
+    private final Function<Sha256Hash, String> headerType;
+    private final Function<Sha256Hash, Long> headerChainlength;
+
+    private boolean foldResolved;
+    private AncestryFold foldC;
+    private String foldDeferReason;
+    private boolean derivedResolved;
+    private AncestryFold.Derived derivedC;
+    private String derivedDeferReason;
+    private Map<String, Long> cPositions;
+    private boolean slashingScanResolved;
+    private SlashingScan slashingScan;
+
+    SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
+            SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
+            Function<Sha256Hash, Long> headerChainlength) {
+        this.store = store;
+        this.params = params;
+        this.checkpoint = cp.checkpoint();
+        this.chainlength = cp.chainlength();
+        this.slotsPerEpoch = cp.slotsPerEpoch();
+        this.headerType = headerType == null ? h -> null : headerType;
+        this.headerChainlength = headerChainlength == null ? h -> null : headerChainlength;
+    }
+
+    // ------------------------------------------------------------------
+    // ancestry helpers
+    // ------------------------------------------------------------------
+
+    synchronized AncestryFold foldC() {
+        if (!foldResolved) {
+            foldResolved = true;
+            try {
+                foldC = AncestryFold.walk(checkpoint, chainlength, store, params);
+            } catch (TransientCheckException e) {
+                foldDeferReason = "ancestry-unavailable:" + e.getMessage();
+            } catch (BlockStoreException e) {
+                foldDeferReason = "ancestry-unavailable:" + e.getMessage();
+            } catch (RuntimeException e) {
+                foldDeferReason = "ancestry-unavailable:" + e.getMessage();
+            }
+        }
+        return foldC;
+    }
+
+    String foldDeferReason() {
+        if (!foldResolved) {
+            foldC();
+        }
+        return foldDeferReason;
+    }
+
+    synchronized AncestryFold.Derived derivedC() {
+        if (!derivedResolved) {
+            derivedResolved = true;
+            AncestryFold fold = foldC();
+            if (fold == null) {
+                derivedDeferReason = foldDeferReason();
+            } else {
+                try {
+                    derivedC = fold.derive(store);
+                } catch (TransientCheckException e) {
+                    derivedDeferReason = "ancestry-derive-unavailable:" + e.getMessage();
+                } catch (BlockStoreException e) {
+                    derivedDeferReason = "ancestry-derive-unavailable:" + e.getMessage();
+                } catch (RuntimeException e) {
+                    derivedDeferReason = "ancestry-derive-unavailable:" + e.getMessage();
+                }
+            }
+        }
+        return derivedC;
+    }
+
+    String derivedDeferReason() {
+        if (!derivedResolved) {
+            derivedC();
+        }
+        return derivedDeferReason;
+    }
+
+    private synchronized Map<String, Long> cPositions() {
+        if (cPositions != null) {
+            return cPositions;
+        }
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return null;
+        }
+        Map<String, Long> out = new HashMap<>();
+        for (AncestryFold.Beacon b : fold.beacons()) {
+            if (b == null || b.hash() == null || b.chainlength() > chainlength) {
+                continue;
+            }
+            out.merge(hex(b.hash()), b.chainlength(), Math::min);
+        }
+        for (Map.Entry<Sha256Hash, Long> e : fold.confirmedBlocks().entrySet()) {
+            if (e.getKey() == null || e.getValue() == null || e.getValue() > chainlength) {
+                continue;
+            }
+            out.merge(hex(e.getKey()), e.getValue(), Math::min);
+        }
+        cPositions = out;
+        return out;
+    }
+
+    /** Conversion for callers. */
+    static Decision fromDecision(Result r) {
+        return r.decision();
+    }
+
+    /** Position of {@code hash} on ancestry(C) at <= C.cl, or null; caller must check fold first. */
+    Long positionOnC(Sha256Hash hash) {
+        if (hash == null) {
+            return null;
+        }
+        Map<String, Long> map = cPositions();
+        if (map == null) {
+            return null;
+        }
+        Long pos = map.get(hex(hash));
+        if (pos != null && pos <= chainlength) {
+            return pos;
+        }
+        return null;
+    }
+
+    /** On-ancestry decision for a hash at C. */
+    Result onAncestry(Sha256Hash hash) {
+        if (hash == null) {
+            return Result.deferred("missing-ancestry-hash");
+        }
+        if (foldC() == null) {
+            return Result.deferred(foldDeferReason());
+        }
+        Long pos = positionOnC(hash);
+        if (pos != null) {
+            return Result.included();
+        }
+        // Genesis (INITIAL) is not a beacon/reference in the fold. Treat the
+        // chain's reward row at chainlength 0 as on-ancestry when present.
+        try {
+            if (store.getRewardChainLength(hash) == 0L) {
+                return Result.included();
+            }
+        } catch (Exception ignore) {
+            // fall through to not-on-ancestry
+        }
+        return Result.excluded();
+    }
+
+    /** On-ancestry decision for a branch key's confirming beacon. */
+    Result branchBeaconOnAncestry(String branchKey) {
+        int sep = branchKey.indexOf(':');
+        if (sep <= 0 || sep + 1 >= branchKey.length()) {
+            throw new SnapshotStateCollector.FailClosedException("malformed branch key " + branchKey);
+        }
+        Sha256Hash beacon = parseHash(branchKey.substring(sep + 1));
+        if (beacon == null) {
+            throw new SnapshotStateCollector.FailClosedException("malformed branch beacon in " + branchKey);
+        }
+        return onAncestry(beacon);
+    }
+
+    // ------------------------------------------------------------------
+    // action facts / block data
+    // ------------------------------------------------------------------
+
+    ActionFact readActionFact(Sha256Hash blockHash) {
+        if (blockHash == null) {
+            return null;
+        }
+        try {
+            byte[] raw = store.getPosState("brfact", "a_" + hex(blockHash));
+            if (raw == null) {
+                return null;
+            }
+            String[] p = new String(raw, StandardCharsets.UTF_8).split("\\|", -1);
+            if (p.length < 8 || p[0].isEmpty()) {
+                return null;
+            }
+            return new ActionFact(p[0].charAt(0),
+                    "-".equals(p[1]) ? null : decodeHex(p[1]),
+                    new BigInteger(p[2]),
+                    "-".equals(p[3]) ? null : decodeHex(p[3]),
+                    "-".equals(p[4]) ? null : parseHash(p[4]),
+                    Long.parseLong(p[5]), Long.parseLong(p[6]), Long.parseLong(p[7]),
+                    p.length > 8 && !"-".equals(p[8]) ? decodeHex(p[8]) : null);
+        } catch (SnapshotStateCollector.FailClosedException e) {
+            throw e;
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Block readBlock(Sha256Hash hash) {
+        try {
+            return store.get(hash);
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException("block body is unreadable at " + hash, e);
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("block body is unreadable at " + hash, e);
+        }
+    }
+
+    private Long readExitNonceFact(Sha256Hash blockHash) {
+        try {
+            byte[] raw = store.getPosState("brfact", "xn_" + hex(blockHash));
+            if (raw == null) {
+                return null;
+            }
+            return Long.parseLong(new String(raw, StandardCharsets.UTF_8).trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private record ExitInfo(boolean available, boolean isExit, byte[] pubkey, Long nonce) {
+    }
+
+    private ExitInfo readExitBody(Sha256Hash blockHash) {
+        Block block;
+        try {
+            block = readBlock(blockHash);
+        } catch (TransientCheckException e) {
+            return new ExitInfo(false, false, null, null);
+        }
+        if (block == null) {
+            return new ExitInfo(false, false, null, null);
+        }
+        if (block.getBlockType() != BlockType.BLOCKTYPE_EXIT) {
+            return new ExitInfo(true, false, null, null);
+        }
+        if (block.getTransactions() == null || block.getTransactions().isEmpty()) {
+            return new ExitInfo(true, true, null, null);
+        }
+        Transaction tx = block.getTransactions().get(0);
+        if (!StakeService.EXIT_DATA_CLASS.equals(tx.getDataClassName()) || tx.getData() == null) {
+            return new ExitInfo(true, false, null, null);
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = Json.jsonmapper().readValue(tx.getData(), Map.class);
+            if (data == null) {
+                return new ExitInfo(true, false, null, null);
+            }
+            String pubHex = data.get("pubkey") == null ? null : data.get("pubkey").toString();
+            byte[] pub = pubHex == null ? null : decodeHex(pubHex);
+            Long nonce = null;
+            if (data.get("nonce") != null) {
+                nonce = Long.parseLong(data.get("nonce").toString());
+            }
+            return new ExitInfo(true, true, pub, nonce);
+        } catch (Exception e) {
+            return new ExitInfo(true, false, null, null);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // pos_state rules
+    // ------------------------------------------------------------------
+
+    Result exitNonce(String key, byte[] value) {
+        int sep = key.lastIndexOf(':');
+        if (sep <= 0 || sep + 1 >= key.length()) {
+            throw new SnapshotStateCollector.FailClosedException("malformed exitnonce key " + key);
+        }
+        String pubHex = normalizeHex(key.substring(0, sep));
+        byte[] pub = decodeHexStrict(pubHex, "exitnonce pubkey");
+        long nonce;
+        try {
+            nonce = Long.parseLong(key.substring(sep + 1));
+        } catch (NumberFormatException e) {
+            throw new SnapshotStateCollector.FailClosedException("malformed exitnonce nonce in " + key, e);
+        }
+        if (value == null || value.length != 32) {
+            throw new SnapshotStateCollector.FailClosedException("malformed exitnonce value for " + key);
+        }
+        Sha256Hash blockHash = Sha256Hash.wrap(value);
+        Result owner = onAncestry(blockHash);
+        if (owner.exclude() || owner.defer()) {
+            return owner.defer() ? Result.deferred("exitnonce-block-ancestry:" + owner.reason())
+                    : Result.excluded();
+        }
+        if (pub == null) {
+            return Result.excluded();
+        }
+
+        ActionFact af = readActionFact(blockHash);
+        if (af != null) {
+            if (af.kind() != 'X' || af.pubkey() == null
+                    || !pubHex.equals(hex(af.pubkey()))) {
+                return Result.excluded();
+            }
+            Long factNonce = readExitNonceFact(blockHash);
+            if (factNonce != null) {
+                return factNonce == nonce ? Result.included() : Result.excluded();
+            }
+            ExitInfo info = readExitBody(blockHash);
+            if (!info.available()) {
+                return Result.deferred("exitnonce-exit-nonce-fact-unavailable");
+            }
+            if (!info.isExit() || info.nonce() == null || info.pubkey() == null
+                    || !pubHex.equals(hex(info.pubkey()))) {
+                return Result.excluded();
+            }
+            return info.nonce() == nonce ? Result.included() : Result.excluded();
+        }
+
+        String type = headerType.apply(blockHash);
+        if (type != null && !type.toUpperCase(Locale.ROOT).contains("EXIT")) {
+            return Result.excluded();
+        }
+        ExitInfo info = readExitBody(blockHash);
+        if (!info.available()) {
+            return Result.deferred("exitnonce-action-fact-unavailable");
+        }
+        if (!info.isExit() || info.nonce() == null || info.pubkey() == null
+                || !pubHex.equals(hex(info.pubkey()))) {
+            return Result.excluded();
+        }
+        return info.nonce() == nonce ? Result.included() : Result.excluded();
+    }
+
+    Result genseed(String key, byte[] value) {
+        if (key.startsWith("p_")) {
+            String pubHex = normalizeHex(key.substring(2));
+            byte[] pub = decodeHexStrict(pubHex, "genseed pubkey");
+            if (value == null) {
+                throw new SnapshotStateCollector.FailClosedException("missing genseed value for " + key);
+            }
+            String text = new String(value, StandardCharsets.UTF_8);
+            int bar = text.indexOf('|');
+            if (bar <= 0 || bar + 1 >= text.length()) {
+                throw new SnapshotStateCollector.FailClosedException("malformed genseed value for " + key);
+            }
+            BigInteger amount;
+            try {
+                amount = new BigInteger(text.substring(0, bar).trim());
+            } catch (NumberFormatException e) {
+                throw new SnapshotStateCollector.FailClosedException("malformed genseed amount for " + key, e);
+            }
+            Sha256Hash stakeBlock = parseHash(text.substring(bar + 1).trim());
+            if (stakeBlock == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed genseed seed block in " + key);
+            }
+            Result owner = onAncestry(stakeBlock);
+            if (owner.exclude() || owner.defer()) {
+                return owner.defer() ? Result.deferred("genseed-seed-block-ancestry:" + owner.reason())
+                        : Result.excluded();
+            }
+            AncestryFold.Derived derived = derivedC();
+            if (derived == null) {
+                return Result.deferred("genseed-derived-unavailable:" + derivedDeferReason());
+            }
+            List<AncestryFold.BranchGeneration> gens = generationsFor(derived, pubHex);
+            GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
+            if (seed == null) {
+                if (!gens.isEmpty()) {
+                    return Result.excluded(); // a non-seed key has no seed replacement
+                }
+                return Result.deferred("genseed-seed-identity-unverified");
+            }
+            if (gens.isEmpty()) {
+                return Result.excluded(); // no accepted replacement on ancestry(C)
+            }
+            Sha256Hash canonicalReplacement = gens.get(0).originStakeBlock();
+            if (canonicalReplacement == null) {
+                return Result.deferred("genseed-canonical-replacement-unavailable");
+            }
+            if (!canonicalReplacement.equals(stakeBlock)) {
+                return Result.excluded(); // superseded/later replacement
+            }
+            if (seed.amount != null && amount.compareTo(seed.amount) != 0) {
+                return Result.excluded();
+            }
+            return Result.included();
+        }
+        Sha256Hash stakeBlock = parseHash(key);
+        if (stakeBlock == null) {
+            throw new SnapshotStateCollector.FailClosedException("malformed genseed key " + key);
+        }
+        return onAncestry(stakeBlock);
+    }
+
+    Result slashOrExit(String service, String key, byte[] value, LegacyBranchState branchState) {
+        boolean exit = "posexit".equals(service);
+        char kind = exit ? 'X' : 'L';
+        int colon = key.indexOf(':');
+        if (colon > 0) {
+            String pubHex = normalizeHex(key.substring(0, colon));
+            byte[] pub = decodeHexStrict(pubHex, service + " pubkey");
+            Sha256Hash beacon = parseHash(key.substring(colon + 1));
+            if (beacon == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed " + service + " branch beacon " + key);
+            }
+            Result beaconResult = onAncestry(beacon);
+            if (beaconResult.exclude()) {
+                return Result.excluded();
+            }
+            if (beaconResult.defer()) {
+                return Result.deferred(service + "-branch-beacon:" + beaconResult.reason());
+            }
+            Long beaconCl = positionOnC(beacon);
+            if (beaconCl == null) {
+                return Result.deferred(service + "-branch-beacon-position_unavailable");
+            }
+            if (value == null) {
+                return Result.excluded();
+            }
+            String text = new String(value, StandardCharsets.UTF_8).trim();
+            int vs = text.indexOf(':');
+            if (vs <= 0 || vs + 1 >= text.length()) {
+                return Result.excluded(); // branch rows require position:generation
+            }
+            long position;
+            try {
+                position = Long.parseLong(text.substring(0, vs));
+            } catch (NumberFormatException e) {
+                return Result.excluded();
+            }
+            Sha256Hash generation = parseHash(text.substring(vs + 1));
+            if (position < 0 || generation == null) {
+                return Result.excluded();
+            }
+            AncestryFold branchFold;
+            try {
+                branchFold = AncestryFold.walk(beacon, beaconCl, store, params);
+            } catch (TransientCheckException e) {
+                return Result.deferred(service + "-branch-fold:" + e.getMessage());
+            } catch (BlockStoreException e) {
+                return Result.deferred(service + "-branch-fold:" + e.getMessage());
+            } catch (RuntimeException e) {
+                return Result.deferred(service + "-branch-fold:" + e.getMessage());
+            }
+            AncestryFold.Derived branchDerived;
+            try {
+                branchDerived = branchFold.derive(store);
+            } catch (TransientCheckException e) {
+                return Result.deferred(service + "-branch-derive:" + e.getMessage());
+            } catch (BlockStoreException e) {
+                return Result.deferred(service + "-branch-derive:" + e.getMessage());
+            } catch (RuntimeException e) {
+                return Result.deferred(service + "-branch-derive:" + e.getMessage());
+            }
+            // Canonical generation: latest accepted STAKE generation on the
+            // confirming beacon's branch, else the configured genesis-seed id.
+            Sha256Hash expectedGeneration = latestGeneration(branchDerived, pubHex);
+            if (expectedGeneration == null) {
+                GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
+                if (seed != null) {
+                    expectedGeneration = Sha256Hash.of(pub);
+                }
+            }
+            if (expectedGeneration == null || !expectedGeneration.equals(generation)) {
+                return Result.excluded();
+            }
+            for (AncestryFold.LifecycleEvent ev : branchDerived.lifecycleEvents()) {
+                if (ev == null || ev.kind() != kind || ev.pubkey() == null
+                        || !pubHex.equals(hex(ev.pubkey()))
+                        || ev.effectivePosition() != position) {
+                    continue;
+                }
+                if (branchFold.confirmingBeacons().get(ev.blockHash()) == null
+                        || !branchFold.confirmingBeacons().get(ev.blockHash()).equals(beacon)) {
+                    continue;
+                }
+                Result absent = onAncestry(ev.blockHash());
+                if (absent.defer()) {
+                    return Result.deferred(service + "-offence-block-ancestry:" + absent.reason());
+                }
+                if (absent.exclude()) {
+                    continue;
+                }
+                Long offencePos = positionOnC(ev.blockHash());
+                if (offencePos != null && offencePos > chainlength) {
+                    continue;
+                }
+                return Result.included();
+            }
+            return Result.excluded();
+        }
+
+        // Legacy per-pubkey row.
+        String pubHex = normalizeHex(key);
+        byte[] pub = decodeHexStrict(pubHex, service + " pubkey");
+        if (branchState == LegacyBranchState.ON_ANCESTRY) {
+            return Result.excluded();
+        }
+        if (branchState == LegacyBranchState.DEFER) {
+            return Result.deferred(service + "-legacy-branch-ancestry-unavailable");
+        }
+        if (value == null) {
+            return Result.excluded();
+        }
+        String text = new String(value, StandardCharsets.UTF_8).trim();
+        int vs = text.indexOf(':');
+        String posText = vs >= 0 ? text.substring(0, vs) : text;
+        long position;
+        try {
+            position = Long.parseLong(posText.trim());
+        } catch (NumberFormatException e) {
+            throw new SnapshotStateCollector.FailClosedException("malformed " + service + " legacy value for " + key, e);
+        }
+        if (position < 0) {
+            return Result.excluded();
+        }
+        AncestryFold.Derived derived = derivedC();
+        if (derived == null) {
+            return Result.deferred(service + "-legacy-derived:" + derivedDeferReason());
+        }
+        long earliest = -1L;
+        for (AncestryFold.LifecycleEvent ev : derived.lifecycleEvents()) {
+            if (ev == null || ev.kind() != kind || ev.pubkey() == null
+                    || !pubHex.equals(hex(ev.pubkey())) || ev.effectivePosition() < 0) {
+                continue;
+            }
+            Result absent = onAncestry(ev.blockHash());
+            if (absent.defer()) {
+                return Result.deferred(service + "-legacy-offence-ancestry:" + absent.reason());
+            }
+            if (absent.exclude()) {
+                continue;
+            }
+            if (earliest < 0 || ev.effectivePosition() < earliest) {
+                earliest = ev.effectivePosition();
+            }
+        }
+        if (earliest < 0 || earliest != position) {
+            return Result.excluded();
+        }
+        if (pub == null) {
+            return Result.excluded();
+        }
+        return Result.included();
+    }
+
+    Result posSlashEv(String key, byte[] value) {
+        if (!(key.startsWith("a_") || key.startsWith("c_") || key.startsWith("v_"))) {
+            throw new SnapshotStateCollector.FailClosedException("unknown posslash_ev key " + key);
+        }
+        if (value == null || value.length != 32) {
+            throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev value for " + key);
+        }
+        Sha256Hash container = Sha256Hash.wrap(value);
+        Result containerAncestry = onAncestry(container);
+        if (containerAncestry.exclude()) {
+            return Result.excluded();
+        }
+        if (containerAncestry.defer()) {
+            return Result.deferred("posslash_ev-container-ancestry:" + containerAncestry.reason());
+        }
+
+        String kind;
+        String target; // evidence hex for a_/c_, pubkey hex for v_
+        Sha256Hash beacon = null;
+        Sha256Hash keyContainer = null;
+        if (key.startsWith("a_b_")) {
+            kind = "a";
+            String rest = key.substring(4);
+            int sep = rest.indexOf('_');
+            if (sep <= 0 || sep + 1 >= rest.length()) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev key " + key);
+            }
+            beacon = parseHash(rest.substring(0, sep));
+            target = normalizeHex(rest.substring(sep + 1));
+            if (beacon == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev beacon " + key);
+            }
+            if (decodeHexStrict(target, "posslash_ev evidence") == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev evidence " + key);
+            }
+            Result br = onAncestry(beacon);
+            if (br.exclude()) {
+                return Result.excluded();
+            }
+            if (br.defer()) {
+                return Result.deferred("posslash_ev-beacon-ancestry:" + br.reason());
+            }
+        } else if (key.startsWith("a_")) {
+            kind = "a";
+            target = normalizeHex(key.substring(2));
+            if (decodeHexStrict(target, "posslash_ev evidence") == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev evidence " + key);
+            }
+        } else if (key.startsWith("c_")) {
+            kind = "c";
+            String rest = key.substring(2);
+            int sep = rest.lastIndexOf('_');
+            if (sep <= 0 || sep + 1 >= rest.length()) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev key " + key);
+            }
+            target = normalizeHex(rest.substring(0, sep));
+            keyContainer = parseHash(rest.substring(sep + 1));
+            if (keyContainer == null || decodeHexStrict(target, "posslash_ev evidence") == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev key " + key);
+            }
+            if (!keyContainer.equals(container)) {
+                return Result.excluded();
+            }
+            Result kc = onAncestry(keyContainer);
+            if (kc.exclude()) {
+                return Result.excluded();
+            }
+            if (kc.defer()) {
+                return Result.deferred("posslash_ev-key-container-ancestry:" + kc.reason());
+            }
+        } else { // v_
+            kind = "v";
+            String rest = key.substring(2);
+            int sep = rest.lastIndexOf('_');
+            if (sep <= 0 || sep + 1 >= rest.length()) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev key " + key);
+            }
+            target = normalizeHex(rest.substring(0, sep));
+            keyContainer = parseHash(rest.substring(sep + 1));
+            if (keyContainer == null || decodeHexStrict(target, "posslash_ev pubkey") == null) {
+                throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev key " + key);
+            }
+            if (!keyContainer.equals(container)) {
+                return Result.excluded();
+            }
+            Result kc = onAncestry(keyContainer);
+            if (kc.exclude()) {
+                return Result.excluded();
+            }
+            if (kc.defer()) {
+                return Result.deferred("posslash_ev-key-container-ancestry:" + kc.reason());
+            }
+        }
+
+        SlashingScan scan = slashingScan();
+        if ("v".equals(kind)) {
+            if (scan.validatorsIncomplete()) {
+                return Result.deferred("posslash_ev-canonical-validator-container-unavailable");
+            }
+            Sha256Hash best = scan.bestByValidator().get(target);
+            return best != null && best.equals(container) ? Result.included() : Result.excluded();
+        }
+        if (scan.evidenceIncomplete()) {
+            return Result.deferred("posslash_ev-canonical-evidence-container-unavailable");
+        }
+        Sha256Hash best = scan.bestByEvidence().get(target);
+        return best != null && best.equals(container) ? Result.included() : Result.excluded();
+    }
+
+    private synchronized SlashingScan slashingScan() {
+        if (slashingScanResolved) {
+            return slashingScan;
+        }
+        slashingScanResolved = true;
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            slashingScan = new SlashingScan(true, true, Map.of(), Map.of());
+            return slashingScan;
+        }
+        Map<String, Long> positions = cPositions();
+        List<Map.Entry<Sha256Hash, Long>> blocks = new ArrayList<>();
+        if (positions != null) {
+            for (Map.Entry<String, Long> e : positions.entrySet()) {
+                Sha256Hash h = parseHash(e.getKey());
+                if (h != null) {
+                    blocks.add(Map.entry(h, e.getValue()));
+                }
+            }
+        }
+        blocks.sort(Comparator.comparingLong((Map.Entry<Sha256Hash, Long> e) -> e.getValue())
+                .thenComparing(e -> e.getKey().toString()));
+        boolean evidenceIncomplete = false;
+        boolean validatorIncomplete = false;
+        List<Container> containers = new ArrayList<>();
+        for (Map.Entry<Sha256Hash, Long> e : blocks) {
+            Sha256Hash hash = e.getKey();
+            long foldPos = e.getValue();
+            ActionFact af = readActionFact(hash);
+            String type = headerType.apply(hash);
+            boolean slashing;
+            Block body = null;
+            if (af != null && af.kind() != 0) {
+                slashing = af.kind() == 'L';
+            } else if (type != null) {
+                slashing = type.toUpperCase(Locale.ROOT).contains("SLASHING");
+            } else {
+                try {
+                    body = readBlock(hash);
+                } catch (TransientCheckException ex) {
+                    evidenceIncomplete = true;
+                    validatorIncomplete = true;
+                    continue;
+                }
+                if (body == null) {
+                    // Unknown body/type could be a slashing container.
+                    evidenceIncomplete = true;
+                    validatorIncomplete = true;
+                    continue;
+                }
+                slashing = body.getBlockType() == BlockType.BLOCKTYPE_SLASHING;
+            }
+            if (!slashing) {
+                continue;
+            }
+            if (body == null) {
+                try {
+                    body = readBlock(hash);
+                } catch (TransientCheckException ex) {
+                    evidenceIncomplete = true;
+                    validatorIncomplete = true;
+                    continue;
+                }
+            }
+            if (body == null) {
+                evidenceIncomplete = true;
+                validatorIncomplete = true;
+                continue;
+            }
+            Sha256Hash evidence = StakeService.evidenceHashOfBlock(body, store);
+            if (evidence == null) {
+                evidenceIncomplete = true;
+            }
+            String pubHex = af != null && af.kind() == 'L' && af.pubkey() != null
+                    ? hex(af.pubkey()) : null;
+            if (pubHex == null) {
+                validatorIncomplete = true;
+            }
+            Long headerPos = headerChainlength.apply(hash);
+            long ordPos = headerPos != null ? headerPos : foldPos;
+            if (ordPos > chainlength) {
+                continue;
+            }
+            containers.add(new Container(hash, ordPos, evidence == null ? null : hex(evidence), pubHex));
+        }
+        Map<String, Sha256Hash> bestEvidence = new HashMap<>();
+        Map<String, Sha256Hash> bestValidator = new HashMap<>();
+        Map<String, Long> bestEvidencePos = new HashMap<>();
+        Map<String, Long> bestValidatorPos = new HashMap<>();
+        for (Container c : containers) {
+            if (c.evidenceHex != null) {
+                consider(bestEvidence, bestEvidencePos, c.evidenceHex, c.hash, c.position);
+            }
+            if (c.pubkeyHex != null) {
+                consider(bestValidator, bestValidatorPos, c.pubkeyHex, c.hash, c.position);
+            }
+        }
+        slashingScan = new SlashingScan(evidenceIncomplete, validatorIncomplete,
+                Map.copyOf(bestEvidence), Map.copyOf(bestValidator));
+        return slashingScan;
+    }
+
+    private static void consider(Map<String, Sha256Hash> best, Map<String, Long> bestPos,
+            String key, Sha256Hash candidate, long position) {
+        Sha256Hash existing = best.get(key);
+        Long existingPos = bestPos.get(key);
+        if (existing == null || position < existingPos
+                || (position == existingPos && candidate.toString().compareTo(existing.toString()) < 0)) {
+            best.put(key, candidate);
+            bestPos.put(key, position);
+        }
+    }
+
+    private record Container(Sha256Hash hash, long position, String evidenceHex, String pubkeyHex) {
+    }
+
+    private record SlashingScan(boolean evidenceIncomplete, boolean validatorsIncomplete,
+            Map<String, Sha256Hash> bestByEvidence, Map<String, Sha256Hash> bestByValidator) {
+    }
+
+    // ------------------------------------------------------------------
+    // stake_deposits lifecycle derivation
+    // ------------------------------------------------------------------
+
+    List<AncestryFold.BranchGeneration> generationsFor(AncestryFold.Derived derived, String pubkeyHex) {
+        List<AncestryFold.BranchGeneration> out = new ArrayList<>();
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            if (g != null && pubkeyHex.equals(normalizeHex(g.pubkeyHex()))) {
+                out.add(g);
+            }
+        }
+        out.sort(Comparator.comparingLong(AncestryFold.BranchGeneration::startPosition)
+                .thenComparing(g -> g.originStakeBlock() == null ? "" : g.originStakeBlock().toString()));
+        return out;
+    }
+
+    private Sha256Hash latestGeneration(AncestryFold.Derived derived, String pubkeyHex) {
+        List<AncestryFold.BranchGeneration> gens = generationsFor(derived, pubkeyHex);
+        if (gens.isEmpty()) {
+            return null;
+        }
+        return gens.get(gens.size() - 1).originStakeBlock();
+    }
+
+    AncestryFold.BranchGeneration latestGeneration(AncestryFold.Derived derived, byte[] pubkey) {
+        if (derived == null || pubkey == null) {
+            return null;
+        }
+        List<AncestryFold.BranchGeneration> gens = generationsFor(derived, hex(pubkey));
+        return gens.isEmpty() ? null : gens.get(gens.size() - 1);
+    }
+
+    /**
+     * Latest non-null RANDAO commitment for each pubkey across the accepted
+     * STAKE blocks on ancestry(C). Deterministic from branch action facts or
+     * block bodies. Incomplete ancestry data is reported explicitly so the
+     * caller can defer the affected rows instead of emitting raw local bytes.
+     */
+    RandaoMap canonicalRandaoCommitments(AncestryFold.Derived derived) {
+        Map<String, byte[]> out = new LinkedHashMap<>();
+        if (derived == null) {
+            return new RandaoMap(false, out, "derived-unavailable");
+        }
+        List<Sha256Hash> accepted = new ArrayList<>(derived.acceptedStakeBlocks());
+        Map<Sha256Hash, Long> pos = new HashMap<>();
+        Map<String, Long> cpPos = cPositions();
+        if (cpPos != null) {
+            for (Sha256Hash h : accepted) {
+                Long p = cpPos.get(hex(h));
+                pos.put(h, p == null ? Long.MAX_VALUE : p);
+            }
+        }
+        accepted.sort(Comparator.comparingLong((Sha256Hash h) -> pos.getOrDefault(h, Long.MAX_VALUE))
+                .thenComparing(Sha256Hash::toString));
+        for (Sha256Hash stakeBlock : accepted) {
+            ActionFact af = readActionFact(stakeBlock);
+            if (af != null && af.kind() == 'S' && af.pubkey() != null) {
+                if (af.randaoCommitment() != null) {
+                    out.put(hex(af.pubkey()), af.randaoCommitment());
+                } else {
+                    out.putIfAbsent(hex(af.pubkey()), null);
+                }
+                continue;
+            }
+            Block body;
+            try {
+                body = readBlock(stakeBlock);
+            } catch (TransientCheckException e) {
+                return new RandaoMap(false, out, "stake-block-unreadable:" + stakeBlock);
+            }
+            if (body == null) {
+                return new RandaoMap(false, out, "stake-block-body-missing:" + stakeBlock);
+            }
+            if (body.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                    || body.getTransactions() == null || body.getTransactions().isEmpty()
+                    || body.getTransactions().get(0).getData() == null) {
+                continue;
+            }
+            byte[] pub;
+            try {
+                byte[][] parts = StakeService.parseStakeDepositData(
+                        body.getTransactions().get(0).getData());
+                pub = parts.length > 0 ? parts[0] : null;
+            } catch (Exception e) {
+                return new RandaoMap(false, out, "stake-payload-unreadable:" + stakeBlock);
+            }
+            if (pub == null) {
+                continue;
+            }
+            byte[] commitment = StakeService.randaoCommitmentFromStakeBlock(body);
+            if (commitment != null) {
+                out.put(hex(pub), commitment);
+            } else {
+                out.putIfAbsent(hex(pub), null);
+            }
+        }
+        return new RandaoMap(true, out, null);
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    static String hex(Sha256Hash hash) {
+        return hash == null ? null : hash.toString().toLowerCase(Locale.ROOT);
+    }
+
+    static String hex(byte[] bytes) {
+        if (bytes == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    static String normalizeHex(String s) {
+        if (s == null) {
+            return null;
+        }
+        String out = s.trim();
+        if (out.startsWith("0x") || out.startsWith("0X")) {
+            out = out.substring(2);
+        }
+        return out.toLowerCase(Locale.ROOT);
+    }
+
+    static Sha256Hash parseHash(String s) {
+        if (s == null) {
+            return null;
+        }
+        String h = normalizeHex(s);
+        if (h.length() != 64) {
+            return null;
+        }
+        try {
+            return Sha256Hash.wrap(h);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    static byte[] decodeHex(String s) {
+        if (s == null) {
+            return null;
+        }
+        String h = normalizeHex(s);
+        if (h.isEmpty() || (h.length() & 1) != 0) {
+            return null;
+        }
+        byte[] out = new byte[h.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(h.charAt(i * 2), 16);
+            int lo = Character.digit(h.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) {
+                return null;
+            }
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    private static byte[] decodeHexStrict(String s, String what) {
+        byte[] out = decodeHex(s);
+        if (out == null) {
+            throw new SnapshotStateCollector.FailClosedException("malformed " + what);
+        }
+        return out;
+    }
+}

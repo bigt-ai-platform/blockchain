@@ -114,6 +114,16 @@ public class StateTreeTest {
         }
         assertTrue(StateTree.verifyAbsence(StateTree.root("core", List.of()), missingHash, zero));
         assertFalse(StateTree.verifyAbsence(root, missingHash, zero));
+        // A genuine absence proof for a non-empty tree verifies; a tampered
+        // sibling or a path that reaches an existing leaf does not.
+        byte[][] absence = StateTree.proof("core", leaves, missingHash);
+        assertTrue(StateTree.verifyAbsence(root, missingHash, absence));
+        byte[][] tampered = absence.clone();
+        tampered[0] = StateTree.nodeHash(tampered[0], StateTree.ZERO_32);
+        assertFalse(StateTree.verifyAbsence(root, missingHash, tampered));
+        byte[] presentHash = leaves.get(0).keyHash("core");
+        assertFalse(StateTree.verifyAbsence(root, presentHash,
+                StateTree.proof("core", leaves, presentHash)));
     }
 
     @Test

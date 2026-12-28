@@ -1,0 +1,1027 @@
+package net.bigtai.store;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.AttestationData;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.Coin;
+import net.bigtai.core.PQKey;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Transaction;
+import net.bigtai.core.TransactionOutput;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.service.AncestryFold;
+import net.bigtai.server.service.BranchFactTestSupport;
+import net.bigtai.server.service.StakeService;
+import net.bigtai.state.CoverageEntries;
+import net.bigtai.state.CoverageEntry;
+import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.StateRows;
+import net.bigtai.state.StateTree;
+import net.bigtai.store.SnapshotStateRowSource.Row;
+import net.bigtai.store.SnapshotStateRowSource.RowFilter;
+import net.bigtai.store.SnapshotStateRowSource.TableSnapshot;
+import net.bigtai.utils.Json;
+
+/**
+ * Canonical A.7/A.6 rule tests for {@link SnapshotStateCollector} with a
+ * Mockito store and fake row source (no PostgreSQL required).
+ */
+class SnapshotStateCollectorCanonicalTest {
+
+    private static final long SLOTS = 8L;
+
+    // ---------------------------------------------------------------
+    // small helpers
+    // ---------------------------------------------------------------
+
+    private static NetworkParameters params() {
+        TestParams p = new TestParams();
+        p.setSlotsPerEpoch(SLOTS);
+        return p;
+    }
+
+    private static Sha256Hash h(int seed) {
+        byte[] b = new byte[32];
+        for (int i = 0; i < b.length; i++) {
+            b[i] = (byte) (seed * 41 + i + 7);
+        }
+        return Sha256Hash.wrap(b);
+    }
+
+    private static String hex(byte[] b) {
+        return Utils.HEX.encode(b);
+    }
+
+    private static StateRows.Column c(String name, StateRows.Kind kind) {
+        return new StateRows.Column(name, kind, true);
+    }
+
+    private static List<StateRows.Column> columns(List<String> names,
+            Map<String, StateRows.Kind> kinds) {
+        List<StateRows.Column> out = new ArrayList<>();
+        for (String n : names) {
+            out.add(c(n, kinds.getOrDefault(n, StateRows.Kind.TEXT)));
+        }
+        return out;
+    }
+
+    private static Map<String, StateRows.Kind> kinds(Object... pairs) {
+        Map<String, StateRows.Kind> out = new HashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            out.put((String) pairs[i], (StateRows.Kind) pairs[i + 1]);
+        }
+        return out;
+    }
+
+    private static CoverageEntry entry(String table) {
+        for (CoverageEntry e : CoverageEntries.allEntries()) {
+            if (e.kind() == CoverageEntry.KIND_TABLE && e.name().equals(table)) {
+                return e;
+            }
+        }
+        throw new IllegalArgumentException("no entry " + table);
+    }
+
+    private static TableSnapshot emptyTable(String table) {
+        CoverageEntry e = entry(table);
+        Map<String, StateRows.Kind> kinds = table.equals("pos_state")
+                ? kinds("service", StateRows.Kind.TEXT, "key", StateRows.Kind.TEXT,
+                        "value", StateRows.Kind.BYTES)
+                : Map.of();
+        return new TableSnapshot(table, true, columns(e.keyColumns(), kinds),
+                columns(e.includedColumns(), kinds), List.of());
+    }
+
+    private static TableSnapshot table(String table, Map<String, StateRows.Kind> kinds,
+            List<Row> rows) {
+        CoverageEntry e = entry(table);
+        return new TableSnapshot(table, true, columns(e.keyColumns(), kinds),
+                columns(e.includedColumns(), kinds), rows);
+    }
+
+    private static final class FakeRowSource implements SnapshotStateRowSource {
+        final Map<String, TableSnapshot> configured = new HashMap<>();
+
+        FakeRowSource set(TableSnapshot snap) {
+            configured.put(snap.table, snap);
+            return this;
+        }
+
+        @Override
+        public TableSnapshot readTable(String tableName, RowFilter filter) {
+            TableSnapshot snap = configured.get(tableName);
+            return snap != null ? snap : emptyTable(tableName);
+        }
+    }
+
+    private static boolean hasLeaf(List<StateTree.Leaf> leaves, StateTree.Leaf expected) {
+        if (leaves == null) {
+            return false;
+        }
+        for (StateTree.Leaf leaf : leaves) {
+            if (Arrays.equals(leaf.keyMaterial(), expected.keyMaterial())
+                    && Arrays.equals(leaf.valueBytes(), expected.valueBytes())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static StateTree.Leaf posLeaf(String service, String key, byte[] value) {
+        return StateRows.rowLeaf("pos_state:" + service,
+                List.of(c("key", StateRows.Kind.TEXT)), List.of(key),
+                List.of(c("value", StateRows.Kind.BYTES)), List.of((Object) value));
+    }
+
+    private static Row posRow(String service, String key, byte[] value) {
+        return new Row(List.of(service, key), List.of(value));
+    }
+
+    // ---------------------------------------------------------------
+    // in-memory store fixture (Mockito-backed)
+    // ---------------------------------------------------------------
+
+    private static final class Fixture {
+        final NetworkParameters params;
+        final BlockStoreInterface store = mock(BlockStoreInterface.class);
+        final Map<Sha256Hash, Block> blocks = new LinkedHashMap<>();
+        final Map<Sha256Hash, Long> chainlength = new HashMap<>();
+        final Map<Sha256Hash, Long> slots = new HashMap<>();
+        final Map<Sha256Hash, Sha256Hash> prevReward = new HashMap<>();
+        final Map<String, byte[]> pos = new LinkedHashMap<>();
+        final Map<Long, TXReward> confirmedAtHeight = new HashMap<>();
+        final Set<Sha256Hash> unreadable = new HashSet<>();
+        final Block genesis;
+
+        Fixture() throws Exception {
+            this.params = params();
+            when(store.getParams()).thenReturn(params);
+            when(store.get(any(Sha256Hash.class))).thenAnswer(inv -> {
+                Sha256Hash h = (Sha256Hash) inv.getArgument(0);
+                return unreadable.contains(h) ? null : blocks.get(h);
+            });
+            when(store.isBlockPruned(any(Sha256Hash.class))).thenReturn(false);
+            when(store.getRewardChainLength(any(Sha256Hash.class))).thenAnswer(inv -> {
+                Long v = chainlength.get((Sha256Hash) inv.getArgument(0));
+                return v == null ? -1L : v;
+            });
+            when(store.getBlockSlot(any(Sha256Hash.class))).thenAnswer(inv -> {
+                Long v = slots.get((Sha256Hash) inv.getArgument(0));
+                return v == null ? -1L : v;
+            });
+            when(store.getRewardPrevBlockHash(any(Sha256Hash.class))).thenAnswer(inv ->
+                    prevReward.get((Sha256Hash) inv.getArgument(0)));
+            when(store.getRewardConfirmedAtHeight(any(Long.class))).thenAnswer(inv ->
+                    confirmedAtHeight.get((Long) inv.getArgument(0)));
+            when(store.getMaxConfirmedReward()).thenAnswer(inv -> {
+                TXReward best = null;
+                for (TXReward r : confirmedAtHeight.values()) {
+                    if (best == null || r.getChainLength() > best.getChainLength()) {
+                        best = r;
+                    }
+                }
+                return best;
+            });
+            when(store.getPosState(any(String.class), any(String.class))).thenAnswer(inv ->
+                    pos.get(inv.getArgument(0) + "/" + inv.getArgument(1)));
+            doAnswer(inv -> {
+                pos.put(inv.getArgument(0) + "/" + inv.getArgument(1), inv.getArgument(2));
+                return null;
+            }).when(store).savePosState(any(String.class), any(String.class), any(byte[].class));
+            doAnswer(inv -> {
+                pos.remove(inv.getArgument(0) + "/" + inv.getArgument(1));
+                return null;
+            }).when(store).deletePosState(any(String.class), any(String.class));
+            when(store.getPosStateByServicePrefix(any(String.class), any(String.class)))
+                    .thenAnswer(inv -> byPrefix((String) inv.getArgument(0),
+                            (String) inv.getArgument(1)));
+            when(store.getPosStateKeysByServicePrefix(any(String.class), any(String.class)))
+                    .thenAnswer(inv -> keysByPrefix((String) inv.getArgument(0),
+                            (String) inv.getArgument(1)));
+
+            this.genesis = UtilGeneseBlock.createGenesis(params);
+            putBlock(genesis, 0L, -1L, true);
+        }
+
+        Map<String, byte[]> byPrefix(String service, String prefix) {
+            Map<String, byte[]> out = new LinkedHashMap<>();
+            String p = service + "/";
+            for (Map.Entry<String, byte[]> e : pos.entrySet()) {
+                if (e.getKey().startsWith(p)) {
+                    String k = e.getKey().substring(p.length());
+                    if (k.startsWith(prefix == null ? "" : prefix)) {
+                        out.put(k, e.getValue());
+                    }
+                }
+            }
+            return out;
+        }
+
+        Set<String> keysByPrefix(String service, String prefix) {
+            return byPrefix(service, prefix).keySet();
+        }
+
+        void putBlock(Block b, long cl, long slotValue, boolean confirmed) {
+            blocks.put(b.getHash(), b);
+            chainlength.put(b.getHash(), cl);
+            slots.put(b.getHash(), slotValue);
+            try {
+                if (b.getBlockType() == BlockType.BLOCKTYPE_BEACON
+                        && b.getTransactions() != null && !b.getTransactions().isEmpty()
+                        && b.getTransactions().get(0).getData() != null) {
+                    RewardInfo ri = new RewardInfo().parseChecked(
+                            b.getTransactions().get(0).getData());
+                    if (ri != null && ri.getPrevRewardHash() != null) {
+                        prevReward.put(b.getHash(), ri.getPrevRewardHash());
+                    }
+                }
+            } catch (Exception ignore) {
+                // non-beacon
+            }
+            if (confirmed) {
+                confirmedAtHeight.put(cl,
+                        new TXReward(b.getHash(), true, false, b.getPrevBlockHash(), null, cl));
+            }
+        }
+
+        Block beacon(Block parent, Block prevRewardBlock, long cl, long slotValue,
+                List<Sha256Hash> refs) throws Exception {
+            Block b = BranchFactTestSupport.beacon(params, parent,
+                    prevRewardBlock.getHash(), cl, refs);
+            b.setHeight(cl);
+            putBlock(b, cl, slotValue, true);
+            return b;
+        }
+
+        void recordConfirmed(Block beacon, List<Block> accepted) {
+            BranchFactTestSupport.recordConfirmed(beacon, accepted, store);
+        }
+
+        TableSnapshot blocksTable() {
+            return blocksTableExcluding(Set.of());
+        }
+
+        TableSnapshot blocksTableExcluding(Set<Sha256Hash> excluded) {
+            List<Row> rows = new ArrayList<>();
+            for (Block b : blocks.values()) {
+                if (excluded.contains(b.getHash())) {
+                    continue;
+                }
+                long cl = chainlength.getOrDefault(b.getHash(), 0L);
+                long sl = slots.getOrDefault(b.getHash(), -1L);
+                byte[] prev = b.getPrevBlockHash() == null ? new byte[32]
+                        : b.getPrevBlockHash().getBytes();
+                byte[] prevBranch = b.getPrevBranchBlockHash() == null ? new byte[32]
+                        : b.getPrevBranchBlockHash().getBytes();
+                byte[] confirming = new byte[32];
+                rows.add(new Row(List.of(b.getHash().getBytes()), List.of(
+                        cl, prev, prevBranch, b.getBlockType().name(), cl, confirming, sl)));
+            }
+            return table("blocks", kinds(
+                    "hash", StateRows.Kind.BYTES,
+                    "prevblockhash", StateRows.Kind.BYTES,
+                    "prevbranchblockhash", StateRows.Kind.BYTES,
+                    "chainlength", StateRows.Kind.I64,
+                    "slot", StateRows.Kind.I64,
+                    "height", StateRows.Kind.I64,
+                    "confirmingbeacon", StateRows.Kind.BYTES), rows);
+        }
+
+        TableSnapshot posTable(List<Row> rows) {
+            return table("pos_state", kinds(
+                    "service", StateRows.Kind.TEXT, "key", StateRows.Kind.TEXT,
+                    "value", StateRows.Kind.BYTES), rows);
+        }
+
+        BlockStoreInterface store() {
+            return store;
+        }
+    }
+
+    private static SnapshotStateCollector collector(Fixture f, List<Row> posRows,
+            TableSnapshot... extra) {
+        FakeRowSource src = new FakeRowSource();
+        src.set(f.blocksTable());
+        src.set(f.posTable(posRows == null ? List.of() : posRows));
+        for (TableSnapshot snap : extra) {
+            src.set(snap);
+        }
+        return new SnapshotStateCollector(f.store, src, f.params);
+    }
+
+    // ---------------------------------------------------------------
+    // fee
+    // ---------------------------------------------------------------
+
+    private static Transaction feeTx(NetworkParameters p, long in, long out) throws Exception {
+        Transaction source = new Transaction(p);
+        source.addOutput(new TransactionOutput(p, source,
+                new Coin(BigInteger.valueOf(in), NetworkParameters.BIGT_AI_TOKENID),
+                new byte[] {0x51}));
+        Transaction spend = new Transaction(p);
+        spend.addInput(Sha256Hash.of(("fee-source-" + in + "-" + out).getBytes()), source.getOutput(0));
+        spend.addOutput(new TransactionOutput(p, spend,
+                new Coin(BigInteger.valueOf(out), NetworkParameters.BIGT_AI_TOKENID),
+                new byte[] {0x51}));
+        return spend;
+    }
+
+    private static void addFeeTransaction(Block block, NetworkParameters p, long in, long out)
+            throws Exception {
+        block.addTransaction(feeTx(p, in, out));
+        block.invalidateTransactionHashes();
+    }
+
+    @Test
+    void canonicalFeeSumsAncestryBlocksAndEncodesZeroAndDefersOnMissingBody() throws Exception {
+        Fixture f = new Fixture();
+        Block b1 = BranchFactTestSupport.beacon(f.params, f.genesis, f.genesis.getHash(),
+                10L, List.of());
+        addFeeTransaction(b1, f.params, 1000L, 900L); // 100 fee
+        f.putBlock(b1, 10L, 80L, true);
+        f.recordConfirmed(b1, List.of());
+
+        Block c = BranchFactTestSupport.beacon(f.params, b1, b1.getHash(), 20L, List.of());
+        addFeeTransaction(c, f.params, 500L, 450L); // 50 fee
+        f.putBlock(c, 20L, 160L, true);
+        f.recordConfirmed(c, List.of());
+
+        SnapshotStateCollector.CheckpointContext cp =
+                new SnapshotStateCollector.CheckpointContext(c.getHash(), 20L, 160L, 2L, SLOTS);
+        SnapshotFeeAccounting.Result result = SnapshotFeeAccounting.canonicalFeeAtC(
+                f.store, f.params, c.getHash(), cp);
+        assertFalse(result.deferred(), "expected exact fee sum: " + result.deferReason());
+        assertEquals(BigInteger.valueOf(150), result.value());
+        assertEquals("[0, -106]", Arrays.toString(SnapshotFeeAccounting.encode(result.value())));
+
+        // Zero encodes as {0x00}.
+        Fixture z = new Fixture();
+        Block zc = z.beacon(z.genesis, z.genesis, 10L, 80L, List.of());
+        z.recordConfirmed(zc, List.of());
+        SnapshotStateCollector.CheckpointContext zcp =
+                new SnapshotStateCollector.CheckpointContext(zc.getHash(), 10L, 80L, 1L, SLOTS);
+        SnapshotFeeAccounting.Result zero = SnapshotFeeAccounting.canonicalFeeAtC(
+                z.store, z.params, zc.getHash(), zcp);
+        assertFalse(zero.deferred(), zero.deferReason());
+        assertEquals(BigInteger.ZERO, zero.value());
+        assertEquals("[0]", Arrays.toString(SnapshotFeeAccounting.encode(zero.value())));
+
+        // Missing block body defers deterministically instead of fabricating.
+        Fixture d = new Fixture();
+        Block d1 = d.beacon(d.genesis, d.genesis, 10L, 80L, List.of());
+        d.recordConfirmed(d1, List.of());
+        Block dc = d.beacon(d1, d1, 20L, 160L, List.of());
+        d.recordConfirmed(dc, List.of());
+        d.blocks.remove(d1.getHash());
+        SnapshotStateCollector.CheckpointContext dcp =
+                new SnapshotStateCollector.CheckpointContext(dc.getHash(), 20L, 160L, 2L, SLOTS);
+        SnapshotFeeAccounting.Result deferred = SnapshotFeeAccounting.canonicalFeeAtC(
+                d.store, d.params, dc.getHash(), dcp);
+        assertTrue(deferred.deferred());
+        assertTrue(deferred.deferReason().contains("fee-block-body-missing"),
+                deferred.deferReason());
+    }
+
+    @Test
+    void feeSingletonIsCanonicalLeafNotLocalRow() throws Exception {
+        Fixture f = new Fixture();
+        Block c = BranchFactTestSupport.beacon(f.params, f.genesis, f.genesis.getHash(),
+                10L, List.of());
+        addFeeTransaction(c, f.params, 1000L, 800L); // 200 fee
+        f.putBlock(c, 10L, 80L, true);
+        f.recordConfirmed(c, List.of());
+        String chainId = f.params.getChainId();
+        // stale local row with bogus bytes must never be copied
+        List<Row> posRows = List.of(posRow("fee", chainId, new byte[] {99, 99}));
+        SnapshotStateCollector.Result result = collector(f, posRows).collect(c.getHash());
+        StateTree.Leaf expected = posLeaf("fee", chainId,
+                BigInteger.valueOf(200).toByteArray());
+        assertTrue(hasLeaf(result.moduleLeaves().get("core"), expected),
+                "canonical fee singleton leaf expected; deferred=" + result.deferred());
+        StateTree.Leaf local = posLeaf("fee", chainId, new byte[] {99, 99});
+        assertFalse(hasLeaf(result.moduleLeaves().get("core"), local));
+        assertTrue(result.deferred().stream().noneMatch(d -> d.startsWith("pos_state:fee")),
+                result.deferred().toString());
+    }
+
+
+    // ---------------------------------------------------------------
+    // test block builders
+    // ---------------------------------------------------------------
+
+    private static Block exitBlock(NetworkParameters p, Block parent, byte[] pubkey,
+            long nonce, long height) throws Exception {
+        Block b = Block.createBlock(p, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_EXIT);
+        b.setHeight(height);
+        Transaction tx = new Transaction(p);
+        tx.setDataClassName(StakeService.EXIT_DATA_CLASS);
+        tx.setData(("{\"pubkey\":\"" + hex(pubkey) + "\",\"nonce\":" + nonce + "}")
+                .getBytes(StandardCharsets.UTF_8));
+        b.addTransaction(tx);
+        b.invalidateTransactionHashes();
+        return b;
+    }
+
+    private static AttestationData attestation(long slot, byte[] pubkey, byte tag) {
+        AttestationData a = new AttestationData();
+        a.setSlot(slot);
+        a.setEpoch(slot / SLOTS);
+        a.setSourceEpoch(0);
+        a.setTargetEpoch(slot / SLOTS);
+        a.setBeaconBlockHash(Sha256Hash.of(("beacon-" + slot).getBytes(StandardCharsets.UTF_8)));
+        a.setSourceCheckpoint(Sha256Hash.ZERO_HASH);
+        a.setTargetCheckpoint(Sha256Hash.ZERO_HASH);
+        a.setValidatorPubkey(pubkey);
+        a.setSignature(new byte[] {tag, (byte) (tag + 1), (byte) (tag + 2)});
+        return a;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Block slashingBlock(NetworkParameters p, Block parent, byte[] pubkey,
+            long height, byte[] reporter) throws Exception {
+        AttestationData a1 = attestation(10L, pubkey, (byte) 1);
+        AttestationData a2 = attestation(11L, pubkey, (byte) 2);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("attestation1", Json.jsonmapper().convertValue(a1, Map.class));
+        data.put("attestation2", Json.jsonmapper().convertValue(a2, Map.class));
+        data.put("reporter", hex(reporter));
+        Transaction tx = new Transaction(p);
+        tx.setDataClassName(StakeService.SLASHING_DATA_CLASS);
+        tx.setData(Json.jsonmapper().writeValueAsBytes(data));
+        Block b = Block.createBlock(p, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_SLASHING);
+        b.setHeight(height);
+        b.addTransaction(tx);
+        b.invalidateTransactionHashes();
+        return b;
+    }
+
+    private static String actionFact(char kind, byte[] pubkey) {
+        return kind + "|" + hex(pubkey) + "|0|-|-|0|0|0|-";
+    }
+
+    private static void setActionFact(Fixture f, Block block, String fact) {
+        f.pos.put("brfact/a_" + hex(block.getHash().getBytes()),
+                fact.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String stakeHash(Block b) {
+        return b.getHash().toString();
+    }
+
+    // ---------------------------------------------------------------
+    // pos slash / exit canonical membership
+    // ---------------------------------------------------------------
+
+    private record PunishFixture(Fixture f, PQKey validator, String pubHex, Block stake,
+            Block offence, Block confirm, Block sibling) {
+    }
+
+    private static PunishFixture punishFixture(boolean exit) throws Exception {
+        Fixture f = new Fixture();
+        PQKey validator = PQKey.createNew();
+        String pubHex = hex(validator.getPubKey());
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                StakeService.MIN_STAKE, 10L);
+        f.putBlock(stake, 50L, -1L, true);
+        Block bs = f.beacon(f.genesis, f.genesis, 50L, 400L, List.of(stake.getHash()));
+        f.recordConfirmed(bs, List.of(stake));
+
+        Block offence;
+        if (exit) {
+            offence = exitBlock(f.params, bs, validator.getPubKey(), 7L, 11L);
+            setActionFact(f, offence, actionFact('X', validator.getPubKey()));
+        } else {
+            byte[] reporter = h(123).getBytes();
+            offence = slashingBlock(f.params, bs, validator.getPubKey(), 12L, reporter);
+            setActionFact(f, offence, actionFact('L', validator.getPubKey()));
+        }
+        f.putBlock(offence, 60L, -1L, true);
+        Block confirm = f.beacon(bs, bs, 100L, 800L, List.of(offence.getHash()));
+        f.recordConfirmed(confirm, List.of(offence));
+        Block sibling = f.beacon(f.genesis, f.genesis, 100L, 799L, List.of());
+        return new PunishFixture(f, validator, pubHex, stake, offence, confirm, sibling);
+    }
+
+    @Test
+    void slashAndExitBranchAndLegacyRulesCanonicalizeAncestryAndGeneration() throws Exception {
+        for (boolean exit : new boolean[] {false, true}) {
+            String service = exit ? "posexit" : "posslash";
+            PunishFixture pf = punishFixture(exit);
+            Fixture f = pf.f;
+            long effective = 99L; // confirming beacon chainlength 100 - 1
+            String generation = pf.stake.getHash().toString();
+            String goodValue = effective + ":" + generation;
+            String branchKey = pf.pubHex + ":" + pf.confirm.getHash();
+            String siblingKey = pf.pubHex + ":" + pf.sibling.getHash();
+
+            // Accepted branch row + accepted legacy row.
+            List<Row> rows = List.of(
+                    posRow(service, branchKey, goodValue.getBytes(StandardCharsets.UTF_8)),
+                    posRow(service, pf.pubHex, goodValue.getBytes(StandardCharsets.UTF_8)),
+                    posRow(service, pf.pubHex + ":" + pf.confirm.getHash(),
+                            (effective + ":" + h(91)).getBytes(StandardCharsets.UTF_8)),
+                    posRow(service, pf.pubHex + ":" + pf.confirm.getHash(),
+                            (98 + ":" + generation).getBytes(StandardCharsets.UTF_8)));
+            SnapshotStateCollector.Result r = collector(f, rows).collect(pf.confirm.getHash());
+            List<StateTree.Leaf> stakeLeaves = r.moduleLeaves().get("stake");
+            assertTrue(hasLeaf(stakeLeaves, posLeaf(service, branchKey,
+                    goodValue.getBytes(StandardCharsets.UTF_8))),
+                    service + " canonical branch row must be included; deferred=" + r.deferred());
+            assertFalse(hasLeaf(stakeLeaves, posLeaf(service, pf.pubHex,
+                    goodValue.getBytes(StandardCharsets.UTF_8))),
+                    service + " legacy row suppressed by an on-ancestry branch row");
+            assertFalse(hasLeaf(stakeLeaves, posLeaf(service, branchKey,
+                    (effective + ":" + h(91)).getBytes(StandardCharsets.UTF_8))),
+                    "wrong generation must be excluded");
+            assertFalse(hasLeaf(stakeLeaves, posLeaf(service, branchKey,
+                    (98 + ":" + generation).getBytes(StandardCharsets.UTF_8))),
+                    "wrong position must be excluded");
+
+            // Off-ancestry/sibling branch row is excluded and does NOT suppress the legacy row.
+            List<Row> siblingRows = List.of(
+                    posRow(service, siblingKey, goodValue.getBytes(StandardCharsets.UTF_8)),
+                    posRow(service, pf.pubHex, goodValue.getBytes(StandardCharsets.UTF_8)),
+                    posRow(service, pf.pubHex, (98 + ":" + generation).getBytes(StandardCharsets.UTF_8)));
+            SnapshotStateCollector.Result r2 = collector(f, siblingRows).collect(pf.confirm.getHash());
+            List<StateTree.Leaf> l2 = r2.moduleLeaves().get("stake");
+            assertFalse(hasLeaf(l2, posLeaf(service, siblingKey,
+                    goodValue.getBytes(StandardCharsets.UTF_8))),
+                    "sibling branch row is off ancestry");
+            assertTrue(hasLeaf(l2, posLeaf(service, pf.pubHex,
+                    goodValue.getBytes(StandardCharsets.UTF_8))),
+                    service + " legacy row survives an off-ancestry sibling branch row");
+            assertFalse(hasLeaf(l2, posLeaf(service, pf.pubHex,
+                    (98 + ":" + generation).getBytes(StandardCharsets.UTF_8))),
+                    "legacy earliest-position rule excludes wrong position");
+
+            // Missing branch facts + bodies defers rather than including/excluding.
+            f.pos.keySet().removeIf(k -> k.startsWith("brfact/"));
+            f.unreadable.addAll(f.blocks.keySet());
+            Row deferRow = posRow(service, pf.pubHex + ":" + pf.confirm.getHash(),
+                    goodValue.getBytes(StandardCharsets.UTF_8));
+            SnapshotStateCollector.Result deferred = collector(f, List.of(deferRow))
+                    .collect(pf.confirm.getHash());
+            assertTrue(deferred.deferred().stream()
+                    .anyMatch(d -> d.contains("pos_state:" + service)),
+                    "missing ancestry must defer " + service + ": " + deferred.deferred());
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // exitnonce
+    // ---------------------------------------------------------------
+
+    @Test
+    void exitNonceUsesOnAncestryExitBlockPubkeyAndNonce() throws Exception {
+        Fixture f = new Fixture();
+        byte[] pub = h(55).getBytes();
+        String pubHex = hex(pub);
+        byte[] otherPub = h(56).getBytes();
+        Block x = exitBlock(f.params, f.genesis, pub, 7L, 11L);
+        setActionFact(f, x, actionFact('X', pub));
+        f.putBlock(x, 60L, -1L, true);
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of(x.getHash()));
+        f.recordConfirmed(c, List.of(x));
+        List<Row> rows = List.of(
+                posRow("exitnonce", pubHex + ":7", x.getHash().getBytes()),
+                posRow("exitnonce", pubHex + ":8", x.getHash().getBytes()),
+                posRow("exitnonce", hex(otherPub) + ":7", x.getHash().getBytes()),
+                posRow("exitnonce", pubHex + ":7", c.getHash().getBytes()));
+        SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+        List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+        assertTrue(hasLeaf(stake, posLeaf("exitnonce", pubHex + ":7", x.getHash().getBytes())),
+                "matching EXIT nonce binding included; deferred=" + r.deferred());
+        assertFalse(hasLeaf(stake, posLeaf("exitnonce", pubHex + ":8", x.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("exitnonce", hex(otherPub) + ":7", x.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("exitnonce", pubHex + ":7", c.getHash().getBytes())));
+
+        // Missing exit nonce fact and body with a retained EXIT header defers.
+        f.pos.keySet().removeIf(k -> k.startsWith("brfact/xn_"));
+        f.unreadable.add(x.getHash());
+        List<Row> deferRows = List.of(posRow("exitnonce", pubHex + ":7", x.getHash().getBytes()));
+        SnapshotStateCollector.Result deferred = collector(f, deferRows).collect(c.getHash());
+        assertTrue(deferred.deferred().stream()
+                .anyMatch(d -> d.contains("pos_state:exitnonce")),
+                deferred.deferred().toString());
+        assertFalse(hasLeaf(deferred.moduleLeaves().get("stake"),
+                posLeaf("exitnonce", pubHex + ":7", x.getHash().getBytes())));
+    }
+
+    // ---------------------------------------------------------------
+    // genseed
+    // ---------------------------------------------------------------
+
+    @Test
+    void genseedCanonicalSeedReplacementRejectsLaterAndDefersUnverified() throws Exception {
+        Fixture f = new Fixture();
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        BigInteger seedAmount = BigInteger.valueOf(1000L);
+        String prevProp = System.getProperty(GenesisValidatorSeeds.PROPERTY);
+        System.setProperty(GenesisValidatorSeeds.PROPERTY, pubHex + ":" + seedAmount);
+        try {
+            Block stake1 = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                    StakeService.MIN_STAKE, 10L);
+            f.putBlock(stake1, 50L, -1L, true);
+            Block bs = f.beacon(f.genesis, f.genesis, 50L, 400L, List.of(stake1.getHash()));
+            f.recordConfirmed(bs, List.of(stake1));
+            Block stake2 = BranchFactTestSupport.stakeBlock(f.params, bs, validator,
+                    StakeService.MIN_STAKE, 20L);
+            f.putBlock(stake2, 80L, -1L, true);
+            Block c = f.beacon(bs, bs, 100L, 800L, List.of(stake2.getHash()));
+            f.recordConfirmed(c, List.of(stake2));
+
+            String accept = seedAmount + "|" + stake1.getHash();
+            String later = seedAmount + "|" + stake2.getHash();
+            List<Row> rows = List.of(
+                    posRow("genseed", "p_" + pubHex, accept.getBytes(StandardCharsets.UTF_8)),
+                    posRow("genseed", "p_" + pubHex, later.getBytes(StandardCharsets.UTF_8)),
+                    posRow("genseed", "p_" + pubHex,
+                            ("1|" + stake1.getHash()).getBytes(StandardCharsets.UTF_8)),
+                    posRow("genseed", stake1.getHash().toString(),
+                            seedAmount.toString().getBytes(StandardCharsets.UTF_8)),
+                    posRow("genseed", "p_" + hex(h(57).getBytes()),
+                            ("1|" + stake1.getHash()).getBytes(StandardCharsets.UTF_8)));
+            SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+            List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+            assertTrue(hasLeaf(stake, posLeaf("genseed", "p_" + pubHex,
+                    accept.getBytes(StandardCharsets.UTF_8))),
+                    "canonical replacement leaf accepted; deferred=" + r.deferred());
+            assertFalse(hasLeaf(stake, posLeaf("genseed", "p_" + pubHex,
+                    later.getBytes(StandardCharsets.UTF_8))),
+                    "a later/superseded replacement is excluded");
+            assertFalse(hasLeaf(stake, posLeaf("genseed", "p_" + pubHex,
+                    ("1|" + stake1.getHash()).getBytes(StandardCharsets.UTF_8))));
+            assertTrue(hasLeaf(stake, posLeaf("genseed", stake1.getHash().toString(),
+                    seedAmount.toString().getBytes(StandardCharsets.UTF_8))));
+            assertTrue(r.deferred().stream().anyMatch(d -> d.contains("pos_state:genseed")),
+                    "unverified seed identity must defer: " + r.deferred());
+        } finally {
+            if (prevProp == null) {
+                System.clearProperty(GenesisValidatorSeeds.PROPERTY);
+            } else {
+                System.setProperty(GenesisValidatorSeeds.PROPERTY, prevProp);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // posslash_ev
+    // ---------------------------------------------------------------
+
+    @Test
+    void posSlashEvCanonicalContainerOrderingAndDeferral() throws Exception {
+        Fixture f = new Fixture();
+        byte[] pub = h(60).getBytes();
+        String pubHex = hex(pub);
+        Block l1 = slashingBlock(f.params, f.genesis, pub, 15L, h(61).getBytes());
+        Block l2 = slashingBlock(f.params, f.genesis, pub, 16L, h(62).getBytes());
+        // Same evidence identity on both containers.
+        Sha256Hash evidence = StakeService.evidenceHashOfBlock(l1, f.store);
+        assertNotNull(evidence);
+        setActionFact(f, l1, actionFact('L', pub));
+        setActionFact(f, l2, actionFact('L', pub));
+        // Header chainlength orders l1 (20) before l2 (30), so l1 is canonical.
+        f.putBlock(l1, 20L, -1L, true);
+        f.putBlock(l2, 30L, -1L, true);
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L,
+                List.of(l1.getHash(), l2.getHash()));
+        f.recordConfirmed(c, List.of(l1, l2));
+        String evHex = evidence.toString();
+        String off = h(63).toString();
+        List<Row> rows = List.of(
+                posRow("posslash_ev", "a_" + evHex, l1.getHash().getBytes()),
+                posRow("posslash_ev", "a_" + evHex, l2.getHash().getBytes()),
+                posRow("posslash_ev", "a_b_" + c.getHash() + "_" + evHex, l1.getHash().getBytes()),
+                posRow("posslash_ev", "a_b_" + off + "_" + evHex, l1.getHash().getBytes()),
+                posRow("posslash_ev", "c_" + evHex + "_" + l1.getHash(), l1.getHash().getBytes()),
+                posRow("posslash_ev", "c_" + evHex + "_" + l2.getHash(), l2.getHash().getBytes()),
+                posRow("posslash_ev", "v_" + pubHex + "_" + l1.getHash(), l1.getHash().getBytes()),
+                posRow("posslash_ev", "v_" + pubHex + "_" + l2.getHash(), l2.getHash().getBytes()),
+                posRow("posslash_ev", "a_" + evHex, h(64).getBytes()));
+        SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+        List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+        assertTrue(hasLeaf(stake, posLeaf("posslash_ev", "a_" + evHex,
+                l1.getHash().getBytes())), "canonical evidence container accepted; deferred="
+                + r.deferred());
+        assertFalse(hasLeaf(stake, posLeaf("posslash_ev", "a_" + evHex,
+                l2.getHash().getBytes())), "superseded evidence container excluded");
+        assertTrue(hasLeaf(stake, posLeaf("posslash_ev",
+                "a_b_" + c.getHash() + "_" + evHex, l1.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("posslash_ev",
+                "a_b_" + off + "_" + evHex, l1.getHash().getBytes())));
+        assertTrue(hasLeaf(stake, posLeaf("posslash_ev",
+                "c_" + evHex + "_" + l1.getHash(), l1.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("posslash_ev",
+                "c_" + evHex + "_" + l2.getHash(), l2.getHash().getBytes())));
+        assertTrue(hasLeaf(stake, posLeaf("posslash_ev",
+                "v_" + pubHex + "_" + l1.getHash(), l1.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("posslash_ev",
+                "v_" + pubHex + "_" + l2.getHash(), l2.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("posslash_ev", "a_" + evHex,
+                h(64).getBytes())));
+
+        // Missing slashing body -> incomplete canonical evidence scan defers.
+        Fixture g = new Fixture();
+        Block gl = slashingBlock(g.params, g.genesis, pub, 15L, h(61).getBytes());
+        setActionFact(g, gl, actionFact('L', pub));
+        g.putBlock(gl, 20L, -1L, true);
+        Block gc = g.beacon(g.genesis, g.genesis, 100L, 800L, List.of(gl.getHash()));
+        g.recordConfirmed(gc, List.of(gl));
+        Sha256Hash gev = StakeService.evidenceHashOfBlock(gl, g.store);
+        g.unreadable.add(gl.getHash());
+        List<Row> deferRows = List.of(posRow("posslash_ev",
+                "a_" + gev, gl.getHash().getBytes()));
+        SnapshotStateCollector.Result dr = collector(g, deferRows).collect(gc.getHash());
+        assertTrue(dr.deferred().stream().anyMatch(d -> d.contains("pos_state:posslash_ev")),
+                dr.deferred().toString());
+    }
+
+    // ---------------------------------------------------------------
+    // leak
+    // ---------------------------------------------------------------
+
+    @Test
+    void leakCanonicalValuesRemainExplicitlyDeferredAndWindowStillApplies() throws Exception {
+        Fixture f = new Fixture();
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of());
+        Sha256Hash off = h(70);
+        long inWindowEpoch = 12L; // E_chain=100/8=12
+        long outWindowEpoch = inWindowEpoch - SnapshotConstants.W_EPOCH - 1L;
+        String tx = h(71).toString();
+        List<Row> rows = List.of(
+                posRow("leak", "pending_" + inWindowEpoch, new byte[] {1}),
+                posRow("leak", "owner_" + c.getHash(), Long.toString(inWindowEpoch).getBytes()),
+                posRow("leak", "owner_" + off, Long.toString(inWindowEpoch).getBytes()),
+                posRow("leak", "leakburn_" + c.getHash() + "_" + tx + "_0", new byte[] {1}),
+                posRow("leak", "leakb_" + inWindowEpoch, c.getHash().getBytes()),
+                posRow("leak", "leakb_" + outWindowEpoch, c.getHash().getBytes()),
+                posRow("leak", "leakb_" + inWindowEpoch, off.getBytes()),
+                posRow("leak", "applied_epoch_" + inWindowEpoch, new byte[] {1}));
+        SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+        List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+        assertFalse(hasLeaf(stake, posLeaf("leak", "pending_" + inWindowEpoch, new byte[] {1})));
+        assertFalse(hasLeaf(stake, posLeaf("leak", "owner_" + c.getHash(),
+                Long.toString(inWindowEpoch).getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("leak", "leakburn_" + c.getHash() + "_" + tx + "_0",
+                new byte[] {1})));
+        String def = String.join("\n", r.deferred());
+        assertTrue(def.contains("pos_state:leak:canonical-leak-processing-result-unavailable"),
+                def);
+        // off-ancestry boundary / out-of-window rows are excluded, no extra row-specific defer
+        assertFalse(hasLeaf(stake, posLeaf("leak", "leakb_" + inWindowEpoch, off.getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("leak", "leakb_" + outWindowEpoch,
+                c.getHash().getBytes())));
+    }
+
+    // ---------------------------------------------------------------
+    // vault
+    // ---------------------------------------------------------------
+
+    private static Block crosstangleBlock(NetworkParameters p, Block parent,
+            boolean release, String chainId, String vaultRef, long height) throws Exception {
+        Block b = Block.createBlock(p, parent, parent);
+        b.setBlockType(BlockType.BLOCKTYPE_CROSSTANGLE);
+        b.setHeight(height);
+        if (release) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("chainId", chainId);
+            data.put("anchorBlockHash", Sha256Hash.ZERO_HASH.toString());
+            data.put("vaultRef", vaultRef);
+            data.put("recipient", "recipient");
+            data.put("amount", 100L);
+            data.put("tokenIdHex", "tok");
+            Transaction tx = new Transaction(p);
+            tx.setDataClassName("VaultReleaseInfo");
+            tx.setData(Json.jsonmapper().writeValueAsBytes(data));
+            b.addTransaction(tx);
+        }
+        b.invalidateTransactionHashes();
+        return b;
+    }
+
+    private static Map<String, StateRows.Kind> VAULT_KINDS = kinds(
+            "chainId", StateRows.Kind.TEXT, "utxoBlockHash", StateRows.Kind.TEXT,
+            "utxoIndex", StateRows.Kind.I64, "pegInBlockHash", StateRows.Kind.TEXT,
+            "amount", StateRows.Kind.I64, "tokenIdHex", StateRows.Kind.TEXT,
+            "ownerAddress", StateRows.Kind.TEXT, "spent", StateRows.Kind.BOOL);
+
+    private static Row vaultRow(String chainId, String utxoBlock, String pegIn, boolean spent) {
+        return new Row(List.of(chainId, utxoBlock, 0L),
+                List.of(pegIn, 100L, "tok", "addr", spent));
+    }
+
+    private static StateTree.Leaf vaultLeaf(String chainId, String utxoBlock, String pegIn,
+            boolean spent) {
+        CoverageEntry e = entry("vault");
+        return StateRows.rowLeaf("vault", columns(e.keyColumns(), VAULT_KINDS),
+                List.of(chainId, utxoBlock, 0L), columns(e.includedColumns(), VAULT_KINDS),
+                List.of(pegIn, 100L, "tok", "addr", spent));
+    }
+
+    @Test
+    void vaultSpentIsCanonicalFromAncestryReleaseAndDeferredWhenUnprovable() throws Exception {
+        Fixture f = new Fixture();
+        Block peg = crosstangleBlock(f.params, f.genesis, false, "cid", null, 10L);
+        f.putBlock(peg, 10L, -1L, true);
+        Block peg2 = crosstangleBlock(f.params, f.genesis, false, "cid", null, 11L);
+        f.putBlock(peg2, 11L, -1L, true);
+        Block rel = crosstangleBlock(f.params, f.genesis, true, "cid",
+                peg.getHash() + ":0", 12L);
+        f.putBlock(rel, 12L, -1L, true);
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L,
+                List.of(peg.getHash(), peg2.getHash(), rel.getHash()));
+        f.recordConfirmed(c, List.of(peg, peg2, rel));
+
+        String pegHash = peg.getHash().toString();
+        String peg2Hash = peg2.getHash().toString();
+        List<Row> rows = List.of(
+                vaultRow("cid", h(72).toString(), pegHash, false),
+                vaultRow("cid", h(73).toString(), peg2Hash, true));
+        TableSnapshot vaults = table("vault", VAULT_KINDS, rows);
+        SnapshotStateCollector.Result r = collector(f, List.of(), vaults)
+                .collect(c.getHash());
+        List<StateTree.Leaf> bridge = r.moduleLeaves().get("bridge");
+        assertTrue(hasLeaf(bridge, vaultLeaf("cid", h(72).toString(), pegHash, true)),
+                "release on ancestry canonicalizes spent=true; deferred=" + r.deferred());
+        assertTrue(hasLeaf(bridge, vaultLeaf("cid", h(73).toString(), peg2Hash, false)),
+                "no matching release canonicalizes spent=false");
+
+        // Incomplete body scan: spent-true row defers; unspent row remains included.
+        Fixture g = new Fixture();
+        Block gpeg = crosstangleBlock(g.params, g.genesis, false, "cid", null, 10L);
+        g.putBlock(gpeg, 10L, -1L, true);
+        Block grel = crosstangleBlock(g.params, g.genesis, true, "cid",
+                gpeg.getHash() + ":0", 12L);
+        g.putBlock(grel, 12L, -1L, true);
+        Block gc = g.beacon(g.genesis, g.genesis, 100L, 800L,
+                List.of(gpeg.getHash(), grel.getHash()));
+        g.recordConfirmed(gc, List.of(gpeg, grel));
+        g.unreadable.add(grel.getHash());
+        String gpegHash = gpeg.getHash().toString();
+        List<Row> gRows = List.of(
+                vaultRow("cid", h(74).toString(), gpegHash, true),
+                vaultRow("cid", h(75).toString(), gpegHash, false));
+        FakeRowSource src = new FakeRowSource();
+        src.set(g.blocksTableExcluding(Set.of(grel.getHash())));
+        src.set(g.posTable(List.of()));
+        src.set(table("vault", VAULT_KINDS, gRows));
+        SnapshotStateCollector.Result dr = new SnapshotStateCollector(g.store, src, g.params)
+                .collect(gc.getHash());
+        List<StateTree.Leaf> dbr = dr.moduleLeaves().get("bridge");
+        assertTrue(hasLeaf(dbr, vaultLeaf("cid", h(75).toString(), gpegHash, false)),
+                "unspent row included");
+        assertFalse(hasLeaf(dbr, vaultLeaf("cid", h(74).toString(), gpegHash, true)));
+        assertTrue(dr.deferred().stream().anyMatch(d -> d.startsWith("deferred:vault:")),
+                dr.deferred().toString());
+    }
+
+    // ---------------------------------------------------------------
+    // stake_deposits lifecycle
+    // ---------------------------------------------------------------
+
+    private static final Map<String, StateRows.Kind> STAKE_KINDS = kinds(
+            "pubkey", StateRows.Kind.BYTES, "amount", StateRows.Kind.I64,
+            "withdrawal_credentials", StateRows.Kind.BYTES,
+            "activated_epoch", StateRows.Kind.I64, "slashed", StateRows.Kind.BOOL,
+            "exiting", StateRows.Kind.BOOL, "withdrawable_epoch", StateRows.Kind.I64,
+            "blockhash", StateRows.Kind.BYTES, "txhash", StateRows.Kind.BYTES,
+            "refund_lock", StateRows.Kind.BOOL, "randao_commitment", StateRows.Kind.BYTES);
+
+    private static Row stakeRow(byte[] pubkey, BigInteger amount, byte[] creds,
+            long activated, boolean slashed, boolean exiting, long withdrawable,
+            byte[] blockhash, byte[] txhash, boolean refundLock, byte[] randao) {
+        return new Row(List.of(pubkey), new ArrayList<>(Arrays.asList(amount.longValue(), creds,
+                activated, slashed, exiting, withdrawable, blockhash, txhash, refundLock, randao)));
+    }
+
+    private static StateTree.Leaf stakeLeaf(byte[] pubkey, BigInteger amount, byte[] creds,
+            long activated, boolean slashed, boolean exiting, long withdrawable,
+            byte[] blockhash, byte[] txhash, boolean refundLock, byte[] randao) {
+        CoverageEntry e = entry("stake_deposits");
+        return StateRows.rowLeaf("stake_deposits", columns(e.keyColumns(), STAKE_KINDS),
+                List.of((Object) pubkey), columns(e.includedColumns(), STAKE_KINDS),
+                new ArrayList<>(Arrays.asList(amount.longValue(), creds, activated, slashed,
+                        exiting, withdrawable, blockhash, txhash, refundLock, randao)));
+    }
+
+    @Test
+    void stakeDepositsLifecycleColumnsAreDerivedFromAncestryAndDeferredWhenUnknown()
+            throws Exception {
+        Fixture f = new Fixture();
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        byte[] creds = validator.getPubKeyHash();
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                StakeService.MIN_STAKE, 10L);
+        f.putBlock(stake, 50L, -1L, true);
+        Block bs = f.beacon(f.genesis, f.genesis, 50L, 400L, List.of(stake.getHash()));
+        f.recordConfirmed(bs, List.of(stake));
+        Block exit = exitBlock(f.params, bs, pub, 1L, 11L);
+        setActionFact(f, exit, actionFact('X', pub));
+        f.putBlock(exit, 60L, -1L, true);
+        Block c = f.beacon(bs, bs, 100L, 800L, List.of(exit.getHash()));
+        f.recordConfirmed(c, List.of(exit));
+
+        AncestryFold.Derived derived = AncestryFold.walk(c.getHash(), 100L, f.store, f.params)
+                .derive(f.store);
+        AncestryFold.BranchGeneration gen = null;
+        String pubHex = hex(pub);
+        for (AncestryFold.BranchGeneration g : derived.generations()) {
+            if (pubHex.equals(g.pubkeyHex())) {
+                gen = g;
+            }
+        }
+        assertNotNull(gen, "fixture must derive a generation");
+        byte[] randao = StakeService.randaoCommitmentFromStakeBlock(stake);
+        byte[] txhash = stake.getTransactions().get(0).getHash().getBytes();
+        BigInteger amount = StakeService.MIN_STAKE;
+
+        Row raw = stakeRow(pub, amount, creds, 999L, false, false, -1L,
+                stake.getHash().getBytes(), txhash, true, h(88).getBytes());
+        TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS, List.of(raw));
+        SnapshotStateCollector.Result r = collector(f, List.of(), stakeTable)
+                .collect(c.getHash());
+        StateTree.Leaf expected = stakeLeaf(pub, amount, creds, gen.activationEpoch(),
+                gen.slashPosition() >= 0, gen.exitPosition() >= 0,
+                gen.withdrawableEpoch() >= 0 ? gen.withdrawableEpoch() : -1L,
+                stake.getHash().getBytes(), txhash, false, randao);
+        assertTrue(hasLeaf(r.moduleLeaves().get("stake"), expected),
+                "canonical lifecycle leaf; deferred=" + r.deferred());
+        assertTrue(r.deferred().stream().noneMatch(d -> d.startsWith("deferred:stake_deposits:")),
+                r.deferred().toString());
+
+        // Unknown pubkey with an on-ancestry owner block has no derivable lifecycle -> defer.
+        byte[] unknownPub = h(66).getBytes();
+        Row unknown = stakeRow(unknownPub, amount, creds, 999L, false, false, -1L,
+                c.getHash().getBytes(), txhash, false, null);
+        TableSnapshot unknownTable = table("stake_deposits", STAKE_KINDS, List.of(unknown));
+        SnapshotStateCollector.Result dr = collector(f, List.of(), unknownTable)
+                .collect(c.getHash());
+        assertTrue(dr.deferred().stream().anyMatch(d -> d.startsWith("deferred:stake_deposits:")),
+                dr.deferred().toString());
+        assertFalse(hasLeaf(dr.moduleLeaves().get("stake"),
+                stakeLeaf(unknownPub, amount, creds, 999L, false, false, -1L,
+                        c.getHash().getBytes(), txhash, false, null)));
+    }
+
+    @Test
+    void stakeDepositsRefundLockCanonicalizedFromAppliedSlashOutcome() throws Exception {
+        Fixture f = new Fixture();
+        byte[] pub = h(67).getBytes();
+        String mintHex = h(68).toString();
+        byte[] mint = h(68).getBytes();
+        Block slash = slashingBlock(f.params, f.genesis, pub, 15L, h(69).getBytes());
+        setActionFact(f, slash, actionFact('L', pub));
+        f.putBlock(slash, 20L, -1L, true);
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of(slash.getHash()));
+        f.recordConfirmed(c, List.of(slash));
+        String slashKey = c.getHash() + "|" + slash.getHash();
+        // rich applied slashout with refund > 0 (seized 100, penalty 10), withdrawable 77
+        String slashoutVal = "applied|" + hex(pub) + "|-|100|-|0|-1|false|true|-|100|10|true|-1|-1|77|-|-|"
+                + mintHex + "|" + slash.getHash();
+        List<Row> posRows = List.of(posRow("slashout", slashKey,
+                slashoutVal.getBytes(StandardCharsets.UTF_8)));
+        Row rawLock = stakeRow(mint, BigInteger.TEN, h(70).getBytes(), -1L, false, false,
+                -1L, slash.getHash().getBytes(), mint, false, null);
+        TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS, List.of(rawLock));
+        SnapshotStateCollector.Result r = collector(f, posRows, stakeTable)
+                .collect(c.getHash());
+        StateTree.Leaf expected = stakeLeaf(mint, BigInteger.TEN, h(70).getBytes(), -1L,
+                true, false, 77L, slash.getHash().getBytes(), mint, true, null);
+        assertTrue(hasLeaf(r.moduleLeaves().get("stake"), expected),
+                "refund lock canonical leaf; deferred=" + r.deferred());
+    }
+}

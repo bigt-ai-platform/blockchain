@@ -1,6 +1,7 @@
 package net.bigtai.store;
 
 import java.nio.charset.StandardCharsets;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -209,7 +210,7 @@ public final class SnapshotStateCollector {
         long windowStart = SnapshotSelector.confirmedWindowStart(cp.chainlength(),
                 cp.slotsPerEpoch());
         FloorView floor = FloorView.load(store, cp, windowStart);
-        Context ctx = new Context(cp, windowStart, floor, store, rowSource, selectedModules);
+        Context ctx = new Context(cp, windowStart, floor, store, rowSource, selectedModules, params);
 
         // blocks is read first: its header rows are the retained chainlength /
         // slot / blocktype index used by ancestry and A.4 window positions.
@@ -218,6 +219,8 @@ public final class SnapshotStateCollector {
         HeaderIndex headers = HeaderIndex.from(ctx, blocksSnapshot);
         ctx.headers = headers;
         ctx.ancestry = AncestryIndex.build(store, params, cp, windowStart, headers, floor);
+        ctx.posRules = new SnapshotCanonicalPosRules(store, params, cp,
+                headers::type, headers::chainlength);
 
         // Establish the module buckets for selected modules with Include entries.
         for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
@@ -412,6 +415,7 @@ public final class SnapshotStateCollector {
         boolean rowHash = entry.keyEncoding().toUpperCase(Locale.ROOT).contains("ROW_HASH");
         for (Row row : snap.rows) {
             RowView rv = new RowView(snap, row);
+            ctx.pendingDeferReason = null;
             RowDecision decision;
             String reason = null;
             switch (entry.name()) {
@@ -468,7 +472,9 @@ public final class SnapshotStateCollector {
                     trackIncluded(ctx, entry.name(), rv);
                 }
             } else if (decision == RowDecision.DEFER) {
-                ctx.deferRow(entry.name(), reason == null ? "state-at-c-deferred" : reason);
+                String specific = ctx.takeDeferReason();
+                ctx.deferRow(entry.name(), reason != null ? reason
+                        : (specific == null ? "state-at-c-deferred" : specific));
             }
         }
     }
@@ -746,25 +752,358 @@ public final class SnapshotStateCollector {
             return RowDecision.EXCLUDE;
         }
         RowDecision owner = ownerPredicate(ctx, blockhash);
-        if (owner == RowDecision.INCLUDE || owner == RowDecision.FLOOR) {
-            ctx.deferredCounts.merge("stake_deposits:lifecycle-columns-preserved", 1L,
-                    Long::sum);
+        if (owner == RowDecision.EXCLUDE || owner == RowDecision.DEFER) {
+            return owner;
         }
-        return owner;
+        byte[] pubkey = asBytes(rv.key("pubkey"));
+        Sha256Hash ownerBlock = asHash(blockhash);
+        if (pubkey == null || pubkey.length == 0 || ownerBlock == null) {
+            return RowDecision.EXCLUDE;
+        }
+        String pubHex = hex(pubkey);
+        AncestryFold.Derived derived = ctx.posRules.derivedC();
+        if (derived == null) {
+            ctx.noteDefer("stake-deposits-derived-unavailable:" + ctx.posRules.derivedDeferReason());
+            return RowDecision.DEFER;
+        }
+        List<AncestryFold.BranchGeneration> gens = ctx.posRules.generationsFor(derived, pubHex);
+        if (!gens.isEmpty()) {
+            AncestryFold.BranchGeneration latest = gens.get(gens.size() - 1);
+            setStakeLifecycle(rv, latest.activationEpoch(),
+                    latest.slashPosition() >= 0, latest.exitPosition() >= 0,
+                    latest.withdrawableEpoch() >= 0 ? latest.withdrawableEpoch() : -1L,
+                    false, null);
+            if (ctx.randaoMap == null) {
+                ctx.randaoMap = ctx.posRules.canonicalRandaoCommitments(derived);
+            }
+            if (!ctx.randaoMap.complete()) {
+                ctx.noteDefer("stake-deposits-randao-unavailable:" + ctx.randaoMap.reason());
+                return RowDecision.DEFER;
+            }
+            if (rv.hasInc("randao_commitment")) {
+                rv.setInc("randao_commitment", ctx.randaoMap.commitments().get(pubHex));
+            }
+            return owner;
+        }
+
+        // No accepted validator generation: the only valid stake_deposits row
+        // without a generation is a canonical applied-slash refund lock keyed
+        // by the synthetic mint tx hash.
+        boolean rawRefund = Boolean.TRUE.equals(rv.inc("refund_lock"));
+        SlashOutcomeLoad load = slashOutcomeLoad(ctx);
+        SlashOutcomeInfo match = load.find(pubHex, hashHex(ownerBlock));
+        if (match != null) {
+            setStakeLifecycle(rv, -1L, true, false, match.withdrawableEpoch(), true, null);
+            return owner;
+        }
+        if (rawRefund) {
+            if (!load.complete()) {
+                ctx.noteDefer("stake-deposits-refund-lock-unavailable:" + load.reason());
+                return RowDecision.DEFER;
+            }
+            return RowDecision.EXCLUDE;
+        }
+        if (!load.complete()) {
+            ctx.noteDefer("stake-deposits-lifecycle-unavailable:" + load.reason());
+            return RowDecision.DEFER;
+        }
+        ctx.noteDefer("stake-deposits-lifecycle-generation-unavailable");
+        return RowDecision.DEFER;
+    }
+
+    private static void setStakeLifecycle(RowView rv, long activatedEpoch, boolean slashed,
+            boolean exiting, long withdrawableEpoch, boolean refundLock, byte[] randaoCommitment) {
+        if (rv.hasInc("activated_epoch")) {
+            rv.setInc("activated_epoch", activatedEpoch);
+        }
+        if (rv.hasInc("slashed")) {
+            rv.setInc("slashed", slashed);
+        }
+        if (rv.hasInc("exiting")) {
+            rv.setInc("exiting", exiting);
+        }
+        if (rv.hasInc("withdrawable_epoch")) {
+            rv.setInc("withdrawable_epoch", withdrawableEpoch);
+        }
+        if (rv.hasInc("refund_lock")) {
+            rv.setInc("refund_lock", refundLock);
+        }
+        if (rv.hasInc("randao_commitment")) {
+            rv.setInc("randao_commitment", randaoCommitment);
+        }
+    }
+
+    private static final class SlashOutcomeLoad {
+        final boolean complete;
+        final String reason;
+        final Map<String, List<SlashOutcomeInfo>> bySlashBlock;
+
+        SlashOutcomeLoad(boolean complete, String reason,
+                Map<String, List<SlashOutcomeInfo>> bySlashBlock) {
+            this.complete = complete;
+            this.reason = reason;
+            this.bySlashBlock = bySlashBlock;
+        }
+
+        boolean complete() {
+            return complete;
+        }
+
+        String reason() {
+            return reason;
+        }
+
+        SlashOutcomeInfo find(String mintTxHash, String slashBlockHash) {
+            List<SlashOutcomeInfo> list = bySlashBlock.get(slashBlockHash);
+            if (list == null) {
+                return null;
+            }
+            for (SlashOutcomeInfo info : list) {
+                if (mintTxHash != null && mintTxHash.equals(info.mintTxHash())) {
+                    return info;
+                }
+            }
+            return null;
+        }
+    }
+
+    private record SlashOutcomeInfo(String mintTxHash, String slashBlockHash,
+            long withdrawableEpoch) {
+    }
+
+    private static SlashOutcomeLoad slashOutcomeLoad(Context ctx) {
+        if (ctx.slashOutcomeLoad != null) {
+            return ctx.slashOutcomeLoad;
+        }
+        Map<String, List<SlashOutcomeInfo>> bySlash = new HashMap<>();
+        boolean complete = true;
+        String reason = null;
+        TableSnapshot posSnap;
+        try {
+            posSnap = readTable(ctx, "pos_state", TableFilter.NONE);
+        } catch (BlockStoreException e) {
+            ctx.slashOutcomeLoad = new SlashOutcomeLoad(false,
+                    "pos_state-unreadable:" + e.getMessage(), bySlash);
+            return ctx.slashOutcomeLoad;
+        }
+        if (posSnap != null && posSnap.present) {
+            for (Row row : posSnap.rows) {
+                RowView rv = new RowView(posSnap, row);
+                String service = asString(rv.key("service"));
+                String key = asString(rv.key("key"));
+                if (!"slashout".equals(service) || key == null) {
+                    continue;
+                }
+                String[] parts = key.split("\\|", -1);
+                if (parts.length > 2) {
+                    throw new FailClosedException("malformed slashout key " + key);
+                }
+                Sha256Hash slashing;
+                Sha256Hash anchor = null;
+                if (parts.length == 2) {
+                    anchor = parseHashHex(parts[0]);
+                    slashing = parseHashHex(parts[1]);
+                } else {
+                    slashing = parseHashHex(parts[0]);
+                }
+                if (slashing == null || (parts.length == 2 && anchor == null)) {
+                    throw new FailClosedException("malformed slashout key " + key);
+                }
+                if (ctx.ancestry.ownerDecision(slashing) != OwnerDecision.ON_ANCESTRY) {
+                    if (ctx.ancestry.ownerDecision(slashing) == OwnerDecision.DEFER) {
+                        complete = false;
+                        reason = "slashout-slash-ancestry-deferred";
+                    }
+                    continue;
+                }
+                if (anchor != null && ctx.ancestry.ownerDecision(anchor) != OwnerDecision.ON_ANCESTRY) {
+                    if (ctx.ancestry.ownerDecision(anchor) == OwnerDecision.DEFER) {
+                        complete = false;
+                        reason = "slashout-anchor-ancestry-deferred";
+                    }
+                    continue;
+                }
+                byte[] value = asBytes(rv.inc("value"));
+                if (value == null) {
+                    continue;
+                }
+                String text = new String(value, StandardCharsets.UTF_8);
+                String[] p = text.split("\\|", -1);
+                if (p.length < 19 || !"applied".equals(p[0])) {
+                    continue;
+                }
+                try {
+                    BigInteger seized = new BigInteger(p[10]);
+                    BigInteger penalty = new BigInteger(p[11]);
+                    long withdrawable = Long.parseLong(p[15]);
+                    String mint = p[18] == null || "-".equals(p[18]) || p[18].isEmpty() ? null
+                            : normalizeHashHex(p[18]);
+                    String slashBlock = p[19] == null || "-".equals(p[19]) || p[19].isEmpty()
+                            ? hashHex(slashing) : normalizeHashHex(p[19]);
+                    if (mint == null || slashBlock == null) {
+                        continue;
+                    }
+                    if (seized.subtract(penalty).signum() <= 0) {
+                        continue;
+                    }
+                    bySlash.computeIfAbsent(slashBlock, k -> new ArrayList<>())
+                            .add(new SlashOutcomeInfo(mint, slashBlock, withdrawable));
+                } catch (RuntimeException e) {
+                    throw new FailClosedException("malformed slashout value for " + key, e);
+                }
+            }
+        }
+        ctx.slashOutcomeLoad = new SlashOutcomeLoad(complete, reason, bySlash);
+        return ctx.slashOutcomeLoad;
+    }
+
+    private static final class VaultReleaseIndex {
+        final boolean complete;
+        final String reason;
+        final Set<String> releasedRefs;
+
+        VaultReleaseIndex(boolean complete, String reason, Set<String> releasedRefs) {
+            this.complete = complete;
+            this.reason = reason;
+            this.releasedRefs = releasedRefs;
+        }
+
+        boolean complete() {
+            return complete;
+        }
+
+        String reason() {
+            return reason;
+        }
+    }
+
+    private static VaultReleaseIndex vaultReleaseIndex(Context ctx) {
+        if (ctx.vaultReleaseIndex != null) {
+            return ctx.vaultReleaseIndex;
+        }
+        Set<String> released = new HashSet<>();
+        boolean complete = true;
+        String reason = null;
+        for (Map.Entry<String, Long> e : ctx.ancestry.onAncestry.entrySet()) {
+            if (e.getValue() == null || e.getValue() > ctx.cp.chainlength()) {
+                continue;
+            }
+            Sha256Hash hash = parseHashHex(e.getKey());
+            if (hash == null) {
+                continue;
+            }
+            String type = ctx.headers.type(hash);
+            if (type == null) {
+                Block body;
+                try {
+                    body = ctx.store.get(hash);
+                } catch (Exception ex) {
+                    complete = false;
+                    reason = "vault-release-block-unreadable:" + hash;
+                    continue;
+                }
+                if (body == null) {
+                    complete = false;
+                    reason = "vault-release-block-missing:" + hash;
+                    continue;
+                }
+                type = body.getBlockType() == null ? null : body.getBlockType().name();
+            }
+            if (type == null
+                    || !type.toUpperCase(Locale.ROOT).contains("CROSSTANGLE")) {
+                continue;
+            }
+            Block body;
+            try {
+                body = ctx.store.get(hash);
+            } catch (Exception ex) {
+                complete = false;
+                reason = "vault-release-block-unreadable:" + hash;
+                continue;
+            }
+            if (body == null) {
+                complete = false;
+                reason = "vault-release-block-missing:" + hash;
+                continue;
+            }
+            if (body.getTransactions() == null) {
+                continue;
+            }
+            for (net.bigtai.core.Transaction tx : body.getTransactions()) {
+                if (tx == null || !"VaultReleaseInfo".equals(tx.getDataClassName())
+                        || tx.getData() == null) {
+                    continue;
+                }
+                try {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> data = net.bigtai.utils.Json.jsonmapper()
+                            .readValue(tx.getData(), Map.class);
+                    if (data == null) {
+                        continue;
+                    }
+                    Object chainId = data.get("chainId");
+                    Object vaultRef = data.get("vaultRef");
+                    if (chainId == null || vaultRef == null) {
+                        continue;
+                    }
+                    released.add(chainId + "|" + normalizeHashRef(vaultRef.toString()));
+                } catch (Exception malformed) {
+                    complete = false;
+                    reason = "vault-release-tx-malformed:" + hash;
+                }
+            }
+        }
+        ctx.vaultReleaseIndex = new VaultReleaseIndex(complete, reason, released);
+        return ctx.vaultReleaseIndex;
+    }
+
+    private static String normalizeHashHex(String s) {
+        return s == null ? null : s.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeHashRef(String ref) {
+        String r = ref == null ? null : ref.trim().toLowerCase(Locale.ROOT);
+        if (r == null) {
+            return null;
+        }
+        int sep = r.indexOf(':');
+        return sep >= 0 ? r.substring(0, sep) + r.substring(sep) : r;
     }
 
     private static RowDecision vaultPredicate(Context ctx, RowView rv) {
-        Object pegIn = rv.inc("pegInBlockHash");
-        if (pegIn == null) {
+        Object pegInRaw = rv.inc("pegInBlockHash");
+        if (pegInRaw == null) {
             return RowDecision.EXCLUDE;
         }
+        String pegIn = asString(pegInRaw);
         RowDecision owner = ownerPredicate(ctx, pegIn);
-        if ((owner == RowDecision.INCLUDE || owner == RowDecision.FLOOR)
-                && Boolean.TRUE.equals(rv.inc("spent"))) {
-            // The schema carries no release-block column, so the canonical
-            // spent-at-C value cannot be re-derived from the row alone.
-            ctx.deferredCounts.merge("vault:spent-canonicalization-no-release-column", 1L,
-                    Long::sum);
+        if (owner == RowDecision.EXCLUDE || owner == RowDecision.DEFER) {
+            return owner;
+        }
+        String chainId = asString(rv.key("chainId"));
+        if (chainId == null) {
+            return RowDecision.EXCLUDE;
+        }
+        String ref = normalizeHashHex(pegIn) + ":0";
+        String releaseKey = chainId + "|" + normalizeHashRef(ref);
+        VaultReleaseIndex index = vaultReleaseIndex(ctx);
+        boolean released = index.releasedRefs.contains(releaseKey);
+        if (index.complete()) {
+            if (rv.hasInc("spent")) {
+                rv.setInc("spent", released);
+            }
+            return owner;
+        }
+        if (released) {
+            if (rv.hasInc("spent")) {
+                rv.setInc("spent", true);
+            }
+            return owner;
+        }
+        boolean rawSpent = Boolean.TRUE.equals(rv.inc("spent"));
+        if (rawSpent) {
+            ctx.noteDefer("vault-spent-canonicalization-unavailable:" + index.reason());
+            return RowDecision.DEFER;
         }
         return owner;
     }
@@ -865,8 +1204,10 @@ public final class SnapshotStateCollector {
             if (serviceName.equals("randao") || serviceName.equals("fee")) {
                 // Canonical singletons are produced from ancestry(C), never from
                 // a local row; validate no unknown keys remain unclassified.
-                for (PosRow row : rows) {
-                    serviceRowDecision(ctx, service, row.key, row.value);
+                if (serviceName.equals("randao")) {
+                    for (PosRow row : rows) {
+                        serviceRowDecision(ctx, service, row.key, row.value, Map.of());
+                    }
                 }
                 continue;
             }
@@ -879,13 +1220,19 @@ public final class SnapshotStateCollector {
             boolean withdraw = serviceName.equals("withdraw");
             Set<Long> onAncestryRelbEpochs = withdraw
                     ? collectWithdrawReleaseEpochs(ctx, service, rows) : Set.of();
+            Map<String, SnapshotCanonicalPosRules.LegacyBranchState> legacyBranchStates =
+                    (serviceName.equals("posslash") || serviceName.equals("posexit"))
+                            ? legacyBranchStates(ctx, rows) : Map.of();
             for (PosRow row : rows) {
+                ctx.pendingDeferReason = null;
                 RowDecision decision = withdraw
                         ? withdrawRowDecision(ctx, row.key, onAncestryRelbEpochs)
-                        : serviceRowDecision(ctx, service, row.key, row.value);
+                        : serviceRowDecision(ctx, service, row.key, row.value, legacyBranchStates);
                 if (decision != RowDecision.INCLUDE && decision != RowDecision.FLOOR) {
                     if (decision == RowDecision.DEFER) {
-                        ctx.deferRow("pos_state:" + serviceName, "service-row-deferred");
+                        String specific = ctx.takeDeferReason();
+                        ctx.deferRow("pos_state:" + serviceName,
+                                specific == null ? "service-row-deferred" : specific);
                     }
                     continue;
                 }
@@ -961,30 +1308,83 @@ public final class SnapshotStateCollector {
     }
 
     private static RowDecision serviceRowDecision(Context ctx, CoverageEntry service, String key,
-            byte[] value) {
+            byte[] value, Map<String, SnapshotCanonicalPosRules.LegacyBranchState> legacyBranchStates) {
         String name = service.name();
         return switch (name) {
             case "brfact" -> toRowDecision(brfactRow(ctx, key));
             case "postx" -> toRowDecision(postxRow(ctx, key));
             case "ordersettle" -> toRowDecision(ownerHashRow(ctx, parseHashHex(key)));
-            case "posslash_ev" -> toRowDecision(posslashEvRow(ctx, key, value));
-            case "posslash", "posexit" -> toRowDecision(slashOrExitRow(ctx, key, name));
+            case "posslash_ev" -> posRuleDecision(ctx, ctx.posRules.posSlashEv(key, value));
+            case "posslash", "posexit" -> posRuleDecision(ctx,
+                    ctx.posRules.slashOrExit(name, key, value, legacyStateFor(key, legacyBranchStates)));
             case "slashout", "slashprogress" -> toRowDecision(slashOutcomeRow(ctx, key));
             case "slotmap" -> toRowDecision(slotmapRow(ctx, key, value));
             case "stakeact", "stakeconf" -> toRowDecision(stakeLedgerRow(ctx, key));
             case "pospreimg" -> toRowDecision(ownerHashRow(ctx, parseHashHex(key)));
-            case "exitnonce" -> toRowDecision(exitNonceRow(ctx, key, value));
-            case "genseed" -> toRowDecision(genseedRow(ctx, key, value));
+            case "exitnonce" -> posRuleDecision(ctx, ctx.posRules.exitNonce(key, value));
+            case "genseed" -> posRuleDecision(ctx, ctx.posRules.genseed(key, value));
             case "bridge_confirm" -> toRowDecision(bridgeConfirmRow(ctx, key));
             case "refout" -> toRowDecision(refoutRow(ctx, key));
             case "posvalidators" -> toRowDecision(posvalidatorsRow(ctx, key));
             case "randao" -> skipRandaoLocalRow(ctx, key);
             case "fee" -> RowDecision.EXCLUDE;
             case "pos" -> toRowDecision(posBridgeRow(ctx, key, value));
-            case "leak" -> toRowDecision(leakRow(ctx, key));
+            case "leak" -> toRowDecision(leakRow(ctx, key, value));
             case "withdraw" -> withdrawRowDecision(ctx, key, Set.of());
             default -> throw new FailClosedException("no A.7 predicate for Include service " + name);
         };
+    }
+
+    private static RowDecision posRuleDecision(Context ctx,
+            SnapshotCanonicalPosRules.Result result) {
+        return switch (result.decision()) {
+            case INCLUDE -> RowDecision.INCLUDE;
+            case EXCLUDE -> RowDecision.EXCLUDE;
+            case DEFER -> {
+                ctx.noteDefer(result.reason());
+                yield RowDecision.DEFER;
+            }
+        };
+    }
+
+    private static SnapshotCanonicalPosRules.LegacyBranchState legacyStateFor(String key,
+            Map<String, SnapshotCanonicalPosRules.LegacyBranchState> states) {
+        int sep = key.indexOf(':');
+        String pub = sep > 0 ? key.substring(0, sep) : key;
+        return states.getOrDefault(SnapshotCanonicalPosRules.normalizeHex(pub),
+                SnapshotCanonicalPosRules.LegacyBranchState.NONE);
+    }
+
+    /**
+     * On-ancestry branch-row presence per pubkey for the legacy posslash/posexit
+     * suppression rule (A.7). Off-ancestry/sibling branch rows do not suppress
+     * the legacy row; missing ancestry data defers the legacy row.
+     */
+    private static Map<String, SnapshotCanonicalPosRules.LegacyBranchState> legacyBranchStates(
+            Context ctx, List<PosRow> rows) {
+        Map<String, SnapshotCanonicalPosRules.LegacyBranchState> out = new HashMap<>();
+        for (PosRow row : rows) {
+            int sep = row.key.indexOf(':');
+            if (sep <= 0) {
+                continue;
+            }
+            String pub = SnapshotCanonicalPosRules.normalizeHex(row.key.substring(0, sep));
+            SnapshotCanonicalPosRules.Result r = ctx.posRules.branchBeaconOnAncestry(row.key);
+            SnapshotCanonicalPosRules.LegacyBranchState state =
+                    r.include() ? SnapshotCanonicalPosRules.LegacyBranchState.ON_ANCESTRY
+                            : (r.defer() ? SnapshotCanonicalPosRules.LegacyBranchState.DEFER
+                                    : SnapshotCanonicalPosRules.LegacyBranchState.NONE);
+            SnapshotCanonicalPosRules.LegacyBranchState prior = out.get(pub);
+            if (state == SnapshotCanonicalPosRules.LegacyBranchState.ON_ANCESTRY) {
+                out.put(pub, state);
+            } else if (state == SnapshotCanonicalPosRules.LegacyBranchState.DEFER
+                    && prior != SnapshotCanonicalPosRules.LegacyBranchState.ON_ANCESTRY) {
+                out.put(pub, state);
+            } else if (prior == null) {
+                out.put(pub, state);
+            }
+        }
+        return out;
     }
 
     private static RowDecision skipRandaoLocalRow(Context ctx, String key) {
@@ -1066,46 +1466,6 @@ public final class SnapshotStateCollector {
         return d;
     }
 
-    private static ServiceDecision posslashEvRow(Context ctx, String key, byte[] value) {
-        if (!(key.startsWith("a_") || key.startsWith("a_b_") || key.startsWith("c_")
-                || key.startsWith("v_"))) {
-            throw new FailClosedException("unknown posslash_ev key " + key);
-        }
-        // Filter on the block hash carried in the value when it is a 32-byte hash.
-        if (value != null && value.length == 32) {
-            Sha256Hash valueHash = hashFromBytes(value);
-            ServiceDecision d = checkAncestry(ctx, valueHash);
-            if (d == ServiceDecision.EXCLUDE) {
-                return ServiceDecision.EXCLUDE;
-            }
-        }
-        // Canonical "(chainlength, hash)-ordered container" rule not implemented:
-        // fail closed (exclude + defer diagnostic) rather than include wrong bytes.
-        return ServiceDecision.DEFER;
-    }
-
-    private static ServiceDecision slashOrExitRow(Context ctx, String key, String service) {
-        int sep = key.indexOf(':');
-        if (sep > 0) {
-            Sha256Hash beacon = parseHashHex(key.substring(sep + 1));
-            if (beacon == null) {
-                throw new FailClosedException("malformed " + service + " branch key " + key);
-            }
-            ServiceDecision d = checkAncestry(ctx, beacon);
-            if (d == ServiceDecision.EXCLUDE) {
-                return ServiceDecision.EXCLUDE;
-            }
-            if (d == ServiceDecision.DEFER) {
-                return ServiceDecision.DEFER;
-            }
-            // On-ancestry branch row: earliest-position/generation canonicalization
-            // is deferred rather than guessing a value.
-            return ServiceDecision.DEFER;
-        }
-        // Legacy key: earliest on-ancestry slash/exit position rule deferred.
-        return ServiceDecision.DEFER;
-    }
-
     private static ServiceDecision slashOutcomeRow(Context ctx, String key) {
         String[] parts = key.split("\\|", -1);
         if (parts.length > 2) {
@@ -1173,60 +1533,6 @@ public final class SnapshotStateCollector {
             d = combine(d, checkAncestry(ctx, beacon));
         }
         return d;
-    }
-
-    private static ServiceDecision exitNonceRow(Context ctx, String key, byte[] value) {
-        int sep = key.indexOf(':');
-        if (sep <= 0 || parseHashHex(key.substring(0, sep)) == null) {
-            throw new FailClosedException("malformed exitnonce key " + key);
-        }
-        if (value == null || value.length != 32) {
-            throw new FailClosedException("malformed exitnonce value for " + key);
-        }
-        ServiceDecision d = checkAncestry(ctx, hashFromBytes(value));
-        if (d == ServiceDecision.EXCLUDE) {
-            return ServiceDecision.EXCLUDE;
-        }
-        if (d == ServiceDecision.DEFER) {
-            return ServiceDecision.DEFER;
-        }
-        // The EXIT-block membership rule for pubkey/nonce is deferred.
-        return ServiceDecision.DEFER;
-    }
-
-    private static ServiceDecision genseedRow(Context ctx, String key, byte[] value) {
-        if (key.startsWith("p_")) {
-            Sha256Hash pubkey = parseHashHex(key.substring(2));
-            if (pubkey == null) {
-                throw new FailClosedException("malformed genseed key " + key);
-            }
-            if (value == null) {
-                return ServiceDecision.DEFER;
-            }
-            String text = new String(value, StandardCharsets.UTF_8);
-            int bar = text.indexOf('|');
-            if (bar < 0) {
-                throw new FailClosedException("malformed genseed value for " + key);
-            }
-            Sha256Hash stakeBlock = parseHashHex(text.substring(bar + 1));
-            if (stakeBlock == null) {
-                throw new FailClosedException("malformed genseed seed block in " + key);
-            }
-            ServiceDecision d = checkAncestry(ctx, stakeBlock);
-            if (d == ServiceDecision.EXCLUDE) {
-                return ServiceDecision.EXCLUDE;
-            }
-            if (d == ServiceDecision.DEFER) {
-                return ServiceDecision.DEFER;
-            }
-            // Canonical seed-replacement identity rule deferred.
-            return ServiceDecision.DEFER;
-        }
-        Sha256Hash stakeBlock = parseHashHex(key);
-        if (stakeBlock == null) {
-            throw new FailClosedException("malformed genseed key " + key);
-        }
-        return checkAncestry(ctx, stakeBlock);
     }
 
     private static ServiceDecision bridgeConfirmRow(Context ctx, String key) {
@@ -1332,7 +1638,7 @@ public final class SnapshotStateCollector {
         return checkAncestry(ctx, block);
     }
 
-    private static ServiceDecision leakRow(Context ctx, String key) {
+    private static ServiceDecision leakRow(Context ctx, String key, byte[] value) {
         if (key.startsWith("pending_")) {
             return ServiceDecision.EXCLUDE; // Node-local deferral marker
         }
@@ -1347,22 +1653,34 @@ public final class SnapshotStateCollector {
             }
             Long cl = ctx.ancestry.headerChainlength(boundary);
             if (cl == null) {
+                ctx.noteDefer("leak-owner-header-missing");
                 return ServiceDecision.DEFER;
             }
             if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
                 return ServiceDecision.EXCLUDE;
             }
-            return ServiceDecision.DEFER; // canonical leak rule not reproduced here
+            // The canonical leak processing result for this boundary's epoch is
+            // a function of the full leak finality/basis walk. Without a
+            // deterministic on-ancestry replay source here, fail closed rather
+            // than include possibly wrong bytes.
+            ctx.noteDefer("canonical-leak-processing-result-unavailable");
+            return ServiceDecision.DEFER;
         }
         if (key.startsWith("leakburn_")) {
             String rest = key.substring("leakburn_".length());
-            int sep = rest.indexOf('_');
-            if (sep <= 0) {
+            String[] parts = rest.split("_", -1);
+            if (parts.length != 3) {
                 throw new FailClosedException("malformed leakburn_ key " + key);
             }
-            Sha256Hash block = parseHashHex(rest.substring(0, sep));
-            if (block == null) {
+            Sha256Hash block = parseHashHex(parts[0]);
+            Sha256Hash tx = parseHashHex(parts[1]);
+            if (block == null || tx == null) {
                 throw new FailClosedException("malformed leakburn_ key " + key);
+            }
+            try {
+                Long.parseLong(parts[2]);
+            } catch (NumberFormatException e) {
+                throw new FailClosedException("malformed leakburn_ index " + key, e);
             }
             ServiceDecision d = checkAncestry(ctx, block);
             if (d != ServiceDecision.INCLUDE) {
@@ -1370,11 +1688,13 @@ public final class SnapshotStateCollector {
             }
             Long cl = ctx.ancestry.headerChainlength(block);
             if (cl == null) {
+                ctx.noteDefer("leakburn-header-missing");
                 return ServiceDecision.DEFER;
             }
             if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
                 return ServiceDecision.EXCLUDE;
             }
+            ctx.noteDefer("canonical-leak-processing-result-unavailable");
             return ServiceDecision.DEFER;
         }
         String epochPrefix = null;
@@ -1400,13 +1720,11 @@ public final class SnapshotStateCollector {
         if (!SnapshotSelector.inEpochWindow(epoch, ctx.cp.epoch())) {
             return ServiceDecision.EXCLUDE;
         }
-        if (epochPrefix.equals("base_") || epochPrefix.equals("baseupto_")) {
-            String boundaryHex = sep > 0 ? rest.substring(sep + 1) : "";
-            Sha256Hash boundary = parseHashHex(boundaryHex);
-            if (boundary == null) {
-                throw new FailClosedException("malformed leak boundary in " + key);
+        if (epochPrefix.equals("leakb_")) {
+            if (value == null || value.length != 32) {
+                throw new FailClosedException("malformed leakb_ boundary value for " + key);
             }
-            ServiceDecision d = checkAncestry(ctx, boundary);
+            ServiceDecision d = checkAncestry(ctx, hashFromBytes(value));
             if (d == ServiceDecision.EXCLUDE) {
                 return ServiceDecision.EXCLUDE;
             }
@@ -1414,7 +1732,40 @@ public final class SnapshotStateCollector {
                 return ServiceDecision.DEFER;
             }
         }
-        return ServiceDecision.DEFER; // canonical leak processing result deferred
+        if (epochPrefix.equals("base_") || epochPrefix.equals("baseupto_")) {
+            String boundaryHex = sep > 0 ? rest.substring(sep + 1) : "";
+            if (!boundaryHex.isEmpty()) {
+                Sha256Hash boundary = parseHashHex(boundaryHex);
+                if (boundary == null) {
+                    throw new FailClosedException("malformed leak boundary in " + key);
+                }
+                ServiceDecision d = checkAncestry(ctx, boundary);
+                if (d == ServiceDecision.EXCLUDE) {
+                    return ServiceDecision.EXCLUDE;
+                }
+                if (d == ServiceDecision.DEFER) {
+                    return ServiceDecision.DEFER;
+                }
+            }
+        }
+        if (epochPrefix.equals("fstate_")) {
+            String freezeHex = sep > 0 ? rest.substring(sep + 1) : "";
+            if (!freezeHex.isEmpty() && !"-".equals(freezeHex)) {
+                Sha256Hash freeze = parseHashHex(freezeHex);
+                if (freeze == null) {
+                    throw new FailClosedException("malformed leak fstate_ freeze in " + key);
+                }
+                ServiceDecision d = checkAncestry(ctx, freeze);
+                if (d == ServiceDecision.EXCLUDE) {
+                    return ServiceDecision.EXCLUDE;
+                }
+                if (d == ServiceDecision.DEFER) {
+                    return ServiceDecision.DEFER;
+                }
+            }
+        }
+        ctx.noteDefer("canonical-leak-processing-result-unavailable");
+        return ServiceDecision.DEFER;
     }
 
     private static Set<Long> collectWithdrawReleaseEpochs(Context ctx, CoverageEntry service,
@@ -1557,12 +1908,23 @@ public final class SnapshotStateCollector {
                         Long::sum);
             }
         }
-        // fee: requires the canonical fee accounting sum over every ancestry block;
-        // fail closed with an explicit deferral diagnostic rather than copying a
-        // local surplus row.
+        // fee: canonical singleton computed over every block on ancestry(C) at
+        // <= C.cl, never copied from a local surplus row.
         CoverageEntry fee = SERVICE_ENTRIES.get("fee");
-        if (fee != null) {
-            ctx.deferredCounts.merge("pos_state:fee:canonical-fee-surplus-rule", 1L, Long::sum);
+        if (fee != null && isSelected(ctx, fee.module())) {
+            SnapshotFeeAccounting.Result feeValue = SnapshotFeeAccounting.canonicalFeeAtC(
+                    ctx.store, ctx.params, ctx.cp.checkpoint(), ctx.cp);
+            if (feeValue.deferred()) {
+                ctx.deferRow("pos_state:fee", feeValue.deferReason());
+            } else {
+                String chainId = ctx.params.getChainId();
+                if (chainId == null || chainId.isEmpty()) {
+                    ctx.deferRow("pos_state:fee", "missing-chain-id-for-fee-singleton");
+                } else {
+                    addSingletonLeaf(ctx, fee, chainId, SnapshotFeeAccounting.encode(feeValue.value()),
+                            keyColumn, valueColumn);
+                }
+            }
         }
     }
 
@@ -1733,6 +2095,7 @@ public final class SnapshotStateCollector {
         final BlockStoreInterface store;
         final SnapshotStateRowSource rowSource;
         final Set<String> selectedModules;
+        final NetworkParameters params;
         final long windowStart;
         final FloorView floor;
         final Map<String, TableSnapshot> tables = new HashMap<>();
@@ -1744,16 +2107,22 @@ public final class SnapshotStateCollector {
         final Set<String> includedPayMultisign = new HashSet<>();
         final Set<String> includedSecuritySnapshots = new HashSet<>();
         final Set<String> posStateKeysSeen = new HashSet<>();
+        SlashOutcomeLoad slashOutcomeLoad;
+        VaultReleaseIndex vaultReleaseIndex;
+        SnapshotCanonicalPosRules.RandaoMap randaoMap;
+        String pendingDeferReason;
+        SnapshotCanonicalPosRules posRules;
         HeaderIndex headers;
         AncestryIndex ancestry;
 
         Context(CheckpointContext cp, long windowStart, FloorView floor,
                 BlockStoreInterface store, SnapshotStateRowSource rowSource,
-                Set<String> selectedModules) {
+                Set<String> selectedModules, NetworkParameters params) {
             this.cp = cp;
             this.store = store;
             this.rowSource = rowSource;
             this.selectedModules = selectedModules;
+            this.params = params;
             this.windowStart = windowStart;
             this.floor = floor;
         }
@@ -1772,6 +2141,16 @@ public final class SnapshotStateCollector {
 
         void deferRow(String scope, String reason) {
             deferredCounts.merge(scope + ":" + reason, 1L, Long::sum);
+        }
+
+        void noteDefer(String reason) {
+            pendingDeferReason = reason;
+        }
+
+        String takeDeferReason() {
+            String out = pendingDeferReason;
+            pendingDeferReason = null;
+            return out;
         }
 
         FloorCheck floorCheck(String module, StateTree.Leaf leaf) {

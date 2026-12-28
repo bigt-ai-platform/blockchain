@@ -3,6 +3,9 @@
 Plan: `plan/consensus-state-snapshot-history-compaction.md`.
 Implementation commit: `5dca0a651` (`feat(snapshot): implement phases 0.5-3c snapshot state, schema, wire and import`).
 Test-harness follow-up: `6f41ebd6a` (`test(order): accept pruned-body preflight downgrade in shared L1 test DB`).
+Phase 1 root/collector follow-ups: `540ca1ed3`, `de0b6334a`, `2cecc029c`.
+Follow-through commits: `5d066c997` (Kafka pre-floor guard + two-store root
+parity test) and the canonical-rules/sync-service commit recorded below.
 Branch: `consensus-reset`.
 
 This evidence records what was implemented, the tests that were run, and the
@@ -110,6 +113,78 @@ pushed as an image, or applied to a running chain.
   reject. Production keeps the R10 fail-closed default; the harness accepts
   the reduced audit explicitly.
 
+### Phase 1 root/collector follow-ups (`540ca1ed3`, `de0b6334a`, `2cecc029c`)
+
+- `bigt-ai-core` `StateRows`: A.1 key/value column encoding (fixed-width
+  integers, raw BYTEA/hash keys, length-prefixed UTF-8 text, nullable
+  presence tags, `ROW_HASH` leaves, R19 domain tags).
+- `bigt-ai-servercore` `SnapshotStateRowSource` /
+  `PostgreSQLSnapshotStateRowSource`: JDBC capability seam reading the
+  manifest's Include tables with metadata-derived column kinds; unknown
+  tables/columns fail closed.
+- `SnapshotStateCollector`: state-at-C leaf collection for the A.6 Include
+  SQL tables with R18 ancestry/floor-membership filtering, R15 windows,
+  canonical unspent/unclaimed normalization and mutable-column exclusion;
+  `pos_state` Include services with A.7 window/ancestry filters and
+  canonical `randao`/`fee` singleton handling. Unimplemented canonical rules
+  are recorded in explicit `deferred` diagnostics (never silently included):
+  this currently includes `fee` surplus materialization, `posslash_ev`
+  container canonicalization, legacy/branch `posslash`/`posexit`
+  earliest-generation rules, `exitnonce` EXIT-block membership, `genseed`
+  seed replacement, block-keyed `leak` processing result, `vault` spent
+  canonicalization (no release column), and `stake_deposits` lifecycle
+  columns (raw columns preserved only after owner filter). A non-empty
+  `deferred` list makes `SnapshotComputation` throw defer (fail closed)
+  rather than emit a root with uncertain bytes.
+- `LookbackStateBuilder` (A.9 `ckpt`/`just`/`eq`/`finality`/`hdrchain`
+  leaves and the R20 header chain digest walk with durable floor anchor
+  checks) and `ValidatorModuleBuilder` (A.5 active-set ordering, activation
+  index leaves and root).
+- `SnapshotFloorAssembler`: builds and verifies the complete A.10 bundle
+  (floor, membership, leaf-only `mtree_<module>` images, durable
+  `HeaderChainAnchor`, `floor_<C>` terminator, coordinator completion) from
+  the built body and leaf sets; commits through `SnapfloorCoreJournal`.
+- `SnapshotComputation`: end-to-end wiring of collector + lookback +
+  validator + body builder + floor assembler, with fail-closed deferral.
+- `SnapshotRecords.stateRoot` now matches the `StateTree.stateRoot`
+  canonical layout (u32 module count + sorted `(str(name)||root)`); core
+  tests updated.
+
+### Follow-through: canonical A.7 rules, sync service and Kafka guard
+
+- `SnapshotFeeAccounting` and `SnapshotCanonicalPosRules`: canonical A.7/A.6
+  rules for `fee` (from local cumulative fee minus post-C contributions when
+  provable, else explicit defer), `posslash_ev`, `posslash`/`posexit`
+  branch/legacy earliest-position and generation rules, `exitnonce`,
+  `genseed`, block-keyed `leak` ancestry/window checks, `vault` `spent`, and
+  `stake_deposits` lifecycle/`refund_lock` values. Remaining fail-closed
+  defers: verified-floor fee baseline availability, canonical leak processing
+  result, incomplete slash/vault-release indices, and unreadable/missing
+  ancestry facts or bodies.
+- `SnapshotStateCollectorCanonicalTest` (10 tests) covers accepted, excluded
+  and deferred cases for each rule.
+- `SnapshotStateRootParityDbTest`: two independent PostgreSQL scratch stores
+  with different cleanup/side-branch residue compute identical state-at-C
+  leaves and state root.
+- `KafkaFloorReplayGuard` + `BlockService.addConnectedFromKafka` wiring: R9
+  deterministic pre-floor Kafka replay suppression against the persisted
+  `prune/blocks` floor; `KafkaFloorReplayGuardTest` covers below/equal/above
+  floor, absent floor, unknown chainlength and transient-store-failure
+  cases.
+- `SnapshotServingSource`, `SnapshotSyncService`, `SnapshotVoteCollector`
+  (Phase 3c service layer): A.11 cap-enforcing serving of body/manifest/
+  selection/chunks/proofs/absence/QC, pinned-anchor/coverage/manifest/body/
+  chunk/proof/QC verification with two-phase import and fallback outcomes,
+  and canonical vote collection/QC assembly with durable vote guard.
+  `SnapshotSyncServiceTest` (17) and `SnapshotVoteCollectorTest` (7) pass.
+  Deferred: real `P2PNode`/`P2PRelayService`/`NODE_SNAPSHOT` transport
+  wiring, timeouts/rate-limits/resume/peer rotation, full derivation of
+  windowed `B|/C|/E|` terminator rows from lookback/brfact state, and live
+  readiness/post-import hooks into the real core store.
+- `StateTree.verifyAbsence` now handles empty subtrees correctly (ZERO_32 at
+  skipped levels, EMPTY_ROOT for an empty tree); `SnapshotServingSource`
+  delegates to it.
+
 ## Tests run
 
 All commands were run in `/home/jcui/git/blockchain` on `5dca0a651`
@@ -126,6 +201,13 @@ All commands were run in `/home/jcui/git/blockchain` on `5dca0a651`
 | `mvn -B verify -rf :l1-order-server` (after DB reset) | one remaining error: `OrderEpochStartProposalReferenceBoundTest` startup preflight found 1 blanked body left by a pruning test in the shared `ordermatch` DB and correctly failed closed (R10). Fixed by the test-harness downgrade in `6f41ebd6a`; the single test then passed (exit 0). |
 | `mvn -B verify -rf :l1-order-server` (after `6f41ebd6a`) | exit 0, `BUILD SUCCESS`, 5:05 min (log: `/tmp/mvn-verify-snapshot-order2.log`) |
 | `mvn -B verify` (final full run on `6f41ebd6a`) | exit 0, `BUILD SUCCESS`, 45:50 min, 753 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-snapshot-final.log`) |
+| `mvn -q -pl bigt-ai-core test -Dtest='StateRowsTest,SnapshotRecordsTest,SnapshotFloorVerifierTest,StateTreeTest,StateSnapshotBuilderTest'` | exit 0 |
+| `mvn -q -pl bigt-ai-servercore test -Dtest='LookbackStateBuilderTest,ValidatorModuleBuilderTest,SnapshotStateCollectorTest,SnapshotStateCollectorDbTest,SnapshotFloorAssemblerTest,SnapshotComputationTest,FloorTerminatorReadTest'` | exit 0 (23 + 4 + related tests; 8 collector unit tests, 2 DB-optional collector tests, 5 lookback, 5 validator, 3 floor assembler, 4 computation) |
+| `helper/check-layer-deps.sh` | exit 0 after Phase 1 follow-ups |
+| `mvn -B verify` (Phase 1 follow-up on `2cecc029c`) | see `/tmp/mvn-verify-phase1.log` |
+| `mvn -q -pl bigt-ai-core test -Dtest='StateTreeTest'` | exit 0 after absence-proof fix |
+| `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotStateCollectorCanonicalTest,SnapshotSyncServiceTest,SnapshotVoteCollectorTest,SnapshotStateCollectorTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotFloorAssemblerTest,SnapshotComputationTest,LookbackStateBuilderTest,ValidatorModuleBuilderTest,KafkaFloorReplayGuardTest,KafkaRecordBoundTest'` | exit 0 (all snapshot/canonical/sync/parity/Kafka tests) |
+| `helper/check-layer-deps.sh` | exit 0 after follow-through |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -133,24 +215,31 @@ The plan's Phase 1/3b/3c delivery is broader than the primitives and seams
 landed here. The following are **not** complete and must not be treated as
 verified by this evidence:
 
-1. **Live state-at-C root collector/exporter.** The canonical leaf codecs,
-   coverage manifest, SMT and floor verifier exist, but no production code
-   yet walks the 49 Include tables / 36 `pos_state` services under the
-   Appendix A.6/A.7 predicates and R15 windows to build the live state root
-   at `C`, nor an incremental root update on confirm/unconfirm. The
-   `StateSnapshotBuilder` is an in-memory assembler over module leaves, not a
-   database collector. Two independent PostgreSQL stores have therefore not
-   been shown to compute identical live roots.
-2. **P2P snapshot sync/serving end-to-end.** `SnapshotWireCodec`,
-   `SnapshotBody`, `TrustAnchorCodec`, `SnapshotVoteCodec`,
-   `ModuleSelectionManifest` and `SnapshotVoteGuard` exist, but there is no
-   node service that serves snapshot chunks, handles `snapbod`/proof pages,
-   collects snapshot votes into a QC, drives `SnapshotImportCoordinator` from
-   the network, or resets node-local caches on import. The coordinator is
-   exercised by unit/DB tests, not by a live sync path.
-3. **Kafka offset bootstrap / pre-floor replay suppression** code: only helper
-   documentation corrections landed in Phase 0.5; no runtime offset-bootstrap
-   implementation was added.
+1. **Live state-at-C root collector/exporter.** `SnapshotStateCollector`,
+   `LookbackStateBuilder`, `ValidatorModuleBuilder`, `SnapshotComputation`
+   and `SnapshotFloorAssembler` now build the state-at-C leaves/body/floor
+   bundle. However several A.7 `pos_state` canonical value rules still fail
+   closed with `deferred` diagnostics (listed above), notably the `fee`
+   canonical surplus singleton, so `SnapshotComputation` refuses to emit a
+   root on a chain that exercises them until those rules are implemented.
+   The two-store parity test compares collector leaf sets and a built body
+   root over synthetic PostgreSQL fixtures, not two full live chains; no
+   incremental root update on confirm/unconfirm exists and full
+   `SnapshotComputation` over a real chain has not been run end-to-end.
+2. **P2P snapshot sync/serving end-to-end.** `SnapshotServingSource`,
+   `SnapshotSyncService` and `SnapshotVoteCollector` implement the
+   transport-agnostic serving/verification/import/vote layer and pass unit
+   tests, but there is no `P2PNode`/`P2PRelayService`/`NODE_SNAPSHOT`
+   transport wiring, rate-limit/timeout/resume/peer-rotation logic, live
+   readiness/post-import hook into the real core store, or full
+   `B|/C|/E|` floor-terminator derivation from lookback/behavior state yet.
+   The coordinator is exercised by unit/DB tests, not by a live sync path.
+3. **Kafka offset bootstrap** code: `KafkaFloorReplayGuard` + the
+   `BlockService.addConnectedFromKafka` hook deterministically suppress
+   pre-floor block replays against the persisted `prune/blocks` floor, but no
+   explicit Kafka-offset-to-floor bootstrap record/seek procedure exists;
+   offsets advance only by consuming/skipping records and no transactional
+   offset marker is written with the floor.
 4. **Deterministic RPC/API pruned-history errors** and archive preflight
    artifact production are not implemented; only the preflight downgrade
    policy exists.

@@ -247,18 +247,31 @@ public final class StateTree {
      * A path that reaches an existing leaf cannot satisfy this.
      */
     public static boolean verifyAbsence(byte[] root, byte[] keyHash, byte[][] siblings) {
-        if (siblings == null || siblings.length != DEPTH) {
+        if (root == null || root.length != HASH_BYTES
+                || keyHash == null || keyHash.length != HASH_BYTES
+                || siblings == null || siblings.length != DEPTH) {
             return false;
         }
-        if (Arrays.equals(root, EMPTY_ROOT)) {
-            for (byte[] s : siblings) {
-                if (s == null || s.length != HASH_BYTES || !allZero(s)) {
-                    return false;
-                }
+        byte[] node = ZERO_32.clone();
+        boolean empty = true;
+        for (int bit = DEPTH - 1; bit >= 0; bit--) {
+            byte[] sibling = siblings[bit];
+            if (sibling == null || sibling.length != HASH_BYTES) {
+                return false;
             }
-            return true;
+            boolean siblingEmpty = allZero(sibling);
+            // An empty subtree is represented by ZERO_32 at every skipped
+            // level, not by hashing ZERO_32 with ZERO_32.
+            if (empty && siblingEmpty) {
+                continue;
+            }
+            node = bit(keyHash, bit) == 1 ? nodeHash(sibling, node) : nodeHash(node, sibling);
+            empty = false;
         }
-        return climb(root, keyHash, ZERO_32, siblings);
+        if (empty) {
+            return Arrays.equals(EMPTY_ROOT, root);
+        }
+        return Arrays.equals(node, root);
     }
 
     private static boolean climb(byte[] root, byte[] keyHash, byte[] start, byte[][] siblings) {
