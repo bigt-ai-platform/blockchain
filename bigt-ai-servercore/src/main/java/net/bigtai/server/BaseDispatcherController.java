@@ -55,7 +55,9 @@ import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
 import net.bigtai.response.ErrorResponse;
 import net.bigtai.response.GetBlockListResponse;
+import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.response.GetStringResponse;
+import net.bigtai.response.GetTXRewardListResponse;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.response.GetTransactionStatusResponse;
 import net.bigtai.response.OkResponse;
@@ -491,8 +493,14 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				Long starttime = request.get("starttime") == null ? null
 						: ((Number) request.get("starttime")).longValue();
 				Long endtime = request.get("endtime") == null ? null : ((Number) request.get("endtime")).longValue();
+				PrunedHistoryContract.requireTimeRangeReadable(store, "output",
+						starttime, endtime);
 				AbstractResponse response = walletService.getOutputsHistory(fromaddress, toaddress, starttime, endtime,
 						store);
+				if (response instanceof GetOutputsResponse outputsResponse) {
+					PrunedHistoryContract.assertOutputsReadable(store,
+							outputsResponse.getOutputs(), "output");
+				}
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -521,6 +529,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 					break;
 				}
 				net.bigtai.core.BlockEvaluation eval = store.getBlockEvaluationsByhashs(output.getBlockHash());
+				PrunedHistoryContract.assertOutputReadable(store, output, "output", parts[0]);
 				output.setChainlength(eval == null ? 0 : eval.getChainlength());
 				AbstractResponse response = net.bigtai.response.OutputDetailResponse.create(output,
 						eval == null ? 0 : eval.getHeight(),
@@ -610,6 +619,8 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				}
 				net.bigtai.server.data.TransactionStatusRecord record = store
 						.getTransactionStatus(Sha256Hash.wrap(txHashHex));
+				PrunedHistoryContract.assertTransactionStatusReadable(store, record,
+						"transaction");
 				AbstractResponse response;
 				if (record == null) {
 					response = GetTransactionStatusResponse.createEmpty(txHashHex);
@@ -631,6 +642,8 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				}
 				List<net.bigtai.server.data.TransactionStatusRecord> records = store
 						.getTransactionStatusesByAddress(address);
+				PrunedHistoryContract.assertTransactionStatusesReadable(store, records,
+						"transaction");
 				List<GetTransactionStatusResponse> items = new ArrayList<>();
 				for (net.bigtai.server.data.TransactionStatusRecord r : records) {
 					items.add(transactionStatusResponse(r, store));
@@ -658,6 +671,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case findBlockEvaluation: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				requireBlockEvaluationHeightReadable(store, request);
 				AbstractResponse response = this.blockService.searchBlock(request, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
@@ -666,6 +680,16 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case searchBlockByBlockHashs: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				@SuppressWarnings("unchecked")
+				List<String> blockhashs = (List<String>) request.get("blockhashs");
+				if (blockhashs != null) {
+					for (String hashHex : blockhashs) {
+						if (hashHex != null) {
+							PrunedHistoryContract.assertBlockReadable(store,
+									Sha256Hash.wrap(hashHex), "header");
+						}
+					}
+				}
 				AbstractResponse response = this.blockService.searchBlockByBlockHashs(request, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
@@ -758,6 +782,8 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				long maxHeight = Long.parseLong(
 						request.get("maxHeight") == null ? String.valueOf(Long.MAX_VALUE)
 								: (String) request.get("maxHeight"));
+				PrunedHistoryContract.requireHeightRangeReadable(store, "blocks",
+						cutoffHeight, maxHeight);
 				int limit = Integer.parseInt(
 						request.get("limit") == null ? "500" : (String) request.get("limit"));
 				GetBlockListResponse response;
@@ -940,6 +966,10 @@ public abstract class BaseDispatcherController implements DisposableBean {
 				int count = intParam(request, "count", BlockService.REWARD_PAGE_DEFAULT, 1,
 						BlockService.REWARD_PAGE_MAX);
 				AbstractResponse response = blockService.getAllConfirmedReward(store, offset, count);
+				if (response instanceof GetTXRewardListResponse rewardsResponse) {
+					PrunedHistoryContract.assertRewardsReadable(store,
+							rewardsResponse.getTxReward(), "reward");
+				}
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
 				break;
@@ -963,6 +993,7 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			case findRetryBlocks: {
 				String reqStr = new String(bodyByte, StandardCharsets.UTF_8);
 				Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
+				requireBlockEvaluationHeightReadable(store, request);
 				AbstractResponse response = this.blockService.findRetryBlocks(request, store);
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmd);
 			}
@@ -1289,6 +1320,24 @@ public abstract class BaseDispatcherController implements DisposableBean {
 	 * Reads a bounded integer request field. JSON numbers and numeric strings
 	 * are accepted; an absent/invalid value falls back to {@code defaultValue}.
 	 */
+	private void requireBlockEvaluationHeightReadable(BlockStoreInterface store,
+			Map<String, Object> request)
+			throws BlockStoreException, PrunedHistoryException {
+		Object heightRaw = request.get("height");
+		if (heightRaw == null) {
+			return;
+		}
+		Object lastestAmount = request.get("lastestAmount");
+		boolean latestSelector = lastestAmount != null
+				&& !lastestAmount.toString().isEmpty()
+				&& !"0".equals(lastestAmount.toString());
+		if (latestSelector) {
+			return;
+		}
+		long height = Long.parseLong(heightRaw.toString());
+		PrunedHistoryContract.requireHeightReadable(store, "header", height);
+	}
+
 	private static int intParam(Map<String, Object> request, String key, int defaultValue, int min, int max) {
 		Object value = request == null ? null : request.get(key);
 		int parsed;

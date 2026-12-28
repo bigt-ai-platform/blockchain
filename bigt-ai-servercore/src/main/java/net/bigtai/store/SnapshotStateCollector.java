@@ -24,6 +24,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.StakeService;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
@@ -943,7 +944,8 @@ public final class SnapshotStateCollector {
                     }
                 }
                 ParsedSlashOutcome parsed = parseSlashOutcomeValue(key, slashKey.slashing(), value);
-                if (parsed == null || "__mismatch__".equals(parsed.status())) {
+                if (parsed == null || parsed.mismatch()
+                        || !slashOutcomePositionValid(ctx, parsed)) {
                     continue;
                 }
                 if (!"applied".equals(parsed.status())) {
@@ -952,7 +954,7 @@ public final class SnapshotStateCollector {
                 if (!floorBaseline) {
                     SnapshotCanonicalPosRules.Result canonical = ctx.posRules.slashOutcome(
                             slashKey.slashing(), slashKey.anchor(), parsed.status(),
-                            parsed.pubkeyHex());
+                            slashOutcomeFields(parsed));
                     if (canonical.defer()) {
                         complete = false;
                         reason = "slashout-canonical-" + canonical.reason();
@@ -1510,16 +1512,23 @@ public final class SnapshotStateCollector {
         return new SlashKey(anchor, slashing);
     }
 
-    private record ParsedSlashOutcome(String status, String pubkeyHex, BigInteger seized,
-            BigInteger penalty, boolean minted, long burnPosition, long confirmingPosition,
-            long withdrawableEpoch, String mintTxHash, Sha256Hash slashBlock) {
+    private record ParsedSlashOutcome(String status, String pubkeyHex, Sha256Hash generation,
+            byte[] withdrawalCredentials, BigInteger amount, long activatedEpoch,
+            long stakeWithdrawableEpoch, boolean exiting, boolean slashed,
+            Sha256Hash stakeTxHash, BigInteger seized, BigInteger penalty, boolean minted,
+            long burnPosition, long confirmingPosition, long withdrawableEpoch,
+            BigInteger refund, BigInteger reporterReward, String mintTxHash,
+            Sha256Hash slashBlock) {
+        boolean mismatch() {
+            return "__mismatch__".equals(status);
+        }
     }
 
     /**
      * Strict shape parse for a {@code slashout} value. Returns null when no
      * value is stored (the caller treats that as unclassifiable). The rich
-     * fields are validated for canonical shape; the outcome itself is bound to
-     * the key's slashing block separately.
+     * fields are validated for canonical shape and internal arithmetic; the
+     * outcome itself is bound to on-ancestry facts separately.
      */
     private static ParsedSlashOutcome parseSlashOutcomeValue(String key, Sha256Hash expectedSlash,
             byte[] value) {
@@ -1544,33 +1553,81 @@ public final class SnapshotStateCollector {
         if ("applied".equals(p[0]) && pubkeyHex == null) {
             throw new FailClosedException("applied slashout missing pubkey for " + key);
         }
-        BigInteger seized;
-        BigInteger penalty;
+        Sha256Hash generation = null;
+        if (!"-".equals(p[2]) && !p[2].isEmpty()) {
+            generation = parseHashHex(p[2]);
+            if (generation == null) {
+                throw new FailClosedException("malformed slashout generation for " + key);
+            }
+        }
+        BigInteger amount;
+        try {
+            amount = new BigInteger(p[3]);
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed slashout stake amount for " + key, e);
+        }
+        if (amount.signum() < 0) {
+            throw new FailClosedException("negative slashout stake amount for " + key);
+        }
+        byte[] withdrawalCredentials = null;
+        if (!"-".equals(p[4]) && !p[4].isEmpty()) {
+            if (!isHexString(p[4])) {
+                throw new FailClosedException("malformed slashout credentials for " + key);
+            }
+            withdrawalCredentials = SnapshotCanonicalPosRules.decodeHex(p[4]);
+            if (withdrawalCredentials == null) {
+                throw new FailClosedException("malformed slashout credentials for " + key);
+            }
+        }
+        long activatedEpoch;
+        long stakeWithdrawableEpoch;
+        long burnPosition;
+        long confirmingPosition;
         long withdrawable;
         try {
-            new BigInteger(p[3]);
-            new BigInteger(p[10]);
-            new BigInteger(p[11]);
-            if (!"-".equals(p[16]) && !p[16].isEmpty()) {
-                new BigInteger(p[16]);
-            }
-            if (!"-".equals(p[17]) && !p[17].isEmpty()) {
-                new BigInteger(p[17]);
-            }
-            Long.parseLong(p[5]);
-            Long.parseLong(p[6]);
-            Long.parseLong(p[13]);
-            Long.parseLong(p[14]);
-            seized = new BigInteger(p[10]);
-            penalty = new BigInteger(p[11]);
+            activatedEpoch = Long.parseLong(p[5]);
+            stakeWithdrawableEpoch = Long.parseLong(p[6]);
+            burnPosition = Long.parseLong(p[13]);
+            confirmingPosition = Long.parseLong(p[14]);
             withdrawable = Long.parseLong(p[15]);
         } catch (NumberFormatException e) {
             throw new FailClosedException("malformed slashout numeric field for " + key, e);
+        }
+        if (activatedEpoch < -1L || stakeWithdrawableEpoch < -1L
+                || burnPosition < -1L || confirmingPosition < -1L || withdrawable < -1L) {
+            throw new FailClosedException("negative slashout position for " + key);
         }
         if (!"true".equals(p[7]) && !"false".equals(p[7])
                 || !"true".equals(p[8]) && !"false".equals(p[8])
                 || !"true".equals(p[12]) && !"false".equals(p[12])) {
             throw new FailClosedException("malformed slashout flag for " + key);
+        }
+        Sha256Hash stakeTxHash = null;
+        if (!"-".equals(p[9]) && !p[9].isEmpty()) {
+            stakeTxHash = parseHashHex(p[9]);
+            if (stakeTxHash == null) {
+                throw new FailClosedException("malformed slashout stake tx for " + key);
+            }
+        }
+        BigInteger seized;
+        BigInteger penalty;
+        BigInteger refund;
+        BigInteger reporterReward;
+        try {
+            seized = new BigInteger(p[10]);
+            penalty = new BigInteger(p[11]);
+            if ("-".equals(p[16]) || p[16].isEmpty()
+                    || "-".equals(p[17]) || p[17].isEmpty()) {
+                throw new FailClosedException("missing slashout refund/reporter field for " + key);
+            }
+            refund = new BigInteger(p[16]);
+            reporterReward = new BigInteger(p[17]);
+        } catch (NumberFormatException e) {
+            throw new FailClosedException("malformed slashout rich field for " + key, e);
+        }
+        if (seized.signum() < 0 || penalty.signum() < 0
+                || refund.signum() < 0 || reporterReward.signum() < 0) {
+            throw new FailClosedException("negative slashout rich field for " + key);
         }
         String mintTx = null;
         if (!"-".equals(p[18]) && !p[18].isEmpty()) {
@@ -1579,14 +1636,25 @@ public final class SnapshotStateCollector {
             }
             mintTx = p[18].toLowerCase(Locale.ROOT);
         }
-        if (expectedSlash != null && !namedSlash.equals(expectedSlash)) {
-            return new ParsedSlashOutcome("__mismatch__", pubkeyHex, seized, penalty,
-                    Boolean.parseBoolean(p[12]), Long.parseLong(p[13]), Long.parseLong(p[14]),
-                    withdrawable, mintTx, namedSlash);
+        boolean mismatch = (expectedSlash != null && !namedSlash.equals(expectedSlash))
+                || penalty.compareTo(seized) > 0
+                || !refund.equals(seized.subtract(penalty).max(BigInteger.ZERO))
+                || !reporterReward.equals(penalty.divide(
+                        BigInteger.valueOf(StakeService.WHISTLEBLOWER_REWARD_DIVISOR)))
+                || burnPosition != confirmingPosition;
+        if (mismatch) {
+            return new ParsedSlashOutcome("__mismatch__", pubkeyHex, generation,
+                    withdrawalCredentials, amount, activatedEpoch, stakeWithdrawableEpoch,
+                    Boolean.parseBoolean(p[7]), Boolean.parseBoolean(p[8]), stakeTxHash,
+                    seized, penalty, Boolean.parseBoolean(p[12]), burnPosition,
+                    confirmingPosition, withdrawable, refund, reporterReward, mintTx,
+                    namedSlash);
         }
-        return new ParsedSlashOutcome(p[0], pubkeyHex, seized, penalty,
-                Boolean.parseBoolean(p[12]), Long.parseLong(p[13]), Long.parseLong(p[14]),
-                withdrawable, mintTx, namedSlash);
+        return new ParsedSlashOutcome(p[0], pubkeyHex, generation, withdrawalCredentials,
+                amount, activatedEpoch, stakeWithdrawableEpoch, Boolean.parseBoolean(p[7]),
+                Boolean.parseBoolean(p[8]), stakeTxHash, seized, penalty,
+                Boolean.parseBoolean(p[12]), burnPosition, confirmingPosition, withdrawable,
+                refund, reporterReward, mintTx, namedSlash);
     }
 
     private static void validateSlashProgressValue(String key, byte[] value) {
@@ -1602,6 +1670,9 @@ public final class SnapshotStateCollector {
             BigInteger penalty = new BigInteger(p[1]);
             if (seized.signum() < 0 || penalty.signum() < 0) {
                 throw new FailClosedException("negative slashprogress amount for " + key);
+            }
+            if (penalty.compareTo(seized) > 0) {
+                throw new FailClosedException("slashprogress penalty exceeds seized for " + key);
             }
         } catch (NumberFormatException e) {
             throw new FailClosedException("malformed slashprogress amount for " + key, e);
@@ -1638,13 +1709,13 @@ public final class SnapshotStateCollector {
         if ("slashout".equals(service)) {
             ParsedSlashOutcome outcome = parseSlashOutcomeValue(key, slashKey.slashing(), value);
             if (outcome != null) {
-                if ("__mismatch__".equals(outcome.status())) {
+                if (outcome.mismatch() || !slashOutcomePositionValid(ctx, outcome)) {
                     return RowDecision.EXCLUDE; // value names a different slashing block
                 }
                 if (!allFloor) {
                     SnapshotCanonicalPosRules.Result canonical = ctx.posRules.slashOutcome(
                             slashKey.slashing(), slashKey.anchor(), outcome.status(),
-                            outcome.pubkeyHex());
+                            slashOutcomeFields(outcome));
                     RowDecision ruled = posRuleDecision(ctx, canonical);
                     if (ruled != RowDecision.INCLUDE) {
                         return ruled;
@@ -1663,6 +1734,39 @@ public final class SnapshotStateCollector {
             }
         }
         return allFloor ? RowDecision.FLOOR : RowDecision.INCLUDE;
+    }
+
+    private static SnapshotCanonicalPosRules.SlashOutcomeFields slashOutcomeFields(
+            ParsedSlashOutcome parsed) {
+        return new SnapshotCanonicalPosRules.SlashOutcomeFields(parsed.generation(),
+                parsed.pubkeyHex(), parsed.withdrawalCredentials(), parsed.stakeTxHash(),
+                parsed.amount(), parsed.burnPosition(), parsed.confirmingPosition(),
+                parsed.withdrawableEpoch(), parsed.seized(), parsed.penalty());
+    }
+
+    /**
+     * Deterministic slashout position/withdrawable arithmetic independent of
+     * the confirming anchor (so it also checks floor-baseline rows): the burn
+     * and confirming positions are the same recorded evaluation position and
+     * the withdrawable epoch is that position's chain epoch plus the protocol
+     * withdrawal delay ({@code -1} when the position is unknown).
+     */
+    private static boolean slashOutcomePositionValid(Context ctx, ParsedSlashOutcome outcome) {
+        if (outcome.burnPosition() != outcome.confirmingPosition()) {
+            return false;
+        }
+        long slots = Math.max(1L, ctx.cp.slotsPerEpoch());
+        if (outcome.burnPosition() >= 0) {
+            long expected;
+            try {
+                expected = Math.addExact(outcome.burnPosition() / slots,
+                        StakeService.withdrawalDelayEpochs(slots));
+            } catch (ArithmeticException e) {
+                return false;
+            }
+            return outcome.withdrawableEpoch() == expected;
+        }
+        return outcome.withdrawableEpoch() == -1L;
     }
 
     private static ServiceDecision slotmapRow(Context ctx, String key, byte[] value) {
@@ -1844,12 +1948,11 @@ public final class SnapshotStateCollector {
             if (boundaryDecision != null) {
                 return boundaryDecision;
             }
-            // The canonical leak processing result for this boundary's epoch is
-            // a function of the full leak finality/basis walk. Without a
-            // deterministic on-ancestry replay source here, fail closed rather
-            // than include possibly wrong bytes.
-            ctx.noteDefer("canonical-leak-processing-result-unavailable");
-            return ServiceDecision.DEFER;
+            // {@code owner_<boundaryHash>} is the canonical boundary->epoch
+            // alias written unconditionally by applyInactivityLeak after it
+            // normalizes the anchor to canonicalLeakBoundary(epoch). Its value
+            // and boundary binding are fully determined on ancestry(C).
+            return ServiceDecision.INCLUDE;
         }
         if (key.startsWith("leakburn_")) {
             String rest = key.substring("leakburn_".length());
@@ -1862,10 +1965,14 @@ public final class SnapshotStateCollector {
             if (block == null || tx == null) {
                 throw new FailClosedException("malformed leakburn_ key " + key);
             }
+            long outputIndex;
             try {
-                Long.parseLong(parts[2]);
+                outputIndex = Long.parseLong(parts[2]);
             } catch (NumberFormatException e) {
                 throw new FailClosedException("malformed leakburn_ index " + key, e);
+            }
+            if (outputIndex < 0) {
+                throw new FailClosedException("negative leakburn_ index " + key);
             }
             ServiceDecision d = checkAncestry(ctx, block);
             if (d != ServiceDecision.INCLUDE) {
@@ -1888,6 +1995,28 @@ public final class SnapshotStateCollector {
             if (leakBurn.position() > ctx.cp.chainlength()) {
                 return ServiceDecision.EXCLUDE; // burn position is above C: not yet burned at C
             }
+            SnapshotCanonicalPosRules.Result positionCheck =
+                    ctx.posRules.leakBurnPosition(leakBurn.position(), cl);
+            if (positionCheck.defer()) {
+                ctx.noteDefer(positionCheck.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (!positionCheck.include()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            SnapshotCanonicalPosRules.Result bondCheck = ctx.posRules.leakBurnBond(
+                    block, tx, outputIndex, leakBurn.pubkeyHex(), leakBurn.amount());
+            if (bondCheck.defer()) {
+                ctx.noteDefer(bondCheck.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (!bondCheck.include()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            // The bond output and canonical leak-boundary position are proven;
+            // whether this epoch's leak actually burned that bond still needs
+            // the leak-processing replay, so fail closed instead of including
+            // possibly wrong bytes.
             ctx.noteDefer("canonical-leak-processing-result-unavailable");
             return ServiceDecision.DEFER;
         }
@@ -1970,6 +2099,9 @@ public final class SnapshotStateCollector {
             if (boundaryResult != null) {
                 return boundaryResult;
             }
+            // {@code leakb_<epoch>} is the canonical boundary beacon itself;
+            // once matched to canonicalLeakBoundary(epoch) it is exact.
+            return ServiceDecision.INCLUDE;
         }
         if (epochPrefix.equals("base_") || epochPrefix.equals("baseupto_")) {
             Sha256Hash boundary = parseHashHex(suffix);
@@ -1993,6 +2125,7 @@ public final class SnapshotStateCollector {
                 }
             }
         }
+        ParsedLeakFstate parsedFstate = null;
         switch (epochPrefix) {
             case "applied_epoch_", "cover_", "done_", "brevert_" ->
                     requireLeakMarkerValue(key, value);
@@ -2000,9 +2133,16 @@ public final class SnapshotStateCollector {
             case "revert_" -> parseNonNegativeDecimal(key, value, "revert");
             case "baseupto_" -> parseLeakBasisUpto(key, value);
             case "base_" -> parseLeakBasisValue(key, value);
-            case "fstate_" -> parseLeakFstateValue(key, value);
+            case "fstate_" -> parsedFstate = parseLeakFstateValue(key, value);
             default -> {
                 // leakb_ value/ancestry was already checked above.
+            }
+        }
+        if (parsedFstate != null) {
+            ServiceDecision fstateDecision =
+                    validateLeakFstate(ctx, epoch, suffix, epochBoundary, parsedFstate);
+            if (fstateDecision != null) {
+                return fstateDecision;
             }
         }
         ctx.noteDefer("canonical-leak-processing-result-unavailable");
@@ -2141,7 +2281,11 @@ public final class SnapshotStateCollector {
         }
     }
 
-    private static void parseLeakFstateValue(String key, byte[] value) {
+    private record ParsedLeakFstate(String hashHex, boolean justified, boolean finalized,
+            long finalizedEpoch) {
+    }
+
+    private static ParsedLeakFstate parseLeakFstateValue(String key, byte[] value) {
         if (value == null) {
             throw new FailClosedException("missing leak fstate value for " + key);
         }
@@ -2162,9 +2306,69 @@ public final class SnapshotStateCollector {
             if (finalized < -1L) {
                 throw new FailClosedException("negative leak fstate epoch for " + key);
             }
+            return new ParsedLeakFstate(normalizeHashHex(parts[0]),
+                    "true".equals(parts[1]), "true".equals(parts[2]), finalized);
         } catch (NumberFormatException e) {
             throw new FailClosedException("malformed leak fstate epoch for " + key, e);
         }
+    }
+
+    /**
+     * A.7 leak finality cache binding: the freeze in
+     * {@code fstate_<epoch>_<freeze>} is the canonical boundary beacon of
+     * {@code epoch}; the value hash is that epoch's target boundary
+     * (the canonical boundary of {@code epoch - 1}); and the flags obey the
+     * FFG fold invariants (finalized implies justified and finalizedEpoch==epoch).
+     * Returns EXCLUDE for proven contradictions, DEFER for missing ancestry, or
+     * null when the deterministic binding holds (the row still defers the full
+     * justification replay).
+     */
+    private static ServiceDecision validateLeakFstate(Context ctx, long epoch, String freeze,
+            SnapshotCanonicalPosRules.LeakBoundary epochBoundary,
+            ParsedLeakFstate parsed) {
+        if (freeze == null || "-".equals(freeze)
+                || !freeze.equalsIgnoreCase(hashHex(epochBoundary.hash()))) {
+            return ServiceDecision.EXCLUDE;
+        }
+        if (parsed.finalized() && !parsed.justified()) {
+            return ServiceDecision.EXCLUDE;
+        }
+        if (parsed.finalized() && parsed.finalizedEpoch() != epoch) {
+            return ServiceDecision.EXCLUDE;
+        }
+        if (parsed.finalizedEpoch() > epoch) {
+            return ServiceDecision.EXCLUDE;
+        }
+        if (epoch == 0) {
+            if (parsed.hashHex().isEmpty() || !parsed.justified() || !parsed.finalized()
+                    || parsed.finalizedEpoch() != 0) {
+                return ServiceDecision.EXCLUDE;
+            }
+            return null;
+        }
+        if (parsed.hashHex().isEmpty()) {
+            return ServiceDecision.EXCLUDE;
+        }
+        SnapshotCanonicalPosRules.LeakBoundary target =
+                ctx.posRules.canonicalLeakBoundary(epoch - 1);
+        switch (target.state()) {
+            case CROSSED -> {
+                if (!parsed.hashHex().equalsIgnoreCase(hashHex(target.hash()))) {
+                    return ServiceDecision.EXCLUDE;
+                }
+            }
+            case UNAVAILABLE -> {
+                if (target.reason() != null
+                        && !"leak-boundary-unavailable".equals(target.reason())) {
+                    ctx.noteDefer("leak-fstate-target-boundary:" + target.reason());
+                    return ServiceDecision.DEFER;
+                }
+            }
+            case NOT_CROSSED -> {
+                return ServiceDecision.EXCLUDE;
+            }
+        }
+        return null;
     }
 
     private static long parseLeakEpochValue(byte[] value, String scope, Context ctx) {

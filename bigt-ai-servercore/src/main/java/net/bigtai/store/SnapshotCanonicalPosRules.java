@@ -121,6 +121,7 @@ final class SnapshotCanonicalPosRules {
     private Map<String, Long> cPositions;
     private boolean slashingScanResolved;
     private SlashingScan slashingScan;
+    private final Map<Long, LeakBoundary> leakBoundaryCache = new HashMap<>();
 
     SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
             SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
@@ -782,21 +783,35 @@ final class SnapshotCanonicalPosRules {
         return Result.included();
     }
 
+    /** Deterministic rich fields of a {@code slashout} value (A.7). */
+    record SlashOutcomeFields(Sha256Hash generation, String pubkeyHex,
+            byte[] withdrawalCredentials, Sha256Hash stakeTxHash, BigInteger amount,
+            long burnPosition, long confirmingPosition, long withdrawableEpoch,
+            BigInteger seized, BigInteger penalty) {
+    }
+
     /**
      * A.7 deterministic applied/noop check for a {@code slashout} row whose key
      * blocks are on {@code ancestry(C)}.
      *
-     * <p>The rich outcome values (seized/penalty/mint fields) are written by
-     * the slashing apply path and cannot be replayed here without the full
-     * stake/bond state; they remain bound by the value's slashing-block field
-     * and the key's ancestry position. What is provable deterministically from
-     * the fold is: (a) the key's confirming-anchor binding, (b) an applied
-     * outcome's pubkey agrees with the slashing block's recorded action fact,
-     * and (c) a container that is superseded by a better on-ancestry container
-     * for the same evidence is a deterministic no-op, so an {@code applied}
-     * value for it is excluded. Missing block bodies defers (never fabricates).</p>
+     * <p>Deterministic from the fold and block facts: (a) the confirming-anchor
+     * binding, (b) the applied outcome's pubkey agrees with the slashing block
+     * fact, (c) its generation is an on-ancestry STAKE block for the same
+     * validator (and matches recorded withdrawal credentials/tx hash), (d) the
+     * evaluation/burn and withdrawable positions follow the confirming anchor
+     * or slashing block chainlength and the protocol withdrawal delay, and (e)
+     * a container superseded by a better on-ancestry container is a no-op.</p>
+     *
+     * <p>The correlated penalty/seized magnitude is a function of the canonical
+     * bond set and slash-window weights (and leak bond swaps). Those facts are
+     * not available to this rule without replaying the bond/slash-ledger state,
+     * so the exact {@code seized}/{@code penalty} replay remains an explicit
+     * defer documented by the caller and tested separately; only its
+     * arithmetic invariants and key/on-ancestry bindings are enforced here.
+     * Missing block bodies/facts defer (never fabricate).</p>
      */
-    Result slashOutcome(Sha256Hash slashing, Sha256Hash anchor, String status, String pubkeyHex) {
+    Result slashOutcome(Sha256Hash slashing, Sha256Hash anchor, String status,
+            SlashOutcomeFields fields) {
         Result binding = slashKeyBinding(slashing, anchor);
         if (!binding.include()) {
             return binding;
@@ -810,11 +825,93 @@ final class SnapshotCanonicalPosRules {
         if (body == null) {
             return Result.deferred("slashout-slashing-body-missing:" + slashing);
         }
+        // Position / withdrawable binding does not need the block body, but the
+        // body was already required for the outcome above; evaluate it here so
+        // a malformed position cannot pass merely because the anchor matched.
+        long slots = Math.max(1L, slotsPerEpoch);
+        if (fields == null) {
+            return Result.excluded();
+        }
+        if (fields.burnPosition() != fields.confirmingPosition()) {
+            return Result.excluded();
+        }
+        if (anchor != null) {
+            Long anchorCl = positionOnC(anchor);
+            if (anchorCl == null) {
+                return Result.deferred("slashout-anchor-position-unavailable");
+            }
+            long expected = anchorCl > 0 ? anchorCl - 1L : -1L;
+            if (expected >= 0) {
+                if (fields.burnPosition() != expected) {
+                    return Result.excluded();
+                }
+            } else if (fields.burnPosition() != -1L) {
+                return Result.excluded();
+            }
+        } else {
+            Long slashCl = headerChainlength.apply(slashing);
+            if (slashCl == null) {
+                slashCl = positionOnC(slashing);
+            }
+            if (slashCl == null) {
+                return Result.deferred("slashout-slashing-position-unavailable");
+            }
+            if (fields.burnPosition() != -1L && fields.burnPosition() != slashCl) {
+                return Result.excluded();
+            }
+        }
+        if (fields.burnPosition() >= 0) {
+            long expectedWithdrawable;
+            try {
+                expectedWithdrawable = Math.addExact(fields.burnPosition() / slots,
+                        StakeService.withdrawalDelayEpochs(slots));
+            } catch (ArithmeticException e) {
+                return Result.deferred("slashout-withdrawable-overflow");
+            }
+            if (fields.withdrawableEpoch() != expectedWithdrawable) {
+                return Result.excluded();
+            }
+        } else if (fields.withdrawableEpoch() != -1L) {
+            return Result.excluded();
+        }
+
         ActionFact af = readActionFact(slashing);
-        if ("applied".equals(status) && af != null && af.kind() == 'L' && af.pubkey() != null
-                && pubkeyHex != null
-                && !normalizeHex(pubkeyHex).equals(hex(af.pubkey()))) {
-            return Result.excluded(); // applied outcome names another validator
+        if ("applied".equals(status)) {
+            String expectedPubkey = null;
+            if (af != null) {
+                if (af.kind() != 'L') {
+                    return Result.deferred("slashout-slashing-fact-not-slashing");
+                }
+                if (af.pubkey() != null) {
+                    expectedPubkey = hex(af.pubkey());
+                }
+            } else {
+                String lifecycle;
+                try {
+                    lifecycle = StakeService.lifecycleConflictKey(body, store);
+                } catch (RuntimeException e) {
+                    return Result.deferred("slashout-slashing-pubkey-unreadable:"
+                            + e.getMessage());
+                }
+                if (lifecycle != null && lifecycle.startsWith("lifecycle:")) {
+                    String candidate = lifecycle.substring("lifecycle:".length());
+                    if (decodeHex(candidate) != null) {
+                        expectedPubkey = normalizeHex(candidate);
+                    }
+                }
+            }
+            if (expectedPubkey == null) {
+                return Result.deferred("slashout-slashing-pubkey-unavailable");
+            }
+            if (fields.pubkeyHex() == null
+                    || !normalizeHex(fields.pubkeyHex()).equals(expectedPubkey)) {
+                return Result.excluded(); // applied outcome names another validator
+            }
+            Result generation = slashOutcomeGeneration(fields.generation(), fields.pubkeyHex(),
+                    fields.withdrawalCredentials(), fields.stakeTxHash());
+            if (!generation.include()) {
+                return generation;
+            }
         }
         Sha256Hash evidence;
         try {
@@ -830,6 +927,88 @@ final class SnapshotCanonicalPosRules {
             }
         }
         return Result.included();
+    }
+
+    /**
+     * A.7 on-ancestry generation/stake binding for an applied {@code slashout}.
+     * A null generation is the identity-less genesis/config seed form (serde
+     * uses {@code -}); a present generation must be a confirmed STAKE block on
+     * {@code ancestry(C)} whose action fact/payload names the same pubkey and,
+     * when present, the same withdrawal credentials and stake transaction.
+     */
+    Result slashOutcomeGeneration(Sha256Hash generation, String pubkeyHex,
+            byte[] withdrawalCredentials, Sha256Hash stakeTxHash) {
+        if (pubkeyHex == null || pubkeyHex.isBlank()) {
+            return Result.excluded();
+        }
+        if (generation == null) {
+            return Result.included();
+        }
+        Result anc = onAncestry(generation);
+        if (anc.exclude()) {
+            return Result.excluded();
+        }
+        if (anc.defer()) {
+            return Result.deferred("slashout-generation-ancestry:" + anc.reason());
+        }
+        ActionFact af = readActionFact(generation);
+        if (af != null) {
+            if (af.kind() != 'S') {
+                return Result.excluded();
+            }
+            if (af.pubkey() == null
+                    || !normalizeHex(pubkeyHex).equals(hex(af.pubkey()))) {
+                return Result.excluded();
+            }
+            if (withdrawalCredentials != null && af.withdrawalCredentials() != null
+                    && !java.util.Arrays.equals(withdrawalCredentials,
+                            af.withdrawalCredentials())) {
+                return Result.excluded();
+            }
+            if (stakeTxHash != null && af.txHash() != null
+                    && !stakeTxHash.equals(af.txHash())) {
+                return Result.excluded();
+            }
+            return Result.included();
+        }
+        Block body;
+        try {
+            body = readBlock(generation);
+        } catch (TransientCheckException e) {
+            return Result.deferred("slashout-generation-body:" + e.getMessage());
+        }
+        if (body == null) {
+            return Result.deferred("slashout-generation-fact-unavailable");
+        }
+        if (body.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                || body.getTransactions() == null || body.getTransactions().isEmpty()) {
+            return Result.excluded();
+        }
+        try {
+            Transaction tx = body.getTransactions().get(0);
+            if (!StakeService.STAKE_DATA_CLASS.equals(tx.getDataClassName())
+                    || tx.getData() == null) {
+                return Result.excluded();
+            }
+            byte[][] parts = StakeService.parseStakeDepositData(tx.getData());
+            if (parts == null || parts.length == 0 || parts[0] == null) {
+                return Result.excluded();
+            }
+            if (!normalizeHex(pubkeyHex).equals(hex(parts[0]))) {
+                return Result.excluded();
+            }
+            if (withdrawalCredentials != null && parts.length > 1 && parts[1] != null
+                    && !java.util.Arrays.equals(withdrawalCredentials, parts[1])) {
+                return Result.excluded();
+            }
+            if (stakeTxHash != null && !stakeTxHash.equals(tx.getHash())) {
+                return Result.excluded();
+            }
+            return Result.included();
+        } catch (Exception e) {
+            return Result.deferred("slashout-generation-payload-unreadable:"
+                    + e.getMessage());
+        }
     }
 
     private synchronized SlashingScan slashingScan() {
@@ -1063,10 +1242,20 @@ final class SnapshotCanonicalPosRules {
      * ({@link LeakBoundaryState#NOT_CROSSED}); a missing/ambiguous fold defers
      * ({@link LeakBoundaryState#UNAVAILABLE}).</p>
      */
-    LeakBoundary canonicalLeakBoundary(long leakEpoch) {
+    synchronized LeakBoundary canonicalLeakBoundary(long leakEpoch) {
         if (leakEpoch < 0) {
             return LeakBoundary.unavailable("negative-leak-epoch");
         }
+        LeakBoundary cached = leakBoundaryCache.get(leakEpoch);
+        if (cached != null) {
+            return cached;
+        }
+        LeakBoundary computed = computeCanonicalLeakBoundary(leakEpoch);
+        leakBoundaryCache.put(leakEpoch, computed);
+        return computed;
+    }
+
+    private LeakBoundary computeCanonicalLeakBoundary(long leakEpoch) {
         long target;
         try {
             target = Math.multiplyExact(Math.addExact(leakEpoch, 1L), slotsPerEpoch);
@@ -1104,6 +1293,127 @@ final class SnapshotCanonicalPosRules {
             return LeakBoundary.unavailable("leak-boundary-unavailable");
         }
         return LeakBoundary.crossed(best);
+    }
+
+    /**
+     * A.7 block-keyed {@code leakburn_<blockHash>_<txHash>_<index>} position
+     * membership: the recorded burn position is the reward chainlength of the
+     * canonical leak-boundary beacon that applied the leak (the same position
+     * {@code applyLeakBondSwap} writes for its mint block), and it cannot
+     * precede the bond block's own header chainlength (if known).
+     */
+    Result leakBurnPosition(long position, long bondHeaderChainlength) {
+        if (position < 0) {
+            return Result.excluded();
+        }
+        if (bondHeaderChainlength >= 0 && position < bondHeaderChainlength) {
+            return Result.excluded();
+        }
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return Result.deferred("leakburn-position-ancestry:" + foldDeferReason());
+        }
+        if (!fold.isComplete()) {
+            return Result.deferred("leakburn-position-ancestry-incomplete");
+        }
+        long slots = Math.max(1L, slotsPerEpoch);
+        long lo = Math.max(0L, position / slots - 2L);
+        long hi = Math.min(chainlength / slots, position / slots + 2L);
+        for (long epoch = lo; epoch <= hi; epoch++) {
+            LeakBoundary boundary = canonicalLeakBoundary(epoch);
+            if (boundary.state() == LeakBoundaryState.CROSSED && boundary.hash() != null) {
+                Long cl = positionOnC(boundary.hash());
+                if (cl != null && cl == position) {
+                    return Result.included();
+                }
+            } else if (boundary.state() == LeakBoundaryState.UNAVAILABLE
+                    && boundary.reason() != null
+                    && !"leak-boundary-unavailable".equals(boundary.reason())) {
+                return Result.deferred("leakburn-position-boundary:" + boundary.reason());
+            }
+        }
+        return Result.excluded();
+    }
+
+    /**
+     * A.7 {@code leakburn_} value binding: {@code pubkey|amount|position} must
+     * describe an original bond output of the STAKE block named in the key
+     * ({@code <blockHash>_<txHash>_<index>}). The bond action fact or block
+     * payload is read from the on-ancestry block; a missing fact/body defers,
+     * a mismatch is excluded.
+     */
+    Result leakBurnBond(Sha256Hash bondBlock, Sha256Hash txHash, long outputIndex,
+            String pubkeyHex, BigInteger amount) {
+        if (bondBlock == null || txHash == null || pubkeyHex == null || amount == null
+                || outputIndex < 0) {
+            return Result.excluded();
+        }
+        ActionFact af = readActionFact(bondBlock);
+        if (af != null) {
+            if (af.kind() != 'S') {
+                return Result.excluded();
+            }
+            if (af.pubkey() == null
+                    || !normalizeHex(pubkeyHex).equals(hex(af.pubkey()))) {
+                return Result.excluded();
+            }
+            if (af.txHash() == null || !af.txHash().equals(txHash)) {
+                return Result.excluded();
+            }
+            if (af.bondOutputIndex() >= 0 && af.bondOutputIndex() != outputIndex) {
+                return Result.excluded();
+            }
+            if (af.amount() == null || af.amount().compareTo(amount) != 0) {
+                return Result.excluded();
+            }
+            return Result.included();
+        }
+        Block body;
+        try {
+            body = readBlock(bondBlock);
+        } catch (TransientCheckException e) {
+            return Result.deferred("leakburn-bond-body:" + e.getMessage());
+        }
+        if (body == null) {
+            return Result.deferred("leakburn-bond-fact-unavailable");
+        }
+        if (body.getBlockType() != BlockType.BLOCKTYPE_STAKE
+                || body.getTransactions() == null || body.getTransactions().isEmpty()) {
+            return Result.excluded();
+        }
+        try {
+            Transaction stakeTx = null;
+            for (Transaction tx : body.getTransactions()) {
+                if (tx != null && tx.getHash().equals(txHash)) {
+                    stakeTx = tx;
+                    break;
+                }
+            }
+            if (stakeTx == null
+                    || !StakeService.STAKE_DATA_CLASS.equals(stakeTx.getDataClassName())
+                    || stakeTx.getData() == null) {
+                return Result.excluded();
+            }
+            byte[][] parts = StakeService.parseStakeDepositData(stakeTx.getData());
+            if (parts == null || parts.length == 0 || parts[0] == null
+                    || !normalizeHex(pubkeyHex).equals(hex(parts[0]))) {
+                return Result.excluded();
+            }
+            if (outputIndex > Integer.MAX_VALUE
+                    || outputIndex >= stakeTx.getOutputs().size()) {
+                return Result.excluded();
+            }
+            net.bigtai.core.TransactionOutput out = stakeTx.getOutput((int) outputIndex);
+            if (out == null || out.getValue() == null
+                    || out.getValue().getValue() == null
+                    || !out.getValue().isBIG()
+                    || out.getValue().getValue().compareTo(amount) != 0) {
+                return Result.excluded();
+            }
+            return Result.included();
+        } catch (Exception e) {
+            return Result.deferred("leakburn-bond-payload-unreadable:" + e.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------

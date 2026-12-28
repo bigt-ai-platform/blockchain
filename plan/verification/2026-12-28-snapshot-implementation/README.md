@@ -242,6 +242,66 @@ pushed as an image, or applied to a running chain.
   `SnapshotSyncService.Transport` with timeouts and peer rotation, and live
   readiness/post-import hooks.
 
+### Follow-up: runtime wiring, local floor, R20/B16 cleanup, pruned-history RPC
+
+- Canonical closeout: `SnapshotFeeAccounting` accepts a fee baseline candidate
+  only when its canonical `pos_state:fee` leaf hash matches the verified floor
+  membership image (otherwise explicit defer); leak epoch-key shape and
+  `applied_epoch_`/`cover_`/`done_`/`brevert_`/`delta_`/`revert_`/`base_`/
+  `baseupto_`/`fstate_` checks, crossed-boundary membership and `leakburn_`
+  canonical-boundary/stake-output binding; slashout verifying-anchor/
+  applied-pubkey/generation/withdrawable/stake binding and slashprogress
+  penalty bound. Still deferred: exact leak `delta_`/`done_`/`base_`/
+  `baseupto_`/`applied_epoch_`/`cover_`/`revert_`/`brevert_` value replay and
+  leakburn actual-burn outcome, plus slashout exact `seized`/correlated
+  `penalty` (need CasperService leak finality/voter replay and canonical
+  bond-set/slash-window-weight replay).
+- P2P/sync lifecycle: `SnapshotServingLifecycle` (floor index/clear/import/
+  rebuild hooks and NODE_SNAPSHOT re-advertise), `SnapshotLiveReadiness`
+  (refuses serving/reads/signing while journal PREPARED/COMMITTED or floor
+  rebuilding), `SnapshotPostImportHooks` (ordered hooks plus in-memory cache
+  resets), `SnapshotP2PSyncTransport` (requestId correlation, per-request
+  timeout, bounded retries, round-robin peer rotation), and
+  `SnapshotRuntimeCoordinator`/`SnapshotRuntimeService` binding them to a real
+  store/relay with `recoverAndBind`/`refreshFromPersistedFloor`. Tests:
+  `SnapshotServingLifecycleTest`, `SnapshotLiveReadinessTest`,
+  `SnapshotP2PSyncTransportTest`, `SnapshotRuntimeCoordinatorTest`.
+- Kafka bootstrap: `KafkaFloorOffsetMarker` v2 bounded per-partition map with
+  v1 migration/no-rewind/merge rules, `KafkaFloorOffsetTracker` shared
+  `OffsetResolver` observing consumed/retry positions, `KafkaFloorOffsetBootstrap`
+  (fake Admin/seeker seams) resetting new/lagging consumer offsets to
+  `floorOffset + 1`, logging `KAFKA FLOOR OFFSET RESET`, and refusing on
+  below-floor committed offsets/policy failure; wired through
+  `BlockStreamHandler`/`AbstractStreamHandler`/`BlockService`. Tests:
+  `KafkaFloorOffsetMarkerTest`, `KafkaFloorOffsetTrackerTest`,
+  `KafkaFloorOffsetBootstrapTest`, `BlockStreamHandlerFloorOffsetTest`.
+- R20/B23 + B16 pruning: `HistoryWindowPruner` deletes pre-window
+  `brfact` rows only under a covering fold/floor and pre-window
+  `blocks`/`txreward` rows only under a matching durable
+  `snapfloor/hdranchain_<len>` anchor; bounded/idempotent/resumable, wired into
+  `BlockStoreService.cleanUpDo` and `BlockPruneService`. Added
+  `BlockStoreInterface.pruneHeaderRowsBelow`/`pruneRewardRowsBelow` default
+  chain-agnostic primitives. Tests: `HistoryWindowPruneUnitTest`,
+  `HistoryWindowPruneDbTest`.
+- Local floor: `LocalFloorService` validates floorSource=0 bundles, refuses
+  PREPARED/COMMITTED/mismatched journals and downgrades/conflicts, upserts
+  `snapshot_apply_state` markers, and persists floor/membership/images/durable
+  `HeaderChainAnchor`/`floor_<C>` terminator atomically through
+  `SnapfloorCoreJournal.writeCompletion`; explicit entry points only
+  (`advance`, `computeAndAdvance`, `synchronizeApplyMarkers`). Test:
+  `LocalFloorServiceTest`.
+- Pruned-history RPC/archive: `PrunedHistoryException` +
+  `ErrorResponse.PRUNED_HISTORY=121`/`HISTORY_DEFERRED=122` +
+  `PrunedHistoryContract`; floor checks added to block/hash/list/range,
+  output, transaction-status, reward, header-height, order-ticker and EVM
+  receipt routes; `ArchivePreflightReport` canonical
+  `BIGT-ARCHIVE-PREFLIGHT-V1` artifact, `ConsensusHistoryPreflightPolicy`,
+  `ArchivePreflightCommand`, and `ConsensusHistoryPreflight` startup
+  validation/downgrade handling. Tests: `PrunedHistoryContractTest`,
+  `PrunedHistoryContractFloorPositionTest`, `PrunedHistoryControllerErrorTest`,
+  `PrunedHistoryReadRoutesTest`, `ArchivePreflightReportTest`,
+  `ConsensusHistoryPreflightArchiveTest`, `OrderTickerPrunedHistoryTest`.
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -271,6 +331,11 @@ The final full verify ran on code commit `18d612e8b`.
 | `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotP2PHandlerTest,SnapshotSyncServiceTest,SnapshotVoteCollectorTest,KafkaFloorOffsetMarkerTest,BlockServiceKafkaMarkerTest,SnapshotFloorTerminatorDerivationTest,KafkaRecordBoundTest,KafkaFloorReplayGuardTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotFloorAssemblerTest,SnapshotComputationTest,LookbackStateBuilderTest,ValidatorModuleBuilderTest,SnapshotImportCoordinatorTest'` | exit 0 |
 | `helper/check-layer-deps.sh` | exit 0 after P2P/Kafka/canonical follow-up |
 | `mvn -B verify` (final integrated run on `18d612e8b`) | exit 0, `BUILD SUCCESS`, 35:53 min, 758 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final3.log`) |
+| `mvn -q -DskipTests install` (all modules) | exit 0 after P2P/Kafka/prune/RPC/local-floor follow-up |
+| `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotServingLifecycleTest,SnapshotLiveReadinessTest,SnapshotP2PSyncTransportTest,SnapshotRuntimeCoordinatorTest,LocalFloorServiceTest,HistoryWindowPruneUnitTest,HistoryWindowPruneDbTest,PrunedHistoryContractTest,PrunedHistoryContractFloorPositionTest,PrunedHistoryControllerErrorTest,PrunedHistoryReadRoutesTest,ArchivePreflightReportTest,ConsensusHistoryPreflightArchiveTest,KafkaFloorOffsetMarkerTest,KafkaFloorOffsetTrackerTest,KafkaFloorOffsetBootstrapTest,BlockStreamHandlerFloorOffsetTest'` | exit 0 |
+| `mvn -q -pl l1-order-server test -Dtest='OrderTickerPrunedHistoryTest'` | exit 0 |
+| `mvn -q -Pcontract -pl l1-contract-server -am test -Dtest='EVMControllerPrunedHistoryTest' -Dsurefire.failIfNoSpecifiedTests=false` | exit 0 (`EVMControllerPrunedHistoryTest`: 3 tests) |
+| `helper/check-layer-deps.sh` | exit 0 after P2P/Kafka/prune/RPC/local-floor follow-up |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -278,57 +343,58 @@ The plan's Phase 1/3b/3c delivery is broader than the primitives and seams
 landed here. The following are **not** complete and must not be treated as
 verified by this evidence:
 
-1. **Live state-at-C root collector/exporter.** `SnapshotStateCollector`,
+1. **Live state-at-C root/commitment production.** `SnapshotStateCollector`,
    `LookbackStateBuilder`, `ValidatorModuleBuilder`, `SnapshotComputation`
-   and `SnapshotFloorAssembler` now build the state-at-C leaves/body/floor
-   bundle. However several A.7 `pos_state` canonical value rules still fail
-   closed with `deferred` diagnostics (listed above): a verified-floor `fee`
-   baseline (no raw baseline exists in the fixed A.10 floor layout/leaf-only
-   image), the canonical leak processing result values (boundary/epoch
-   membership is now checked, but the full leak finality/basis replay is not
-   derived), slashout applied/noop outcome replay, and unreadable/missing
-   ancestry facts or bodies. `SnapshotComputation` refuses to emit a root on
-   a chain that exercises them until those rules are implemented.
-   The two-store parity test compares collector leaf sets and a built body
-   root over synthetic PostgreSQL fixtures, not two full live chains; no
-   incremental root update on confirm/unconfirm exists and full
-   `SnapshotComputation` over a real chain has not been run end-to-end.
+   and `SnapshotFloorAssembler` build the state-at-C leaves/body/floor bundle
+   and `LocalFloorService` can persist an explicit local floor. However some
+   A.7 `pos_state` canonical value rules still fail closed with `deferred`
+   diagnostics: exact leak `delta_`/`done_`/`base_`/`baseupto_`/
+   `applied_epoch_`/`cover_`/`revert_`/`brevert_` value replay and leakburn
+   actual-burn outcome, exact slashout `seized`/correlated `penalty` (need
+   CasperService leak finality/voter replay and canonical bond-set/slash-window
+   replay), and unreadable/missing ancestry facts or bodies. A fee across a
+   verified floor is now verified against the floor membership leaf hash, but
+   still defers when no candidate baseline matches. There is **no production
+   epoch-boundary caller that computes/emits `SlotData.snapshotCommitment` or
+   schedules `SnapshotComputation`/`LocalFloorService`**; current validation
+   accepts a zero commitment, so a live chain does not yet emit nonzero
+   commitments/QC. No incremental root update on confirm/unconfirm exists and
+   full `SnapshotComputation` over a real chain has not been run end-to-end;
+   the two-store parity test uses synthetic PostgreSQL fixtures.
 2. **P2P snapshot sync/serving end-to-end.** `SnapshotServingSource`,
    `SnapshotSyncService` and `SnapshotVoteCollector` implement the
    transport-agnostic serving/verification/import/vote layer, and
    `P2PNode`/`P2PRelayService`/`SnapshotP2PHandler` now carry the snapshot
    command frames with A.11 caps, deterministic rejects and a per-peer
-   fixed-window rate limit. Still missing: binding the verified snapshot
-   source lifecycle (`installSnapshotSource`) on floor index/clear/import/
-   rebuild, a P2PNode-backed `SnapshotSyncService.Transport` with timeouts,
-   resume and peer rotation, live readiness/post-import hooks into the real
-   core store, and live end-to-end `B|/C|/E|` floor-terminator derivation over
-   a real chain. The `SnapshotComputation` derivation itself is windowed and
-   deterministic; it is unit-tested, not exercised by a live sync path. The
-   coordinator is exercised by unit/DB tests, not by a live sync path.
-3. **Kafka offset bootstrap: partially implemented.** The node-local
-   `KafkaFloorOffsetMarker` (`settings` row) records
-   `(floorCheckpointHash, floorChainlength, kafkaPartition, kafkaOffset)` on
-   floor commit, `BlockService.addConnectedFromKafka` uses it to skip offsets
-   `<=` the recorded offset and process offsets `>` it, and the existing
-   chainlength `KafkaFloorReplayGuard` remains the fail-closed fallback for an
-   absent/malformed/mismatched/unbound marker. Exact remaining gaps: (a) no
-   producer currently supplies a real Kafka partition/offset to
-   `SnapfloorCoreJournal` (`OffsetResolver` defaults to unbound, so production
-   behaviour is still the chainlength guard until the live import hook/wiring
-   binds the consumer position); (b) `AbstractStreamHandler` still sets
-   `AUTO_OFFSET_RESET_CONFIG=earliest` — no consumer-group bootstrap/seek to
-   floor/latest or committed-offset reset-to-floor on startup; (c) the marker
-   stores a single partition/offset, not a per-partition map, so multi-partition
-   offset gating falls back to the replay guard for other partitions; (d) no
-   startup log/refusal when an existing committed offset is below the floor
-   mapping.
-4. **Deterministic RPC/API pruned-history errors** and archive preflight
-   artifact production are not implemented; only the preflight downgrade
-   policy exists.
-5. **R20 `blocks`/`txreward` window cleanup** and `brfact` window cleanup are
-   not implemented; `floor_<C>` is read but not written by any production
-   producer other than the import coordinator's completion payload.
+   fixed-window rate limit. The lifecycle/readiness/post-import/P2P-sync
+   transport seams and `SnapshotRuntimeCoordinator`/`SnapshotRuntimeService`
+   now exist and are unit-tested, but no production startup/import service
+   calls `attach`/`recoverAndBind`/`onImportCompleted` yet; only in-memory
+   cache resets are supplied as post-import hooks, and there is no live
+   network sync test beyond fake senders. Full live-node snapshot serving/
+   import wiring remains incomplete.
+3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
+   node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
+   startup bootstrap reset/refusal, and handler/retry observation are
+   implemented and unit-tested with fake Kafka seams. Remaining gaps: no
+   real-broker integration drill; the production snapshot import wiring must
+   construct `SnapshotImportCoordinator` after the Spring
+   `KafkaFloorOffsetTracker` bean installs the shared resolver, and
+   admin-reset latency/real consumer-group behavior is not measured.
+4. **Pruned-history RPC/API and archive artifact: implemented with minor
+   gaps.** Error codes 121/122 and the canonical archive artifact are
+   implemented and tested across the named routes; legacy non-canonical
+   archive report text is still accepted with a warning for compatibility,
+   and not every possible height/time/state selector route has been audited.
+5. **R20/B16 cleanup: implemented with explicit local-floor caller.** The
+   cleanup runs after spent-output/order cleanup and requires the durable
+   anchor or covering fold/floor; `LocalFloorService` can persist the local
+   floor/anchor but is not scheduled from the finality/epoch-boundary path,
+   and no production caller advances a local floor yet, so R20 header
+   deletion remains deferred on a node without a snapshot import or explicit
+   local-floor caller. `txreward` cleanup relies on the reward-ledger
+   chainlength under the anchor guard; orphan-ledger rows are not separately
+   re-checked against a header row.
 6. **Operational gates:** `helper/fulltest/run-tests.sh`,
    `fault-drill-5.sh`, `seed-outage-drill.sh`, `leak-drill-5.sh`, a
    fresh-genesis two-node mesh, a PostgreSQL run against a production-like

@@ -37,6 +37,7 @@ import net.bigtai.response.ErrorResponse;
 import net.bigtai.response.OkResponse;
 import net.bigtai.server.BaseDispatcherController;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.server.service.PrunedHistoryContract;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.ValidatorDutyService;
 import net.bigtai.store.BlockStoreInterface;
@@ -233,6 +234,8 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 						.createOrderRecordResponse(new ArrayList<>(), new HashMap<>());
 				this.outPrintJSONString(httpServletResponse, response, watch, reqCmdName);
 			} else {
+				PrunedHistoryContract.requireTimeRangeReadable(store, "order",
+						startDate / 1000L, endDate / 1000L);
 				AbstractResponse response;
 				if ("43200".equals(interval)) {
 					response = orderTickerService.getTimeAVBGBetweenMatchingEvents(tokenids, basetoken, null, null,
