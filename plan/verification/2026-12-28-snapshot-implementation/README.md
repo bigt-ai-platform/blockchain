@@ -306,7 +306,7 @@ pushed as an image, or applied to a running chain.
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
 follow-up commits listed in this file; each row states the scope it covered.
-The final full verify ran on code commit `18d612e8b`.
+The final full verify ran on code commit `2f0ff7746`.
 
 | Command | Result |
 |---|---|
@@ -336,6 +336,7 @@ The final full verify ran on code commit `18d612e8b`.
 | `mvn -q -pl l1-order-server test -Dtest='OrderTickerPrunedHistoryTest'` | exit 0 |
 | `mvn -q -Pcontract -pl l1-contract-server -am test -Dtest='EVMControllerPrunedHistoryTest' -Dsurefire.failIfNoSpecifiedTests=false` | exit 0 (`EVMControllerPrunedHistoryTest`: 3 tests) |
 | `helper/check-layer-deps.sh` | exit 0 after P2P/Kafka/prune/RPC/local-floor follow-up |
+| `mvn -B verify` (final integrated run on `2f0ff7746`) | exit 0, `BUILD SUCCESS`, 40:37 min, 775 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final4.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
