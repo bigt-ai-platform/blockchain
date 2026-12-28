@@ -1,10 +1,14 @@
-# Generated coverage manifest (2026-12-27, revised 2026-12-28)
+# Generated coverage manifest (2026-12-27, revised 2026-12-28, fourth pass)
 
 Generated from every `CREATE TABLE` in the store modules and every
 `pos_state` service used in main code. Baseline: plan revision commit
-`8ee328db3`; DDL and call sites re-checked in the same tree. The complete
+`8ee328db3`, re-checked in the working tree at the fourth review pass
+(2026-12-28). The complete
 manifest also appears in `plan/consensus-state-snapshot-history-compaction.md`
 Appendix A. Every table and service has exactly one class (R6).
+The planned additive `blocks.slot` header column (R4) is not in the baseline
+DDL yet; it is listed as a planned included column and is excluded from the
+baseline DDL completeness count until implemented.
 
 Completeness: **47/47 tables** present, 0 missing, 0 extra, 0 duplicates;
 **35/35 services** present, 0 missing, 0 extra, 0 duplicates. Unknown
@@ -29,12 +33,12 @@ included, excluded, or the table is not in the root.
 | `anchor` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:441` | Include | `blockHash` | `chainId` varchar(255) NOT NULL, `eventId` varchar(255), `l1RewardHeadHash` varchar(255) NOT NULL, `l1Height` bigint NOT NULL, `confirmedRoot` varchar(255), `signatureHex` TEXT, `signatureHexList` TEXT, `spvProofHex` TEXT, `burnJson` TEXT, `confirmed` boolean NOT NULL DEFAULT false | none | Bridge anchor rows. |
 | `attestation_votes` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:292` | Include | `blockhash`, `pubkey`, `slot` | `weight` BIGINT NOT NULL | `id` SERIAL PRIMARY KEY, `inserted` TIMESTAMP DEFAULT CURRENT_TIMESTAMP, `pubkey_blockhash_md5` UUID NOT NULL | Persisted vote weights for finality lookback; inserted timestamp and md5 helper excluded. |
 | `batchblock` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:375` | Node-local | n/a (not in root) | n/a | `hash` BYTEA NOT NULL, `block` BYTEA NOT NULL, `inserttime` TIMESTAMP NOT NULL |  |
-| `blocks` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:40` | Include | `hash` | `height` bigint NOT NULL, `prevblockhash` BYTEA NOT NULL, `prevbranchblockhash` BYTEA NOT NULL, `blocktype` VARCHAR(50) NOT NULL, `chainlength` bigint NOT NULL, `confirmed` boolean NOT NULL, `solid` bigint NOT NULL, `confirmingbeacon` BYTEA | `block` BYTEA NOT NULL, `chainlengthlastupdate` bigint NOT NULL, `inserttime` bigint NOT NULL | Headers/metadata only; body bytes are optional archive/pruned data and never hashed into the state root. |
+| `blocks` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:40` | Include | `hash` | `height` bigint NOT NULL, `prevblockhash` BYTEA NOT NULL, `prevbranchblockhash` BYTEA NOT NULL, `blocktype` VARCHAR(50) NOT NULL, `chainlength` bigint NOT NULL, `confirmed` boolean NOT NULL, `solid` bigint NOT NULL, `confirmingbeacon` BYTEA, `slot` bigint NOT NULL DEFAULT -1 (planned additive deterministic header column from signed SlotData; R4; not in baseline DDL) | `block` BYTEA NOT NULL, `chainlengthlastupdate` bigint NOT NULL, `inserttime` bigint NOT NULL | Headers/metadata only; body bytes are optional archive/pruned data and never hashed into the state root. `slot` is the retained selector source; `-1` is never accepted by the selector (defer). |
 | `chainblockqueue` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:426` | Node-local | n/a (not in root) | n/a | `hash` BYTEA NOT NULL, `block` BYTEA NOT NULL, `chainlength` bigint NOT NULL, `orphan` boolean, `inserttime` bigint NOT NULL, `parent` BYTEA, `source` BYTEA, `qpriority` integer DEFAULT 1 |  |
 | `contractevent` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java:583` | Include | `blockhash`, `collectinghash` | `contracttokenid` TEXT NOT NULL, `targetcoinvalue` BYTEA, `targettokenid` TEXT, `beneficiaryaddress` varchar(255) NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA | none |  |
 | `contracteventcancel` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java:601` | Include | `blockhash` | `eventblockhash` BYTEA NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `time` bigint NOT NULL | none |  |
 | `contractresult` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java:611` | Include | `blockhash` | `contracttokenid` TEXT NOT NULL, `contractresult` BYTEA NOT NULL, `prevblockhash` BYTEA NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `rewardchainlength` bigint NOT NULL, `chainlength` bigint NOT NULL, `inserttime` bigint NOT NULL | none |  |
-| `evm_receipt` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java:626` | Include | `blockhash` | `contracttokenid` TEXT NOT NULL, `receipt` BYTEA NOT NULL, `inserttime` bigint NOT NULL | none | EVM receipt per EVM transaction; EVM world state is in contractresult. |
+| `evm_receipt` | `l1-order-server/src/main/java/net/bigtai/store/ContractStoreBase.java:626` | Include | `blockhash` | `contracttokenid` TEXT NOT NULL, `receipt` BYTEA NOT NULL | `inserttime` bigint NOT NULL (writer `Utils.currentTimeSeconds()`, `ContractStoreBase.java:311`; wall-clock, excluded from root) | EVM receipt per EVM transaction; EVM world state is in contractresult. |
 | `lockobject` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:436` | Node-local | n/a (not in root) | n/a | `lockobjectid` varchar(255) NOT NULL, `locktime` bigint NOT NULL |  |
 | `matching` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:149` | Include | ROW_HASH (content-addressed row) | `txhash` varchar(255) NOT NULL, `tokenid` TEXT NOT NULL, `basetokenid` TEXT NOT NULL, `price` __MONEY__ NOT NULL, `executedQuantity` __MONEY__ NOT NULL, `inserttime` bigint NOT NULL | `id` SERIAL | Order matching event analytics; row key is content hash because id is SERIAL and not deterministic. |
 | `matchingdaily` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:160` | Derived-recompute | n/a (not in root) | n/a | `id` SERIAL, `matchday` varchar(255) NOT NULL, `tokenid` TEXT NOT NULL, `basetokenid` TEXT NOT NULL, `avgprice` __MONEY__ NOT NULL, `totalQuantity` __MONEY__ NOT NULL, `highprice` __MONEY__ NOT NULL, `lowprice` __MONEY__ NOT NULL, `open` __MONEY__ NOT NULL, `close` __MONEY__ NOT NULL, `matchinterval` varchar(255) NOT NULL, `inserttime` bigint NOT NULL | OHLC analytics derived from matching events. |
@@ -47,7 +51,7 @@ included, excluded, or the table is not in the root.
 | `notification_nonce` | `bigt-ai-servercore/src/main/java/net/bigtai/notify/NotificationStore.java:99` | Node-local | n/a (not in root) | n/a | `nonce` VARCHAR(128) PRIMARY KEY, `createdtime` BIGINT NOT NULL |  |
 | `notification_subscription` | `bigt-ai-servercore/src/main/java/net/bigtai/notify/NotificationStore.java:44` | Node-local | n/a (not in root) | n/a | `id` VARCHAR(64) PRIMARY KEY, `address` VARCHAR(255), `txhash` VARCHAR(128), `tokenid` VARCHAR(128), `callbackurl` VARCHAR(2048) NOT NULL, `event` VARCHAR(64) NOT NULL, `finality` VARCHAR(16) NOT NULL, `active` BOOLEAN NOT NULL, `consecutivefailures` INTEGER NOT NULL, `createdtime` BIGINT NOT NULL, `lastsuccesstime` BIGINT, `lastscannedtime` BIGINT, `cursorchainlength` BIGINT NOT NULL, `cursorhash` VARCHAR(128), `pubkey` TEXT NOT NULL |  |
 | `ordercancel` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:140` | Include | `blockhash` | `orderblockhash` BYTEA NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `time` bigint NOT NULL | none |  |
-| `orderresult` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java:56` | Include | `blockhash` | `orderresult` BYTEA NOT NULL, `prevblockhash` BYTEA NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `rewardchainlength` bigint NOT NULL, `chainlength` bigint NOT NULL, `inserttime` bigint NOT NULL | none |  |
+| `orderresult` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java:56` | Include | `blockhash` | `orderresult` BYTEA NOT NULL, `prevblockhash` BYTEA NOT NULL, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `rewardchainlength` bigint NOT NULL, `chainlength` bigint NOT NULL | `inserttime` bigint NOT NULL (writer `record.getTime()`, `OrderPostgreSQLFullBlockStore.java:745`; no in-tree main producer proves block time, so excluded from root) |  |
 | `orders` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:104` | Include | `blockhash`, `collectinghash` | `offercoinvalue` __MONEY__ NOT NULL, `offertokenid` TEXT, `targetcoinvalue` __MONEY__, `targettokenid` TEXT, `side` varchar(255), `beneficiaryaddress` TEXT, `beneficiarypubkey` BYTEA, `validToTime` bigint, `validFromTime` bigint, `orderbasetoken` TEXT, `tokendecimals` int, `price` __MONEY__, `confirmed` boolean NOT NULL, `spent` boolean NOT NULL, `spenderblockhash` BYTEA | none | Order book state; spent-order pruning is Appendix B. |
 | `outputs` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:60` | Include | `hash`, `outputindex`, `blockhash` | `coinvalue` BYTEA NOT NULL, `scriptbytes` BYTEA NOT NULL, `toaddress` varchar(255), `addresstargetable` bigint, `coinbase` boolean, `tokenid` TEXT, `fromaddress` varchar(255), `memo` TEXT, `minimumsign` bigint NOT NULL, `time` bigint, `spent` boolean NOT NULL, `spenderblockhash` BYTEA, `confirmed` boolean NOT NULL | `spendpending` boolean NOT NULL, `spendpendingtime` bigint, `spendpendingtxhash` BYTEA (ALTER TABLE in OrderPostgreSQLFullBlockStore) | Consensus UTXO fields; pending-spend columns are node-local and excluded. |
 | `outputsmulti` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:87` | Include | `hash`, `outputindex`, `toaddress` | (none; key alone) | none | Multisig output index tied to UTXO state. |
@@ -80,7 +84,7 @@ module-selection manifest as Drop. No silent absence is allowed.
 
 | Service | Class | Key patterns | Value encoding | Notes |
 |---|---|---|---|---|
-| `ancckpt` | Derived-recompute | `idx_<beaconHex>`, `fold_<beaconHex>`, `osum_<beaconHex>` | UTF-8 text index/fold/outcome summary (`AncestryCheckpointIndex.java:39-41,79,87`) | Best-effort cache; write failures debug-skipped, cleared on unwind; readers fall back to bounded walk; never in root |
+| `ancckpt` | Derived-recompute | `idx_<beaconHex>`, `fold_<beaconHex>`, `osum_<beaconHex>` | UTF-8 text index/fold/outcome summary (`AncestryCheckpointIndex.java:39-41,79,87`) | Best-effort cache; write failures debug-skipped, cleared on unwind; never in root. Snapshot import MUST seed a deterministic floor terminator at `C` derived from the imported signed lookback state; `walkFacts`/`finalityOnAncestry` terminate at the verified floor and never walk below `C` over missing bodies/brfact |
 | `brfact` | Include | `b_<beaconHex>`, `a_<blockHex>`, `xn_<blockHex>`, `xi_<pubkeyHex>:<nonce>:<blockHex>`, `ti_<blockHex>`, `tx_<sha256(identity)>_<blockHex>` | fact/action/nonce text or 32-byte block hash bytes (`BranchFacts.java:42,92-95,101,384,387`) | Consensus branch facts and lifecycle facts |
 | `postx` | Include | `x_<blockHex>`, `b_<beaconHex>_<blockHex>`, `p_<confirmingBeaconHex>_<blockHex>` | kind UTF-8 (`BLOCKTYPE[\|applyEpoch]`); pending = 89-byte binary 3×i64 + 2×32-byte hash + boolean byte (legacy 80 bytes) (`PosTransitionService.java:51,59,725,1103,1349`) | Pending/deferred transitions and `x_` applied markers |
 | `valkey` | Include | `<hex160(sha256hash160(pubkey))>` | raw ML-DSA validator pubkey bytes (2592) (`ValidatorPubkeyStore.java:39-48`) | Compact-beacon pubkey lookup; rebuildable from included stake rows but carried for decode |
@@ -120,6 +124,37 @@ module-selection manifest as Drop. No silent absence is allowed.
 
 - tables: Derived-recompute: 4, Include: 31, Node-local: 12
 - services: Derived-recompute: 4, Include: 29, Node-local: 2
+
+## Root window at checkpoint C (R15)
+
+All constants are protocol constants (not local retention config or wall
+clock): `W_confirmed = FINALITY_WALK_STEPS + ATTESTATION_LOOKBACK_EPOCHS *
+slotsPerEpoch + PRUNE_KEEP_MARGIN` (= 4688 at 8 slots); `W_epoch =
+ATTESTATION_LOOKBACK_EPOCHS + BOOTSTRAP_FINALITY_LAG_EPOCHS + 1` (= 15);
+`W_slot = W_epoch * slotsPerEpoch` (= 120 at 8 slots); `E_chain(C) =
+C.checkpointEpoch`; `E_slot(C) = C.checkpointSlot / slotsPerEpoch`; `C.cl =
+C.checkpointChainlength`; `C.slot = C.checkpointSlot`.
+
+The root at `C` includes a windowed row iff its predicate is true; cleanup
+deletes only rows for which the same predicate is false. Every Include entry
+not listed below is full-state.
+
+| Table / service | Position function | Root window at C | Cleanup bound / exception |
+|---|---|---|---|
+| `outputs` (spent rows) | spender block chainlength | unspent always; spent iff `spender.cl >= C.cl - W_confirmed` | delete spent `< C.cl - W_confirmed`; never unspent |
+| `spend_index` | spender block chainlength / `confirmedchainlength` | `confirmedchainlength >= C.cl - W_confirmed` | same predicate as spent `outputs`; one transaction (B3) |
+| `orders` (spent rows) | spender block chainlength | unspent always; spent iff `spender.cl >= C.cl - W_confirmed` | delete spent `< C.cl - W_confirmed`; never unspent |
+| `posvalidators` | wall-clock epoch from key | `epoch >= E_slot(C) - W_epoch` | delete `< E_slot(C) - W_epoch` |
+| `pos` | slot from key | `slot >= C.slot - W_slot` | delete `< C.slot - W_slot` |
+| `slotmap` | slot from key | `slot >= C.slot - W_slot` | delete `< C.slot - W_slot` |
+| `attestation` | slot from key | `slot >= C.slot - W_slot` | delete `< C.slot - W_slot`; replace `getCurrentSlot()` with `C.slot` |
+| `casper` epoch prefixes (`ckpt_`, `eq_`, `ceq_`, `jstate_`) | chain epoch from key | `epoch >= E_chain(C) - W_epoch` | delete `< E_chain(C) - W_epoch`; other keys full-state |
+| `withdraw` (`rel_`, `relb_`, `wep_`, `brel_`, `wrel_`, `bondrel_`) | chain epoch or block chainlength | epoch `>= E_chain(C) - W_epoch` or block chainlength `>= C.cl - W_confirmed`; `cursor` full-state | delete below the same boundary; never `cursor` |
+| `leak` (epoch keys and `owner_`/`leakburn_`) | chain epoch or block chainlength | epoch `>= E_chain(C) - W_epoch` or block chainlength `>= C.cl - W_confirmed` | delete below boundary EXCEPT `delta_*` and `pending_*`/basis while pending (B15) |
+
+`matching` is full-state while `prunedPriceTicker` stays disabled (B4).
+`blocks` is full-state (headers retained); its planned `slot` column is
+deterministic header data.
 
 Checks run (AC4): table names extracted from every `CREATE TABLE` and
 `ALTER TABLE ... ADD COLUMN` in the main store modules compare equal to the

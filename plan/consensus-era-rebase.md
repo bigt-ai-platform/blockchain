@@ -20,8 +20,10 @@ the era rule.
 
 1. Option A is shipped and proven on ORDER L1: finalized state snapshots, the
    committed root and quorum certificate, the mandatory pinned `TrustAnchor`
-   (including `A -> C` verification and `C < A` refusal), coverage manifest,
-   snapshot sync and the Docker drills in the parent plan §8.
+   (operator-trusted as finalized, `C == A` accepted, `C != A` refused for
+   both `C < A` and `C > A`; a future `C > A` path requires its own approved,
+   versioned `AnchorChain` protocol and is not promised here), coverage
+   manifest, snapshot sync and the Docker drills in the parent plan §8.
 2. A concrete need beyond history size is documented (for example a required
    chain-identity boundary, a governance-mandated era, or a bridge generation
    that cannot interoperate with the old era).

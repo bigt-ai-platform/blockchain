@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third review pass).
+Date: 2026-12-27, revised 2026-12-28 (third and fourth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -11,8 +11,9 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
 - Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
-  The third review pass (2026-12-28) edits only plan/verification documents on
-  top of this commit and re-checks the code facts in this tree.
+  The third and fourth review passes (2026-12-28) edit only
+  plan/verification documents on top of this commit and re-check the code
+  facts in this tree.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
   (2026-12-23, "fix(l0): bound unauthenticated outputsOfTokenid and getAllConfirmedReward responses").
 - Working tree at this check also contains unrelated operator-script edits
@@ -32,8 +33,8 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 | `AncestryFold.MAX_CONFIRMED_BLOCKS = 200_000`, cumulative confirmed set | `AncestryFold.java:61`, checks at `:385,:408,:520`, `mergePrefix` at `:564` |
 | `AncestryFold.MAX_ANCESTRY_WALK = 4096` | `AncestryFold.java:52` |
 | `AncestryCheckpointIndex` service/stride/debug skip/clear | `AncestryCheckpointIndex.java:38` (`ancckpt`), `:44` (`CHECKPOINT_STRIDE=1024`), `:182-256` (`ensureSnapshot`), `:253-256` (debug + swallow), `:389-399` (`clearForBeacon`); re-checked at `3dfe81826` (`CHECKPOINT_STRIDE` line 44) |
-| `BlockStoreService.cleanUpDo` | `BlockStoreService.java:4467-4479`; `prunedClosedOrders(rewardblock.getTimeSeconds())` at `:4471`; `maxRewardblock = rewardblock.getLastMiningRewardBlock() - 500` at `:4474`; `prunedHistoryUTXO(maxRewardblock)` at `:4476`; `prunedPriceTicker` call commented at `:4477-4478` |
-| `prunedClosedOrders` wall-time + `LIMIT 1000` | `DatabaseFullBlockStore.java:1644-1657` (`validToTime < beforetime - 100 * ORDER_TIMEOUT_MAX`) |
+| `BlockStoreService.cleanUpDo` | `cleanUp` passes `getMaxConfirmedReward` (confirmed tip, also named `confirmedTip` at `:2523`) at `:4462-4464`; `cleanUpDo` at `:4467-4479`; `prunedClosedOrders(rewardblock.getTimeSeconds())` (confirmed tip block time) at `:4471`; `maxRewardblock = rewardblock.getLastMiningRewardBlock() - 500` at `:4474`; `prunedHistoryUTXO(maxRewardblock)` at `:4476`; `prunedPriceTicker` call commented at `:4477-4478` |
+| `prunedClosedOrders` block-time + `LIMIT 1000` | `DatabaseFullBlockStore.java:1644-1657` (`validToTime < beforetime - 100 * ORDER_TIMEOUT_MAX`, `beforetime` is the confirmed tip block time, not wall-clock) |
 | `prunedHistoryUTXO` deletes spent outputs first then `spend_index` | `DatabaseFullBlockStore.java:1694-1720`: outputs delete `:1696-1703`, spend_index delete `:1707-1714`; same spender-chainlength predicate |
 | `prunedPriceTicker` deletes `matching` rows by 60-day wall time | `DatabaseFullBlockStore.java:1722-1750` |
 | P2P floor static env, captured at P2P node construction | `P2PRelayService.java:91-92` (`p2p.prunedBelow:0`), `:169-170` service bits, `:178` `new P2PNode(..., services, prunedBelow)`; re-checked at `3dfe81826` line 91 |
@@ -114,7 +115,8 @@ and `latest-review-findings.md`:
 2. Selector enforces `anchor.epoch < e` using `e-1`/new helper and a
    non-multiple-chainlength test (`CasperService.java:3246-3250`).
 3. `snapshotId` excludes QC and is deterministic over `snapshotBodyHash`;
-   `prevCheckpoint` chains on that id.
+   the fourth pass removes `prevCheckpoint` from the body entirely because a
+   predecessor is not deterministic from `C`.
 4. `validatorSetRoot`/`lookbackRoot` are module entries covered by
    `stateRoot`; no duplicate top-level body fields.
 5. `SlotData` copy/codec/structural-reader touchpoints are explicit; the
@@ -135,5 +137,54 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions.
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- and fourth-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third and fourth passes).
+
+## Fourth review pass facts (2026-12-28)
+
+Re-checked in the working tree against `bfa404d11` line numbers:
+
+| Fact | Evidence |
+|---|---|
+| `evm_receipt.inserttime` is wall clock | `ContractStoreBase.java:311` (`Utils.currentTimeSeconds()`); `bigt-ai-core/.../Utils.java:526-532` |
+| `matching.inserttime` is block time | `OrderMatchingConfirmation.java:66` passes `block.getTimeSeconds()`; `ServiceBaseOrder.java:228-238`; `DatabaseFullBlockStore.java:1958` |
+| `contractresult.inserttime` is block time | `ContractEngine.java:130-134,213-215` passes `block.getTimeSeconds()`/`winnerBlock.getTimeSeconds()`; `ContractStoreBase.java:291` |
+| `orderresult.inserttime` has no in-tree main producer | `OrderPostgreSQLFullBlockStore.java:745` writes `record.getTime()`; no main-source constructor call for `OrderExecutionResult`; excluded from root |
+| `SlotDataCodec.slotOf` returns -1 without a body | `SlotDataCodec.java:135-159`; body blanking at `DatabaseFullBlockStore.java:1663-1671` |
+| `blocks` has no slot column; `BeaconFact` has no slot | `PostgreSQLFullBlockStore.java:40-57`; `BranchFacts.java:71-73` |
+| `AncestryFold`/`finalityOnAncestry` terminate at `ancckpt` fold or genesis | `AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`; debug-swallow at `AncestryCheckpointIndex.java:253-256` |
+| `cleanUp` uses the confirmed tip | `BlockStoreService.java:4462-4468` (`getMaxConfirmedReward`), `confirmedTip` at `:2523`; bounds at `:4471` (confirmed tip block time) and `:4474` (`lastMiningRewardBlock - 500`) |
+| `pruneJustificationStatesBelow` | `CasperService.java:5639-5665`, called at `:5404`; node-local `highestPersistedFinalizedEpoch` floor |
+| `pruneLeakKeys` exceptions | `SlotService.java:2436-2450`; skips `delta_*`, retains `pending_*` and pending basis rows |
+| `pruneAttestationKeys` uses wall-clock slot | `SlotService.java:2339-2340` (`getCurrentSlot()`) |
+| `SlotService.prunePosState` floors | `SlotService.java:2287-2324` (wall floor for `posvalidators`/`pos`/`slotmap`, chain floor for `chainlen`/`casper`/`withdraw`/`leak`) |
+
+## Fourth review pass resolutions
+
+All ten findings from the fourth review are dispositioned in plan §16.5 and
+`latest-review-findings.md`:
+
+1. `evm_receipt.inserttime` removed from the leaf (excluded); `orderresult.inserttime`
+   also excluded; `matching`/`contractresult` block-time inserttimes checked
+   and kept.
+2. Retained `blocks.slot` header column and snapshot floor metadata supply
+   `checkpointSlot`; missing state defers, never commits -1.
+3. `prevCheckpoint` removed from the signed FSS body (lineage deferred to a
+   future `AnchorChain`).
+4. R15 deterministic root/cleanup windows (`W_confirmed=4688`, `W_epoch=15`,
+   `W_slot=120` at 8 slots) added in Appendix A.4 and mirrored in the
+   coverage manifest; attestation prune uses `C.slot`.
+5. TrustAnchor is explicitly operator-trusted as finalized; fields add
+   `schemaVersion`/`ruleVersion`; equality includes `checkpointSlot` and
+   versions; `validatorSetRoot` recomputed from the pinned sorted set.
+6. `cleanUpDo` wording corrected to confirmed-tip-relative (`getMaxConfirmedReward`
+   = confirmed tip; `rewardblock.getTimeSeconds()` is block time, not wall time).
+7. Snapshot import seeds an `ancckpt` fold/floor terminator at `C`; readers
+   terminate at the verified floor; tests added.
+8. Appendix B adds B7a, B14, B15 (`pruneAttestationKeys`,
+   `pruneJustificationStatesBelow`, `pruneLeakKeys`) and the cleanup inventory
+   mirrors them.
+9. `plan/consensus-era-rebase.md` entry criterion 1 no longer promises
+   `A -> C`; `C == A` only, `C != A` refused.
+10. QC bitmap is LSB-first with signature order by validator index; §4.1
+    defines the exact mapping and rejects non-canonical encodings.
