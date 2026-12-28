@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through sixth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through seventh review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -11,7 +11,7 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
 - Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
-  The third through sixth review passes (2026-12-28) edit only
+  The third through seventh review passes (2026-12-28) edit only
   plan/verification documents on top of this commit and re-check the code
   facts in this tree.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
@@ -137,8 +137,8 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through sixth-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third through sixth passes).
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through seventh-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third through seventh passes).
 
 ## Fourth review pass facts (2026-12-28)
 
@@ -261,3 +261,42 @@ All three findings from the sixth review are dispositioned in plan §16.7 and
    `<= C.cl`, canonical spend/claim/burn/lifecycle, mutable flags excluded)
    for every Include table and planned `matching.blockhash`/`chainlength`;
    R15 windows apply after R18; manifest/cleanup/acceptance updated.
+
+
+## Seventh review pass facts (2026-12-28)
+
+Re-checked in the working tree on top of `4e6e3dad5`:
+
+| Fact | Evidence |
+|---|---|
+| `slash` vote history key has no on-ancestry owner; local prune and cap | `SlashingService.java:47-48` (`PRUNE_LOOKBACK_EPOCHS=20`, `MAX_VOTE_HISTORY=4096`), `:259-277` (`persistAttestation`/`deleteAttestation`), `:286-291` (`voteKey` `attv_...`), `:315-358` (`recordVote` chain-epoch cut and `MAX_VOTE_HISTORY` trim), `:952-1047` (gossip equivocation checks) |
+| `valkey` is written lazily and for stored side-branch STAKE blocks | `ValidatorPubkeyStore.java:36-60` (`remember` fallback on lookup miss calls `remember`), `StakeService.java:695-715` (`rememberStakeKey` for any stored STAKE block, including competing branch) |
+| `randao` `withheld_*` is diagnostic and failure-swallowed | `RandaoService.java:100-101,532-534,626-639` (write failures debug-logged; comment: "never read by consensus") |
+| `randao` `fseed`/`fsep` are persisted local finality values | `RandaoService.java:143-150,168-180` |
+| `stake_bonds` service marker is `seeded_at_epoch` = `"1"` from a local scan | `StakeService.java:2141-2142,2157-2193` |
+| `leak` `pending_<epoch>` is a local deferral marker | `CasperService.java:3785-3882,3995,6935` (write `:3859-3869`, deletes `:3788,3882,3995,6935`) |
+| `consensusinvalid` is a durable invalid-block verdict cache matching `reject` | `BlockStoreService.java:1185-1198,1206-1268,1297,1341-1376` (key formats `:1206-1228`; `reject` at `:1191,1341-1376`) |
+| `withdraw/cursor` has no main writer or caller | `StakeService.java:106` (`WITHDRAW_CURSOR_KEY`), `:8793-8806` (`withdrawalCursor` reader; no callers in main) |
+| `fee` row is written only for positive surplus | `BlockSaveService.java:500-505` (returns early when `feeSurplus <= 0`) |
+
+### Seventh review pass resolutions
+
+All five findings from the seventh review are dispositioned in plan §16.8 and
+`latest-review-findings.md`:
+
+1. `slash` → Node-local, `valkey` → Derived-recompute, `randao` → Mixed
+   (`fseed`/`fsep` Include, `withheld_*` Derived), `stake_bonds` service →
+   Node-local, `leak` → Mixed (`pending_*` Node-local). A.3/A.4/§4.3/R6/R7
+   updated; root-equality and import tests added.
+2. Appendix A.7 added: canonical position/membership for every Include
+   `pos_state` service/prefix (22 rows), including canonical singletons
+   `fee` and `randao` `fseed`/`fsep` derived from `ancestry(C)` and always
+   materialized; `withdraw/cursor` Node-local legacy; `posslash`/`posexit`
+   positions mapped from value chainlength; `pos` bridge prefixes owned by
+   the confirming L1 block hash in the value.
+3. `consensusinvalid` → Node-local matching `reject`, Appendix B B22.
+4. Appendix B B20/B21/B22 added for `SlashingService` vote-history prune,
+   `CasperService` `pending_<epoch>` writes/deletes, and verdict caches;
+   B15 updated; R7 names `SlashingService` and B20-B22.
+5. Corrected the sixth-pass claim; regenerated class counts (services
+   Derived 5, Include 18, Node-local 8, Mixed 4; tables 47 unchanged).

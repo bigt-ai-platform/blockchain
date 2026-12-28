@@ -110,3 +110,37 @@ Checks run for the sixth pass:
 - `cleanup-inventory.md` B7/B7a/B8/B8a/B8b/B8c/B14 are node-local exceptions;
   B18/B19 added for duty guard and `attestation_votes`; B7/B15 still bound
   Include rows by R18+R15.
+
+## Seventh review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at the
+seventh-pass working tree on top of `4e6e3dad5`. Code facts re-checked in the
+same tree. All five findings are addressed in the plan §16.8, with the
+coverage manifest, cleanup inventory and acceptance checks updated. The
+sixth-pass statement that "no stale Include classifications remain" was
+incorrect for the rows below and is corrected here and in §16.8.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | Include still contained node-local/derived `pos_state` rows whose presence depends on local events (`slash`, `valkey`, `randao` `withheld_*`, `stake_bonds` `seeded_at_epoch`, `leak` `pending_*`) | `SlashingService.java:47-48` (`PRUNE_LOOKBACK_EPOCHS=20`, `MAX_VOTE_HISTORY=4096`), `:259-290` (persist/voteKey/delete), `:315-358` (recordVote prune/trim), `:952-1047` (gossip checks call recordVote); `ValidatorPubkeyStore.java:36-60` (lazy fallback `remember` on lookup); `StakeService.java:695-715` (rememberStakeKey on any stored STAKE block, including competing branch); `RandaoService.java:100-101,532-534,626-639` (withheld diagnostic writes, never read by consensus, failures swallowed at debug); `StakeService.java:2141-2142,2157-2193` (`seeded_at_epoch` value `"1"`, local STAKE-block scan); `CasperService.java:3785-3882,3995,6935` (`pending_<epoch>` local deferral marker writes/deletes) | `slash` → **Node-local** (gossip vote history; no on-ancestry owner; pruned by local chain epoch/capped); `valkey` → **Derived-recompute** from on-ancestry `stake_deposits`; `randao` → **Mixed** (`fseed`/`fsep` Include canonical singletons; `withheld_*` Derived-recompute from included boundary attestations); `stake_bonds` service → **Node-local** (`seeded_at_epoch`=`1` local scan marker); `leak` → **Mixed** (`pending_*` Node-local; remaining keys Include windowed R15). R6/R7/R18, §4.3, Appendix A.3/A.4/A.7, Appendix B B20/B21, §16.3 updated |
+| 2 | R18/A.6 predicate cannot be evaluated for Include `pos_state` keys with no block/beacon/epoch (`valkey`, `stake_bonds` marker, `randao` `fseed`/`fsep`, `fee`, `withdraw/cursor`) | `RandaoService.java:143-150,168-180` (`fseed`/`fsep` persisted finality values); `BlockSaveService.java:500-505` (fee row written only when surplus > 0); `StakeService.java:106,8793-8806` (`withdraw` `cursor` read-only legacy, no main writer/caller); `ValidatorPubkeyStore.java:36-60`; `StakeService.java:2141-2192` | Added Appendix A.7: every Include service/prefix has an explicit canonical position/membership source; `fee`, `randao` `fseed`/`fsep` are canonical singletons computed from `ancestry(C)` and always materialized (`fee` zero=`{0x00}`, `fseed` 32 zero bytes, `fsep` `0` when none), local values ignored; `withdraw/cursor` Node-local legacy; `valkey`/`stake_bonds` service removed from Include; A.6 `pos_state` row points to A.7; §16.3 membership tests added |
+| 3 | `consensusinvalid` misclassified as Include although invalid blocks are never on confirmed ancestry; `reject` counterpart is Node-local; would accumulate forever | `BlockStoreService.java:1185-1198` (`reject`/`consensusinvalid` service constants, rejectionKey), `:1206-1268` (`consensusInvalidKey`/value, `markConsensusInvalid`), `:1297` (read), `:1341-1376` (`reject` marks/reads) | Reclassified `consensusinvalid` **Node-local**, matching `reject`; documented both key forms; excluded from root/import; deterministic revalidation remains authority; Appendix B B22 adds local retention/clear exception for both caches; §16.3 tests added |
+| 4 | Appendix B cleanup inventory omitted Include `pos_state` delete paths (`SlashingService` `slash` deletes, `CasperService` `leak/pending_*` deletes) and contradicted the no-delete rule | `SlashingService.java:259-290,315-358` (persistAttestation/deleteAttestation/recordVote prune); `CasperService.java:3788,3862-3868,3882,3995,6935` (`pending_<epoch>` writes/deletes) | Added B20 (`SlashingService` local chain-epoch prune, Node-local exception since `slash` is no longer Include), B21 (`CasperService` `pending_<epoch>` writes/deletes, Node-local deferral marker), B22 (`reject`/`consensusinvalid` caches); B15 updated so `pending_*` is Node-local while Include `leak` rows keep R18/R15 bounds; R7 now names `SlashingService` and B20-B22; `cleanup-inventory.md` mirrored |
+| 5 | Sixth-pass claim "no stale Include classifications remain" unsupported | Sixth-pass report and Appendix A.3 before this pass | Recorded correction in §16.7 note/§16.8 and this artifact; regenerated class counts (services: Derived 5, Include 18, Node-local 8, Mixed 4; tables 47 unchanged); plan/manifest/cleanup/acceptance all agree |
+
+Checks run for the seventh pass:
+
+- Plan/coverage-manifest service rows agree class-for-class: `valkey`
+  Derived-recompute; `slash`, `consensusinvalid`, `stake_bonds` service and
+  `withdraw/cursor` Node-local; `randao` and `leak` Mixed; the other 18
+  services Include.
+- `slash`, `valkey`, `stake_bonds` service, `consensusinvalid`,
+  `leak/pending_` and `withdraw/cursor` appear in no Include list, no A.4
+  window row, and no root-carry sentence.
+- Appendix A.7 has a canonical membership/position row for all 18 Include
+  services plus the Include prefixes of the three Mixed services (`randao`
+  `fseed`/`fsep`, `leak` non-`pending_`, `withdraw` non-`cursor`, `pos` bridge
+  prefixes are listed as a row).
+- Appendix B has B20/B21/B22 and `cleanup-inventory.md` mirrors them; B15
+  marks `pending_*` Node-local.
+- §16.8 dispositions all five seventh-pass findings with artifacts.

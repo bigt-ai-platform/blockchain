@@ -1,6 +1,6 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 sixth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 seventh pass)
 
-Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the sixth review pass.
+Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the seventh review pass.
 
 - **stale-claim grep returns nothing**: PASS - []
 - **Kafka cites prod-kafka.sh and 3-day default**: PASS
@@ -244,11 +244,46 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **unconfirmed/orphan/side-branch/above-C.cl rows excluded by R18**: PASS
 - **matching gets planned blockhash/chainlength owner columns under A.6**: PASS
 - **R15 window applies after R18**: PASS
-- **class counts match 47 tables / 35 services (Include 27/25, Node-local 16/5, Mixed 0/1, Derived 4/4)**: PASS
+- **sixth-pass class counts matched 47 tables / 35 services (Include 27/25, Node-local 16/5, Mixed 0/1, Derived 4/4)**: PASS at sixth pass; superseded by seventh-pass counts below
 - **cleanup inventory B7/B7a/B8/B8a/B8b/B8c/B14 are node-local exceptions**: PASS
 - **cleanup inventory B18 duty guard and B19 attestation_votes rows present**: PASS
 - **two-node/different-finality/gossip root equality and duty reconstruction tests in 16.3**: PASS
 - **sixth review finding disposition table 16.7 present**: PASS - 3/3
 - **plan remains design-only; no production code changed**: PASS
+
+**Overall: PASS**
+
+## Seventh review pass checks (2026-12-28)
+
+- **35/35 services in plan and manifest with equal class maps**: PASS - plan=35 manifest=35, class diffs=[]
+- **service class counts: Derived 5, Include 18 (17 + windowed 1), Node-local 8, Mixed 4**: PASS - 5+18+8+4=35
+- **valkey classified Derived-recompute**: PASS
+- **slash classified Node-local**: PASS
+- **stake_bonds service classified Node-local**: PASS - value `1`, not activation epoch
+- **consensusinvalid classified Node-local (matching reject)**: PASS
+- **randao classified Mixed (fseed/fsep Include, withheld_* Derived)**: PASS
+- **leak classified Mixed (pending_* Node-local, other keys Include)**: PASS
+- **withdraw classified Mixed (cursor Node-local, other keys Include)**: PASS
+- **A.4 window no longer lists pending_<epoch> as Include**: PASS
+- **A.6 pos_state row references A.7 and drops stake_bonds marker/cursor singletons**: PASS
+- **A.7 has 22 Include membership/position rows**: PASS - 22 rows
+- **A.7 defines canonical singletons fee and randao fseed/fsep from ancestry(C)**: PASS
+- **A.7 covers Mixed Include prefixes withdraw/leak/pos**: PASS
+- **A.7 pos bridge prefixes owned by confirming L1 block hash in value**: PASS
+- **A.3 stake_bonds service value is `1` (no activation epoch marker claim)**: PASS
+- **Appendix B has B20/B21/B22 in plan and cleanup-inventory**: PASS
+- **cleanup-inventory B15 marks pending_* marker Node-local (B21)**: PASS
+- **R7 names SlashingService and B20-B22**: PASS
+- **R6 lists reclassified services and A.7 reference**: PASS
+- **§16.8 seventh-pass disposition table present with 5 findings**: PASS
+- **seventh-pass root-equality/import/A.7 membership tests in §16.3**: PASS
+- **latest-review-findings.md has seventh review pass section**: PASS
+- **README.md has seventh review pass facts and resolutions**: PASS
+- **coverage-manifest.md has seventh-pass header and class counts**: PASS
+- **plan/manifest table counts unchanged**: PASS - 47/47
+- **plan/manifest service counts unchanged**: PASS - 35/35
+- **no stale Include classification for slash/valkey/consensusinvalid/stake_bonds service**: PASS
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
 
 **Overall: PASS**
