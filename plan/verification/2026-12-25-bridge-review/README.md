@@ -1697,3 +1697,23 @@ Monitoring adjustment:
 - The remaining 1 h log FAIL for hk1004 was the warm-up
   `PubkeyLookupException` burst; a `--since 5m` rerun showed 0 errors and left
   only the hk1004 disk WARN. The 1 h alert clears by about 10:20 UTC.
+
+Disk cleanup and final verification (09:32-09:33 UTC):
+
+- Reclaimed hk1004 root disk with `journalctl --vacuum-size=300M` (1.2 GB),
+  `docker image prune -af` (10.58 GB unused images), and `docker builder prune`
+  (82 MB). Root usage dropped 82 % -> 64 % (43 GB / 69 GB); the five running
+  containers (l1-order-server, l1-social-server, social-pg, dai-vpn, minio)
+  stayed healthy.
+- Final `checkchains.sh --chains ORDER --since 5m` at 09:33 UTC:
+  `All chains healthy (ORDER, 3 nodes)`. All three nodes at chainlength 5752
+  (spread 0, confirmed heads agree), s2001/hk1004 finalized chainlength 5736
+  epoch 717 (s1001 one epoch behind), 6.0 blocks/min, mempool 0, slashing 0
+  under `SLASHING_WINDOW`, logs 0 errors, hk1004 disk 64 %.
+
+Unrelated L0 warning triage: the earlier `eu1 api` warning was still present
+under the ANSI-stripped 1 h scan (2214 errors, 30-40/min) and is external
+client noise from `85.214.37.95` and `85.215.91.140`: legacy
+`ReqCmd.getBridgeUpdate` has no enum constant on this server, and `getBalances`
+sends a JSON object where an array is expected. The L0 container is healthy
+(`l0-server Up 47 hours (healthy)`), and no L0 deployment change was made.
