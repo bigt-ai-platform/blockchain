@@ -165,8 +165,8 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through tenth-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third through eleventh passes).
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through fifteenth-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third through fifteenth passes).
 
 ## Fourth review pass facts (2026-12-28)
 
