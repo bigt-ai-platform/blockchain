@@ -231,3 +231,42 @@ Checks run for the tenth pass:
   services 5 Derived + 18 Include + 9 Node-local + 4 Mixed.
 - Cleanup inventory mirrors B17/B18 updates and adds B23/B24; plan remains
   design-only and unrelated helper/test working-tree changes are preserved.
+
+## Eleventh review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `0a551a7e0` plus the eleventh-pass working-tree edits. Code
+facts re-checked in the same tree. All six findings are dispositioned in plan
+§16.12 and covered by §16.3 tests.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | A.8 window policies contradicted A.4/R15 (`outputs`, `orders`, `spend_index`, `posvalidators`, `slotmap` marked `full-state`) and A.13 commits A.8 labels into `stateCoverageDigest` | A.4 window table rows for `outputs`/`orders` (unspent always, spent `spender.cl >= C.cl - W_confirmed`), `spend_index` (`confirmedchainlength >= C.cl - W_confirmed`), `posvalidators`/`slotmap` (epoch/slot windows); A.13 maps A.8 labels to `windowPolicy` codes | A.8 now marks `outputs`/`orders` `partial-window` and `spend_index`/`posvalidators`/`slotmap` `R15-windowed`; A.13 defines code 5 `partial-window` and exact label map; A.8 adds the A.4-equivalence paragraph and mandatory consistency check (6) (no A.8 `full-state` row in the A.4 window table, unknown label/mismatch fails closed); `coverage-manifest.md` root-window note and §16.3 test added; golden fixture A/B digests unchanged/re-verified |
+| 2 | Floor contract incomplete: R21 membership index undefined in `snapfloor`; `SnapshotFloor` required snapshot fields for `floorSource=0` local floors; `snapshotCommitment` cross-checked against `floor_<C>` `D\|` line that lacked it | `AncestryCheckpointIndex`/plan R17 `floor_<C>` format `H\|`/`D\|`; `snapfloor` had only `floor`/`journal`; Phase 3b local floor has no snapshot body | A.10 adds `snapfloor/membership` (`FloorMembership`: floor root/coverage/chainlength, sorted module roots `leafCount`/`nodeCount`/`keySetDigest`) and `snapfloor/mtree_<module>` (`FloorSmtImage`: sorted leaf/internal nodes verifying to module root); R21 gives the exact keyHash-membership proof; conditional `floorSource` field semantics (`0`: ZERO snapshotId/snapshotCommitment/chunkManifestRoot/chunkCount=0/local leafCount; `1`: non-zero/imported) fail closed; R17/§5.2 `D\|` line becomes `D\|<stateRoot>\|<snapshotId>\|<snapshotCommitment>\|<coverageDigest>` (both ZERO for local floors); B17/B24/§16.3 updated |
+| 3 | A.11 had no client request frames/request-response discriminator, proof inputs (`snapprf` only siblings, `snapabs` only keyBytes), and no P2P message for R14 snapshot votes | `PQConstants.java:48` ML-DSA-87 signature = 4627 bytes; R14 snapshot vote digest; A.11 previously described server/page payloads without request forms | A.11 adds common `(u16 version, u8 frameKind, u32 requestId, 32 snapshotId)` header and exact REQUEST/RESPONSE payloads for all commands; `snapprf` leaves carry `keyMaterial` + `valueBytes` + siblings (keyHash/leafHash recompute), `snapabs` request/response carry full R19 `keyMaterial`; new `snapvote` frame (`signerPubkeyHash`, commitment, digest, epoch, checkpoint hash, 4627-byte signature, cap 8192 B) with validation/duplicate/conflict code 9/QC assembly in R14 order; R26 updated; negative tests added |
+| 4 | A.10 staging storage (`(snapshotId, storeName)` staging, store-local `applied_snapshot_id` marker) had no table/columns/classification, and pre-`PREPARED` recovery had no recorded `snapshotId` to enumerate | Store rules (`AGENTS.md`) and R6 require every created table classified; existing stores are separate PostgreSQL schemas/databases; journal is absent before `PREPARED` | Added planned Node-local tables `snapshot_staging` (`snapshot_id`, `store_name`, `domain`, `row_ordinal`, `leaf_key`, `leaf_value`, `row_hash`, PK `(snapshot_id, store_name, domain, leaf_key)`) and `snapshot_apply_state` (`store_name` PK, `applied_snapshot_id`, `applied_checkpoint_hash`, `applied_checkpoint_chainlength`) with `row_hash`/`stagedHash` serialization; A.2/A.8 classification; pre-`PREPARED` recovery enumerates `SELECT DISTINCT snapshot_id FROM snapshot_staging` in every store, deletes all staging rows, validates markers against `snapfloor/floor` (mismatch fatal defer); crash matrix/§16.3/B24 updated; counts 47→49 tables, 90→92 A.8 entries |
+| 5 | A.13 manifest not mechanically reproducible: `keyColumns` undefined for `ROW_HASH` tables/services; `table:pos_state` placeholder domain tag `pos_state:<service> (per-service)`; `MODULE_SCHEMA_SET_VERSION` from an undefined signed module-selection manifest | A.2 ROW_HASH tables `matching`/`multisignaddress`/`paymultisignaddress`/`userdata`; A.8 `table:pos_state` row; A.13 says "signed module-selection manifest" with no encoding/signer/persistence/version derivation | A.13 defines `keyColumns` rules (column-keyed table; ROW_HASH table = included columns with `keyBytes=ROW_HASH`; service = `["key"]` raw key string; container `table:pos_state` = `["key"]`; synthetic empty); A.8 `table:pos_state` uses concrete container domain tag `pos_state`, class container note and `mixed (A.4/A.7)` window policy; added exact `ModuleSelectionManifest` encoding, ML-DSA-87 authority signature with genesis-pinned `moduleSetAuthorityPubkey`, Node-local `settings/moduleSelection` persistence and `moduleSetVersion`/`MODULE_SCHEMA_SET_VERSION` derivation; golden fixture B (ROW_HASH `matching`, service `fee`, container `table:pos_state`) = 634 bytes, digest `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`; fixture A 291 bytes unchanged |
+| 6 | Review evidence failed the acceptance criterion: README did not name implementation commit `0a551a7e0`, lacked artifact SHA-256 hashes, and still described later passes as working-tree edits on `f328db3`/`f18e109a7` | `plan/verification/2026-12-27-plan-review/README.md` baselines and pass sections; `git log --oneline` shows `0a551a7e0` | README updated with the final implementation commit, exact verification commands and exit codes, artifact SHA-256 hashes, changed-file list and final eleventh-pass status; baseline wording clarified |
+
+Checks run for the eleventh pass:
+
+- A.8/A.4 window-policy consistency: `outputs`/`orders` = `partial-window`;
+  `spend_index`/`posvalidators`/`slotmap`/`blocks`/`txreward`/`brfact` =
+  `R15-windowed`; no A.8 `full-state` row appears in the A.4 window table;
+  A.13 mapping includes code 5.
+- Golden fixtures re-computed independently: fixture A 291 bytes,
+  `017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`; fixture
+  B 634 bytes,
+  `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`.
+- Tables/services/entries: 49/49 tables (47 baseline + `snapshot_staging`,
+  `snapshot_apply_state`), 36/36 services, 92/92 A.8 entries; class counts
+  tables 4 Derived + 27 Include + 18 Node-local.
+- Floor contract: `snapfloor` keys `floor`/`journal`/`membership`/`mtree_*`;
+  `floorSource` conditional values; `D|` line includes
+  `snapshotId`/`snapshotCommitment`; membership image/keyset verify to module
+  root; pre-`PREPARED` orphan enumeration defined.
+- A.11: request/response forms for every command, `snapvote` defined,
+  `snapprf`/`snapabs` proof inputs defined, caps consistent with the 32 MiB
+  P2P default and the leaf-chunk-only 1 MiB cap.
+- Plan remains design-only; no production code changed; unrelated
+  helper/test working-tree changes preserved.

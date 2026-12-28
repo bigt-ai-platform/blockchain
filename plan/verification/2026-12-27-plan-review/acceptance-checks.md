@@ -359,3 +359,29 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **unrelated helper/test working-tree changes preserved**: PASS
 
 **Overall: PASS**
+
+## Eleventh review pass checks (2026-12-28)
+
+- **A.8 window policies equal A.4 derivation**: PASS - `orders`/`outputs` = `partial-window`; `spend_index`/`posvalidators`/`slotmap`/`blocks`/`txreward`/`brfact` = `R15-windowed`; no A.8 full-state entry in the A.4 window table; A.8 consistency check (6) asserts equality
+- **A.13 windowPolicy code 5 defined**: PASS - `partial-window` -> 5 with exact label map; golden fixture A (291 bytes) and fixture B (634 bytes) digests re-verified
+- **Floor membership index defined**: PASS - `snapfloor/membership` (`FloorMembership`: root/coverage/chainlength + sorted module roots `leafCount`/`nodeCount`/`keySetDigest`) and `snapfloor/mtree_<module>` (`FloorSmtImage`: sorted leaf/internal node image) with R21 membership proof
+- **SnapshotFloor conditional `floorSource` fields defined**: PASS - `floorSource=0` uses `snapshotId=snapshotCommitment=ZERO_HASH`, `chunkManifestRoot=ZERO_HASH`, `chunkCount=0`, local `leafCount`; `floorSource=1` requires non-zero imported values; mismatches fail closed
+- **`floor_<C>` D| cross-check computable**: PASS - R17/§5.2/A.10/B17/B24 use `D|<stateRoot>|<snapshotId>|<snapshotCommitment>|<coverageDigest>`, both ZERO for local floors
+- **A.11 request/response protocol complete**: PASS - common `(version, frameKind, requestId, snapshotId)` header; REQUEST/RESPONSE payloads for `snapreq`/`snapoff`/`snapbod`/`snapmnf`/`snapchnk`/`snapprf`/`snapabs`/`snapqc`/`snaprej`; `snapprf` leaf `keyMaterial`+`valueBytes`+siblings; `snapabs` full `keyMaterial`; wrong frameKind/requestId/snapshotId rejected code 4/10
+- **Snapshot vote transport/QC assembly defined**: PASS - `snapvote` frame (`signerPubkeyHash`, commitment, digest, epoch, checkpoint hash, 4627-byte signature), cap 8192 B, validation/duplicate/conflict code 9/QC assembly in R14 order
+- **Staging storage classified and encoded**: PASS - planned Node-local tables `snapshot_staging` (PK/columns/row_hash/stagedHash) and `snapshot_apply_state` (marker columns) in A.2/A.8/A.10; counts 49 tables, 92 A.8 entries
+- **Pre-PREPARED recovery defined**: PASS - enumerates `SELECT DISTINCT snapshot_id FROM snapshot_staging` in every store when no durable journal exists, deletes all staging rows, validates markers against `snapfloor/floor` (mismatch fatal defer); crash matrix updated
+- **A.13 `keyColumns` rules defined**: PASS - column-keyed table; `ROW_HASH` table = included columns; service = `["key"]`; container `table:pos_state` = `["key"]`; synthetic empty
+- **`table:pos_state` concrete domain tag**: PASS - literal `pos_state` container tag (no placeholder); leaf tags `pos_state:<service>` from service rows
+- **Signed module-selection manifest defined**: PASS - exact `ModuleSelectionManifest` bytes, ML-DSA-87 authority signature via genesis-pinned `moduleSetAuthorityPubkey`, Node-local `settings/moduleSelection` persistence, `moduleSetVersion` derivation
+- **Golden fixture B added**: PASS - ROW_HASH table `matching`, service `fee`, container `table:pos_state`; 634 bytes; digest `352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3`
+- **§16.3 regression tests added for all eleventh-pass findings**: PASS
+- **§16.12 eleventh-pass disposition table present with 6 findings**: PASS
+- **latest-review-findings.md has eleventh review pass section**: PASS
+- **README.md names final commit, commands/exit codes, artifact SHA-256 hashes, changed files**: updated in final evidence commit (see README)
+- **plan/manifest counts**: PASS - 49/49 tables (47 baseline + 2 planned), 36/36 services, 92/92 A.8 entries
+- **layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
+
+**Overall: PASS**

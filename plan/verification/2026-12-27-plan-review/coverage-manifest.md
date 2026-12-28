@@ -1,9 +1,9 @@
-# Generated coverage manifest (2026-12-27, revised 2026-12-28, tenth pass)
+# Generated coverage manifest (2026-12-27, revised 2026-12-28, eleventh pass)
 
 Generated from every `CREATE TABLE` in the store modules and every
 `pos_state` service used in main code. Baseline: plan revision commit
 `8ee328db3`, at the fourth-pass commit `4e6e3dad5`, and re-checked in the
-fifth-, sixth-, seventh-, eighth-, ninth- and tenth-pass working trees (2026-12-28). The complete
+fifth-, sixth-, seventh-, eighth-, ninth-, tenth- and eleventh-pass working trees (2026-12-28). The complete
 manifest also appears in `plan/consensus-state-snapshot-history-compaction.md`
 Appendix A. Every table and service (or key prefix when a service is split)
 has exactly one class (R6). Every Include `pos_state` service/prefix has its
@@ -14,8 +14,9 @@ The planned additive `blocks.slot` header column (R4) and `matching.blockhash`/
 yet; they are listed as planned included columns and are excluded from the
 baseline DDL completeness count until implemented.
 
-Completeness: **47/47 tables** present, 0 missing, 0 extra, 0 duplicates;
-**36/36 services** present (35 baseline + planned `snapfloor`), 0 missing, 0 extra, 0 duplicates; **90/90 A.8 entries** (47 tables + 36 services + 7 synthetic entries), 0 missing/extra/duplicates. Unknown
+Completeness: **49/49 tables** present (47 baseline + planned Node-local
+`snapshot_staging`/`snapshot_apply_state`), 0 missing, 0 extra, 0 duplicates;
+**36/36 services** present (35 baseline + planned `snapfloor`), 0 missing, 0 extra, 0 duplicates; **92/92 A.8 entries** (49 tables + 36 services + 7 synthetic entries), 0 missing/extra/duplicates. Unknown
 table, service, column or schema version fails closed.
 
 Canonical leaf rule: `leafKey = u16(len(domainTag)) || domainTag || keyBytes`
@@ -31,7 +32,7 @@ either included, excluded, or the table is not in the root. `stateCoverageDigest
 fixture is 291 bytes with `schemaVersion = 0x00010001` and
 `stateCoverageDigest = 017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`.
 
-## SQL tables (47)
+## SQL tables (49)
 
 | Table | Defined at | Class | Leaf key | Included value columns (types) | Excluded / not in root | Notes |
 |---|---|---|---|---|---|---|
@@ -70,6 +71,8 @@ fixture is 291 bytes with `schemaVersion = 0x00010001` and
 | `security_entitlement` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java:80` | Include | `actionid`, `addresshash` | `address` TEXT, `amount` BYTEA NOT NULL, `proof` TEXT, `claimed` boolean NOT NULL DEFAULT false, `claimblockhash` BYTEA, `claimtxhash` BYTEA | none |  |
 | `security_snapshot` | `l1-order-server/src/main/java/net/bigtai/store/OrderPostgreSQLFullBlockStore.java:68` | Include | `actionid` | `tokenid` TEXT NOT NULL, `recordchainlength` BIGINT NOT NULL, `blockhash` BYTEA, `holdercount` BIGINT NOT NULL, `totalamount` BYTEA NOT NULL, `merkleroot` TEXT NOT NULL, `registrarsignature` TEXT | `createdtime` BIGINT NOT NULL | createdtime is System.currentTimeMillis()/1000 (node-local) and excluded. Permanently carried full-state (R20): no time/chain window; growth in Phase 0.5 baseline. |
 | `settings` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:33` | Node-local | n/a (not in root) | n/a | `name` varchar(32) NOT NULL, `settingvalue` BYTEA |  |
+| `snapshot_apply_state` | planned (A.10; every `SnapshotImportStore` store) | Node-local | n/a (not in root) | n/a | `store_name` VARCHAR(64) PRIMARY KEY, `applied_snapshot_id` BYTEA NOT NULL, `applied_checkpoint_hash` BYTEA NOT NULL, `applied_checkpoint_chainlength` BIGINT NOT NULL | Store-local idempotent-swap applied marker written in the `swapStaged` transaction; recovery compares with journal/floor; never root/imported; B24 |
+| `snapshot_staging` | planned (A.10; every `SnapshotImportStore` store) | Node-local | n/a (not in root) | n/a | `snapshot_id` BYTEA NOT NULL, `store_name` VARCHAR(64) NOT NULL, `domain` VARCHAR(64) NOT NULL, `row_ordinal` BIGINT NOT NULL, `leaf_key` BYTEA NOT NULL, `leaf_value` BYTEA NOT NULL, `row_hash` BYTEA NOT NULL, PRIMARY KEY (`snapshot_id`, `store_name`, `domain`, `leaf_key`) | Per-store import staging area `(snapshotId, storeName)`; `row_hash` and `stagedHash` per A.10; orphan rows enumerated by `snapshot_id` on recovery; never root/imported; B24 |
 | `social_group_members` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java:44` | Node-local | n/a (not in root) | n/a | `group_id` VARCHAR(64) NOT NULL, `member_hash` VARCHAR(64) NOT NULL, `member_did` TEXT NOT NULL, `role` VARCHAR(8) NOT NULL DEFAULT 'member', `status` VARCHAR(16) NOT NULL DEFAULT 'active' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`), not block-confirmed; node-local. Reset on import; not in root. |
 | `social_groups` | `l1-social-server/src/main/java/net/bigtai/l1/social/SocialGroupStore.java:38` | Node-local | n/a (not in root) | n/a | `group_id` VARCHAR(64) PRIMARY KEY, `owner_did` TEXT NOT NULL, `policy` VARCHAR(8) NOT NULL DEFAULT 'open' | Optimistic submission-time admission cache (`SocialGroupStore.apply` `:86-190`), not block-confirmed; node-local. Reset on import; not in root. |
 | `spend_index` | `bigt-ai-servercore/src/main/java/net/bigtai/store/PostgreSQLFullBlockStore.java:348` | Include | `hash`, `outputindex`, `blockhash`, `confirmingbeacon` | `spenderblockhash` BYTEA NOT NULL, `confirmedchainlength` bigint NOT NULL | none | Same prune predicate as outputs; proves spent/absence and no resurrection. |
@@ -127,7 +130,7 @@ module-selection manifest as Drop. No silent absence is allowed.
 | `fee` | Include | `<chainId>` | BigInteger.toByteArray() of chain fee surplus (`BlockSaveService.java:500-505`) | Consensus fee accounting state |
 | `genesis` | Derived-recompute | `validators_digest` | UTF-8 genesis-validator-set digest (`GenesisValidatorSeeds.java:157,190,242`) | Validated against configured seeds at startup |
 | `chainlen` | Derived-recompute | `cl_<chainlength>` | 32-byte beacon hash marker (`ServiceVerifyReward.java:538-541,1301-1302`) | One-confirmed-beacon-per-chainlength marker; rebuilt from headers/lookback |
-| `snapfloor` | Node-local | `floor`, `journal` (planned; R24/A.10) | `SnapshotFloor` / `ImportJournal` canonical bytes (A.10) | Authoritative selector/R21 floor metadata (`floor`) and cross-store import journal (`journal`); never in root/imported; `floor` replaced only by strictly higher verified floor or cleared on explicit rollback/operator reset, never cleanup; B24; NB: separate from `prune` (`BlockPruneService` body floor) |
+| `snapfloor` | Node-local | `floor`, `journal`, `membership`, `mtree_<moduleName>` (planned; R24/A.10) | `SnapshotFloor` / `ImportJournal` / `FloorMembership` / `FloorSmtImage` canonical bytes (A.10) | Authoritative selector/R21 floor metadata (`floor`), cross-store import journal (`journal`) and R21 floor-membership index (`membership` + `mtree_<moduleName>`, written atomically with `floor`); conditional `floorSource` values per A.10; never in root/imported; `floor` replaced only by strictly higher verified floor or cleared on explicit rollback/operator reset, never cleanup; B24; NB: separate from `prune` (`BlockPruneService` body floor) |
 | `prune` | Node-local | `blocks` | 8-byte big-endian chainlength floor (`BlockPruneService.java:34-35,146,188-191`) | Block-body prune floor carried in snapshot header; separate from `snapfloor/floor` and not in state root |
 
 ## Synthetic module entries (7)
@@ -146,20 +149,20 @@ domain tag and class):
 | `lookback:hdrchain` | Include | `lookback` / `lookback` | `lookback:hdrchain` | A.9 (full-state singleton; R20 header anchor) |
 | `manifest:<module>` | Include (artifact metadata) | `manifest:<module>` / `<module>` | `manifest:<module>` | A.11 manifest chunk leaf |
 
-A.8 totals: **47 tables + 36 services + 7 synthetic entries = 90 unique
+A.8 totals: **49 tables + 36 services + 7 synthetic entries = 92 unique
 entries**, 0 missing, 0 extra, 0 duplicates. Namespace/module map: core tables
 and services use `core`; bridge tables/services use `bridge`; module tables use
 `module:<name>`; validator service data uses `validator`; lookback entries use
 `lookback`; manifest leaves use `manifest:<module>`; per-service leaves use
 domain `pos_state:<service>` (table leaves use their table name). The full
-90-row namespace/module/domain map is plan Appendix A.8.
+92-row namespace/module/domain map is plan Appendix A.8.
 
 ## Class counts
 
 - tables: Derived-recompute: 4, Include: 27, Node-local: 16
 - services: Derived-recompute: 5, Include: 18, Node-local: 9 (8 baseline + planned `snapfloor`), Mixed (prefix-split): 4
 
-Total: 47 tables (4 + 27 + 16) and 36 services (5 + 18 + 9 + 4; 35 baseline + `snapfloor`).
+Total: 49 tables (4 + 27 + 18) and 36 services (5 + 18 + 9 + 4; 35 baseline + `snapfloor`).
 `pos` is Mixed (`slotsight_`/`usedslot_` Node-local; `issuedlock_`/
 `issuedlockinfo_`/`bridgeburn_` Include); `randao` is Mixed (`fseed`/`fsep`
 Include; `withheld_*` Derived-recompute); `leak` is Mixed (`pending_*`
@@ -199,7 +202,12 @@ The root at `C` includes a windowed row iff R18 (owner block on `ancestry(C)` at
 | `withdraw` (`rel_`, `relb_`, `wep_`, `brel_`, `wrel_`, `bondrel_`) | chain epoch or block/beacon chainlength; branch/block key on `ancestry(C)` | epoch `>= E_chain(C) - W_epoch` or block chainlength `>= C.cl - W_confirmed` | delete below the same boundary; `cursor` is Node-local legacy (never in root/imported; no cleanup path) |
 | `leak` (epoch keys and block-keyed `owner_<boundaryHash>`/`leakburn_<blockHash>_<txHash>_<index>`; `pending_<epoch>` is Node-local) | epoch key chain epoch; block-keyed `owner_`/`leakburn_` = key block header chainlength (not the `owner_` value epoch), key block on `ancestry(C)` | epoch `>= E_chain(C) - W_epoch`; block-keyed `header.chainlength >= C.cl - W_confirmed` | delete epoch keys below `E_chain(C) - W_epoch`; delete block-keyed `owner_` and `leakburn_` below `C.cl - W_confirmed` (B15; current code never deletes `leakburn_` and treats `owner_` by value epoch); EXCEPT `delta_*` retained locally (still root-filtered) and `pending_*`/basis while pending (Node-local, B21); missing header = keep/defer |
 
-`matching` is full-state while `prunedPriceTicker` stays disabled (B4).
+A.8 `Window policy` labels match this table exactly: `outputs`/`orders` are
+`partial-window` (unspent always, spent R15-windowed; A.13 code 5), while
+`spend_index`, `posvalidators`, `slotmap`, `blocks`, `txreward` and `brfact`
+are `R15-windowed`; no A.8 `full-state` entry appears in this window table
+(R6/A.8 consistency check 6). `matching` is full-state while
+`prunedPriceTicker` stays disabled (B4).
 `blocks` headers and `txreward` are windowed Include under R20 (`chainlength >=
 C.cl - W_confirmed`) with pre-window header history committed by the A.9
 `lookback:hdrchain` (`hdrchain_anchor`) singleton; `userdata`, `evm_receipt`,
@@ -232,8 +240,9 @@ commitment and is not accepted. Golden vector: weight=1000, activationIndex=7
 
 Checks run (AC4): table names extracted from every `CREATE TABLE` and
 `ALTER TABLE ... ADD COLUMN` in the main store modules compare equal to the
-47 names above; service names derived from `pos_state` service constants and
+49 names above (47 baseline + planned `snapshot_staging`/`snapshot_apply_state`);
+service names derived from `pos_state` service constants and
 literal first arguments compare equal to the 36 names above (35 baseline +
-`snapfloor`); A.8 has 47 table + 36 service + 7 synthetic entries = 90 unique
+`snapfloor`); A.8 has 49 table + 36 service + 7 synthetic entries = 92 unique
 entries and no duplicates; the coverage-manifest byte fixture and golden digest
 match A.13.
