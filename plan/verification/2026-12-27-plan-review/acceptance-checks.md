@@ -1,4 +1,4 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 tenth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 thirteenth pass)
 
 Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the tenth review pass (earlier per-pass results below are historical).
 
@@ -410,3 +410,23 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0 (see README twelfth-pass verification)
 
 **Overall: PASS**
+
+
+## Thirteenth review pass checks (2026-12-28)
+
+- **Journal lifecycle defined and stale-journal paths closed**: PASS - A.10 completion transaction clears `journal` (or writes a transient `ACTIVE` equal to the floor); `PREPARED`/`COMMITTED` refuse reads/duty; a matching `ACTIVE` is cleared by recovery before serving; a local floor advance requires no `PREPARED`/`COMMITTED` journal and deletes a matching `ACTIVE` in the same core transaction as the new floor; the no-journal recovery row clears a matching `ACTIVE` and deletes all orphan `snapshot_staging` rows; R24/§5.1/§5.2/B24/§16.3 updated; no `non-ACTIVE`/`before ACTIVE`/`outside ACTIVE` wording remains
+- **Mixed-service per-prefix classification committed**: PASS - A.13 canonical kind-4 `<service>/<prefix>` entries, one per A.8 service prefix (86), concrete non-Mixed class + non-mixed windowPolicy, Mixed per-prefix table for `leak`/`pos`/`randao`/`withdraw`, A.8 consistency check (8), R22 updated
+- **Fixture C recomputed independently**: PASS - `pos` service + 5 prefix entries = 1184 bytes, digest `aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`; fixtures A/B reproduce unchanged at 432/`2f78330d...` and 645/`4dd0cc72...`
+- **`H|` derivation defined**: PASS - `highestFinalizedEpoch = checkpointEpoch`, finality flag `1` from `SnapshotFloor.flags` bit 0 (bit 0 clear defers), `lookback:finality` agreement required when present, derived-field mismatch defers; §16.3 tests added
+- **`snapabs` request cap fits `MAX_KEY_MATERIAL_BYTES`**: PASS - `snapshot.maxAbsRequestBytes = MAX_KEY_MATERIAL_BYTES + 4096 = 69,632`; >64 KiB key material rejected code 3/4; §4.2/R26/§5.3/Phase 3c/§16.3 updated (boundary test added)
+- **`snapprf` proof page format consistent**: PASS - §4.2 now specifies the A.11 per-leaf `keyMaterial` + `valueBytes` + `256 * 32` siblings layout, whole-leaf 8 MiB packing with actual `leafCount`, single-leaf cap `MAX_CANONICAL_LEAF_BYTES + 16384`, no sibling deduplication in schema v1
+- **`moduleSetAuthorityPubkey` in L0 release boundary**: PASS - named in R12, §5.1, §7 rows, §8 Phase 2/3c, §9.13, §13.1, §15, A.13, §16.3; genesis supply rule and release-manifest pin defined; missing key/manifest in the genesis bundle rejected
+- **`FloorMembership` validation complete and module-root comparison fixed**: PASS - exact header equality with `floor`, module-set equality, `floor.stateRoot` recomputed as `SHA256("BIGT-STATE-V1" || sorted (moduleName, module.root))`, per-module root/leafCount/imageBytes/keySetDigest, exactly one `mtree_` per module, image header equality, A.8 namespace leaf hashing, sorted unique key hashes, linear size formula; negative tests for every mismatch
+- **`snapoff` snapshotId semantics defined**: PASS - header carries `SHA256("BIGT-FSS-ID-V1" || snapshotBodyHash)` (not an echo of the zero request id), client recomputes/validates it (mismatch code 2 no writes), follow-up requests use it; echo rule explicitly exempted for `snapoff`; §16.3 transition test added
+- **Stale review evidence removed**: PASS - duplicate obsolete `posvalidators` row deleted from `coverage-manifest.md`; §16.3 `snapvote` test validates the full 2592-byte `validatorPubkey` lookup (signer identity `SHA-256(pubkey)`) not a `signerPubkeyHash` field
+- **Normative rules R1-R27 present once each**: PASS
+- **A.2 49 unique tables; A.3 36 unique services; A.8 92 unique entries; 86 A.8 service prefixes**: PASS
+- **Markdown table column consistency across plan and review artifacts**: PASS
+- **Plan remains design-only; no production code changed**: PASS
+- **Unrelated helper/test working-tree changes preserved**: PASS
+- **Layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0

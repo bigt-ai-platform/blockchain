@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through twelfth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through thirteenth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -16,10 +16,12 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   pass sections below record the tree state at the time of each pass; the
   eleventh pass is fully committed in `44a2e3f4b` and NOT left as a
   working-tree-only edit.
-- Twelfth-pass working tree: docs-only edits on top of `44a2e3f4b`
-  (uncommitted in the current tree; no twelfth-pass commit hash is asserted).
-  The plan and verification artifacts are edited in place; no production
-  code is changed.
+- Twelfth-pass commit: `22c902df1` (2026-12-28, "docs(plan): resolve twelfth
+  snapshot review findings"), directly on top of `4e77ef96b` (eleventh-pass
+  evidence). The twelfth pass is committed and not left working-tree-only.
+- Thirteenth-pass working tree: docs-only edits on top of `22c902df1`
+  (no thirteenth-pass commit hash is asserted in this tree). The plan and
+  verification artifacts are edited in place; no production code is changed.
 - Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
@@ -708,3 +710,138 @@ and verification artifacts; consistency checks (tables 49/49, services 36/36,
 A.8 entries 92/92, markdown table columns, golden fixture digests 432/645)
 pass; plan remains design-only; unrelated working-tree changes (`helper/prod/*`,
 `layer0-server` genesis test) were preserved and are not part of this work.
+
+## Thirteenth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `22c902df1` plus the thirteenth-pass working-tree edits. Code
+facts were re-checked in the same tree. All nine findings (2 High, 5 Medium,
+2 Low) are dispositioned in plan §16.14 and covered by §16.3 tests.
+
+### Thirteenth review pass facts checked
+
+| Fact | Evidence |
+|---|---|
+| Journal staleness after a local floor advance | plan A.10 `journal` row / `loadSnapshotFloor` before this pass refused service when `journal` phase != `ACTIVE` or fields differed from `floor`; the crash matrix "After `ACTIVE`" row kept the journal and local floor commit wrote `floor` with `snapshotId=ZERO_HASH` without updating/clearing it; a retained `ACTIVE` journal also contradicted the pre-`PREPARED` "(no durable journal)" row |
+| Mixed-service per-prefix digest gap | plan A.13 `CoverageManifest` kinds 1/2/3 with one row per service and a raw `prefixes` string list; plan A.8 `leak`/`pos`/`randao`/`withdraw` = `Mixed`/`mixed (A.4/A.7)` while A.3/A.4/A.7 assign per-prefix classes; 86 prefixes across A.8 services |
+| `SnapshotFloor` `H\|` mismatch | plan A.10 `SnapshotFloor` layout has `checkpointHash`/`checkpointChainlength`/`checkpointSlot`/`checkpointEpoch` only, while validation required exact equality of `H\|` fields including `highestFinalizedEpoch` and the finality flag |
+| `snapabs` request cap | plan A.11 `snapabs` REQUEST cap 4 KiB vs `MAX_KEY_MATERIAL_BYTES = 64 KiB` (plan §4.2) |
+| `snapprf` proof page conflict | plan §4.2 light-client bullet described "deduplicated SMT siblings sorted by node, max 8 MiB per page"; plan A.11 defines per-leaf `keyMaterial` + `valueBytes` + `256 * 32` siblings with no deduplication |
+| `moduleSetAuthorityPubkey` L0 exposure | plan A.13 places `moduleSetAuthorityPubkey` in the shared `rule-activation-and-block-rules` group (`NetworkParameters`, committed by `parametersDigest`); plan R12 and §7 L0 rows previously named only the v6 codec and `snapshotRuleVersion` |
+| `FloorMembership` validation | plan A.10 verification compared the recomputed module SMT root with `moduleRoot`, `SnapshotFloor.modules[module].root` **and `floor.stateRoot`**; a module root equals `floor.stateRoot` only in a single-module tree; header/module-set/`mtree_` presence checks were not stated in full |
+| `snapoff` snapshotId | plan A.11 common header said `snapshotId` is ZERO for `snapreq` and responses echo the request, while the `snapoff` row carries `snapshotBodyHash` and no explicit `snapshotId` payload field |
+| Stale evidence | `coverage-manifest.md:203-204` held two `posvalidators` rows (the second obsolete "boundary beacon (when present)" rule); plan §16.3 wire bullet said `signerPubkeyHash` is reconstructed/validated for `snapvote` while A.11 carries the full 2592-byte `validatorPubkey` |
+| Prior commits | `22c902df1` twelfth-pass plan/evidence commit; `4e77ef96b` eleventh-pass evidence; `44a2e3f4b` eleventh-pass plan commit; `0a551a7e0` tenth-pass commit |
+
+### Thirteenth review pass resolutions
+
+1. **Journal lifecycle and recovery (High).** R24/A.10/§5.1/§5.2/B24:
+   the atomic completion transaction writes floor/membership/mtree/hdranchain/
+   `floor_<C>` and clears `journal` (preferred) or writes a transient `ACTIVE`
+   marker equal to the committed floor; `PREPARED`/`COMMITTED` journals refuse
+   reads/duty; a matching `ACTIVE` is cleared by recovery before serving; a
+   local floor advance requires no `PREPARED`/`COMMITTED` journal and deletes a
+   matching `ACTIVE` in the same core transaction as the new floor; the
+   no-`PREPARED`/`COMMITTED` recovery row clears any matching `ACTIVE` and
+   deletes **all** orphan `snapshot_staging` rows in every store, so an older
+   `ACTIVE` marker cannot mask new orphan staging rows. Crash matrix rewritten
+   around the completion transaction; tests updated.
+2. **Per-prefix coverage classification (High).** R22/A.13 add canonical
+   kind-4 `<service>/<prefix>` entries (one for every A.8 service prefix, 86
+   total) with concrete non-Mixed class and non-mixed `windowPolicy`, inherited
+   namespace/module/domain/encoding labels and empty column/prefix lists; an
+   explicit Mixed per-prefix class/window table for `leak`/`pos`/`randao`/
+   `withdraw`; A.8 consistency check (8) and §16.3 prefix-classification
+   negative tests. New fixture C (`pos` service + five prefix entries) is
+   1184 bytes / `aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`;
+   fixtures A (432 bytes) and B (645 bytes) are unchanged (no service prefixes).
+3. **`H|` derivation (Medium).** A.10 defines `highestFinalizedEpoch =
+   checkpointEpoch` and finality flag `1` from `SnapshotFloor.flags` bit 0
+   (bit 0 clear defers), plus agreement with `lookback:finality` when present;
+   any derived-field mismatch defers/corrupt; tests added.
+4. **`snapabs` request cap (Medium).** A.11 raises the request cap to
+   `snapshot.maxAbsRequestBytes = MAX_KEY_MATERIAL_BYTES + 4096 = 69,632`;
+   `keyMaterialLen > 64 KiB` rejects code 3/4; R26/§4.2/§5.3/Phase 3c/§16.3 and
+   the cap summary updated; exact 64 KiB boundary accept and +1 reject test.
+5. **`snapprf` proof layout (Medium).** §4.2 now specifies the A.11 per-leaf
+   page layout exactly (per-leaf `keyMaterial`, `valueBytes`, `256 * 32`
+   siblings; no sibling deduplication in schema v1; whole-leaf 8 MiB packing
+   with actual `leafCount`; single-leaf cap `MAX_CANONICAL_LEAF_BYTES + 16384`;
+   continuation at `firstLeafIndex + leafCount`) and the `snapabs` request cap.
+6. **`moduleSetAuthorityPubkey` L0 boundary (Medium).** R12, §5.1, §7 rows,
+   §8 Phase 2/3c, §9.13, §13.1, §15, A.13 and §16.3 name both new shared
+   parameters (`snapshotRuleVersion` and the genesis-pinned 2592-byte ML-DSA-87
+   `moduleSetAuthorityPubkey`) as changing `NetworkParameters.consensusDigest()`
+   and the L0 parameter digest/P2P handshake; genesis supply rule written
+   (genesis/chain-parameter bundle at genesis, no activation height, private
+   key out of band, never in node config); release manifest pins L0
+   image/commit, parameter digest and authority key; missing key/manifest
+   rejected.
+7. **`FloorMembership` validation (Medium).** A.10 replaces the verification
+   paragraph with a complete exact checklist: strict parse/version, header
+   equality with `floor`, exact module-set equality, `SnapshotFloor.stateRoot`
+   recomputed as `SHA256("BIGT-STATE-V1" || canonical(ordered (moduleName,
+   module.root)))` (a module root is never compared with `floor.stateRoot`),
+   per-module `moduleRoot`/`leafCount`/`imageBytes`/`keySetDigest`, exactly one
+   `snapfloor/mtree_<module>` per module and no extras, image header equality,
+   per-leaf `keyHash` with the A.8 module namespace, strictly ascending unique
+   key hashes, recomputed module root and linear `imageBytes` formula;
+   negative tests for each mismatch.
+8. **`snapoff` snapshotId (Low).** A.11 sets the `snapoff` common-header
+   `snapshotId` to `SHA256("BIGT-FSS-ID-V1" || snapshotBodyHash)` (not an echo
+   of the zero request id), the client recomputes/validates it (mismatch code 2
+   no writes) and uses it in every follow-up request; the echo rule is
+   explicitly exempted for `snapoff`; §16.3 adds the transition test.
+9. **Stale evidence and stale test text (Low).** Removed the duplicate obsolete
+   `posvalidators` root-window row from `coverage-manifest.md`; updated the
+   §16.3 `snapvote` test to look up the full 2592-byte `validatorPubkey`
+   (signer identity `SHA-256(pubkey)`) in the pinned anchor set instead of a
+   `signerPubkeyHash` field.
+
+### Thirteenth review pass verification
+
+Commands run on the thirteenth-pass working tree (docs-only changes on top of
+`22c902df1`; no production code changed):
+
+- `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
+- `mvn -q -DskipTests package` -> exit **0** (2 min 06 s, 2026-12-28).
+- `mvn -B verify` -> exit **0** (`BUILD SUCCESS`, all 8 modules, 45:20 min,
+  finished 2026-12-28T14:48:51+01:00; bigt-ai-servercore 15:21, layer0-server
+  18:18, l1-order-server 08:52).
+- `git diff --check` on the plan and review artifacts -> exit **0**.
+- Independent Python doc/fixture check (`check_docs_13.py`) -> `ALL DOC CHECKS
+  PASS`: R1-R27 unique; A.2 49 unique tables; A.3 36 unique services; A.8 92
+  unique entries with non-empty namespace/module/domain; 86 A.8 service
+  prefixes; fixtures A/B/C recomputed `432 / 2f78330d...1045`, `645 /
+  4dd0cc72...a0ddc`, `1184 / aefd0435...b1ba9`; stale-text checks clean;
+  Markdown table column counts consistent across plan, coverage, cleanup,
+  acceptance, README and latest-review-findings (escaped `\|` handled).
+
+Artifact SHA-256 hashes (computed from the thirteenth-pass working tree; this
+README is not self-hashed):
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan/consensus-state-snapshot-history-compaction.md` | `06bd2923dc3118d02bcfc6afd5cd9a2a0e5479f00964c2c28601b8712fd18dcf` |
+| `plan/verification/2026-12-27-plan-review/coverage-manifest.md` | `6285c1b5c1edf8158d684744cc41dc82b97806154b639c497d2490606e421040` |
+| `plan/verification/2026-12-27-plan-review/cleanup-inventory.md` | `d3bd3a25a4f86783b43aa98b3755e49d787030e5b98b3f93ee4b61c894ef5ab0` |
+| `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `65a77a2a8db8462701ff1314cd1166c83279f90379473f04380fecf71b75e548` |
+| `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `a9c0c8bc022e314cbf1b36d452076002b7b1de6f44c5cf28962d9ebcdcca27ad` |
+
+Changed files in the thirteenth-pass working tree (relative to `22c902df1`;
+unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
+are pre-existing and untouched):
+
+- `plan/consensus-state-snapshot-history-compaction.md`
+- `plan/verification/2026-12-27-plan-review/README.md`
+- `plan/verification/2026-12-27-plan-review/acceptance-checks.md`
+- `plan/verification/2026-12-27-plan-review/cleanup-inventory.md`
+- `plan/verification/2026-12-27-plan-review/coverage-manifest.md`
+- `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
+
+Final thirteenth-pass status: **PASS** - all nine findings resolved in the
+plan and verification artifacts; consistency checks (R1-R27 unique, tables
+49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden fixtures
+A/B/C = 432/645/1184 bytes, markdown table columns) pass; plan remains
+design-only; unrelated working-tree changes (`helper/prod/*`, `layer0-server`
+genesis test) were preserved and are not part of this work.

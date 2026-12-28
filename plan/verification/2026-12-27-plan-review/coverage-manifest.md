@@ -1,9 +1,9 @@
-# Generated coverage manifest (2026-12-27, revised 2026-12-28, twelfth pass)
+# Generated coverage manifest (2026-12-27, revised 2026-12-28, thirteenth pass)
 
 Generated from every `CREATE TABLE` in the store modules and every
 `pos_state` service used in main code. Baseline: plan revision commit
 `8ee328db3`, at the fourth-pass commit `4e6e3dad5`, and re-checked in the
-fifth-, sixth-, seventh-, eighth-, ninth-, tenth-, eleventh- and twelfth-pass working trees (2026-12-28). The complete
+fifth-, sixth-, seventh-, eighth-, ninth-, tenth-, eleventh-, twelfth- and thirteenth-pass working trees (2026-12-28). The complete
 manifest also appears in `plan/consensus-state-snapshot-history-compaction.md`
 Appendix A. Every table and service (or key prefix when a service is split)
 has exactly one class (R6). Every Include `pos_state` service/prefix has its
@@ -34,7 +34,16 @@ fixture A is 432 bytes with `schemaVersion = 0x00010001` and
 (superseding the earlier 291-byte abbreviated fixture); fixture B (ROW_HASH
 `matching`, service `fee`, container `pos_state` with `keyColumns
 ["service","key"]`) is 645 bytes with digest
-`4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`.
+`4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`; fixture C
+(Mixed service `pos` plus its five kind-4 prefix entries `pos/bridgeburn_`,
+`pos/issuedlock_`, `pos/issuedlockinfo_` = Include/full-state and
+`pos/slotsight_`, `pos/usedslot_` = Node-local/not-in-root) is 1184 bytes with
+digest
+`aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`.
+Every A.8 service prefix is also emitted as a canonical kind-4 `<service>/<prefix>`
+entry with a concrete non-Mixed class and non-mixed window policy, so the
+digest commits per-prefix classification of `leak`, `pos`, `randao` and
+`withdraw`.
 
 ## SQL tables (49)
 
@@ -166,7 +175,7 @@ domain `pos_state:<service>` (table leaves use their table name). The full
 - tables: Derived-recompute: 4, Include: 27, Node-local: 16
 - services: Derived-recompute: 5, Include: 18, Node-local: 9 (8 baseline + planned `snapfloor`), Mixed (prefix-split): 4
 
-Total: 49 tables (4 + 27 + 18) and 36 services (5 + 18 + 9 + 4; 35 baseline + `snapfloor`).
+Total: 49 tables (4 + 27 + 18) and 36 services (5 + 18 + 9 + 4; 35 baseline + `snapfloor`), plus **86 kind-4 `<service>/<prefix>` entries** (one per A.8 service prefix; concrete non-Mixed class and non-mixed windowPolicy; Mixed per-prefix table in plan A.13) and 7 synthetic entries.
 `pos` is Mixed (`slotsight_`/`usedslot_` Node-local; `issuedlock_`/
 `issuedlockinfo_`/`bridgeburn_` Include); `randao` is Mixed (`fseed`/`fsep`
 Include; `withheld_*` Derived-recompute); `leak` is Mixed (`pending_*`
@@ -201,7 +210,6 @@ The root at `C` includes a windowed row iff R18 (owner block on `ancestry(C)` at
 | `txreward` | key block on `ancestry(C)`/floor membership at `<= C.cl`; `prevblockhash` previous member | `C.cl - W_confirmed <= chainlength <= C.cl`; pre-window history in `lookback:hdrchain` | delete below `C.cl - W_confirmed` using same predicate and durable `snapfloor/hdranchain_<n>` anchor (B23); never above boundary; missing header/anchor = defer/keep |
 | `lookback` (`lookback:ckpt`/`just`/`eq`/`finality`/`hdrchain`) | canonical `ancestry(C)` epoch/header derivation (A.9) | epoch entries `>= E_chain(C) - W_epoch`; `finality`/`hdrchain` singleton full-state with `hdrchain` anchor `max(0,C.cl-W_confirmed)-1` | canonical derived leaves; never local `casper` caches; no time cleanup; missing/mismatch defers |
 | `posvalidators` | canonical epoch-boundary beacon on `ancestry(C)` | canonical `validators_<epoch>_<boundaryBeacon>_chain` only, `epoch >= E_slot(C) - W_epoch`; shared/legacy/sibling excluded | delete canonical rows `< E_slot(C) - W_epoch`; missing canonical `_chain` defers |
-| `posvalidators` | chain epoch from key; boundary beacon (when present) on `ancestry(C)` | `epoch >= E_slot(C) - W_epoch` | delete `< E_slot(C) - W_epoch` |
 | `slotmap` | slot from key; beacon on `ancestry(C)` | `slot >= C.slot - W_slot` | delete `< C.slot - W_slot` |
 | `withdraw` (`rel_`, `relb_`, `wep_`, `brel_`, `wrel_`, `bondrel_`) | chain epoch or block/beacon chainlength; branch/block key on `ancestry(C)` | epoch `>= E_chain(C) - W_epoch` or block chainlength `>= C.cl - W_confirmed` | delete below the same boundary; `cursor` is Node-local legacy (never in root/imported; no cleanup path) |
 | `leak` (epoch keys and block-keyed `owner_<boundaryHash>`/`leakburn_<blockHash>_<txHash>_<index>`; `pending_<epoch>` is Node-local) | epoch key chain epoch; block-keyed `owner_`/`leakburn_` = key block header chainlength (not the `owner_` value epoch), key block on `ancestry(C)` | epoch `>= E_chain(C) - W_epoch`; block-keyed `header.chainlength >= C.cl - W_confirmed` | delete epoch keys below `E_chain(C) - W_epoch`; delete block-keyed `owner_` and `leakburn_` below `C.cl - W_confirmed` (B15; current code never deletes `leakburn_` and treats `owner_` by value epoch); EXCEPT `delta_*` retained locally (still root-filtered) and `pending_*`/basis while pending (Node-local, B21); missing header = keep/defer |
@@ -248,5 +256,7 @@ Checks run (AC4): table names extracted from every `CREATE TABLE` and
 service names derived from `pos_state` service constants and
 literal first arguments compare equal to the 36 names above (35 baseline +
 `snapfloor`); A.8 has 49 table + 36 service + 7 synthetic entries = 92 unique
-entries and no duplicates; the coverage-manifest byte fixture and golden digest
-match A.13.
+entries and no duplicates; the coverage-manifest byte fixtures (A 432, B 645,
+C 1184 bytes) and golden digests match A.13; every A.8 service prefix has
+exactly one kind-4 entry (86 total) with a concrete non-Mixed class and
+non-mixed window policy.
