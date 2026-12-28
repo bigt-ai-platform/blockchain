@@ -1,4 +1,4 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 thirteenth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 fifteenth pass)
 
 Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the tenth review pass (earlier per-pass results below are historical).
 
@@ -414,7 +414,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 
 ## Thirteenth review pass checks (2026-12-28)
 
-- **Journal lifecycle defined and stale-journal paths closed**: PASS - A.10 completion transaction clears `journal` (or writes a transient `ACTIVE` equal to the floor); `PREPARED`/`COMMITTED` refuse reads/duty; a matching `ACTIVE` is cleared by recovery before serving; a local floor advance requires no `PREPARED`/`COMMITTED` journal and deletes a matching `ACTIVE` in the same core transaction as the new floor; the no-journal recovery row clears a matching `ACTIVE` and deletes all orphan `snapshot_staging` rows; R24/§5.1/§5.2/B24/§16.3 updated; no `non-ACTIVE`/`before ACTIVE`/`outside ACTIVE` wording remains
+- **Journal lifecycle defined and stale-journal paths closed**: PASS - A.10 completion transaction clears `journal` (or writes a transient `ACTIVE` equal to the floor); `PREPARED`/`COMMITTED` refuse reads/duty; a matching `ACTIVE` is cleared by recovery before serving; a local floor advance requires no `PREPARED`/`COMMITTED` journal and deletes a matching `ACTIVE` in the same core transaction as the new floor; the no-journal recovery row clears a matching `ACTIVE` and deletes all orphan `snapshot_staging` rows; R24/§5.1/§5.2/B24/§16.3 updated; no `non-ACTIVE`/`before ACTIVE`/`outside ACTIVE` wording remains (note: the `coverage-manifest.md` mirror retained `non-ACTIVE`/rollback wording until the fifteenth pass; see the fifteenth-pass section)
 - **Mixed-service per-prefix classification committed**: PASS - A.13 canonical kind-4 `<service>/<prefix>` entries, one per A.8 service prefix (86), concrete non-Mixed class + non-mixed windowPolicy, Mixed per-prefix table for `leak`/`pos`/`randao`/`withdraw`, A.8 consistency check (8), R22 updated
 - **Fixture C recomputed independently**: PASS (historical; superseded by the fourteenth-pass 1260-byte fixture C with the parent `pos` `prefixes` list) - `pos` service + 5 prefix entries = 1184 bytes, digest `aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`; fixtures A/B reproduce unchanged at 432/`2f78330d...` and 645/`4dd0cc72...`
 - **`H|` derivation defined**: PASS (historical; superseded by the fourteenth-pass `lookback:finality`-derived `H|`) - `highestFinalizedEpoch = checkpointEpoch`, finality flag `1` from `SnapshotFloor.flags` bit 0 (bit 0 clear defers), `lookback:finality` agreement required when present, derived-field mismatch defers; §16.3 tests added
@@ -440,7 +440,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **`H|` derivation consistent with A.9/A.10 and code**: PASS - A.10 derives `H|` `highestFinalizedEpoch` from `lookback:finality.highestFinalizedEpoch` (`finalityOnAncestry(C.cl, E_chain(C))`), removes the `== checkpointEpoch` equality, requires `flags` bit 0 and `finalityComplete == 1`; `CasperService.java:988-1065` (`epochBoundaryHash` first beacon `cl <= epoch * slotsPerEpoch`) and `:3246-3250` (`(cl - 1) / slotsPerEpoch` cap) bound it at `<= checkpointEpoch - 1`; §5.2 and §16.3 tests aligned
 - **CoverageManifest `prefixes` rule and fixture C reproducible**: PASS - A.13 defines kind-2 `prefixes` as the sorted A.8 `Key prefixes` (empty for non-service/none) and requires equality with its kind-4 children; fixture C parent `pos` carries `["bridgeburn_","issuedlock_","issuedlockinfo_","slotsight_","usedslot_"]`; independently recomputed 1260 bytes / `997ab9a5d686a4d9cb79016ca74113324d47e42b9c25e965e88a6add9bfc4a3c`; fixtures A (432) and B (645) unchanged
 - **A.8 `randao` prefix label accurate**: PASS - `withheld_` is labelled `A.3 (Derived-recompute prefix)` rather than Node-local
-- **Floor clearance and seeding wording consistent with two-phase protocol**: PASS - R17/R24/§5.2/A.10/B17/B24 state the floor records are never cleared by a failed/discarded pre-`COMMITTED` import or by time cleanup, are replaced only atomically by a strictly higher verified floor (old `floor_<old>` terminator removed), and cleared only by operator full-DB reset; B17 seeds `floor_<C>` in the atomic completion transaction (A.10 step 5), not staging; `ACTIVE` is only the transient completion marker; §16.3 tests added
+- **Floor clearance and seeding wording consistent with two-phase protocol**: PASS - R17/R24/§5.2/A.10/B17/B24 state the floor records are never cleared by a failed/discarded pre-`COMMITTED` import or by time cleanup, are replaced only atomically by a strictly higher verified floor (old `floor_<old>` terminator removed), and cleared only by operator full-DB reset; B17 seeds `floor_<C>` in the atomic completion transaction (A.10 step 5), not staging; `ACTIVE` is only the transient completion marker; §16.3 tests added (note: the `coverage-manifest.md` mirror was aligned in the fifteenth pass; see the fifteenth-pass section)
 - **Thirteenth-pass review evidence names its commit**: PASS - README baselines and thirteenth-pass verification/hash block name `4f815fc1f` and the hashes match that commit; acceptance adds package/verify/layer-deps rows and `Overall: PASS`
 - **Normative rules R1-R27 present once each**: PASS
 - **A.2 49 unique tables; A.3 36 unique services; A.8 92 unique entries; 86 A.8 service prefixes**: PASS
@@ -449,6 +449,24 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **Plan remains design-only; no production code changed**: PASS
 - **Unrelated helper/test working-tree changes preserved**: PASS
 - **Build verification**: PASS - `mvn -q -DskipTests package` exit 0 (2 min 35 s, 2026-12-28); `mvn -B verify` exit 0 (`BUILD SUCCESS`, all 8 modules, 41:12 min, finished 2026-12-28T15:53:35+01:00); `git diff --check` exit 0 (see README fourteenth-pass verification)
+- **Layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0
+
+**Overall: PASS**
+
+## Fifteenth review pass checks (2026-12-28)
+
+- **`coverage-manifest.md` floor-clearance row matches R17/R24/A.10/B17/B24**: PASS - `snapfloor` row states `floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` are never cleared by a failed or discarded pre-`COMMITTED` import or by time cleanup, are replaced atomically (old `floor_<old>` terminator removed) only by a strictly higher verified floor, and are cleared only by operator full-DB reset; the superseded "explicit rollback/operator reset" wording is gone
+- **`coverage-manifest.md` journal wording matches A.10/§5.1/B24**: PASS - `snapshot_apply_state` row says reconciled idempotently "when no `PREPARED`/`COMMITTED` journal exists (A.10)"; the superseded "non-ACTIVE journal" wording is gone
+- **No stale floor/journal wording remains in the manifest**: PASS - `grep -n 'non-ACTIVE\|explicit rollback' plan/verification/2026-12-27-plan-review/coverage-manifest.md` returns `[]`
+- **Artifact revision headers advanced to the fifteenth pass**: PASS - `coverage-manifest.md:1` and its re-check list, `cleanup-inventory.md:1` and its re-check list, `acceptance-checks.md:1`, and `README.md:3` ("third through fifteenth review passes") agree
+- **§16.15 row 3 names `coverage-manifest.md`; §16.16 added**: PASS - the fourteenth-pass floor-clearance row now lists the manifest mirror, and §16.16 dispositions both fifteenth-pass findings
+- **Normative rules R1-R27 present once each**: PASS
+- **A.2 49 unique tables; A.3 36 unique services; A.8 92 unique entries; 86 A.8 service prefixes**: PASS
+- **Golden fixtures A/B/C unchanged**: PASS - A 432 / `2f78330d6073700e0f0040f19138523ac3b3cb3cdaa168e28b8ef8b84b681045`, B 645 / `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`, C 1260 / `997ab9a5d686a4d9cb79016ca74113324d47e42b9c25e965e88a6add9bfc4a3c`
+- **Markdown table column consistency across plan and review artifacts**: PASS
+- **Plan remains design-only; no production code changed**: PASS
+- **Unrelated helper/test working-tree changes preserved**: PASS
+- **Build verification**: PASS - `helper/check-layer-deps.sh` exit 0; `mvn -q -DskipTests package` exit 0; `mvn -B verify` exit 0; `git diff --check` exit 0 (see README fifteenth-pass verification)
 - **Layer dependency guard**: PASS - `helper/check-layer-deps.sh` exit 0
 
 **Overall: PASS**

@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through fourteenth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through fifteenth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -966,3 +966,90 @@ plan and verification artifacts (committed in `937eeb2c7`); consistency checks (
 A/B/C = 432/645/1260 bytes, markdown table columns) pass; plan remains
 design-only; unrelated working-tree changes (`helper/prod/*`, `layer0-server`
 genesis test) were preserved and are not part of this work.
+
+## Fifteenth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `937eeb2c7` plus the fifteenth-pass working-tree edits. Code
+and document facts were re-checked in the same tree. Both findings (1 Medium,
+1 Low) are dispositioned in plan §16.16. This pass changes only the review
+artifacts and the §16.15 row 3 mirror note; it changes no normative rule or
+plan semantics.
+
+### Fifteenth review pass facts checked
+
+| Fact | Evidence |
+|---|---|
+| `coverage-manifest.md:150` `snapfloor` row said `floor` was "cleared on explicit rollback/operator reset", contradicting R17/R24/§5.2/A.10/B17/B24 (no failed or discarded pre-`COMMITTED` import clear; only operator full-DB reset) | `coverage-manifest.md:150` before this pass; plan R17, R24, §5.1 steps 4/7, Appendix A.10, Appendix B B17/B24 |
+| `coverage-manifest.md:91` `snapshot_apply_state` row said "when no non-ACTIVE journal exists" instead of `PREPARED`/`COMMITTED` | `coverage-manifest.md:91` before this pass; plan A.10/§5.1/B24 |
+| Artifact headers `coverage-manifest.md:1` (and re-check lines 5-6), `cleanup-inventory.md:1`, `acceptance-checks.md:1` said thirteenth pass while `README.md:3` said third through fourteenth | `head -1`/`sed -n 1,6p` before this pass; `README.md:3` |
+| Fourteenth resolve commit `937eeb2c7` touched all six review artifacts, and its README hash table matches that commit | `git show --stat 937eeb2c7`; `git show 937eeb2c7:<artifact>` piped to `sha256sum` reproduces the fourteenth-pass hashes |
+
+### Fifteenth review pass resolutions
+
+1. **Coverage manifest floor-clearance and journal wording (Medium).**
+   `coverage-manifest.md` `snapfloor` row now says
+   `floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>` are
+   never cleared by a failed or discarded pre-`COMMITTED` import or by time
+   cleanup, are replaced atomically (old `floor_<old>` terminator removed) only
+   by a strictly higher verified floor, and are cleared only by operator
+   full-DB reset. The `snapshot_apply_state` row now says reconciled
+   idempotently "when no `PREPARED`/`COMMITTED` journal exists (A.10)". §16.15
+   row 3 now names `coverage-manifest.md`; §16.16 added; the acceptance-checks
+   fifteenth-pass section records the check and annotates the historical
+   thirteenth/fourteenth claims.
+2. **Artifact revision headers (Low).** `coverage-manifest.md:1` and its
+   re-check list, `cleanup-inventory.md:1` and its re-check list, and
+   `acceptance-checks.md:1` advanced to the fifteenth pass; `README.md:3` says
+   third through fifteenth; `latest-review-findings.md` adds a fifteenth-pass
+   section.
+
+### Fifteenth review pass verification
+
+Commands run on the fifteenth-pass working tree (docs-only changes on top of
+`937eeb2c7`; no production code changed):
+
+- `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
+- `mvn -q -DskipTests package` -> exit **0** (2 min 04 s, 2026-12-28).
+- `mvn -B verify` -> exit **0** (`BUILD SUCCESS`, all 8 modules, 36:50 min,
+  finished 2026-12-28T16:41:53+01:00; bigt-ai-servercore 13:33,
+  layer0-server 15:56, l1-order-server 04:41).
+- `git diff --check` on the plan and review artifacts -> exit **0**.
+- Independent Python doc/fixture check (`check_docs_15.py`) -> `ALL DOC CHECKS
+  PASS`: R1-R27 unique; A.2 49 unique tables; A.3 36 unique services; A.8 92
+  unique entries with non-empty namespace/module/domain; 86 A.8 service
+  prefixes; fixtures A/B/C recomputed `432 / 2f78330d...1045`, `645 /
+  4dd0cc72...a0ddc`, `1260 / 997ab9a5...4a3c`; manifest stale-wording checks
+  (`non-ACTIVE`, `explicit rollback`) clean and both changed manifest rows
+  contain the R17/R24/A.10/B17/B24 wording; artifact headers advanced;
+  Markdown table column counts consistent across plan, coverage, cleanup,
+  acceptance, README and latest-review-findings (escaped `\|` handled).
+
+Artifact SHA-256 hashes (computed from the fifteenth-pass working tree; this
+README is not self-hashed):
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan/consensus-state-snapshot-history-compaction.md` | `34034a22f91a0e3f52ce8c55d1323b5bba8c5092b6a9d26ca7ebb33a55cd141c` |
+| `plan/verification/2026-12-27-plan-review/coverage-manifest.md` | `e525ea95d3b4644364a59cc9c40155af323a3b02234a0d552c2bc70b0130de1b` |
+| `plan/verification/2026-12-27-plan-review/cleanup-inventory.md` | `ac702e9b83ac23de6dfd948c1e18d231f118f14b1ab74788891e79ff9272f0bf` |
+| `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `57bb81504f4bb3a19416f843b8924cd9c7398703cc89abd8c4633bed636a954c` |
+| `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `ccfc9bae189690cf6e76738f4bf1e2c93458d46ddee4196f15e4dcbcf5c84f5d` |
+
+Changed files in the fifteenth-pass working tree (relative to `937eeb2c7`;
+unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
+are pre-existing and untouched):
+
+- `plan/consensus-state-snapshot-history-compaction.md`
+- `plan/verification/2026-12-27-plan-review/README.md`
+- `plan/verification/2026-12-27-plan-review/acceptance-checks.md`
+- `plan/verification/2026-12-27-plan-review/cleanup-inventory.md`
+- `plan/verification/2026-12-27-plan-review/coverage-manifest.md`
+- `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
+
+Final fifteenth-pass status: **PASS** - both findings resolved in the review
+artifacts (plan §16.15 row 3 and §16.16); consistency checks (R1-R27 unique,
+tables 49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden
+fixtures A/B/C = 432/645/1260 bytes, markdown table columns) pass; plan
+remains design-only; unrelated working-tree changes (`helper/prod/*`,
+`layer0-server` genesis test) were preserved and are not part of this work.

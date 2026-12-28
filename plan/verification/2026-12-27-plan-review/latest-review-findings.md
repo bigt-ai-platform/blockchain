@@ -378,3 +378,25 @@ fixture C values recorded above.
 - Floor clearance/seeding: searched plan and review artifacts for pre-`COMMITTED`/`ACTIVE` rollback wording and staging-transaction seeding; current rules live in R17/R24/§5.2/A.10/B17/B24 and cleanup-inventory; historical §16.12 C6/§16.14 rows are left as history with the fourteenth-pass supersession note.
 - Thirteenth-pass evidence: `git show 4f815fc1f` contains the plan and five review artifacts; artifact SHA-256 values recomputed from that commit equal the README table; README baselines and verification block name `4f815fc1f`; acceptance-checks thirteenth section now has package/verify/guard rows and `Overall: PASS`.
 - Document consistency: R1-R27 unique; A.2 49 tables; A.3 36 services; A.8 92 entries and 86 service prefixes; markdown table column counts consistent; plan remains design-only; unrelated working-tree changes preserved.
+
+## Fifteenth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `937eeb2c7` (fourteenth-pass commit) plus the fifteenth-pass
+working-tree edits. Code and document facts were re-checked in the same tree.
+Both findings (1 Medium, 1 Low) are dispositioned in plan §16.16 and recorded
+in `acceptance-checks.md`. This pass changes no normative rule and no plan
+semantics; it corrects the review-artifact mirrors and headers.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 (Medium) | `coverage-manifest.md:150` said `snapfloor` `floor` may be "cleared on explicit rollback/operator reset", and `coverage-manifest.md:91` said `snapshot_apply_state` is reconciled "when no non-ACTIVE journal exists"; R17/R24/§5.1/A.10/B17/B24 now forbid clearing by a failed or discarded pre-`COMMITTED` import and use `PREPARED`/`COMMITTED` journal wording, so `acceptance-checks.md:417` and `:443` were false | `coverage-manifest.md:91,150` before this pass vs plan R17, R24, §5.1, Appendix A.10, Appendix B B17/B24; grep for `non-ACTIVE`/`explicit rollback` in the manifest returned the two stale rows | Both manifest rows now mirror R17/R24/A.10/B17/B24 exactly: floor records are never cleared by a failed/discarded pre-`COMMITTED` import or by time cleanup, are replaced atomically (old `floor_<old>` terminator removed) only by a strictly higher verified floor, and are cleared only by operator full-DB reset; marker reconciliation applies when no `PREPARED`/`COMMITTED` journal exists; grep over the manifest returns nothing; §16.15 row 3 names `coverage-manifest.md`; fifteenth-pass acceptance section records the check |
+| 2 (Low) | Artifact revision headers were not advanced past the thirteenth pass (`coverage-manifest.md:1` and re-check line 5-6, `cleanup-inventory.md:1`, `acceptance-checks.md:1`) while `README.md:3` said third through fourteenth | `head -1`/`sed -n 1,6p` of the three artifacts before this pass; `README.md:3`; `git log` shows the fourteenth resolve commit `937eeb2c7` touched all six files | Headers and re-check lists advanced to the fifteenth pass; README line 3 says third through fifteenth; fifteenth-pass evidence block records resolve/evidence commits, commands, exit codes and recomputed artifact hashes |
+
+### Fifteenth review pass checks run
+
+- `coverage-manifest.md` floor/journal wording: `grep -n 'non-ACTIVE\|explicit rollback' plan/verification/2026-12-27-plan-review/coverage-manifest.md` returns nothing; both changed rows match R17/R24/A.10/B17/B24 wording.
+- Header consistency: `coverage-manifest.md:1`, `cleanup-inventory.md:1`, `acceptance-checks.md:1` say fifteenth pass; README date line says third through fifteenth; re-check lists include the fourteenth and fifteenth passes.
+- Independent Python doc/fixture check (`check_docs_15.py`): R1-R27 unique; A.2 49 unique tables; A.3 36 unique services; A.8 92 unique entries with non-empty namespace/module/domain; 86 A.8 service prefixes; fixtures A/B/C recomputed `432 / 2f78330d...1045`, `645 / 4dd0cc72...a0ddc`, `1260 / 997ab9a5...4a3c`; manifest stale-wording check clean; Markdown table column counts consistent across plan, coverage, cleanup, acceptance, README and latest-review-findings (escaped `\|` handled).
+- `helper/check-layer-deps.sh` exit 0; `mvn -q -DskipTests package` exit 0; `mvn -B verify` exit 0; `git diff --check` exit 0 (details in `README.md` fifteenth-pass verification).
+- Plan remains design-only; unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes preserved.

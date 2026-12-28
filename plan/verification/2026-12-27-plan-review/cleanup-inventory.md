@@ -1,8 +1,8 @@
-# Cleanup and retention path inventory (2026-12-27, revised 2026-12-28 thirteenth pass)
+# Cleanup and retention path inventory (2026-12-27, revised 2026-12-28 fifteenth pass)
 
 Derived from `plan/consensus-state-snapshot-history-compaction.md` Appendix B
 and verified against `bfa404d11`, re-checked at `8ee328db3`, at the fourth-pass
-commit `4e6e3dad5`, and in the fifth-, sixth-, seventh-, eighth-, ninth-, tenth-, eleventh-, twelfth- and thirteenth-pass working trees
+commit `4e6e3dad5`, and in the fifth-, sixth-, seventh-, eighth-, ninth-, tenth-, eleventh-, twelfth-, thirteenth-, fourteenth- and fifteenth-pass working trees
 (2026-12-28). Covers `BlockStoreService`, `DatabaseFullBlockStore`,
 `BlockPruneService`, `SlotService`, `CasperService`, `SlashingService`,
 `NotificationStore`, unwind deletes, `brfact`/`ancckpt` floor-window paths,
