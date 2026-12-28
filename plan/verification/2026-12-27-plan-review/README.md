@@ -24,6 +24,12 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   commit). The thirteenth pass is fully committed in `4f815fc1f` and NOT left
   as a working-tree-only edit; the artifact hashes in its verification block
   were recomputed from that commit and match.
+- Fourteenth-pass resolve commit: `937eeb2c7` (2026-12-28, "docs(plan): resolve
+  fourteenth snapshot review findings"), directly on top of `4f815fc1f`
+  (thirteenth-pass commit). The fourteenth pass is fully committed in
+  `937eeb2c7` and NOT left as a working-tree-only edit; the artifact hashes in
+  its verification block were recomputed from that commit and match. This
+  README is updated in the follow-up evidence commit.
 - Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
@@ -857,11 +863,11 @@ genesis test) were preserved and are not part of this work.
 ## Fourteenth review pass (2026-12-28)
 
 Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
-revision commit `4f815fc1f` plus the fourteenth-pass working-tree edits. Code
-facts were re-checked in the same tree. All four findings (2 High, 1 Medium,
-1 Low) are dispositioned in plan §16.15 and covered by §16.3 tests. This pass
-supersedes the thirteenth-pass `H|` derivation and the 1184-byte fixture C
-values.
+revision commit `4f815fc1f` plus the fourteenth-pass edits (committed as
+`937eeb2c7`). Code facts were re-checked in the same tree. All four findings
+(2 High, 1 Medium, 1 Low) are dispositioned in plan §16.15 and covered by
+§16.3 tests. This pass supersedes the thirteenth-pass `H|` derivation and the
+1184-byte fixture C values.
 
 ### Fourteenth review pass facts checked
 
@@ -913,8 +919,8 @@ values.
 
 ### Fourteenth review pass verification
 
-Commands run on the fourteenth-pass working tree (docs-only changes on top of
-`4f815fc1f`; no production code changed):
+Commands run on the fourteenth-pass commit `937eeb2c7` (docs-only changes on
+top of `4f815fc1f`; no production code changed):
 
 - `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
 - `mvn -q -DskipTests package` -> exit **0** (2 min 35 s, 2026-12-28).
@@ -932,8 +938,8 @@ Commands run on the fourteenth-pass working tree (docs-only changes on top of
   coverage, cleanup, acceptance, README and latest-review-findings (escaped
   `\|` handled).
 
-Artifact SHA-256 hashes (computed from the fourteenth-pass working tree; this
-README is not self-hashed):
+Artifact SHA-256 hashes (computed from the fourteenth-pass commit `937eeb2c7`;
+this README is not self-hashed):
 
 | Artifact | SHA-256 |
 |---|---|
@@ -943,9 +949,9 @@ README is not self-hashed):
 | `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `b441f0dfd84fd0b05deded3f669581c48b36d0326cd4ebc2d4b19be07c09c7da` |
 | `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `cef722be7d708c1788e025bd6f22e1d3b7965c5b99812d58e6487f0b7cfd1fbe` |
 
-Changed files in the fourteenth-pass working tree (relative to `4f815fc1f`;
-unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
-are pre-existing and untouched):
+Changed files in the fourteenth-pass commit `937eeb2c7` (relative to
+`4f815fc1f`; unrelated `helper/prod/*` and `GenesisHashToolTest.java`
+working-tree changes are pre-existing and untouched):
 
 - `plan/consensus-state-snapshot-history-compaction.md`
 - `plan/verification/2026-12-27-plan-review/README.md`
@@ -955,7 +961,7 @@ are pre-existing and untouched):
 - `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
 
 Final fourteenth-pass status: **PASS** - all four findings resolved in the
-plan and verification artifacts; consistency checks (R1-R27 unique, tables
+plan and verification artifacts (committed in `937eeb2c7`); consistency checks (R1-R27 unique, tables
 49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden fixtures
 A/B/C = 432/645/1260 bytes, markdown table columns) pass; plan remains
 design-only; unrelated working-tree changes (`helper/prod/*`, `layer0-server`
