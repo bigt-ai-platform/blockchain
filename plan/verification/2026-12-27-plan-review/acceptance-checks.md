@@ -1,6 +1,6 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 eighth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 ninth pass)
 
-Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the eighth review pass.
+Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the ninth review pass.
 
 - **stale-claim grep returns nothing**: PASS - []
 - **Kafka cites prod-kafka.sh and 3-day default**: PASS
@@ -302,6 +302,30 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **§16.9 eighth-pass disposition table present with 2 findings**: PASS
 - **latest-review-findings.md has eighth review pass section**: PASS
 - **README.md has eighth review pass facts and resolutions**: PASS
+- **plan/manifest table and service counts unchanged**: PASS - 47/47, 35/35
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
+
+**Overall: PASS**
+
+## Ninth review pass checks (2026-12-28)
+
+- **A.4 no longer claims a single exception**: PASS - single-exception / exclusivity wording absent from the plan
+- **A.4 names all three B10 branch-rollback unwind paths**: PASS - `clearBranchLedgersForBeacon`, `clearStakeConfirmationsForBeacon`, `clearBranchEffectFactsForBeacon`
+- **A.4 requires all three paths refused at or below finalized C**: PASS
+- **R7 names all three branch-rollback unwind paths**: PASS
+- **B10 lists clearStakeConfirmationsForBeacon 1692-1719**: PASS
+- **B10 lists clearBranchLedgersForBeacon 4077-4100 and clearBranchEffectFactsForBeacon 4108-4175**: PASS
+- **B10 and cleanup-inventory B10 cite PosTransitionService 343-349**: PASS
+- **A.7 posslash/posexit drop "matching" attribution of the legacy rule**: PASS - states current `sawBranchRecord` behavior and canonicalization requirement
+- **A.3 posslash/posexit distinguish current local behavior from the A.7 criterion**: PASS
+- **coverage-manifest posslash/posexit and root-window note updated**: PASS
+- **§16.3 covers sibling-branch-row/legacy-only case**: PASS
+- **§16.3 covers all three unwind paths and refusal at/below C**: PASS
+- **§16.9 rows 1-2 updated to match**: PASS
+- **§16.10 ninth-pass disposition table present with 2 findings**: PASS
+- **latest-review-findings.md has ninth review pass section**: PASS
+- **README.md has ninth review pass facts and resolutions**: PASS
 - **plan/manifest table and service counts unchanged**: PASS - 47/47, 35/35
 - **plan remains design-only; no production code changed**: PASS
 - **unrelated helper/test working-tree changes preserved**: PASS

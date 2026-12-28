@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through eighth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through ninth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -11,7 +11,7 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
 - Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
-  The third through eighth review passes (2026-12-28) edit only
+  The third through ninth review passes (2026-12-28) edit only
   plan/verification documents on top of this commit and re-check the code
   facts in this tree.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
@@ -137,8 +137,8 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through eighth-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third through eighth passes).
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through ninth-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third through ninth passes).
 
 ## Fourth review pass facts (2026-12-28)
 
@@ -333,3 +333,28 @@ Both findings from the eighth review are dispositioned in plan §16.9 and
    `:4108-4175` row; the A.4 full-state paragraph names the suffix delete as
    the explicit branch-rollback exception that must refuse at or below
    finalized `C`.
+
+## Ninth review pass facts (2026-12-28)
+
+Re-checked in the working tree on top of `f18e109a7`:
+
+| Fact | Evidence |
+|---|---|
+| Branch-rollback unwind methods and the rows they delete | `StakeService.clearStakeConfirmationsForBeacon` `:1692-1719` deletes `stakeconf` branch rows (`STAKE_CONFIRMATION_SERVICE`) and `stakeact` rows when no other confirmation remains; `clearBranchLedgersForBeacon` `:4077-4100` deletes `posslash`/`posexit` keys ending in `:` + beacon; `clearBranchEffectFactsForBeacon` `:4108-4175` clears `BranchFacts` (`brfact`), `refout`, `bridge_confirm`, `ancckpt`, `withdraw`, `slashout`, `slashprogress`, `posslash_ev`; all three called at `PosTransitionService.java:343-349` |
+| `sawBranchRecord` suppresses legacy for any branch row | `StakeService.java:4206-4240` (`sawBranchRecord = true` at `:4217`, return at `:4236-4238`), `:4261-4292` (`sawBranchRecord = true` at `:4271`, legacy only if `!sawBranchRecord` at `:4290-4292`); `blockOnAncestry` is checked only after the generation check (`:4232,4286`) |
+
+### Ninth review pass resolutions
+
+Both findings from the ninth review are dispositioned in plan §16.10 and
+`latest-review-findings.md`:
+
+1. A.4's exclusivity wording is removed; A.4, B10 and `cleanup-inventory.md`
+   B10 list all three branch-rollback unwind paths (`clearStakeConfirmationsForBeacon`,
+   `clearBranchLedgersForBeacon`, `clearBranchEffectFactsForBeacon`) as the
+   explicit non-time-based exceptions on full-state Include rows, all refused
+   at or below finalized `C`; §16.9 row 2 updated; §16.3 covers all three.
+2. A.7 keeps the deterministic at-C legacy-row rule but replaces the
+   "matching" citation with current-code `sawBranchRecord` behavior and the
+   requirement to canonicalize to the on-ancestry criterion; A.3 distinguishes
+   current local behavior from the A.7 criterion; manifest and §16.3 updated
+   with the sibling-branch-row/legacy-only case.

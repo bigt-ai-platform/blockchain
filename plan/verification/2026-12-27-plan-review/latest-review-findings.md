@@ -166,3 +166,31 @@ Checks run for the eighth pass:
 - §16.3 contains the branch-key `posslash`/`posexit` membership test and the
   `clearBranchLedgersForBeacon` root-invariance assertion.
 - §16.9 dispositions both eighth-pass findings with artifacts.
+
+## Ninth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at the
+ninth-pass working tree on top of `f18e109a7`. Code facts re-checked in the
+same tree. Both findings are addressed in plan §16.10, with the coverage
+manifest, cleanup inventory and acceptance checks updated.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | A.4's exception sentence named only `clearBranchLedgersForBeacon` as the branch-rollback exception on full-state Include rows, contradicting B10/R7 | `StakeService.clearBranchEffectFactsForBeacon` (`StakeService.java:4108-4175`) deletes `refout`, `bridge_confirm`, `withdraw`, `slashout`, `slashprogress`, `posslash_ev` (plus `brfact`/`ancckpt`); `clearStakeConfirmationsForBeacon` (`:1692-1719`) deletes `stakeconf`/`stakeact` branch rows; all three called at `PosTransitionService.java:343-349` | A.4 now names all three B10 branch-rollback unwind paths as the explicit non-time-based exceptions and requires all to refuse to unwind at or below finalized `C`; removed the exclusivity wording; B10 and `cleanup-inventory.md` B10 add `StakeService.java:1692-1719` and `PosTransitionService.java:343-349`; §16.3 covers all three; §16.9 row 2 updated |
+| 2 | A.7 attributed the legacy-row rule to `slashChainlengthOnAncestry`/`ledgerHasPositionOnAncestry`, which set `sawBranchRecord = true` for any key under prefix `<pubkeyHex>:` before generation/ancestry checks | `StakeService.java:4206-4240` (`sawBranchRecord` set `:4217`, early return `:4236-4238`); `:4261-4292` (set `:4271`, legacy only when `!sawBranchRecord` `:4290-4292`); `blockOnAncestry` only checked after generation (`:4232`,`:4286`) | A.7 keeps the deterministic at-C rule (legacy member only when no **on-ancestry** branch row) and replaces the "matching" citation with the current-code `sawBranchRecord` behavior plus the explicit requirement to canonicalize it to the on-ancestry criterion; A.3 distinguishes current local behavior from the A.7 criterion; manifest updated; §16.3 adds the sibling-branch-row/legacy-only case and asserts the canonicalized result |
+
+Checks run for the ninth pass:
+
+- A.4 contains no single-exception or exclusivity wording
+  and names `clearBranchLedgersForBeacon`, `clearStakeConfirmationsForBeacon`
+  and `clearBranchEffectFactsForBeacon`, all refused at or below finalized `C`.
+- B10 and `cleanup-inventory.md` B10 list all three methods with
+  `StakeService.java:1692-1719,4077-4100,4108-4175` and
+  `PosTransitionService.java:343-349`.
+- A.7 `posslash`/`posexit` rows no longer claim current code matches the
+  on-ancestry legacy rule; they state the `sawBranchRecord` behavior and the
+  canonicalization requirement.
+- §16.3 includes the sibling-branch-row/legacy-only case and all three unwind
+  paths.
+- §16.9 rows 1-2 and §16.10 dispositions are consistent with A.4/A.7/B10.
+- Plan/manifest table and service counts remain 47/47 and 35/35.
