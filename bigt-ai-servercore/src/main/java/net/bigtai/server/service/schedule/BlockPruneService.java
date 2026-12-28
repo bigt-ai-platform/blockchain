@@ -63,11 +63,14 @@ public class BlockPruneService {
     @Autowired
     private ObjectProvider<CasperService> casperServiceProvider;
 
-    /** The smallest safe keep window for this chain. */
+    /**
+     * The smallest safe keep window for this chain. R15: the value is a
+     * protocol constant derived from {@code slotsPerEpoch} so every node
+     * computes the same root window predicate.
+     */
     public static long requiredKeepChainLength(NetworkParameters params) {
         long slotsPerEpoch = params != null ? params.getSlotsPerEpoch() : 32L;
-        long voteLookback = (long) CasperService.ATTESTATION_LOOKBACK_EPOCHS * slotsPerEpoch;
-        return FINALITY_WALK_STEPS + voteLookback + PRUNE_KEEP_MARGIN;
+        return net.bigtai.state.SnapshotConstants.wConfirmed(slotsPerEpoch);
     }
 
     /**

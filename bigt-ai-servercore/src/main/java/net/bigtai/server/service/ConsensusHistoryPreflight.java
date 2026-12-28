@@ -1,8 +1,15 @@
 package net.bigtai.server.service;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import net.bigtai.core.Block;
 import net.bigtai.core.Sha256Hash;
@@ -35,6 +42,14 @@ import net.bigtai.store.BlockStoreInterface;
  */
 public final class ConsensusHistoryPreflight {
 
+    private static final Logger log = LoggerFactory.getLogger(ConsensusHistoryPreflight.class);
+
+    /** Explicit operator-approved downgrade for stores with pruned block bodies. */
+    public static final String PRUNE_DOWNGRADE_PROPERTY = "bigtai.preflight.pruneDowngrade";
+    /** Path to an archive preflight report covering the blocks below the prune floor. */
+    public static final String ARCHIVE_REPORT_PROPERTY = "bigtai.preflight.archiveReport";
+    private static final AtomicLong PRUNE_DOWNGRADE_COUNT = new AtomicLong();
+
     private ConsensusHistoryPreflight() {
     }
 
@@ -46,6 +61,18 @@ public final class ConsensusHistoryPreflight {
         }
     }
 
+    /** Result of an audit including how many pruned/blanked bodies were skipped. */
+    public record AuditReport(List<OffendingBlock> offending, int skippedBodies) {
+        public AuditReport {
+            offending = offending == null ? List.of() : List.copyOf(offending);
+        }
+    }
+
+    /** Number of startup runs accepted via the explicit prune downgrade. */
+    public static long pruneDowngradeCount() {
+        return PRUNE_DOWNGRADE_COUNT.get();
+    }
+
     /**
      * Audits every stored block body in {@code store} against the current
      * parser and transaction size rule. Pruned block bodies are absent and
@@ -53,14 +80,25 @@ public final class ConsensusHistoryPreflight {
      */
     public static List<OffendingBlock> audit(BlockStoreInterface store, NetworkParameters params)
             throws BlockStoreException {
+        return auditReport(store, params).offending();
+    }
+
+    /**
+     * Audits every stored block body and records pruned/blanked bodies that
+     * could not be re-parsed. The caller must decide the R10 policy (archive
+     * report or explicit downgrade); silence is not a clean audit.
+     */
+    public static AuditReport auditReport(BlockStoreInterface store, NetworkParameters params)
+            throws BlockStoreException {
         if (store == null || params == null) {
             throw new BlockStoreException("replay preflight requires a store and network parameters");
         }
         List<Sha256Hash> hashes = store.getBlocksInChainlengthInterval(0L, Long.MAX_VALUE);
         List<OffendingBlock> offending = new ArrayList<>();
         if (hashes == null) {
-            return offending;
+            return new AuditReport(offending, 0);
         }
+        int skippedBodies = 0;
         for (Sha256Hash hash : hashes) {
             if (hash == null) {
                 continue;
@@ -73,6 +111,7 @@ public final class ConsensusHistoryPreflight {
                 throw new BlockStoreException("replay preflight cannot read block " + hash, e);
             }
             if (raw == null || raw.length == 0) {
+                skippedBodies++;
                 continue; // pruned body: no historical bytes remain to replay
             }
             Block parsed;
@@ -148,7 +187,7 @@ public final class ConsensusHistoryPreflight {
             }
         }
         offending.sort(Comparator.comparing(o -> o.hash().toString()));
-        return offending;
+        return new AuditReport(offending, skippedBodies);
     }
 
     /**
@@ -157,10 +196,55 @@ public final class ConsensusHistoryPreflight {
      */
     public static void assertReplayCompatible(BlockStoreInterface store, NetworkParameters params)
             throws BlockStoreException {
-        List<OffendingBlock> offending = audit(store, params);
-        if (offending.isEmpty()) {
+        AuditReport report = auditReport(store, params);
+        List<OffendingBlock> offending = report.offending();
+        if (!offending.isEmpty()) {
+            throw new BlockStoreException(offendingMessage(offending));
+        }
+        int skipped = report.skippedBodies();
+        if (skipped == 0) {
             return;
         }
+        String downgrade = System.getProperty(PRUNE_DOWNGRADE_PROPERTY, "").trim();
+        if ("true".equalsIgnoreCase(downgrade)) {
+            long count = PRUNE_DOWNGRADE_COUNT.incrementAndGet();
+            log.warn("CONSENSUS REPLAY PREFLIGHT PRUNED-BODY DOWNGRADE: {} stored block "
+                    + "body(ies) are pruned/blanked and were NOT audited. Startup is "
+                    + "accepted only because operator-approved downgrade -D{}=true is set; "
+                    + "downgradeCount={}. Set -D{}=<path> with an archive preflight report "
+                    + "to replace this downgrade.", skipped, PRUNE_DOWNGRADE_PROPERTY,
+                    count, ARCHIVE_REPORT_PROPERTY);
+            return;
+        }
+        String archiveReport = System.getProperty(ARCHIVE_REPORT_PROPERTY, "").trim();
+        if (!archiveReport.isEmpty()) {
+            verifyArchiveReport(Path.of(archiveReport), skipped);
+            return;
+        }
+        throw new BlockStoreException("consensus replay preflight INCOMPLETE: " + skipped
+                + " stored block body(ies) are pruned/blanked and could not be audited. "
+                + "Refusing to start silently: provide an archive preflight report with -D"
+                + ARCHIVE_REPORT_PROPERTY + "=<path> covering blocks below the prune floor, "
+                + "or explicitly accept the reduced audit with -D"
+                + PRUNE_DOWNGRADE_PROPERTY + "=true after operator approval.");
+    }
+
+    private static void verifyArchiveReport(Path report, int skipped) throws BlockStoreException {
+        try {
+            if (!Files.isRegularFile(report) || Files.size(report) == 0) {
+                throw new BlockStoreException("consensus replay preflight archive report "
+                        + report + " is missing, not a regular file or empty; " + skipped
+                        + " pruned block body(ies) cannot be audited");
+            }
+        } catch (IOException e) {
+            throw new BlockStoreException("consensus replay preflight cannot read archive "
+                    + "report " + report + " for " + skipped + " pruned block body(ies)", e);
+        }
+        log.info("consensus replay preflight skipped {} pruned block body(ies); accepting "
+                + "archive preflight report {}", skipped, report);
+    }
+
+    private static String offendingMessage(List<OffendingBlock> offending) {
         StringBuilder sb = new StringBuilder("consensus replay preflight FAILED: ")
                 .append(offending.size())
                 .append(" stored block(s) are rejected by the current parser/size rule. ")
@@ -176,6 +260,6 @@ public final class ConsensusHistoryPreflight {
             }
             sb.append(block.hash()).append(": ").append(block.reason());
         }
-        throw new BlockStoreException(sb.toString());
+        return sb.toString();
     }
 }

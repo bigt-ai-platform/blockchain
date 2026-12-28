@@ -411,8 +411,9 @@ die() { echo "[prod-order] FAIL: $*" >&2; exit 1; }
 
 PROD_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Chain reset controls (see cmd_reset): drop the ordermatch databases, purge
-# the bigtangle-*-ordermatch Kafka topics (the mirror retains data forever —
-# pre-reset blocks would replay forever otherwise), then cmd_up.
+# the bigtangle-*-ordermatch Kafka topics (the mirror retains data for 3 days
+# by default, KAFKA_RETENTION_MS default 259200000 ms — pre-reset blocks would
+# otherwise replay within that window), then cmd_up.
 RUN_KAFKA="${RUN_KAFKA:-true}"
 # Bitcoin-style P2P transport (opt-in). P2P_PORT is the single inter-node port;
 # seeds default to the other chain hosts on that port. Kafka stays optional.
@@ -2574,7 +2575,8 @@ cmd_resync() { # $1 = node selector
 }
 
 # Delete + recreate this chain's Kafka topics so pre-reset blocks (the mirror
-# retains data forever, retention.ms=-1) cannot replay on the fresh chain.
+# retains data for 3 days by default, KAFKA_RETENTION_MS=259200000) cannot
+# replay on the fresh chain.
 kafka_purge_preflight() {
     if [ "$RUN_KAFKA" != "true" ]; then
         if [ "${ALLOW_KAFKA_PURGE_SKIP:-false}" != "true" ]; then
@@ -2585,7 +2587,7 @@ kafka_purge_preflight() {
     fi
     local script="${PROD_DIR}/kafka/prod-kafka.sh"
     if [ ! -x "$script" ]; then
-        die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (retention.ms=-1) would replay forever. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
+        die "Kafka purge helper ${script} not found or not executable — refusing reset: stale pre-reset blocks (Kafka default retention 3 days, KAFKA_RETENTION_MS=259200000) could replay. Restore the helper or set RUN_KAFKA=false with ALLOW_KAFKA_PURGE_SKIP=true to explicitly accept the replay risk"
     fi
     KAFKA_CHAINS="${ORDER_KAFKA_CHAINS}" SSH_OPTS="${SSH_OPTS}" SSH_USER="${SSH_USER}" "$script" check \
         || die "Kafka broker not reachable or controller quorum unavailable via ${script} — refusing reset: a purge after cmd_down would leave every node removed and every database dropped without a reachable broker/controller majority"

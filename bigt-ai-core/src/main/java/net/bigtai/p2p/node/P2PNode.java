@@ -77,8 +77,8 @@ public final class P2PNode {
     private final P2PHashCodec hashCodec;
     private final P2PCodec codec;
     private final long nonce = ThreadLocalRandom.current().nextLong();
-    private final long services;
-    private final int prunedBelow;
+    private volatile long services;
+    private volatile int prunedBelow;
     private volatile long finalizedEpoch = 0;
     private volatile byte[] finalizedHash = new byte[32];
     private final AddrMan addrMan = new AddrMan();
@@ -146,6 +146,44 @@ public final class P2PNode {
 
     public int prunedBelow() {
         return prunedBelow;
+    }
+
+    /**
+     * Updates the service bits and pruned floor advertised in {@code version}.
+     * Connected peers learned our old state at handshake time, so drop those
+     * connections and redial them to re-advertise the new floor. New inbound
+     * peers also see it on their handshake. No-op when nothing changed.
+     */
+    public void updateChainState(long newServices, int newPrunedBelow) {
+        int normalized = Math.max(0, newPrunedBelow);
+        if (this.services == newServices && this.prunedBelow == normalized) {
+            return;
+        }
+        this.services = newServices;
+        this.prunedBelow = normalized;
+        List<Peer> current = new ArrayList<>(peers);
+        List<NetAddress> reconnect = new ArrayList<>();
+        for (Peer peer : current) {
+            if (peer.remoteAddress != null) {
+                reconnect.add(peer.remoteAddress);
+            }
+            peer.close();
+        }
+        if (!running.get()) {
+            return;
+        }
+        for (NetAddress address : reconnect) {
+            if (localAddresses.contains(AddrMan.key(address))) {
+                continue;
+            }
+            try {
+                workers.execute(() -> connect(address));
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                LOG.fine(() -> "reconnect worker saturated for " + AddrMan.key(address));
+            }
+        }
+        LOG.info(() -> "P2P chain state updated: services=" + newServices
+                + " prunedBelow=" + normalized + "; re-dialing " + reconnect.size() + " peer(s)");
     }
 
     /** Snapshot of every connected peer's advertised chain metadata. */

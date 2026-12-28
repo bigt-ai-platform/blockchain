@@ -49,7 +49,8 @@ the reset before a container, database or topic is touched:
    the per-node `L0_DB_NAMES`). The postgres container and other databases on
    it are kept.
 4. Delete and recreate `bigtangle-{blocks,transactions,attestations}-L0`. The
-   mirror keeps data forever, so old blocks would otherwise replay on every
+   mirror retains data for 3 days by default (`KAFKA_RETENTION_MS` default
+   259200000 ms), so recent pre-reset blocks would otherwise replay on every
    node and never connect. `RUN_KAFKA=false` is refused unless
    `ALLOW_KAFKA_PURGE_SKIP=true` accepts that risk.
 5. Run `up` with the pinned image and the duty-migration properties (§3b).

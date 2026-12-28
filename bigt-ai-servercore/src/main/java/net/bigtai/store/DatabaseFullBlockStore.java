@@ -1655,6 +1655,27 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 
 	}
 
+	/**
+	 * R7/R15: the same bounded order cleanup, additionally restricted to orders
+	 * whose spender block is below the finalized-checkpoint window.
+	 */
+	@Override
+	public void prunedClosedOrders(Long beforetime, long maxSpenderChainLength) throws BlockStoreException {
+		try (PreparedStatement deleteStatement = getConnection().prepareStatement("DELETE FROM orders\n"
+				+ "    WHERE blockhash IN (\n" + "        SELECT blockhash\n" + "        FROM orders\n"
+				+ "       WHERE spent = true\n" + "       AND validToTime < ?\n"
+				+ "       AND spenderblockhash IN (\n"
+				+ "           SELECT hash FROM blocks WHERE chainlength > 0 AND chainlength < ?)\n"
+				+ "       LIMIT 1000\n" + "    ); ")) {
+
+			deleteStatement.setLong(1, beforetime - 100 * NetworkParameters.ORDER_TIMEOUT_MAX);
+			deleteStatement.setLong(2, maxSpenderChainLength);
+			deleteStatement.executeUpdate();
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
 	/*
 	 * Only TRANSFER and BEACON bytes are pruned: other types (tokens, stake,
 	 * orders, contracts, crosstangle) are re-read by later validation.

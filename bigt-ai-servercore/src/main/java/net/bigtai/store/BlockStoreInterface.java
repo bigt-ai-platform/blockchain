@@ -459,6 +459,18 @@ public interface BlockStoreInterface {
 	void prunedClosedOrders(Long timeInSeconds) throws BlockStoreException;
 
 	/**
+	 * R7/R15: prune spent orders whose spender block is below
+	 * {@code maxSpenderChainLength} and whose validity time is before
+	 * {@code beforetime - 100 * ORDER_TIMEOUT_MAX}. The default preserves the
+	 * legacy time-only bound for stores that have not implemented the chain
+	 * position predicate.
+	 */
+	default void prunedClosedOrders(Long beforetime, long maxSpenderChainLength)
+			throws BlockStoreException {
+		prunedClosedOrders(beforetime);
+	}
+
+	/**
 	 * Blanks the block bytes (row and metadata stay) of confirmed TRANSFER and
 	 * BEACON blocks with {@code fromChainLength <= chainlength < belowChainLength}.
 	 * Returns the number of rows pruned.

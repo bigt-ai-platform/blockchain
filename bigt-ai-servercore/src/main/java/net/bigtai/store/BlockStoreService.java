@@ -54,6 +54,7 @@ import net.bigtai.server.service.MempoolService;
 import net.bigtai.server.service.base.ServiceBaseCheck;
 import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.ServiceVerifyReward;
+import net.bigtai.server.service.schedule.BlockPruneService;
 
 /**
  * <p>
@@ -4460,18 +4461,44 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 	}
 
 	public void cleanUp(BlockStoreInterface store) throws BlockStoreException {
-		TXReward maxConfirmedReward = cacheBlockService.getMaxConfirmedReward(store);
-		cleanUpDo(maxConfirmedReward, store);
+		cleanUpDo(null, store);
 	}
 
+	/**
+	 * R7/R15: history cleanup is bounded by the finalized checkpoint's reward
+	 * chainlength minus the keep window, never by the confirmed tip. The legacy
+	 * {@code maxConfirmedReward} parameter is retained for signature
+	 * compatibility and is not used as the bound.
+	 */
 	public void cleanUpDo(TXReward maxConfirmedReward, BlockStoreInterface store) throws BlockStoreException {
-
-		Block rewardblock = store.get(maxConfirmedReward.getBlockHash());
-		// log.info(" cleanUpDo until block " + "" + rewardblock);
-		store.prunedClosedOrders(rewardblock.getTimeSeconds());
+		if (store == null) {
+			return;
+		}
+		if (casperServiceProvider == null) {
+			return;
+		}
+		net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
+		if (casper == null) {
+			return;
+		}
+		net.bigtai.server.service.CasperService.Checkpoint finalized = casper
+				.getLastFinalizedCheckpoint(store);
+		if (finalized == null || finalized.getBlockHash() == null) {
+			return;
+		}
+		long finalizedChainLength = store.getRewardChainLength(finalized.getBlockHash());
+		if (finalizedChainLength <= 0) {
+			return;
+		}
+		long keep = BlockPruneService.requiredKeepChainLength(networkParameters);
+		long maxRewardblock = finalizedChainLength - keep;
+		if (maxRewardblock <= 0) {
+			return;
+		}
+		Block finalizedBlock = store.get(finalized.getBlockHash());
+		long beforeTime = finalizedBlock == null ? 0L : finalizedBlock.getTimeSeconds();
+		store.prunedClosedOrders(beforeTime, maxRewardblock);
 		// max keep 500 blockchain as spendblock number
-
-		long maxRewardblock = rewardblock.getLastMiningRewardBlock() - 500;
 		// log.info(" prunedHistoryUTXO until reward block " + "" + rewardblock);
 		store.prunedHistoryUTXO(maxRewardblock);
 		// store.prunedPriceTicker(rewardblock.getTimeSeconds() - 30 *

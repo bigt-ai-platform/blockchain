@@ -563,4 +563,30 @@ class P2PNodeTest {
             nodeB.stop();
         }
     }
+
+    @Test
+    @Timeout(30)
+    void advancingThePrunedFloorIsReadvertisedToConnectedPeers() throws Exception {
+        P2PNode nodeA = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        P2PNode nodeB = new P2PNode(config(MAGIC, 60_000), new RecordingListener());
+        nodeA.start();
+        nodeB.start();
+        try {
+            nodeB.connect(nodeA.localAddress());
+            await(() -> nodeA.peerCount() == 1 && nodeB.peerCount() == 1, 5_000);
+
+            nodeA.updateChainState(P2PServices.NODE_NETWORK_LIMITED, 100);
+
+            assertEquals(P2PServices.NODE_NETWORK_LIMITED, nodeA.services());
+            assertEquals(100, nodeA.prunedBelow());
+            await(() -> nodeB.peerStatuses().stream().anyMatch(peer ->
+                    peer.prunedBelow() == 100 && P2PServices.isLimited(peer.services())), 5_000);
+            assertTrue(nodeB.syncCandidates(50, 0, new byte[32]).isEmpty(),
+                    "a peer whose floor is above the requested height must not be a candidate");
+            assertEquals(1, nodeB.syncCandidates(100, 0, new byte[32]).size());
+        } finally {
+            nodeA.stop();
+            nodeB.stop();
+        }
+    }
 }

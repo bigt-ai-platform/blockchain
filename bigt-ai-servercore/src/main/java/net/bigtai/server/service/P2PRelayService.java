@@ -50,6 +50,7 @@ import net.bigtai.p2p.wire.InventoryItem;
 import net.bigtai.p2p.wire.P2PServices;
 import net.bigtai.p2p.wire.VersionMessage;
 import net.bigtai.p2p.wire.NetAddress;
+import net.bigtai.server.service.schedule.BlockPruneService;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.Json;
 
@@ -87,9 +88,6 @@ public class P2PRelayService {
     /** Optional addrman persistence file (empty = in-memory only). */
     @Value("${p2p.addrFile:}")
     private String addrFile;
-    /** Chain length below which the node no longer serves blocks (0 = full). */
-    @Value("${p2p.prunedBelow:0}")
-    private int prunedBelow;
     /** Re-announce a locally signed vote until it is embedded in a beacon. */
     @Value("${p2p.reannounceMs:30000}")
     private long reannounceMs;
@@ -166,8 +164,8 @@ public class P2PRelayService {
             return;
         }
         this.genesisHash = genesis;
-        long services = prunedBelow > 0 ? P2PServices.NODE_NETWORK_LIMITED
-                : P2PServices.NODE_NETWORK;
+        int prunedBelow = loadPrunedBelow();
+        long services = servicesFor(prunedBelow);
         byte[] consensusDigest = networkParameters.consensusDigest();
         Map<String, byte[]> consensusGroups = networkParameters.consensusParameterGroupDigests();
         P2PNodeConfig config = new P2PNodeConfig(port,
@@ -332,8 +330,35 @@ public class P2PRelayService {
                         finalized.getBlockHash() == null ? new byte[32]
                                 : finalized.getBlockHash().getBytes());
             }
+            int floor = toAdvertisedPrunedBelow(BlockPruneService.prunedChainLength(store));
+            running.updateChainState(servicesFor(floor), floor);
         } catch (Exception e) {
             log.debug("finalized checkpoint refresh failed: {}", e.getMessage());
+        } finally {
+            close(store);
+        }
+    }
+
+    /**
+     * The persisted prune floor is the only source of {@code prunedBelow}.
+     * A floor of 1 (nothing pruned; genesis is kept) means full history.
+     */
+    static int toAdvertisedPrunedBelow(long persistedFloor) {
+        return persistedFloor <= 1 ? 0 : (int) Math.min(Integer.MAX_VALUE, persistedFloor);
+    }
+
+    static long servicesFor(int prunedBelow) {
+        return prunedBelow > 0 ? P2PServices.NODE_NETWORK_LIMITED : P2PServices.NODE_NETWORK;
+    }
+
+    private int loadPrunedBelow() {
+        BlockStoreInterface store = null;
+        try {
+            store = storeService.getStore();
+            return toAdvertisedPrunedBelow(BlockPruneService.prunedChainLength(store));
+        } catch (Exception e) {
+            log.debug("pruned floor read failed: {}", e.getMessage());
+            return 0;
         } finally {
             close(store);
         }
@@ -398,6 +423,8 @@ public class P2PRelayService {
         BlockStoreInterface store = null;
         try {
             store = storeService.getStore();
+            int floor = toAdvertisedPrunedBelow(BlockPruneService.prunedChainLength(store));
+            running.updateChainState(servicesFor(floor), floor);
             TXReward tip = store.getMaxConfirmedReward();
             long localLength = tip == null ? -1 : tip.getChainLength();
             byte[] locator = tip == null ? genesisHash : tip.getBlockHash().getBytes();

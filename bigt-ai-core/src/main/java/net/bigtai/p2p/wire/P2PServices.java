@@ -8,6 +8,12 @@ public final class P2PServices {
     /** Serves only recent history; {@code prunedBelow} says where it starts. */
     public static final long NODE_NETWORK_LIMITED = 1L << 10;
 
+    /**
+     * Serves verified finalized state snapshots (R26): advertised only while
+     * snapshot serving is enabled and a verified snapshot floor is indexed.
+     */
+    public static final long NODE_SNAPSHOT = 1L << 11;
+
     private P2PServices() {
     }
 
@@ -17,6 +23,11 @@ public final class P2PServices {
 
     public static boolean isLimited(long services) {
         return (services & NODE_NETWORK_LIMITED) != 0;
+    }
+
+    /** Advertises the verified finalized state snapshot capability (NODE_SNAPSHOT). */
+    public static boolean isSnapshotServer(long services) {
+        return (services & NODE_SNAPSHOT) != 0;
     }
 
     /** Full peers always qualify; limited peers only for ranges at/above their floor. */
