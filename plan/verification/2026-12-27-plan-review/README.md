@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through tenth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through eleventh review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -9,15 +9,23 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 
 - Current implementation / fact-check commit: `bfa404d11ea504f368daeac08558477eedeb699a`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
-- Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
+- Final eleventh-pass implementation/plan commit:
+  `44a2e3f4bc8ad121f74f78c5c196f61f458c1697`
+  (2026-12-28, "docs(plan): resolve eleventh snapshot review findings"),
+  directly on top of `0a551a7e0` (tenth pass). The fifth through eleventh
+  pass sections below record the tree state at the time of each pass; the
+  eleventh pass is fully committed in `44a2e3f4b` and NOT left as a
+  working-tree-only edit.
+- Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
-  plan/verification documents on top of this commit and re-check the code
-  facts in this tree.
+  plan/verification documents; the eleventh pass edits the plan and
+  verification documents in `44a2e3f4b`.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
   (2026-12-23, "fix(l0): bound unauthenticated outputsOfTokenid and getAllConfirmedReward responses").
 - Working tree at this check also contains unrelated operator-script edits
-  (`helper/prod/*`, `layer0-server` genesis test). They were not modified.
+  (`helper/prod/*`, `layer0-server` genesis test). They were not modified and
+  are not part of commit `44a2e3f4b`.
 
 ## Code facts verified (line numbers at `bfa404d11`/this tree)
 
@@ -138,7 +146,7 @@ and `latest-review-findings.md`:
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
 - `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through tenth-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third through tenth passes).
+- `latest-review-findings.md`: latest review findings and dispositions (third through eleventh passes).
 
 ## Fourth review pass facts (2026-12-28)
 
@@ -446,3 +454,120 @@ and acceptance checks updated:
   modules, 31:07).
 - Plan remains design-only; no production code changed; unrelated helper/test
   working-tree changes preserved.
+
+## Eleventh review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `0a551a7e0` plus the eleventh-pass changes committed as
+`44a2e3f4bc8ad121f74f78c5c196f61f458c1697` ("docs(plan): resolve eleventh
+snapshot review findings"). All six findings are dispositioned in plan §16.12
+and covered by §16.3 tests; `latest-review-findings.md` carries the same
+disposition table.
+
+### Eleventh review pass facts checked
+
+| Fact | Evidence |
+|---|---|
+| A.4 window predicates for `outputs`/`orders` (unspent always, spent `spender.cl >= C.cl - W_confirmed`), `spend_index` (`confirmedchainlength >= C.cl - W_confirmed`), `posvalidators`/`slotmap` (epoch/slot windows) | plan Appendix A.4 window table; A.8 previously marked all five `full-state`, contradicting A.4/R15 and A.13's `windowPolicy` mapping |
+| A.13 golden manifest fixture A | independent SHA-256 recomputation: 291 bytes, `stateCoverageDigest = 017dda3eedfc6c225714af9fa96d61a738ef56f40cfe0c74daa88891ab7c118a`; unchanged by this pass |
+| A.13 golden manifest fixture B (new) | independent recomputation: 634 bytes, `stateCoverageDigest = 352b4d572ae98ae7e91701ff74f6ee94a1c6c87d2ff6e69f43b0bb9e6b84f5a3` (ROW_HASH table `matching`, service `fee`, container `table:pos_state`) |
+| `floor_<C>` format previously had `D\|` without `snapshotCommitment` | plan §5.2/R17 before this pass; A.10 required matching `snapshotCommitment` against it, so the cross-check was not computable |
+| Local floor (`floorSource=0`, Phase 3b) has no snapshot body/chunk manifest | plan §4/§5.2/Phase 3b design; `SnapshotFloor` required `snapshotId`/`snapshotCommitment`/`chunkManifestRoot`/chunk counters unconditionally |
+| ML-DSA-87 signature size for `snapvote` cap | `PQConstants.java:48` (4627 bytes; corroborated in the page-4 facts table above) |
+| P2P default max frame 32 MiB | `P2PNodeConfig.java:34-35`; `P2PRelayService.java:79-80` (as recorded above) |
+| Tables/services before this pass | 47 baseline tables + planned `snapfloor` service = 36 services; this pass adds two planned Node-local tables `snapshot_staging` and `snapshot_apply_state` -> 49 tables / 36 services / 92 A.8 entries |
+| Prior implementation/plan commit named for tenth pass | `0a551a7e0` ("docs(plan): resolve tenth snapshot review findings"), parent of `44a2e3f4b` |
+
+### Eleventh review pass resolutions
+
+1. **A.8/A.4 window-policy contradiction.** A.8 now marks `outputs`/`orders`
+   `partial-window` and `spend_index`/`posvalidators`/`slotmap`
+   `R15-windowed`; A.13 adds `windowPolicy` code 5 `partial-window` and the
+   exact label map; A.8 adds an A.4-equivalence paragraph and mandatory
+   consistency check (6) asserting every A.8 policy equals the A.4 derivation
+   (no A.8 `full-state` row in the A.4 window table); `coverage-manifest.md`
+   and §16.3 updated.
+2. **Floor contract incomplete/inconsistent.** A.10 adds
+   `snapfloor/membership` (`FloorMembership`) and `snapfloor/mtree_<module>`
+   (`FloorSmtImage`) with exact encodings, verification (`moduleRoot`/
+   `keySetDigest`/counts) and R21 keyHash membership proof; conditional
+   `floorSource` semantics fix `floorSource=0` to `snapshotId =
+   snapshotCommitment = ZERO_HASH`, `chunkManifestRoot = ZERO_HASH`,
+   `chunkCount = 0`, local `leafCount` and `floorSource=1` to non-zero
+   imported values; R17/§5.2 `D|` line becomes
+   `D|<stateRoot>|<snapshotId>|<snapshotCommitment>|<coverageDigest>` (both
+   ZERO for local floors) so the floor/`floor_<C>` cross-check is computable;
+   B17/B24/lifecycle/tests updated.
+3. **A.11 request/response and vote transport.** Added common
+   `(u16 version, u8 frameKind, u32 requestId, 32 snapshotId)` header and exact
+   REQUEST/RESPONSE payloads for `snapreq`/`snapoff`/`snapbod`/`snapmnf`/
+   `snapchnk`/`snapprf`/`snapabs`/`snapqc`/`snaprej`; `snapprf` leaves carry
+   `keyMaterial` + `valueBytes` + siblings (recompute `keyHash`/`leafHash`);
+   `snapabs` request/response carry full R19 `keyMaterial`; new `snapvote`
+   frame (`signerPubkeyHash`, commitment, digest, epoch, checkpoint hash,
+   4627-byte signature, `snapshot.maxVoteBytes = 8192`) with validation,
+   idempotent duplicate, conflict code 9 and QC assembly in R14 order; §4.2
+   proof inputs updated to `keyMaterial` and manifest leaf value size fixed to
+   108 bytes; negative tests added.
+4. **Staging storage and pre-`PREPARED` recovery.** Added planned Node-local
+   tables `snapshot_staging` (`snapshot_id`, `store_name`, `domain`,
+   `row_ordinal`, `leaf_key`, `leaf_value`, `row_hash`, PK
+   `(snapshot_id, store_name, domain, leaf_key)`) and `snapshot_apply_state`
+   (`store_name` PK, `applied_snapshot_id`, `applied_checkpoint_hash`,
+   `applied_checkpoint_chainlength`) with exact `row_hash`/`stagedHash`
+   serialization, A.2/A.8 classification and B24 lifecycle; pre-`PREPARED`
+   recovery enumerates `SELECT DISTINCT snapshot_id FROM snapshot_staging` in
+   every store, deletes all staging rows and validates markers against
+   `snapfloor/floor` (mismatch is a fatal defer); crash matrix and tests
+   updated; counts 47->49 tables, 90->92 A.8 entries.
+5. **A.13 manifest reproducibility.** Defined `keyColumns` rules (column-keyed
+   table; `ROW_HASH` table = included columns with `keyBytes = ROW_HASH`;
+   service = `["key"]` raw key string with service identity only in
+   `pos_state:<service>`; container `table:pos_state` = `["key"]`; synthetic
+   empty); `table:pos_state` now uses concrete domain tag `pos_state`, a
+   container class note and `mixed (A.4/A.7)` window policy; added exact
+   `ModuleSelectionManifest` encoding, ML-DSA-87 signature by the
+   genesis-pinned `moduleSetAuthorityPubkey`, Node-local
+   `settings/moduleSelection` persistence and `moduleSetVersion`/
+   `MODULE_SCHEMA_SET_VERSION` derivation; golden fixture B added.
+6. **Review evidence.** This README now names the final implementation/plan
+   commit `44a2e3f4bc8ad121f74f78c5c196f61f458c1697`, the exact commands/exit
+   codes, artifact SHA-256 hashes and changed-file list; earlier pass sections
+   remain historical records.
+
+### Eleventh review pass verification
+
+Commands run on the final tree (commit
+`44a2e3f4bc8ad121f74f78c5c196f61f458c1697`; code unchanged by the docs-only
+commit):
+
+- `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
+- `mvn -q -DskipTests package` -> exit **0** (2026-12-28, 102 s).
+- `mvn -B verify` -> exit **0** (`BUILD SUCCESS`, all 8 modules,
+  32:20 min, finished 2026-12-28T11:38:53+01:00).
+
+Artifact SHA-256 hashes (computed from the committed tree at
+`44a2e3f4bc8ad121f74f78c5c196f61f458c1697`; this README is not self-hashed):
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan/consensus-state-snapshot-history-compaction.md` | `265a1f4b489e70ffe42b8ea78b5081f65ac6a32760718c71e49745b00c4bc35f` |
+| `plan/verification/2026-12-27-plan-review/coverage-manifest.md` | `e6008ec04a25c5dbc7d814f7fd22a9b5b45af2d30bf4f8a97a14c25aaa5c705b` |
+| `plan/verification/2026-12-27-plan-review/cleanup-inventory.md` | `8c6bdd9135c528ee0f04edfa30ca8787213100335097fe6df2b6699ec83bff61` |
+| `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `943143818944b163739b9879562005b356b324dfc96bfeced0b2df1347241388` |
+| `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `2a00f8f22bfd6f1c19f72904729770d9f076f4f5d6d70cc68061e2a4391516bf` |
+
+Changed files in `44a2e3f4b` (relative to `0a551a7e0`; this README evidence
+update is committed immediately after it):
+
+- `plan/consensus-state-snapshot-history-compaction.md`
+- `plan/verification/2026-12-27-plan-review/acceptance-checks.md`
+- `plan/verification/2026-12-27-plan-review/cleanup-inventory.md`
+- `plan/verification/2026-12-27-plan-review/coverage-manifest.md`
+- `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
+
+Final eleventh-pass status: **PASS** - all six findings resolved in the plan
+and verification artifacts; consistency checks (tables 49/49, services 36/36,
+A.8 entries 92/92, markdown table columns, golden fixture digests) pass; plan
+remains design-only; unrelated working-tree changes (`helper/prod/*`,
+`layer0-server` genesis test) were preserved and are not part of the commit.
