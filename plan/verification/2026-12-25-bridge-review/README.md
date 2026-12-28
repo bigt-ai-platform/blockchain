@@ -1599,3 +1599,58 @@ chainscheck triage above: the deployed ORDER `0.6.128` predates
 Build and push an ORDER image containing `7ae2acb44` (version bump plus
 `tag.sh`), then roll `IMAGE_TAG=<new> helper/prod/prod-order.sh up` one node at
 a time. hk1004 root disk at 82 % is a separate cleanup item.
+
+## Rollout of ORDER `0.6.128-hotfix1` and hk1004 recovery (2026-12-27/28 UTC)
+
+The first deploy attempt built `main` as `0.6.129`; that branch carried unrelated
+fee-market/consensus changes, hk1004 never attested under it (`consensus
+parameter mismatch`) and forked locally. The `0.6.129` tag was therefore not a
+valid release. The corrected hotfix is built from `v0.6.127^{commit}` plus only
+`89c67d654`, `7ae2acb44` and the `0.6.128` version bump
+(local branch `hotfix/order-0.6.128-memo`, commits `a80f09426`, `c74544c51`,
+`832fade8f`), published as
+`ghcr.io/bigt-ai-platform/l1-order-server:0.6.128-hotfix1`; `:latest` now
+points at it. The bad GHCR `0.6.129` tag must not be used. Local tag `v0.6.129`
+was deleted and its version-bump commit reverted on `main`.
+
+Recovery used the pre-change canonical backup
+`/var/backups/ordermatch-pre-0.6.129-20261227T2220Z.dump.gz` (all three hosts,
+gzip/pg_restore verified). Notes for future restores:
+
+- the backup contains a stale `lockobject` `sync` row; it blocks periodic sync
+  for `syncrate*100` ms (~83 min at 50000). Delete the `sync` row after restoring
+  / after replacing a container, and never delete the live `chain` row.
+- after restore hk1004 briefly reconnected old fork blocks (3664 `9b5fcc20…`)
+  served by peers as referenced DAG blocks; GHOST oscillated until canonical sync
+  reached ~3701 and the finality anchor advanced. Avoid letting a restored node
+  become service-ready behind the finalized head (readiness timeout is 3 min in
+  `prod-order.sh`) or it can propose/sign on a stale branch.
+
+Rollout order and verification:
+
+- `hk1004` (index 2) restored from the 22:20 backup and started on
+  `0.6.128-hotfix1`; it caught up and matched the mesh finality.
+- `s1001` (index 0) rolled first (its validator stake is 28.875B; stopping it
+  keeps the other two above the 2/3 effective-stake threshold), then
+  `s2001` (index 1). Both `up-one` runs passed the finality gate after clearing
+  the stale `sync` lock row.
+- Final snapshot 00:19:57 UTC: all three nodes run `0.6.128-hotfix1`;
+  common finalized epoch 465, block `b056f9e2…`, finalized chainlength 3720,
+  justified epoch 466; confirmed heads 3738/3736/3737 (s1001/s2001/hk1004) along
+  one parent chain. Loads 2.38 (8 cores, s1001), 3.32 (8 cores, s2001),
+  2.05 (2 cores, hk1004), down from 4.37 alert / 7-9 earlier. s1001/s2001
+  attestations resumed at slots 22126731/22126724.
+- **Slashing consequence:** the 22:20 backup had all three stake deposits
+  `slashed=f`; during the recovery hk1004 signed a conflicting attestation at
+  slot 22126586 on the old fork `9b5fcc20…`, and peers produced two
+  `BLOCKTYPE_SLASHING` blocks at height 3710 (~23:45:45 UTC). The hk1004
+  validator deposit (`050101010a20ce00…`, raw stake 25265624235) is now
+  `slashed=t` with withdrawable epoch 1487 on all nodes, effective stake 0;
+  hk1004 continues as a healthy observer (`deposit not active yet` for duty
+  attestations). Active validators are s1001 and s2001; a replacement validator
+  must be registered/staked or the slashed validator identity replaced. This
+  cannot be undone by hotfixing software.
+
+Follow-ups: delete/ignore GHCR `0.6.129`; monitor hk1004 load and hk1004 root
+disk (82 %); register a replacement validator; keep `hotfix/order-0.6.128-memo`
+for audit (not pushed to origin).
