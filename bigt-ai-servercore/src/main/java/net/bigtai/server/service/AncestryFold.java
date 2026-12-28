@@ -677,7 +677,13 @@ public final class AncestryFold {
     }
 
     /** Fact-walk lifecycle events; empty for a body-only fold. */
-    List<BranchFacts.LifecycleFact> factEventsOrEmpty() {
+    /** Confirming beacon for each confirmed block at/below the anchor position. */
+    public Map<Sha256Hash, Sha256Hash> confirmingBeacons() {
+        return java.util.Collections.unmodifiableMap(confirmingBeacons);
+    }
+
+    /** Windowed fact events for the floor terminator/checkpoint index (may be null). */
+    public List<BranchFacts.LifecycleFact> factEventsOrEmpty() {
         return factEvents == null ? List.of() : factEvents;
     }
 

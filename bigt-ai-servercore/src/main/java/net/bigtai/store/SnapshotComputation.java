@@ -1,0 +1,200 @@
+package net.bigtai.store;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.server.service.AncestryFold;
+import net.bigtai.server.service.BranchFacts;
+import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.LookbackStateBuilder;
+import net.bigtai.server.service.ValidatorModuleBuilder;
+import net.bigtai.state.CoverageEntries;
+import net.bigtai.state.CoverageEntry;
+import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
+import net.bigtai.state.SnapshotRecords;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.StateSnapshotBuilder;
+import net.bigtai.state.StateTree;
+
+/**
+ * Full state-at-C snapshot computation: runs the state collector, the A.9
+ * lookback builder and the A.5 validator-module builder, assembles the FSS
+ * body through {@link StateSnapshotBuilder} and derives the verified A.10
+ * floor bundle through {@link SnapshotFloorAssembler}.
+ *
+ * <p>All sources are chain-derived; missing/unreadable state or a non-empty
+ * collector deferral list raises {@link TransientCheckException} (R5 defer),
+ * never a partial root.</p>
+ */
+public final class SnapshotComputation {
+
+    private SnapshotComputation() {
+    }
+
+    /** Everything computed for one finalized checkpoint C. */
+    public record Result(SnapshotStateCollector.Result collected,
+            LookbackStateBuilder.Result lookback,
+            ValidatorModuleBuilder.Result validator,
+            Map<String, List<StateTree.Leaf>> moduleLeaves,
+            StateSnapshotBuilder.Result body,
+            CoverageManifest coverage,
+            SnapshotFloorAssembler.Bundle floorBundle,
+            byte[] headerChainDigest,
+            long highestFinalizedEpoch,
+            boolean finalityComplete) {
+        public Result {
+            moduleLeaves = Map.copyOf(new TreeMap<>(moduleLeaves));
+            headerChainDigest = headerChainDigest.clone();
+        }
+    }
+
+    /** Deferral exception alias so callers can distinguish snapshot defer. */
+    public static final class SnapshotDeferredException extends TransientCheckException {
+        public SnapshotDeferredException(String message) {
+            super(message);
+        }
+
+        public SnapshotDeferredException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** Canonical coverage manifest with every A.8 module at version 1. */
+    public static CoverageManifest defaultCoverage() {
+        TreeMap<String, Integer> modules = new TreeMap<>();
+        for (CoverageEntry e : CoverageEntries.allEntries()) {
+            String module = e.module();
+            if (module != null && !module.isEmpty() && !module.equals("core")
+                    && e.kind() != CoverageEntry.KIND_PREFIX) {
+                modules.put(module, 1);
+            }
+        }
+        // The built-in modules always exist in a body (possibly empty roots
+        // are not all materialised, but their version must be stable).
+        for (String builtIn : List.of("core", "bridge", "token", "stake", "lookback", "validator")) {
+            modules.putIfAbsent(builtIn, 1);
+        }
+        return CoverageManifest.baseline(modules);
+    }
+
+    /** Collects, builds the body and the verified floor bundle at C. */
+    public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            int floorSource) throws BlockStoreException {
+        if (store == null || rowSource == null || params == null || checkpoint == null
+                || genesisHash == null) {
+            throw new IllegalArgumentException("store, row source, params, checkpoint and genesis"
+                    + " are required");
+        }
+        CoverageManifest coverage = defaultCoverage();
+        SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params);
+        SnapshotStateCollector.Result collected = collector.collect(checkpoint);
+        if (collected.hasDeferred()) {
+            throw new SnapshotDeferredException("snapshot state collection deferred: "
+                    + String.join("; ", collected.deferred()));
+        }
+        SnapshotStateCollector.CheckpointContext cp = collected.checkpoint();
+
+        LookbackStateBuilder.Result lookback = LookbackStateBuilder.build(store, params, checkpoint,
+                cp.chainlength(), cp.slot(), cp.epoch());
+        ValidatorModuleBuilder.Result validator = ValidatorModuleBuilder.build(store, params,
+                checkpoint, cp.chainlength());
+
+        Map<String, List<StateTree.Leaf>> merged = new TreeMap<>();
+        for (Map.Entry<String, List<StateTree.Leaf>> e : collected.moduleLeaves().entrySet()) {
+            merged.put(e.getKey(), new ArrayList<>(e.getValue()));
+        }
+        merged.computeIfAbsent(LookbackStateBuilder.MODULE_NAME, k -> new ArrayList<>())
+                .addAll(lookback.lookbackLeaves());
+        List<StateTree.Leaf> validatorBucket = merged.computeIfAbsent(
+                ValidatorModuleBuilder.MODULE_NAME, k -> new ArrayList<>());
+        validatorBucket.addAll(validator.validatorLeaves());
+
+        SnapshotStateCollector.Result mergedResult = new SnapshotStateCollector.Result(cp,
+                merged, collected.rowCounts(), collected.deferred(), collected.missing());
+        byte[] parametersDigest = params.consensusDigest();
+        StateSnapshotBuilder.Result body = collector.buildBody(mergedResult, coverage,
+                params.getChainId(), eraId, genesisHash, parametersDigest,
+                params.getSnapshotRuleVersion());
+
+        byte[] headerChainDigest = null;
+        for (LookbackCodec.Entry entry : lookback.entries()) {
+            if (entry instanceof LookbackCodec.HdrchainEntry hdr) {
+                headerChainDigest = hdr.headerChainDigest.clone();
+                break;
+            }
+        }
+        if (headerChainDigest == null) {
+            throw new SnapshotDeferredException("lookback module has no hdrchain entry at "
+                    + checkpoint);
+        }
+
+        CasperService.AncestryFinality finality = CasperService.finalityOnAncestry(checkpoint,
+                cp.chainlength(), store, cp.slotsPerEpoch(), cp.epoch());
+        if (!finality.complete || finality.highestFinalizedEpoch < 0) {
+            throw new SnapshotDeferredException("finality is not a complete chain fact at "
+                    + checkpoint);
+        }
+        AncestryFold fold = AncestryFold.walk(checkpoint, -1L, store, params);
+        if (!fold.isComplete()) {
+            throw new SnapshotDeferredException("ancestry fold is incomplete at " + checkpoint);
+        }
+        List<FloorTerminator.BeaconRow> beacons = new ArrayList<>();
+        for (AncestryFold.Beacon b : fold.beacons()) {
+            beacons.add(new FloorTerminator.BeaconRow(b.hash().getBytes(), b.chainlength(),
+                    b.epoch(), b.epochStart()));
+        }
+        Map<Sha256Hash, Sha256Hash> confirming = fold.confirmingBeacons();
+        List<FloorTerminator.ConfirmedRow> confirmed = new ArrayList<>();
+        for (Map.Entry<Sha256Hash, Long> e : fold.confirmedBlocks().entrySet()) {
+            Sha256Hash cb = confirming.get(e.getKey());
+            if (cb == null) {
+                throw new SnapshotDeferredException("confirmed block " + e.getKey()
+                        + " has no confirming beacon at " + checkpoint);
+            }
+            confirmed.add(new FloorTerminator.ConfirmedRow(e.getKey().getBytes(), e.getValue(),
+                    cb.getBytes()));
+        }
+        List<FloorTerminator.EventRow> events = new ArrayList<>();
+        for (BranchFacts.LifecycleFact f : fold.factEventsOrEmpty()) {
+            events.add(new FloorTerminator.EventRow(f.position(), f.blockHash().getBytes(),
+                    f.kind(), f.pubkey(), f.amount(), f.withdrawalCredentials(),
+                    f.txHash() == null ? null : f.txHash().getBytes(), f.activation(),
+                    f.evaluationEpoch(),
+                    f.confirmingBeacon() == null ? null : f.confirmingBeacon().getBytes(),
+                    f.bondOutputIndex(), f.applied()));
+        }
+
+        SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
+                coverage.schemaVersion(), params.getSnapshotRuleVersion(), parametersDigest,
+                eraId, params.getChainId(), genesisHash, checkpoint.getBytes(), cp.chainlength(),
+                cp.slot(), cp.epoch(), cp.slotsPerEpoch(), floorSource, headerChainDigest, merged,
+                body, finality.highestFinalizedEpoch, finality.complete, beacons, confirmed,
+                events);
+        SnapshotFloorAssembler.Bundle floorBundle = SnapshotFloorAssembler.assemble(inputs);
+        return new Result(collected, lookback, validator, merged, body, coverage, floorBundle,
+                headerChainDigest, finality.highestFinalizedEpoch, finality.complete);
+    }
+
+    /** Convenience: compute against the PostgreSQL core store connection. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource)
+            throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource);
+    }
+
+    /** Builds a snapshot source floor (floorSource=1) or local floor (0). */
+    public static int floorSource(boolean snapshot) {
+        return snapshot ? SnapshotFloor.FLOOR_SOURCE_SNAPSHOT : SnapshotFloor.FLOOR_SOURCE_LOCAL;
+    }
+}

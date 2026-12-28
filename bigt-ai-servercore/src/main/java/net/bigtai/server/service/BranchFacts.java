@@ -45,7 +45,7 @@ public final class BranchFacts {
     }
 
     /** One terminal lifecycle event produced by a confirmed block on a branch position. */
-    record LifecycleFact(long position, Sha256Hash blockHash, char kind, byte[] pubkey,
+    public record LifecycleFact(long position, Sha256Hash blockHash, char kind, byte[] pubkey,
             BigInteger amount, byte[] withdrawalCredentials, Sha256Hash txHash,
             long activation, long evaluationEpoch, Sha256Hash confirmingBeacon,
             long bondOutputIndex, boolean applied) {
