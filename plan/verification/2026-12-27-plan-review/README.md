@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through seventh review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through eighth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -11,7 +11,7 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
 - Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
-  The third through seventh review passes (2026-12-28) edit only
+  The third through eighth review passes (2026-12-28) edit only
   plan/verification documents on top of this commit and re-check the code
   facts in this tree.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
@@ -137,8 +137,8 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through seventh-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third through seventh passes).
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through eighth-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third through eighth passes).
 
 ## Fourth review pass facts (2026-12-28)
 
@@ -300,3 +300,36 @@ All five findings from the seventh review are dispositioned in plan §16.8 and
    B15 updated; R7 names `SlashingService` and B20-B22.
 5. Corrected the sixth-pass claim; regenerated class counts (services
    Derived 5, Include 18, Node-local 8, Mixed 4; tables 47 unchanged).
+
+
+## Eighth review pass facts (2026-12-28)
+
+Re-checked in the working tree on top of `c2fb1a7ae`:
+
+| Fact | Evidence |
+|---|---|
+| `posslash`/`posexit` branch-keyed rows are written for the confirming beacon | `StakeService.java:4023-4038` (`recordBranchPosition` saves `service`, key `Utils.HEX.encode(pubkey) + ":" + confirmingBeaconHash.toString()`, value `ledgerValue(position, generation)`); `ledgerValue` `:4041-4044` writes `Long.toString(position) + ":" + generation`; callers `:3034` (`recordSlashConfirmedAt`), `:3066` (`recordExitConfirmedAt`) |
+| Ancestry ledger lookups prefer branch rows over the legacy row | `StakeService.java:4206-4240` (`slashChainlengthOnAncestry` prefix `Utils.HEX.encode(pubkey) + ":"`, `sawBranchRecord` returns `best` at `:4236-4238`); `:4261-4292` (`ledgerHasPositionOnAncestry` prefix same, legacy fallback only when `!sawBranchRecord` at `:4290-4292`); `generationMatches` `:4068-4074`; `parsePosition` `:2122-2137` |
+| Branch-ledger unwind delete path | `StakeService.java:4077-4100` (`clearBranchLedgersForBeacon` deletes `posslash`/`posexit` keys ending in `":" + beaconHash`); called from `PosTransitionService.java:343-349` during unconfirm (`clearStakeConfirmationsForBeacon`, `clearBranchLedgersForBeacon`, `clearBranchEffectFactsForBeacon`); `clearBranchEffectFactsForBeacon` at `StakeService.java:4108-4175` |
+| `branchGenerationForExit` resolves the branch-derived generation | `StakeService.java:3070-3100` (`latestBranchGeneration` `:6380`, genesis-seed identity fallback `:3097-3099`) |
+
+### Eighth review pass resolutions
+
+Both findings from the eighth review are dispositioned in plan §16.9 and
+`latest-review-findings.md`:
+
+1. A.3, A.7 and `coverage-manifest.md` now list both `posslash`/`posexit`
+   key forms: legacy `<pubkeyHex>` and branch `<pubkeyHex>:<confirmingBeaconHash>`
+   with value `<position>:<generation>`. A.7 requires the branch row's
+   confirming beacon on `ancestry(C)` at `<= C.cl`, `<position>` equal to the
+   confirmed slash/exit block on that ancestry, and `<generation>` equal to
+   the on-ancestry generation; sibling-branch/other-generation rows are
+   excluded and the legacy row is a member only without an on-ancestry branch
+   row. §16.3 adds the branch-key membership test.
+2. Appendix B B10 and `cleanup-inventory.md` B10 add
+   `StakeService.java:4077-4100` (`clearBranchLedgersForBeacon`,
+   `:<beaconHash>` suffix delete for unconfirmed beacons, called from
+   `PosTransitionService.java:343-349`) and the `clearBranchEffectFactsForBeacon`
+   `:4108-4175` row; the A.4 full-state paragraph names the suffix delete as
+   the explicit branch-rollback exception that must refuse at or below
+   finalized `C`.

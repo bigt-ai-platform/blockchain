@@ -144,3 +144,25 @@ Checks run for the seventh pass:
 - Appendix B has B20/B21/B22 and `cleanup-inventory.md` mirrors them; B15
   marks `pending_*` Node-local.
 - §16.8 dispositions all five seventh-pass findings with artifacts.
+
+## Eighth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at the
+eighth-pass working tree on top of `c2fb1a7ae`. Code facts re-checked in the
+same tree. Both findings are addressed in the plan §16.9, with the coverage
+manifest, cleanup inventory and acceptance checks updated.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | Include `posslash`/`posexit` branch-keyed rows (`<pubkeyHex>:<confirmingBeaconHash>`) were missing from A.3, A.7 and the manifest; under R6/A.6 an unknown key fails closed | `StakeService.java:4023-4038` (`recordBranchPosition` writes `Utils.HEX.encode(pubkey) + ":" + confirmingBeaconHash.toString()` with `ledgerValue(position, generation)` = `<position>:<generation>`, `:4041-4044`); callers `:3034` (`recordSlashConfirmedAt`) and `:3066` (`recordExitConfirmedAt`); `slashChainlengthOnAncestry` `:4206-4240` and `ledgerHasPositionOnAncestry` `:4261-4292` read prefix `Utils.HEX.encode(pubkey) + ":"` and prefer branch rows over the legacy `<pubkeyHex>` row (`:4236-4238`, `:4290-4292`); `generationMatches` `:4068-4074`; `parsePosition` `:2122-2137` | A.3 `posslash`/`posexit` rows now list both key forms: legacy `<pubkeyHex>` and branch `<pubkeyHex>:<confirmingBeaconHash>`, with value `<position>:<generation>`; A.7 requires for the branch form the confirming beacon on `ancestry(C)` at `<= C.cl`, the value `<position>` matching the confirmed slash/exit block on that ancestry, and `<generation>` equal to the on-ancestry branch-derived generation (sibling-branch/other-generation rows excluded), and makes the legacy row a member only when no on-ancestry branch row exists; `coverage-manifest.md` rows and root-window note updated; §16.3 adds a branch-key membership test |
+| 2 | Appendix B omitted the unwind delete path `StakeService.clearBranchLedgersForBeacon` (`StakeService.java:4077-4099`) for those branch rows, while A.4 says full-state Include rows have no cleanup path | `StakeService.java:4077-4100` (`clearBranchLedgersForBeacon` enumerates `posslash`/`posexit` keys and deletes keys ending in `":" + beaconHash`), called from `PosTransitionService.java:343-349` during unconfirm (`clearStakeConfirmationsForBeacon`, `clearBranchLedgersForBeacon`, `clearBranchEffectFactsForBeacon`) | Appendix B B10 now lists `StakeService.java:4077-4100` and names `clearBranchLedgersForBeacon` (and `clearBranchEffectFactsForBeacon` `:4108-4175`); A.4 full-state paragraph names the suffix delete as the explicit branch-rollback exception that must refuse at or below finalized `C`; `cleanup-inventory.md` B10 mirrored; §16.3 test asserts the delete never changes the root at `C` |
+
+Checks run for the eighth pass:
+
+- `posslash`/`posexit` appear in A.3, A.7 and `coverage-manifest.md` with both
+  `<pubkeyHex>` and `<pubkeyHex>:<confirmingBeaconHash>` key forms.
+- `clearBranchLedgersForBeacon` and `StakeService.java:4077-4100` appear in
+  Appendix B B10 and `cleanup-inventory.md` B10.
+- §16.3 contains the branch-key `posslash`/`posexit` membership test and the
+  `clearBranchLedgersForBeacon` root-invariance assertion.
+- §16.9 dispositions both eighth-pass findings with artifacts.

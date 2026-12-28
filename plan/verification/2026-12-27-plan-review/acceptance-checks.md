@@ -1,6 +1,6 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 seventh pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 eighth pass)
 
-Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the seventh review pass.
+Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the eighth review pass.
 
 - **stale-claim grep returns nothing**: PASS - []
 - **Kafka cites prod-kafka.sh and 3-day default**: PASS
@@ -283,6 +283,26 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **plan/manifest table counts unchanged**: PASS - 47/47
 - **plan/manifest service counts unchanged**: PASS - 35/35
 - **no stale Include classification for slash/valkey/consensusinvalid/stake_bonds service**: PASS
+- **plan remains design-only; no production code changed**: PASS
+- **unrelated helper/test working-tree changes preserved**: PASS
+
+**Overall: PASS**
+
+## Eighth review pass checks (2026-12-28)
+
+- **A.3 posslash row lists branch key form**: PASS - `<pubkeyHex>:<confirmingBeaconHash>` and `StakeService.java:4023-4038`
+- **A.3 posexit row lists branch key form**: PASS - `<pubkeyHex>:<confirmingBeaconHash>` and `StakeService.java:4023-4038`
+- **A.7 posslash row covers branch membership**: PASS - confirming beacon on `ancestry(C)` at `<= C.cl`, on-ancestry slash position and generation, legacy fallback only without branch row
+- **A.7 posexit row covers branch membership**: PASS - confirming beacon on `ancestry(C)` at `<= C.cl`, on-ancestry exit position and generation, legacy fallback only without branch row
+- **coverage-manifest.md posslash/posexit rows list branch key form**: PASS - both rows updated; root-window note updated
+- **A.4 full-state paragraph names clearBranchLedgersForBeacon exception**: PASS - `StakeService.java:4077-4100`, B10
+- **Appendix B B10 includes 4077-4100 and clearBranchLedgersForBeacon**: PASS
+- **cleanup-inventory.md B10 mirrors 4077-4100 and clearBranchLedgersForBeacon**: PASS
+- **§16.3 branch-key posslash/posexit membership test present**: PASS
+- **§16.9 eighth-pass disposition table present with 2 findings**: PASS
+- **latest-review-findings.md has eighth review pass section**: PASS
+- **README.md has eighth review pass facts and resolutions**: PASS
+- **plan/manifest table and service counts unchanged**: PASS - 47/47, 35/35
 - **plan remains design-only; no production code changed**: PASS
 - **unrelated helper/test working-tree changes preserved**: PASS
 
