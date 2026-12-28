@@ -1,6 +1,6 @@
-# Acceptance checks (2026-12-27, revised 2026-12-28 fourth pass)
+# Acceptance checks (2026-12-27, revised 2026-12-28 sixth pass)
 
-Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the fourth review pass.
+Generated against `plan/consensus-state-snapshot-history-compaction.md` and `plan/verification/2026-12-27-plan-review/` at the sixth review pass.
 
 - **stale-claim grep returns nothing**: PASS - []
 - **Kafka cites prod-kafka.sh and 3-day default**: PASS
@@ -20,6 +20,9 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **normative rule R13 present once**: PASS - count=1
 - **normative rule R14 present once**: PASS - count=1
 - **normative rule R15 present once**: PASS - count=1
+- **normative rule R16 present once**: PASS - count=1
+- **normative rule R17 present once**: PASS - count=1
+- **normative rule R18 present once**: PASS - count=1
 - **rule term present: operator-trusted as finalized**: PASS
 - **rule term present: checkpointSlot**: PASS
 - **rule term present: validatorSetRoot` recompute**: PASS
@@ -40,7 +43,7 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **absent: reject peer ranges above the retained floor**: PASS
 - **absent: QC signs `snapshotBodyHash`**: PASS
 - **ancckpt classified once as Derived-recompute**: PASS
-- **brfact classified once as Include**: PASS
+- **brfact classified once as Include (windowed R15)**: PASS
 - **spend_index classified once as Include**: PASS
 - **settings classified once as Node-local**: PASS
 - **selector strict below e enforced**: PASS
@@ -93,11 +96,13 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **window entry present: W_confirmed**: PASS
 - **window entry present: W_epoch**: PASS
 - **window entry present: W_slot**: PASS
-- **window entry present: attestation**: PASS
 - **window entry present: posvalidators**: PASS
 - **window entry present: slotmap**: PASS
 - **window entry present: leak**: PASS
 - **window entry present: orders**: PASS
+- **window entry absent: attestation (Node-local)**: PASS
+- **window entry absent: casper (Node-local)**: PASS
+- **window entry absent: pos sightings (Node-local)**: PASS
 - **cleanup path present: cleanUpDo**: PASS
 - **cleanup path present: prunedClosedOrders**: PASS
 - **cleanup path present: prunedHistoryUTXO**: PASS
@@ -194,6 +199,56 @@ Generated against `plan/consensus-state-snapshot-history-compaction.md` and `pla
 - **code fact cleanUpDo bounds**: PASS
 - **only plan/verification files changed by this task (plus allowed untracked artifacts)**: PASS - 11 unrelated
 - **unrelated changes preserved**: PASS
+- **plan remains design-only; no production code changed**: PASS
+
+## Fifth review pass checks (2026-12-28)
+
+- **R16 validator-module leaf rule present once**: PASS - count=1
+- **R17 floor terminator rule present once**: PASS - count=1
+- **Appendix A.5 validator leaf encoding present**: PASS
+- **validator leaf golden vector present (weight=1000, activationIndex=7)**: PASS
+- **empty-set root constant present**: PASS - `1dbb21b7874475c45b1dc25b6e1fc31b3450160a8ff156dade8cd849dd4cfcfa`
+- **BridgeValidatorSetCommitment explicitly not used for validatorSetRoot**: PASS
+- **selector uses retained blocks.slot / validated SlotData**: PASS
+- **selector does not call isEpochStartBeacon**: PASS - only prohibitions/tests mention it; pseudocode has no call
+- **PubkeyLookupException / SlotDataCodec.java:429-438 cited for defer**: PASS
+- **brfact windowed Include row in A.3 and A.4**: PASS
+- **brfact absent from full-state list**: PASS
+- **persisted casper eq_/ceq_ reclassified Node-local (no root floor)**: PASS
+- **B8/B8a/B8b/B8c rows recorded as node-local casper cache exceptions**: PASS
+- **B7 uses E_chain(C) - W_epoch and C.cl - W_confirmed for Include rows**: PASS
+- **B15 covers block-keyed owner_/leakburn_ and missing leakburn_ deletion**: PASS
+- **B16 brfact cleanup row present**: PASS
+- **B17 floor_<C> seed/clear row present**: PASS
+- **floor_<C> V|2 record format defined**: PASS
+- **loadFloor reader path defined**: PASS
+- **walkFacts/AncestryFold.walk/finalityOnAncestry termination at floor_<C>**: PASS
+- **below-window positionBound pruned/deferred**: PASS
+- **cleanup-inventory mirrors B rows**: PASS
+- **coverage-manifest mirrors ancckpt/brfact/A.4 rows**: PASS
+- **fifth findings dispositioned in 16.6**: PASS - 4/4
+- **latest-review-findings artifact has fifth pass**: PASS
+- **latest-review-findings artifact has sixth pass**: PASS
+
+## Sixth review pass checks (2026-12-28)
+
+- **R18 state-at-C predicate present once**: PASS - count=1
+- **Appendix A.6 per-table state-at-C predicate table present**: PASS - 27 Include tables
+- **ancestry(C) definition present in A.6**: PASS
+- **casper reclassified Node-local in plan/manifest/cleanup**: PASS
+- **attestation reclassified Node-local in plan/manifest/cleanup**: PASS
+- **duty reclassified Node-local with out-of-band per-validator guard path**: PASS
+- **pos reclassified Mixed (slotsight_/usedslot_ Node-local; bridge prefixes Include)**: PASS
+- **attestation_votes/social_groups/social_group_members/subtangle_permission Node-local**: PASS
+- **mutable flags (blocks.confirmed/solid, outputs.confirmed, txreward.confirmed, orders/orderresult/ordercancel/tokens/contract*/anchor confirmed) excluded from leaves**: PASS
+- **unconfirmed/orphan/side-branch/above-C.cl rows excluded by R18**: PASS
+- **matching gets planned blockhash/chainlength owner columns under A.6**: PASS
+- **R15 window applies after R18**: PASS
+- **class counts match 47 tables / 35 services (Include 27/25, Node-local 16/5, Mixed 0/1, Derived 4/4)**: PASS
+- **cleanup inventory B7/B7a/B8/B8a/B8b/B8c/B14 are node-local exceptions**: PASS
+- **cleanup inventory B18 duty guard and B19 attestation_votes rows present**: PASS
+- **two-node/different-finality/gossip root equality and duty reconstruction tests in 16.3**: PASS
+- **sixth review finding disposition table 16.7 present**: PASS - 3/3
 - **plan remains design-only; no production code changed**: PASS
 
 **Overall: PASS**

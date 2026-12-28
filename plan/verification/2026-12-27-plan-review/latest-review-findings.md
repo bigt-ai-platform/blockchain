@@ -52,3 +52,61 @@ in the plan §16.5 and covered by §16.3 tests.
 | 8 | Cleanup inventory omits `pruneJustificationStatesBelow` and `pruneLeakKeys` | `CasperService.pruneJustificationStatesBelow` (`CasperService.java:5639-5665`, called `:5404`); `SlotService.pruneLeakKeys` (`SlotService.java:2436-2450`, skips `delta_*`, retains pending basis) | Appendix B adds B14/B15 (and B7a for attestation prune) with bounds, explicit exceptions and transaction notes; cleanup-inventory.md mirrors them |
 | 9 | `plan/consensus-era-rebase.md` still promises `A -> C` verification | Entry criterion 1 at line 23 of `plan/consensus-era-rebase.md` | Updated to parent R3/§5.1: operator-trusted anchor, `C == A` only, `C != A` (both `<` and `>`) refused, future `C > A` needs its own approved `AnchorChain` protocol; no `A -> C` chain promised |
 | 10 | Snapshot QC bitmap/signature canonical ordering unspecified | `SnapshotQC` field definitions in §4.1 had bitmap/signature list without bit numbering or mapping | R14/§4.1 define validator index order (raw pubkey sort), LSB-first bit `i` in byte `i/8` (`(bitmap[i/8] >> (i%8)) & 1`), zero padding bits, signatures ascending by validator index with k-th signature to k-th set bit, and byte-identical re-encoding; negative tests |
+
+## Fifth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at the
+fifth-pass working tree on top of `4e6e3dad5`. Code facts re-checked in the
+same tree. All four findings are addressed in the plan §16.6.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | Casper-state pruning contradicted R15/A.4 and omitted active cleanup paths; block-keyed leak rows incomplete | `CasperService.pruneEpochVotes` (`CasperService.java:2279-2287`, floor `finalizedEpoch - 1`, called `:7652`); `pruneStaleEpochVotes` (`:2297-2309`, floor `currentEpoch - INACTIVITY_WINDOW_EPOCHS - 1`, `INACTIVITY_WINDOW_EPOCHS = 8` at `:2908`, called `:7441`); both call `pruneEquivocationState` (`:2611-2634`, deletes `eq_`/`ceq_` rows via `deletePosStateByServiceKeyRange`). `SlotService.pruneLeakKeys` (`SlotService.java:2436-2478`) parses `owner_` by its value epoch and never deletes `leakburn_` rows | R7/R15/Appendix A.4: persisted `eq_`/`ceq_` delete floor is exactly `E_chain(C) - W_epoch`, independent of caller; in-memory maps separated (B8/B8a/B8b/B8c). B7 uses `E_chain(C) - W_epoch` and `C.cl - W_confirmed`, not `E_chain(C)`. B15 splits epoch keys (`E_chain(C) - W_epoch`) from block-keyed `owner_`/`leakburn_` (key block header chainlength boundary `C.cl - W_confirmed`) and adds the missing `leakburn_` deletion. Tests added §16.3 |
+| 2 | Selector still called body-parsing `isEpochStartBeacon` and returned non-boundary instead of deferring | `SlotService.isEpochStartBeacon` (`SlotService.java:679-696`) decodes `SlotDataCodec.decode` and catches every exception as `false`; `SlotDataCodec.decodeCompact` throws `PubkeyLookupException` on missing `ValidatorPubkeyIndex` (`SlotDataCodec.java:429-438`); blanked body yields no SlotData -> false | R4/§4.1 selector uses retained `blocks.slot` (or already-validated `SlotData.getSlot()`) with `slot % slotsPerEpoch == 0` and explicitly forbids `isEpochStartBeacon`; missing slot/body/pubkey state is `TransientCheckException` (defer). Added pruned-body and missing-pubkey-index tests (§16.3) |
+| 3 | `validatorSetRoot` required recomputation without a canonical encoding; Appendix A had no validator-module leaf | `BridgeValidatorSetCommitment` uses `DOMAIN = "bigtai/validator-set/v1"` and encodes flat `{pubkey, weight}` only (`BridgeValidatorSetCommitment.java:23-24,97-120`), with no `activationIndex` and no SMT namespace | Added R16 and Appendix A.5 exact SMT leaf encoding (namespace `validator`, `keyBytes = pubkey` 2592 bytes, `valueBytes = u32(len(wb)) \|\| wb \|\| u64(activationIndex)`, `wb = weight.toByteArray()`, empty root `SHA256("BIGT-SMT-EMPTY-V1")`), golden vector (`weight=1000`, `activationIndex=7`), explicit rejection of `BridgeValidatorSetCommitment` substitution, and negative tests |
+| 4 | `brfact` full-state Include contradicted the no-pre-floor-`brfact` terminator requirement; cumulative `Fold` terminator unspecified | Appendix A.4 previously classified `brfact` full-state while R6/§5.2/§16.3 required no pre-floor `brfact`; `AncestryCheckpointIndex.Fold` carries cumulative `beacons`, `confirmed`, `confirmingBeacons`, `events` (`AncestryCheckpointIndex.java:68-72`); `AncestryFold.walkFacts`/`finalityOnAncestry` load `fold_` (`AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288`) | Reclassified `brfact` as windowed Include (key block header chainlength >= `C.cl - W_confirmed`; pre-window rows not imported; B16 cleanup). Defined distinct `floor_<C>` `V\|2` terminator record (R17, §5.2; `loadFloor`, not `Fold`), exact line format, reader path in `walkFacts`/`AncestryFold.walk`/`finalityOnAncestry`, below-window `positionBound` pruned/deferred result, and `floor_<C>` seed/clear row B17. Tests updated (§16.3) |
+
+Checks run for the fifth pass:
+
+- Normative rules R1-R17 each appear exactly once; R16 (validator leaf) and
+  R17 (floor terminator) added.
+- `isEpochStartBeacon` is named only to forbid using it in the selector;
+  selector pseudocode uses retained `blocks.slot`.
+- `brfact` has one class (`Include (windowed R15)`) and one window/cleanup row
+  in Appendix A.4 and B16; cumulative `Fold` is not used as the floor record.
+- Appendix B now lists `pruneEpochVotes`, `pruneStaleEpochVotes`,
+  `pruneEquivocationState`, `pruneCheckpointsBelow`, `pruneLeakKeys`
+  block-keyed rows, `brfact` cleanup, and `floor_<C>` seed/clear.
+- `cleanup-inventory.md` regenerated from Appendix B; `coverage-manifest.md`
+  updated for the `ancckpt`/`brfact` rows and A.4 windows.
+
+## Sixth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at the
+sixth-pass working tree on top of `4e6e3dad5`. Code facts re-checked in the
+same tree. All three findings are addressed in the plan §16.7, with the
+coverage manifest, cleanup inventory and acceptance checks updated.
+
+| # | Finding | Code evidence checked | Plan resolution |
+|---|---|---|---|
+| 1 | `casper` node-local vote caches (`vote_`/`src_`/`tgt_`/`beacon_`/`evotes_`, plus `eq_`/`ckpt_`/`ceq_`/`jstate_`) were full-state Include, so roots differ across finality/gossip/restart stages | `CasperService.java:752,1993-2002,2252-2272,238-254,2315-2331,2407-2445,2481-2520,5580-5595,7696`; deterministic finality/justification/equivocation facts live in canonical `lookback` entries (plan A.3) | Reclassified the entire `casper` service as **Node-local** and removed it from the root and A.4 window. `vote_`/`src_`/`tgt_`/`beacon_` are first-seen gossip; `evotes_` is persisted from node-local maps with local finality floor; `eq_` is gossip evidence; `ckpt_`/`ceq_`/`jstate_` are best-effort derived caches. Import resets the cache and rebuilds `ckpt_`/`ceq_`/`jstate_` from canonical `lookback` entries. Two-node/different-finality/gossip root equality test added (§16.3). `coverage-manifest.md` and `cleanup-inventory.md` B8/B8a/B8b/B8c/B14 updated. |
+| 2 | `attestation`, `pos` `slotsight_`, and `duty` (`proposed_slot`/`attested`/`attestation_guard_*`) were Include though node/validator-local; a snapshot from validator A cannot carry validator B's guard | `CasperService.java:2691-2722` persists gossip attestations; `SlotService.java:2339-2355` prunes by wall-clock slot; `StakeService.java:4935-4971` writes proposal sightings; `ValidatorDutyService.java:215-227,293-297,604-686,1217-1232` maintains per-validator guards; `GhostService.java:258-303` writes gossip LMD votes; `SocialGroupStore.java:38-44,86-190` is an optimistic admission cache; `BaseDispatcherController.java:777,791`/`SubtanglePermissionService.java:25-40` read HTTP-managed permissions | `attestation` reclassified Node-local (gossip receive cache, reset on import, no snapshot carry, B7a). `pos` split: `slotsight_`/`usedslot_` Node-local, chain-derived `issuedlock_`/`issuedlockinfo_`/`bridgeburn_` Include full-state under R18; A.4 window row removed. `duty` Node-local validator guard reset on import, rebuilt from committed history or per-validator out-of-band import, fail closed (B18). `attestation_votes`, `social_groups`/`social_group_members`, `subtangle_permission` also Node-local (B19). §16.3 tests added. |
+| 3 | Full-state Include tables lacked a confirmed-ancestry/upper-bound filter and included mutable local columns (`blocks.confirmed`, `blocks.solid`, `outputs.confirmed`); unconfirmed/orphan/tip-ahead rows changed the root | `PostgreSQLFullBlockStore.java:40-57` (`blocks.confirmed`/`solid`), `:60-84` (`outputs.confirmed`), `:95` (`txreward.confirmed`), `:104` (`orders.confirmed`), `:140` (`ordercancel.confirmed`), `:197` (`tokens.confirmed`), `:441` (`anchor.confirmed`); `ContractStoreBase.java:583,601,611` (`contract*.confirmed`); `OrderPostgreSQLFullBlockStore.java:56` (`orderresult.confirmed`); `matching` has no owner link (`PostgreSQLFullBlockStore.java:149`) | Added R18 and Appendix A.6: every Include table has an explicit owner/position predicate on `ancestry(C)` at `<= C.cl`, canonical `spent`/`spenderblockhash`/`claimed`/`burn`/lifecycle values, mutable flags excluded from leaves, and unconfirmed/orphan/side-branch/above-`C.cl` rows excluded. Planned additive `matching.blockhash`/`chainlength` (alongside `blocks.slot`) gives `matching` an R18 position. R15 window applies after R18. §16.3 adds the unconfirmed/side-branch/mutable-flag matrix and two-store parity. Appendix A.2/A.6, `coverage-manifest.md`, and the A.4 window notes updated. |
+
+Checks run for the sixth pass:
+
+- Normative rules R1-R18 each appear once; R18 (state-at-C predicate) added.
+- Appendix A.6 has one predicate row per Include table (27 tables) and defines
+  `ancestry(C)`; every R15 windowed row is evaluated after R18.
+- Node-local services `casper`, `attestation`, `duty` and the `pos`
+  `slotsight_`/`usedslot_` prefixes appear in no root window; `pos` bridge
+  prefixes remain Include under R18.
+- Class counts: tables 4 Derived + 27 Include + 16 Node-local = 47; services
+  4 Derived + 25 Include + 5 Node-local + 1 Mixed (`pos`) = 35.
+- Mutable flags (`blocks.confirmed`/`solid`, `outputs.confirmed`,
+  `txreward.confirmed`, table `confirmed` columns) are excluded in A.2 and
+  absent from included columns; `spent`/`spenderblockhash`/`claimed` are
+  canonical at `C`.
+- `cleanup-inventory.md` B7/B7a/B8/B8a/B8b/B8c/B14 are node-local exceptions;
+  B18/B19 added for duty guard and `attestation_votes`; B7/B15 still bound
+  Include rows by R18+R15.

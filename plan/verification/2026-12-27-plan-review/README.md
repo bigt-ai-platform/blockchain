@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third and fourth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through sixth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -11,7 +11,7 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   (2026-12-27, "docs(plan): harden snapshot sync and era-rebase design").
 - Plan revision commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
-  The third and fourth review passes (2026-12-28) edit only
+  The third through sixth review passes (2026-12-28) edit only
   plan/verification documents on top of this commit and re-check the code
   facts in this tree.
 - Review document baseline commit: `3dfe8182695c6af10a53a57fbffad404bc8c8e7b`
@@ -137,8 +137,8 @@ and `latest-review-findings.md`:
 - `coverage-manifest.md`: generated per-table/per-service column and key
   manifest with completeness check (0 unclassified, 0 duplicates).
 - `cleanup-inventory.md`: cleanup/retention path inventory.
-- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- and fourth-pass checks.
-- `latest-review-findings.md`: latest review findings and dispositions (third and fourth passes).
+- `acceptance-checks.md`: acceptance criteria AC1-AC10 plus third- through sixth-pass checks.
+- `latest-review-findings.md`: latest review findings and dispositions (third through sixth passes).
 
 ## Fourth review pass facts (2026-12-28)
 
@@ -188,3 +188,76 @@ All ten findings from the fourth review are dispositioned in plan §16.5 and
    `A -> C`; `C == A` only, `C != A` refused.
 10. QC bitmap is LSB-first with signature order by validator index; §4.1
     defines the exact mapping and rejects non-canonical encodings.
+
+## Fifth review pass facts (2026-12-28)
+
+Re-checked in the working tree on top of `4e6e3dad5`:
+
+| Fact | Evidence |
+|---|---|
+| `pruneEpochVotes` floor `finalizedEpoch - 1`, call with `parent.epoch` | `CasperService.java:2279-2287`, called `:7652` |
+| `pruneStaleEpochVotes` floor `currentEpoch - INACTIVITY_WINDOW_EPOCHS - 1` (= epoch-9), call with evaluation epoch | `CasperService.java:2297-2309`, called `:7441`; `INACTIVITY_WINDOW_EPOCHS = 8` at `:2908` |
+| Both call `pruneEquivocationState`, which deletes `casper` `eq_`/`ceq_` rows below the caller floor | `CasperService.java:2611-2634` (`deletePosStateByServiceKeyRange` at `:2622-2626`) |
+| `pruneLeakKeys` parses `owner_` by its value epoch and never deletes `leakburn_` rows | `SlotService.java:2436-2478` (`owner_` parse `:2465-2472`, key loop ends `:2476-2478`) |
+| `isEpochStartBeacon` decodes SlotData and catches every exception as `false` | `SlotService.java:679-696` |
+| `SlotDataCodec.decodeCompact` throws `PubkeyLookupException` on missing `ValidatorPubkeyIndex` | `SlotDataCodec.java:429-438` |
+| `BridgeValidatorSetCommitment` domain and flat `{pubkey, weight}` encoding, no `activationIndex` | `BridgeValidatorSetCommitment.java:23-24,97-120` |
+| `AncestryCheckpointIndex.Fold` carries cumulative `beacons`, `confirmed`, `confirmingBeacons`, `events` | `AncestryCheckpointIndex.java:68-72` |
+| `walkFacts`/`finalityOnAncestry` stop at `load(store, cursor)` `fold_` | `AncestryFold.java:443-449,552-562`; `CasperService.java:3270-3288` |
+| `SHA256("BIGT-SMT-EMPTY-V1")` golden constant | `1dbb21b7874475c45b1dc25b6e1fc31b3450160a8ff156dade8cd849dd4cfcfa` |
+
+### Fifth review pass resolutions
+
+All four findings from the fifth review are dispositioned in plan §16.6 and
+`latest-review-findings.md`:
+
+1. Persisted `casper` `eq_`/`ceq_` deletion is fixed at `E_chain(C) - W_epoch`
+   regardless of the caller; in-memory maps (`pruneEpochVotes`,
+   `pruneStaleEpochVotes`, `pruneCheckpointsBelow`) are node-local and
+   separate; Appendix B adds B8a/B8b/B8c and fixes B7; B15 adds block-keyed
+   `owner_`/`leakburn_` handling and the missing `leakburn_` deletion.
+2. Selector uses retained `blocks.slot`/validated SlotData and
+   `slot % slotsPerEpoch == 0`; `isEpochStartBeacon` is forbidden because it
+   turns missing pubkey/body state into `false`/`NONE`; missing state defers.
+3. R16 and Appendix A.5 define the exact validator-module SMT leaf encoding,
+   golden vector, empty root, and explicit separation from
+   `BridgeValidatorSetCommitment`.
+4. `brfact` is a windowed Include (A.4/B16); R17/§5.2 define the
+   `floor_<C>` `V|2` terminator record, `loadFloor`, and the reader path in
+   `walkFacts`/`AncestryFold.walk`/`finalityOnAncestry`; below-window reads
+   prune/defer deterministically.
+
+## Sixth review pass facts (2026-12-28)
+
+Re-checked in the working tree on top of `4e6e3dad5`:
+
+| Fact | Evidence |
+|---|---|
+| `casper` vote maps are first-seen gossip caches | `CasperService.java:1993-2002` (`vote_`/`src_`/`tgt_`/`beacon_`), `:2315-2331` (`eq_`), `:752` (`ckpt_`), `:2481-2520` (`ceq_`), `:5580-5595` (`jstate_`) |
+| `evotes_` persisted from node-local maps with local finality floor | `CasperService.java:2252-2272`, reload `:238-254` |
+| `attestation` is a gossip receive cache pruned by wall-clock slot | `CasperService.java:2691-2722`; `SlotService.java:2339-2355` |
+| `pos` `slotsight_` is a local proposal-sighting registry | `StakeService.java:4947-4970`; `SlotService.java:2303-2304`; bridge prefixes `L1CrosstangleHandler.java:80-88,439-487,657-699` |
+| `duty` is validator-local slashing protection | `ValidatorDutyService.java:215-295` (`proposed_slot`/`attested`), `:604-686` (`attestation_guard_*`), `:562,1217-1232` (`bridge_sidecar_*`) |
+| `attestation_votes` is a gossip LMD view | `GhostService.java:258-303` (delete on head change `:283`), reload `:219-255` |
+| Social tables are submission-time admission cache | `SocialGroupStore.java:38-44,86-190` |
+| `subtangle_permission` is HTTP-managed | `BaseDispatcherController.java:777,791`; `SubtanglePermissionService.java:25-40` |
+| Mutable local validation flags in Include tables | `PostgreSQLFullBlockStore.java:40-57` (`blocks.confirmed`/`solid`), `:60-84` (`outputs.confirmed`), `:95` (`txreward.confirmed`), `:104` (`orders.confirmed`), `:140` (`ordercancel.confirmed`), `:197` (`tokens.confirmed`), `:441` (`anchor.confirmed`); `ContractStoreBase.java:583,601,611` (`contract*.confirmed`); `OrderPostgreSQLFullBlockStore.java:56` (`orderresult.confirmed`) |
+| `matching` has no baseline block owner link | `PostgreSQLFullBlockStore.java:149` |
+
+### Sixth review pass resolutions
+
+All three findings from the sixth review are dispositioned in plan §16.7 and
+`latest-review-findings.md`:
+
+1. `casper` is Node-local (all prefixes), excluded from the root and A.4
+   window; import resets the cache and rebuilds derived prefixes from
+   canonical `lookback` entries; two-node/different-finality/gossip root
+   equality test added.
+2. `attestation`, `duty`, `pos` `slotsight_`/`usedslot_`, `attestation_votes`,
+   social and subtangle tables are Node-local; `pos` bridge prefixes remain
+   Include under R18. `duty` uses a per-validator out-of-band guard import and
+   fails closed; snapshots carry no guard/cache rows.
+3. R18 and Appendix A.6 add the state-at-C predicate (`ancestry(C)` at
+   `<= C.cl`, canonical spend/claim/burn/lifecycle, mutable flags excluded)
+   for every Include table and planned `matching.blockhash`/`chainlength`;
+   R15 windows apply after R18; manifest/cleanup/acceptance updated.
