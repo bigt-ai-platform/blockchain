@@ -244,8 +244,9 @@ pushed as an image, or applied to a running chain.
 
 ## Tests run
 
-All commands were run in `/home/jcui/git/blockchain` on `5dca0a651`
-(working tree clean at test time except this evidence file).
+Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
+follow-up commits listed in this file; each row states the scope it covered.
+The final full verify ran on code commit `18d612e8b`.
 
 | Command | Result |
 |---|---|
@@ -269,6 +270,7 @@ All commands were run in `/home/jcui/git/blockchain` on `5dca0a651`
 | `mvn -q -pl bigt-ai-core test -Dtest='P2PNodeSnapshotTransportTest,P2PNodeTest,StateTreeTest,StateRowsTest,SnapshotRecordsTest,SnapshotWireCodecTest'` | exit 0 (after correcting `StateRowsTest` to the canonical big-endian `i64` offsets and the `u32(1)` length prefix on the zero BigInteger) |
 | `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotP2PHandlerTest,SnapshotSyncServiceTest,SnapshotVoteCollectorTest,KafkaFloorOffsetMarkerTest,BlockServiceKafkaMarkerTest,SnapshotFloorTerminatorDerivationTest,KafkaRecordBoundTest,KafkaFloorReplayGuardTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotFloorAssemblerTest,SnapshotComputationTest,LookbackStateBuilderTest,ValidatorModuleBuilderTest,SnapshotImportCoordinatorTest'` | exit 0 |
 | `helper/check-layer-deps.sh` | exit 0 after P2P/Kafka/canonical follow-up |
+| `mvn -B verify` (final integrated run on `18d612e8b`) | exit 0, `BUILD SUCCESS`, 35:53 min, 758 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final3.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 

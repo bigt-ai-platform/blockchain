@@ -1,11 +1,22 @@
 command: mvn -B verify
+commit: 18d612e8b (working tree: evidence README/mvn-verify.exit/operator-handover only)
+started: 2026-12-28T20:54:35Z
+finished: 2026-12-28T21:30:30Z
+duration: 35:53 min
+exit: 0
+result: BUILD SUCCESS
+modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
+  l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
+test classes run: 758
+log: /tmp/mvn-verify-final3.log
+
+prior full run:
+command: mvn -B verify
 commit: 6f41ebd6a (working tree: evidence README only)
 started: 2026-12-28T18:56:26Z (approx)
 finished: 2026-12-28T20:42:17+01:00
 duration: 45:50 min
 exit: 0
 result: BUILD SUCCESS
-modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
-  l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
 test classes run: 753
 log: /tmp/mvn-verify-snapshot-final.log
