@@ -1,6 +1,6 @@
 # Plan review baseline: consensus state snapshots and history compaction
 
-Date: 2026-12-27, revised 2026-12-28 (third through thirteenth review passes).
+Date: 2026-12-27, revised 2026-12-28 (third through fourteenth review passes).
 Plan under review: `plan/consensus-state-snapshot-history-compaction.md`.
 Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 (itself reviewed at `3dfe81826`, 2026-12-23).
@@ -19,9 +19,11 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
 - Twelfth-pass commit: `22c902df1` (2026-12-28, "docs(plan): resolve twelfth
   snapshot review findings"), directly on top of `4e77ef96b` (eleventh-pass
   evidence). The twelfth pass is committed and not left working-tree-only.
-- Thirteenth-pass working tree: docs-only edits on top of `22c902df1`
-  (no thirteenth-pass commit hash is asserted in this tree). The plan and
-  verification artifacts are edited in place; no production code is changed.
+- Thirteenth-pass commit: `4f815fc1f` (2026-12-28, "docs(plan): resolve thirteenth
+  snapshot review findings"), directly on top of `22c902df1` (twelfth-pass
+  commit). The thirteenth pass is fully committed in `4f815fc1f` and NOT left
+  as a working-tree-only edit; the artifact hashes in its verification block
+  were recomputed from that commit and match.
 - Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
@@ -753,12 +755,16 @@ facts were re-checked in the same tree. All nine findings (2 High, 5 Medium,
    explicit Mixed per-prefix class/window table for `leak`/`pos`/`randao`/
    `withdraw`; A.8 consistency check (8) and §16.3 prefix-classification
    negative tests. New fixture C (`pos` service + five prefix entries) is
-   1184 bytes / `aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`;
-   fixtures A (432 bytes) and B (645 bytes) are unchanged (no service prefixes).
+   1184 bytes / `aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`
+   (superseded by the fourteenth pass: parent `pos` `prefixes` makes it 1260
+   bytes / `997ab9a5...4a3c`); fixtures A (432 bytes) and B (645 bytes) are
+   unchanged (no service prefixes).
 3. **`H|` derivation (Medium).** A.10 defines `highestFinalizedEpoch =
    checkpointEpoch` and finality flag `1` from `SnapshotFloor.flags` bit 0
    (bit 0 clear defers), plus agreement with `lookback:finality` when present;
-   any derived-field mismatch defers/corrupt; tests added.
+   any derived-field mismatch defers/corrupt; tests added. (Superseded by the
+   fourteenth pass: `highestFinalizedEpoch` is derived from `lookback:finality`
+   and is at most `checkpointEpoch - 1`; see the fourteenth-pass section.)
 4. **`snapabs` request cap (Medium).** A.11 raises the request cap to
    `snapshot.maxAbsRequestBytes = MAX_KEY_MATERIAL_BYTES + 4096 = 69,632`;
    `keyMaterialLen > 64 KiB` rejects code 3/4; R26/§4.2/§5.3/Phase 3c/§16.3 and
@@ -800,7 +806,7 @@ facts were re-checked in the same tree. All nine findings (2 High, 5 Medium,
 
 ### Thirteenth review pass verification
 
-Commands run on the thirteenth-pass working tree (docs-only changes on top of
+Commands run on the thirteenth-pass commit `4f815fc1f` (docs-only changes on top of
 `22c902df1`; no production code changed):
 
 - `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
@@ -813,12 +819,14 @@ Commands run on the thirteenth-pass working tree (docs-only changes on top of
   PASS`: R1-R27 unique; A.2 49 unique tables; A.3 36 unique services; A.8 92
   unique entries with non-empty namespace/module/domain; 86 A.8 service
   prefixes; fixtures A/B/C recomputed `432 / 2f78330d...1045`, `645 /
-  4dd0cc72...a0ddc`, `1184 / aefd0435...b1ba9`; stale-text checks clean;
+  4dd0cc72...a0ddc`, `1184 / aefd0435...b1ba9` (historical; the fourteenth pass
+  re-pins fixture C to 1260 / `997ab9a5...4a3c` after adding the parent `pos`
+  `prefixes` list); stale-text checks clean;
   Markdown table column counts consistent across plan, coverage, cleanup,
   acceptance, README and latest-review-findings (escaped `\|` handled).
 
-Artifact SHA-256 hashes (computed from the thirteenth-pass working tree; this
-README is not self-hashed):
+Artifact SHA-256 hashes (computed from the thirteenth-pass commit `4f815fc1f`;
+this README is not self-hashed):
 
 | Artifact | SHA-256 |
 |---|---|
@@ -828,7 +836,7 @@ README is not self-hashed):
 | `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `65a77a2a8db8462701ff1314cd1166c83279f90379473f04380fecf71b75e548` |
 | `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `a9c0c8bc022e314cbf1b36d452076002b7b1de6f44c5cf28962d9ebcdcca27ad` |
 
-Changed files in the thirteenth-pass working tree (relative to `22c902df1`;
+Changed files in the thirteenth-pass commit `4f815fc1f` (relative to `22c902df1`;
 unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
 are pre-existing and untouched):
 
@@ -843,5 +851,112 @@ Final thirteenth-pass status: **PASS** - all nine findings resolved in the
 plan and verification artifacts; consistency checks (R1-R27 unique, tables
 49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden fixtures
 A/B/C = 432/645/1184 bytes, markdown table columns) pass; plan remains
+design-only; unrelated working-tree changes (`helper/prod/*`, `layer0-server`
+genesis test) were preserved and are not part of this work.
+
+## Fourteenth review pass (2026-12-28)
+
+Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
+revision commit `4f815fc1f` plus the fourteenth-pass working-tree edits. Code
+facts were re-checked in the same tree. All four findings (2 High, 1 Medium,
+1 Low) are dispositioned in plan §16.15 and covered by §16.3 tests. This pass
+supersedes the thirteenth-pass `H|` derivation and the 1184-byte fixture C
+values.
+
+### Fourteenth review pass facts checked
+
+| Fact | Evidence |
+|---|---|
+| `epochBoundaryHash` returns the first reward beacon at/below `epoch * slotsPerEpoch`; a canonical checkpoint `C` has `C.cl <= checkpointEpoch * slotsPerEpoch` | `CasperService.java:988-1065` (`boundaryChainlength = epoch * slotsPerEpoch`; walk returns first `cl <= boundaryChainlength`) |
+| `finalityOnAncestry` caps its highest candidate at `(beaconChainlength - 1) / slotsPerEpoch`, so `lookback:finality.highestFinalizedEpoch <= checkpointEpoch - 1` for every canonical checkpoint `C` | `CasperService.java:3246-3250` (`lastBoundaryEpoch = (beaconChainlength - 1) / slotsPerEpoch`, `highestEpoch = min(chainEpoch, lastBoundaryEpoch)`) |
+| A.10 `H\|` derivation before this pass required `highestFinalizedEpoch == checkpointEpoch` and agreement with `lookback:finality`, which could never both hold | plan A.9 `lookback:finality` (`finalityOnAncestry(C.cl, E_chain(C))`) vs A.10 `H\|` paragraph before this pass |
+| `CoverageManifest.prefixes` layout implied kind-2 service entries carry their A.8 prefixes, while fixture C `pos` had all lists empty | plan A.13 layout comment vs fixture C before this pass; independent Python encoder: empty = 1184 bytes / `aefd043516...`, five sorted prefixes = 1260 bytes / `997ab9a5d686a4d9cb79016ca74113324d47e42b9c25e965e88a6add9bfc4a3c` |
+| A.8 `randao` labelled `withheld_` as "Node-local prefix" though it is Derived-recompute | plan A.8 `service:randao` row before this pass; A.3/A.4 `RandaoService` class |
+| Floor clearance wording allowed "explicit import rollback before `COMMITTED`" / "before `ACTIVE`" and B17 seeded `floor_<C>` in the staging transaction, contradicting the two-phase live-untouched rule | plan R17/A.10/§5.2/B17/B24 before this pass vs §5.1 steps 4/7 and A.10 protocol/crash matrix (`live untouched` pre-`COMMITTED`, step 5 completion transaction seeds `floor_<C>`) |
+| Thirteenth pass was committed as `4f815fc1f` on `22c902df1`; README/acceptance did not name it and acceptance omitted package/verify/`Overall: PASS` | `git log --oneline`; `git show 4f815fc1f:<artifact>` hashes match the README thirteenth-pass table; README baselines and acceptance-checks before this pass |
+
+### Fourteenth review pass resolutions
+
+1. **`H|` derivation from `lookback:finality` (High).** A.10 now derives
+   `H|` `highestFinalizedEpoch` from `lookback:finality.highestFinalizedEpoch`
+   (`finalityOnAncestry(C.cl, E_chain(C))`, at most `checkpointEpoch - 1`),
+   removes the `== checkpointEpoch` equality, requires `flags` bit 0 and
+   `finalityComplete == 1` for the finality flag, and defers on a
+   missing/unreadable/disagreeing leaf. §5.2 states the field semantics
+   (`highestFinalizedCheckpointHash` is the boundary hash for that epoch, not
+   necessarily `checkpointHash`); §16.3 adds the bound and agreement tests.
+2. **Coverage manifest `prefixes` rule and fixture C (High).** A.13 defines
+   kind-2 service `prefixes` as the A.8 `Key prefixes` sorted ascending UTF-8
+   (empty for table/prefix/synthetic and `none`) and requires equality with
+   the sorted suffix list of its kind-4 children; fixture C's parent `pos`
+   entry carries `["bridgeburn_","issuedlock_","issuedlockinfo_","slotsight_","usedslot_"]`
+   and is re-pinned to 1260 bytes /
+   `997ab9a5d686a4d9cb79016ca74113324d47e42b9c25e965e88a6add9bfc4a3c`.
+   Consistency check (8), §16.3 and `coverage-manifest.md` assert parent/child
+   prefix equality. A.8 `randao` labels become `A.3 (Derived-recompute
+   prefix)`/`A.7 (Include prefixes); A.3 (Derived-recompute prefix)`.
+3. **Floor clearance and seeding (Medium).** R17/R24/§5.2/A.10/B17/B24 state
+   that `floor`/`membership`/`mtree_<module>`/`hdranchain_<anchorChainlength>`/`floor_<C>`
+   are never cleared by a failed or discarded pre-`COMMITTED` import (staging
+   only is discarded; the existing floor stays authoritative), are replaced
+   (old `floor_<old>` terminator removed) only atomically on a strictly higher
+   verified floor, and are cleared only by operator full-DB reset; B17 seeds
+   `floor_<C>` in the atomic core-store completion transaction (A.10 step 5),
+   not staging; `ACTIVE` is only the transient completion marker. §16.3 adds
+   clearance and old-terminator removal tests; `cleanup-inventory.md` mirrors
+   B17/B24.
+4. **Thirteenth-pass evidence (Low).** README baselines and the thirteenth-pass
+   verification/hash/changed-files block now name commit `4f815fc1f` (hashes
+   verified to match that commit); acceptance-checks thirteenth section adds
+   `mvn -q -DskipTests package`, `mvn -B verify`, `helper/check-layer-deps.sh`
+   rows and `Overall: PASS`.
+
+### Fourteenth review pass verification
+
+Commands run on the fourteenth-pass working tree (docs-only changes on top of
+`4f815fc1f`; no production code changed):
+
+- `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
+- `mvn -q -DskipTests package` -> exit **0** (2 min 35 s, 2026-12-28).
+- `mvn -B verify` -> exit **0** (`BUILD SUCCESS`, all 8 modules, 41:12 min,
+  finished 2026-12-28T15:53:35+01:00; bigt-ai-servercore 13:19,
+  layer0-server 17:19, l1-order-server 07:27).
+- `git diff --check` on the plan and review artifacts -> exit **0**.
+- Independent Python doc/fixture check (`check_docs_14.py`) -> `ALL DOC CHECKS
+  PASS`: R1-R27 unique; A.2 49 unique tables; A.3 36 unique services; A.8 92
+  unique entries with non-empty namespace/module/domain; 86 A.8 service
+  prefixes; fixtures A/B/C recomputed `432 / 2f78330d...1045`, `645 /
+  4dd0cc72...a0ddc`, `1260 / 997ab9a5...4a3c`; current-rule stale-text checks
+  clean (floor clearance wording, B17 seeding transaction, `H|` derivation,
+  prefix list rule); Markdown table column counts consistent across plan,
+  coverage, cleanup, acceptance, README and latest-review-findings (escaped
+  `\|` handled).
+
+Artifact SHA-256 hashes (computed from the fourteenth-pass working tree; this
+README is not self-hashed):
+
+| Artifact | SHA-256 |
+|---|---|
+| `plan/consensus-state-snapshot-history-compaction.md` | `7ac6bde047aa0aa916f070471c5854833e0e387b3a3bb4a6eff63f9d1faa70e9` |
+| `plan/verification/2026-12-27-plan-review/coverage-manifest.md` | `fb66000129f953cd944e6de5cf7c57168ee1badd46f2aa294fc2d1e3e7bf82f9` |
+| `plan/verification/2026-12-27-plan-review/cleanup-inventory.md` | `c721e8c9362050c0ebc5c203cc31b95e1d8df71940be3b2164965b393d283be9` |
+| `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `b441f0dfd84fd0b05deded3f669581c48b36d0326cd4ebc2d4b19be07c09c7da` |
+| `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `cef722be7d708c1788e025bd6f22e1d3b7965c5b99812d58e6487f0b7cfd1fbe` |
+
+Changed files in the fourteenth-pass working tree (relative to `4f815fc1f`;
+unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
+are pre-existing and untouched):
+
+- `plan/consensus-state-snapshot-history-compaction.md`
+- `plan/verification/2026-12-27-plan-review/README.md`
+- `plan/verification/2026-12-27-plan-review/acceptance-checks.md`
+- `plan/verification/2026-12-27-plan-review/cleanup-inventory.md`
+- `plan/verification/2026-12-27-plan-review/coverage-manifest.md`
+- `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
+
+Final fourteenth-pass status: **PASS** - all four findings resolved in the
+plan and verification artifacts; consistency checks (R1-R27 unique, tables
+49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden fixtures
+A/B/C = 432/645/1260 bytes, markdown table columns) pass; plan remains
 design-only; unrelated working-tree changes (`helper/prod/*`, `layer0-server`
 genesis test) were preserved and are not part of this work.

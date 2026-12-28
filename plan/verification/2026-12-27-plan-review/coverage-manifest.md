@@ -35,15 +35,19 @@ fixture A is 432 bytes with `schemaVersion = 0x00010001` and
 `matching`, service `fee`, container `pos_state` with `keyColumns
 ["service","key"]`) is 645 bytes with digest
 `4dd0cc7230501963388adb873d140f0a09a548f52555abbc203600bf291a0ddc`; fixture C
-(Mixed service `pos` plus its five kind-4 prefix entries `pos/bridgeburn_`,
+(Mixed service `pos` with parent `prefixes
+["bridgeburn_","issuedlock_","issuedlockinfo_","slotsight_","usedslot_"]` plus
+its five kind-4 prefix entries `pos/bridgeburn_`,
 `pos/issuedlock_`, `pos/issuedlockinfo_` = Include/full-state and
-`pos/slotsight_`, `pos/usedslot_` = Node-local/not-in-root) is 1184 bytes with
+`pos/slotsight_`, `pos/usedslot_` = Node-local/not-in-root) is 1260 bytes with
 digest
-`aefd043516fcf81bfe23ae4b0f1926a0bac6d325c9e3804fedd2abf7417b1ba9`.
+`997ab9a5d686a4d9cb79016ca74113324d47e42b9c25e965e88a6add9bfc4a3c`.
 Every A.8 service prefix is also emitted as a canonical kind-4 `<service>/<prefix>`
 entry with a concrete non-Mixed class and non-mixed window policy, so the
 digest commits per-prefix classification of `leak`, `pos`, `randao` and
-`withdraw`.
+`withdraw`. Kind-2 service entries carry their A.8 `Key prefixes` sorted
+ascending UTF-8 in `prefixes` (empty when the A.8 cell is `none`); the list
+must equal the sorted suffix list of the service's kind-4 children.
 
 ## SQL tables (49)
 
@@ -257,6 +261,6 @@ service names derived from `pos_state` service constants and
 literal first arguments compare equal to the 36 names above (35 baseline +
 `snapfloor`); A.8 has 49 table + 36 service + 7 synthetic entries = 92 unique
 entries and no duplicates; the coverage-manifest byte fixtures (A 432, B 645,
-C 1184 bytes) and golden digests match A.13; every A.8 service prefix has
+C 1260 bytes) and golden digests match A.13; every A.8 service prefix has
 exactly one kind-4 entry (86 total) with a concrete non-Mixed class and
 non-mixed window policy.
