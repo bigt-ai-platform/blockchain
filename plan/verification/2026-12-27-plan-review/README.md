@@ -30,6 +30,12 @@ Review document: `plan/consensus-state-snapshot-history-compaction-review.md`
   `937eeb2c7` and NOT left as a working-tree-only edit; the artifact hashes in
   its verification block were recomputed from that commit and match. This
   README is updated in the follow-up evidence commit.
+- Fifteenth-pass resolve commit: `2c69e558c` (2026-12-28, "docs(plan): resolve
+  fifteenth snapshot review findings"), directly on top of `937eeb2c7`
+  (fourteenth-pass commit). The fifteenth pass is fully committed in
+  `2c69e558c` and NOT left as a working-tree-only edit; the artifact hashes in
+  its verification block were recomputed from that commit and match. This
+  README is updated in the follow-up evidence commit.
 - Plan revision baseline commit: `8ee328db3f9efda54f76fa1048f828af7e65d22b`
   (2026-12-27, "docs(plan): resolve snapshot compaction review blockers").
   The third through tenth review passes (2026-12-28) edit only
@@ -970,11 +976,11 @@ genesis test) were preserved and are not part of this work.
 ## Fifteenth review pass (2026-12-28)
 
 Review target: `plan/consensus-state-snapshot-history-compaction.md` at plan
-revision commit `937eeb2c7` plus the fifteenth-pass working-tree edits. Code
-and document facts were re-checked in the same tree. Both findings (1 Medium,
-1 Low) are dispositioned in plan §16.16. This pass changes only the review
-artifacts and the §16.15 row 3 mirror note; it changes no normative rule or
-plan semantics.
+revision commit `937eeb2c7` plus the fifteenth-pass edits (committed as
+`2c69e558c`). Code and document facts were re-checked in the same tree. Both
+findings (1 Medium, 1 Low) are dispositioned in plan §16.16. This pass changes
+only the review artifacts and the §16.15 row 3 mirror note; it changes no
+normative rule or plan semantics.
 
 ### Fifteenth review pass facts checked
 
@@ -1006,8 +1012,8 @@ plan semantics.
 
 ### Fifteenth review pass verification
 
-Commands run on the fifteenth-pass working tree (docs-only changes on top of
-`937eeb2c7`; no production code changed):
+Commands run on the fifteenth-pass commit `2c69e558c` (docs-only changes on
+top of `937eeb2c7`; no production code changed):
 
 - `helper/check-layer-deps.sh` -> exit **0** (`layer-dependency guard: OK`).
 - `mvn -q -DskipTests package` -> exit **0** (2 min 04 s, 2026-12-28).
@@ -1025,8 +1031,8 @@ Commands run on the fifteenth-pass working tree (docs-only changes on top of
   Markdown table column counts consistent across plan, coverage, cleanup,
   acceptance, README and latest-review-findings (escaped `\|` handled).
 
-Artifact SHA-256 hashes (computed from the fifteenth-pass working tree; this
-README is not self-hashed):
+Artifact SHA-256 hashes (computed from the fifteenth-pass commit `2c69e558c`;
+this README is not self-hashed):
 
 | Artifact | SHA-256 |
 |---|---|
@@ -1036,9 +1042,9 @@ README is not self-hashed):
 | `plan/verification/2026-12-27-plan-review/acceptance-checks.md` | `57bb81504f4bb3a19416f843b8924cd9c7398703cc89abd8c4633bed636a954c` |
 | `plan/verification/2026-12-27-plan-review/latest-review-findings.md` | `ccfc9bae189690cf6e76738f4bf1e2c93458d46ddee4196f15e4dcbcf5c84f5d` |
 
-Changed files in the fifteenth-pass working tree (relative to `937eeb2c7`;
-unrelated `helper/prod/*` and `GenesisHashToolTest.java` working-tree changes
-are pre-existing and untouched):
+Changed files in the fifteenth-pass commit `2c69e558c` (relative to
+`937eeb2c7`; unrelated `helper/prod/*` and `GenesisHashToolTest.java`
+working-tree changes are pre-existing and untouched):
 
 - `plan/consensus-state-snapshot-history-compaction.md`
 - `plan/verification/2026-12-27-plan-review/README.md`
@@ -1048,8 +1054,9 @@ are pre-existing and untouched):
 - `plan/verification/2026-12-27-plan-review/latest-review-findings.md`
 
 Final fifteenth-pass status: **PASS** - both findings resolved in the review
-artifacts (plan §16.15 row 3 and §16.16); consistency checks (R1-R27 unique,
-tables 49/49, services 36/36, A.8 entries 92/92, 86 service prefixes, golden
-fixtures A/B/C = 432/645/1260 bytes, markdown table columns) pass; plan
-remains design-only; unrelated working-tree changes (`helper/prod/*`,
-`layer0-server` genesis test) were preserved and are not part of this work.
+artifacts (plan §16.15 row 3 and §16.16; committed in `2c69e558c`);
+consistency checks (R1-R27 unique, tables 49/49, services 36/36, A.8 entries
+92/92, 86 service prefixes, golden fixtures A/B/C = 432/645/1260 bytes,
+markdown table columns) pass; plan remains design-only; unrelated
+working-tree changes (`helper/prod/*`, `layer0-server` genesis test) were
+preserved and are not part of this work.
