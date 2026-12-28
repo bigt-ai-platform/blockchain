@@ -1,0 +1,908 @@
+package net.bigtai.store;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotRecords;
+import net.bigtai.state.SnapshotRecords.FloorMembership;
+import net.bigtai.state.SnapshotRecords.FloorMembership.MembershipModule;
+import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
+import net.bigtai.state.SnapshotRecords.FloorMembershipImage.ImageLeaf;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
+import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
+import net.bigtai.state.SnapshotRecords.ImportJournal;
+import net.bigtai.state.SnapshotRecords.ImportJournal.StoreEntry;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
+import net.bigtai.state.SnapshotRecords.StagedRow;
+import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateSnapshotBuilder;
+import net.bigtai.state.StateTree;
+
+/**
+ * DB-free crash-matrix coverage of the R24/A.10 snapshot import coordinator
+ * using in-memory {@link SnapshotImportStore} and
+ * {@link SnapshotImportCoordinator.CoreJournal} implementations.
+ */
+class SnapshotImportCoordinatorTest {
+
+    // ------------------------------------------------------------------
+    // Fixture
+    // ------------------------------------------------------------------
+
+    private static final long CL = 5000L;
+    private static final long SLOT = 4000L;
+    private static final long EPOCH = 625L;
+    private static final long ANCHOR_CL = SnapshotConstants.expectedHeaderAnchorChainlength(CL);
+
+    private record Fixture(byte[] snapshotId, byte[] commitment, byte[] checkpointHash,
+            byte[] stateRoot, byte[] coverageDigest, SnapshotFloor floor,
+            FloorMembership membership, Map<String, FloorMembershipImage> images,
+            HeaderChainAnchor anchor, FloorTerminator terminator, List<StagedRow> rows) {
+    }
+
+    private static byte[] hash(int seed) {
+        byte[] out = new byte[32];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) (seed * 31 + i + 1);
+        }
+        return out;
+    }
+
+    private static Fixture fixture() {
+        byte[] keyBytes = new StateCodec.Writer().str("demo-key").toBytes();
+        byte[] leafValue = new byte[] { 9, 8, 7, 6 };
+        String domainTag = "pos_state:demo";
+        String moduleName = "core";
+        String namespace = StateSnapshotBuilder.namespaceForModule(moduleName);
+        byte[] keyMaterial = StateTree.keyMaterial(domainTag, keyBytes);
+        StateTree.Leaf leaf = new StateTree.Leaf(keyMaterial, leafValue);
+        byte[] moduleRoot = StateTree.root(namespace, List.of(leaf));
+        byte[] keyHash = StateTree.keyHash(namespace, keyMaterial);
+        byte[] valueHash = StateTree.valueHash(leafValue);
+        byte[] keySetDigest = SnapshotRecords.keySetDigest(moduleName, 1L, List.of(keyHash));
+        ImageLeaf imageLeaf = new ImageLeaf(keyMaterial, valueHash);
+        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L, List.of(imageLeaf));
+        long imageBytes = FloorMembershipImage.encodedSize(image.leaves);
+
+        byte[] snapshotId = hash(5);
+        byte[] commitment = hash(6);
+        byte[] checkpointHash = hash(3);
+        byte[] coverageDigest = hash(7);
+        byte[] headerChainDigest = hash(8);
+        ModuleEntry module = new ModuleEntry(moduleName, 1L, moduleRoot, hash(21), 1L, 1L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(module));
+
+        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
+                hash(1), 7L, "bigt-test", hash(2), checkpointHash, CL, SLOT, EPOCH, stateRoot,
+                snapshotId, commitment, coverageDigest, List.of(module), ANCHOR_CL,
+                headerChainDigest, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+                SnapshotFloor.FLAG_VERIFIED);
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, CL,
+                List.of(new MembershipModule(moduleName, moduleRoot, 1L, imageBytes,
+                        keySetDigest)));
+        HeaderChainAnchor anchor = new HeaderChainAnchor(CL, checkpointHash, ANCHOR_CL,
+                headerChainDigest);
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(checkpointHash, CL, EPOCH, SLOT, EPOCH - 1, true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(stateRoot, snapshotId, commitment, coverageDigest));
+
+        byte[] keyBytes2 = new StateCodec.Writer().str("demo-key-2").toBytes();
+        List<StagedRow> rows = List.of(
+                new StagedRow(domainTag, keyBytes, leafValue),
+                new StagedRow(domainTag, keyBytes2, new byte[] { 1, 2, 3 }));
+
+        return new Fixture(snapshotId, commitment, checkpointHash, stateRoot, coverageDigest,
+                floor, membership, Map.of(moduleName, image), anchor, terminator, rows);
+    }
+
+    private static SnapshotFloor localFloor() {
+        byte[] root = hash(41);
+        ModuleEntry module = new ModuleEntry("core", 1L, root, SnapshotRecords.ZERO_HASH, 0L, 0L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(module));
+        return new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L, hash(1), 7L,
+                "bigt-test", hash(2), hash(3), CL, SLOT, EPOCH, stateRoot,
+                SnapshotRecords.ZERO_HASH, SnapshotRecords.ZERO_HASH, hash(7), List.of(module),
+                ANCHOR_CL, hash(8), SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                SnapshotFloor.FLAG_VERIFIED);
+    }
+
+    private static SnapshotImportCoordinator.ImportRequest request(Fixture f, String... storeNames) {
+        Map<String, List<StagedRow>> rows = new LinkedHashMap<>();
+        for (String name : storeNames) {
+            rows.put(name, f.rows());
+        }
+        return new SnapshotImportCoordinator.ImportRequest(f.snapshotId(), f.commitment(), CL,
+                SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), f.floor(), f.membership(),
+                f.images(), f.anchor(), f.terminator(), rows);
+    }
+
+    private static ImportJournal activeJournal(Fixture f, long chainlength, long slot, long epoch) {
+        return new ImportJournal(ImportJournal.PHASE_ACTIVE, f.snapshotId(), f.commitment(),
+                chainlength, slot, epoch, f.stateRoot(), f.coverageDigest(),
+                List.of(new StoreEntry("a-store", 0L, SnapshotRecords.stagedHash(List.of()))));
+    }
+
+    private static List<SnapshotImportStore> stores(SnapshotImportStore... stores) {
+        return Arrays.asList(stores);
+    }
+
+    // ------------------------------------------------------------------
+    // In-memory fakes
+    // ------------------------------------------------------------------
+
+    private static final class CrashError extends Error {
+        private static final long serialVersionUID = 1L;
+
+        CrashError(String message) {
+            super(message);
+        }
+    }
+
+    private static final class FakeStore implements SnapshotImportStore {
+        private final String name;
+        private final Map<String, Map<String, StagedRow>> staging = new LinkedHashMap<>();
+        private final Map<String, Map<String, Long>> ordinals = new LinkedHashMap<>();
+        private final Map<String, Map<String, byte[]>> live = new LinkedHashMap<>();
+        private AppliedMarker marker;
+        int swapCalls;
+        boolean crashAfterStage;
+        boolean crashBeforeSwap;
+        boolean crashInsideSwap;
+        boolean crashAfterSwapCommit;
+        boolean failStage;
+        final List<String> swapOrder;
+
+        FakeStore(String name, List<String> swapOrder) {
+            this.name = name;
+            this.swapOrder = swapOrder;
+        }
+
+        FakeStore(String name) {
+            this(name, new ArrayList<>());
+        }
+
+        @Override
+        public String storeName() {
+            return name;
+        }
+
+        @Override
+        public void stage(byte[] snapshotId, List<StagedRow> rows) throws BlockStoreException {
+            if (failStage) {
+                failStage = false;
+                throw new BlockStoreException("injected staging failure in " + name);
+            }
+            String sid = hex(snapshotId);
+            Map<String, StagedRow> map = staging.computeIfAbsent(sid, k -> new LinkedHashMap<>());
+            for (StagedRow row : rows) {
+                map.put(row.domain + "\0" + hex(row.leafKey), row);
+            }
+            recomputeOrdinals(sid);
+            if (crashAfterStage) {
+                crashAfterStage = false;
+                throw new CrashError("crash after staging " + name);
+            }
+        }
+
+        private void recomputeOrdinals(String sid) {
+            Map<String, Long> out = new LinkedHashMap<>();
+            Map<String, List<StagedRow>> byDomain = new LinkedHashMap<>();
+            for (StagedRow row : staging.getOrDefault(sid, Map.of()).values()) {
+                byDomain.computeIfAbsent(row.domain, k -> new ArrayList<>()).add(row);
+            }
+            for (Map.Entry<String, List<StagedRow>> e : byDomain.entrySet()) {
+                List<StagedRow> rows = e.getValue();
+                rows.sort((a, b) -> StateCodec.compareUnsigned(a.leafKey, b.leafKey));
+                for (int i = 0; i < rows.size(); i++) {
+                    out.put(rows.get(i).domain + "\0" + hex(rows.get(i).leafKey), (long) i);
+                }
+            }
+            ordinals.put(sid, out);
+        }
+
+        long rowOrdinal(byte[] snapshotId, String domain, byte[] leafKey) {
+            Map<String, Long> map = ordinals.get(hex(snapshotId));
+            if (map == null) {
+                return -1L;
+            }
+            Long v = map.get(domain + "\0" + hex(leafKey));
+            return v == null ? -1L : v;
+        }
+
+        @Override
+        public void swapStaged(byte[] snapshotId, byte[] checkpointHash,
+                long checkpointChainlength) throws BlockStoreException {
+            swapCalls++;
+            swapOrder.add(name);
+            if (crashBeforeSwap) {
+                crashBeforeSwap = false;
+                throw new CrashError("crash before swap " + name);
+            }
+            List<StagedRow> rows = stagedRows(hex(snapshotId));
+            Map<String, Map<String, byte[]>> nextLive = new LinkedHashMap<>();
+            for (Map.Entry<String, Map<String, byte[]>> e : live.entrySet()) {
+                nextLive.put(e.getKey(), new LinkedHashMap<>(e.getValue()));
+            }
+            Map<String, List<StagedRow>> byDomain = new LinkedHashMap<>();
+            for (StagedRow row : rows) {
+                byDomain.computeIfAbsent(row.domain, k -> new ArrayList<>()).add(row);
+            }
+            for (Map.Entry<String, List<StagedRow>> e : byDomain.entrySet()) {
+                Map<String, byte[]> domainRows = new LinkedHashMap<>();
+                for (StagedRow row : e.getValue()) {
+                    domainRows.put(hex(row.leafKey), row.leafValue.clone());
+                }
+                nextLive.put(e.getKey(), domainRows);
+            }
+            AppliedMarker nextMarker = new AppliedMarker(snapshotId, checkpointHash,
+                    checkpointChainlength);
+            if (crashInsideSwap) {
+                crashInsideSwap = false;
+                throw new CrashError("crash inside swap transaction " + name);
+            }
+            live.clear();
+            live.putAll(nextLive);
+            marker = nextMarker;
+            if (crashAfterSwapCommit) {
+                crashAfterSwapCommit = false;
+                throw new CrashError("crash after swap commit " + name);
+            }
+        }
+
+        @Override
+        public void discardStaging(byte[] snapshotId) {
+            staging.remove(hex(snapshotId));
+            ordinals.remove(hex(snapshotId));
+        }
+
+        @Override
+        public void discardOrphanStaging(byte[] snapshotIdOrNull) {
+            if (snapshotIdOrNull == null) {
+                staging.clear();
+                ordinals.clear();
+                return;
+            }
+            String keep = hex(snapshotIdOrNull);
+            staging.keySet().removeIf(k -> !k.equals(keep));
+            ordinals.keySet().removeIf(k -> !k.equals(keep));
+        }
+
+        @Override
+        public List<byte[]> listStagedSnapshotIds() {
+            List<byte[]> out = new ArrayList<>();
+            for (String sid : staging.keySet()) {
+                out.add(unhex(sid));
+            }
+            out.sort(StateCodec::compareUnsigned);
+            return out;
+        }
+
+        @Override
+        public List<StagedRow> readStaged(byte[] snapshotId) {
+            return stagedRows(hex(snapshotId));
+        }
+
+        private List<StagedRow> stagedRows(String sid) {
+            List<StagedRow> out = new ArrayList<>(staging.getOrDefault(sid, Map.of()).values());
+            out.sort((a, b) -> {
+                int d = StateCodec.compareUnsigned(
+                        a.domain.getBytes(StandardCharsets.UTF_8),
+                        b.domain.getBytes(StandardCharsets.UTF_8));
+                return d != 0 ? d : StateCodec.compareUnsigned(a.leafKey, b.leafKey);
+            });
+            return out;
+        }
+
+        @Override
+        public AppliedMarker readAppliedMarker() {
+            if (marker == null) {
+                return null;
+            }
+            return new AppliedMarker(marker.appliedSnapshotId, marker.appliedCheckpointHash,
+                    marker.appliedCheckpointChainlength);
+        }
+
+        @Override
+        public void writeAppliedMarker(byte[] snapshotId, byte[] checkpointHash,
+                long checkpointChainlength) {
+            marker = new AppliedMarker(snapshotId, checkpointHash, checkpointChainlength);
+        }
+
+        @Override
+        public void clearAppliedMarker() {
+            marker = null;
+        }
+
+        boolean hasStaging() {
+            return !staging.isEmpty();
+        }
+
+        int liveDomains() {
+            return live.size();
+        }
+
+        byte[] liveValue(String domain, byte[] leafKey) {
+            Map<String, byte[]> rows = live.get(domain);
+            return rows == null ? null : rows.get(hex(leafKey));
+        }
+    }
+
+    private static final class FakeCoreJournal
+            implements SnapshotImportCoordinator.CoreJournal {
+        ImportJournal journal;
+        SnapshotFloor floor;
+        SnapshotImportCoordinator.Completion lastCompletion;
+        int completionWrites;
+        int crashBeforeSavePhase = -1;
+        boolean crashBeforeCompletion;
+        boolean crashAfterCompletion;
+
+        @Override
+        public ImportJournal loadJournal() {
+            return journal;
+        }
+
+        @Override
+        public void saveJournal(ImportJournal journal) {
+            if (crashBeforeSavePhase == journal.phase) {
+                crashBeforeSavePhase = -1;
+                throw new CrashError("crash before saving journal phase " + journal.phase);
+            }
+            this.journal = journal;
+        }
+
+        @Override
+        public void clearJournal() {
+            journal = null;
+        }
+
+        @Override
+        public SnapshotFloor loadFloor() {
+            return floor;
+        }
+
+        @Override
+        public void writeCompletion(SnapshotImportCoordinator.Completion completion) {
+            if (crashBeforeCompletion) {
+                crashBeforeCompletion = false;
+                throw new CrashError("crash during completion transaction");
+            }
+            lastCompletion = completion;
+            floor = completion.floor();
+            journal = completion.activeJournal();
+            completionWrites++;
+            if (crashAfterCompletion) {
+                crashAfterCompletion = false;
+                throw new CrashError("crash after completion transaction commit");
+            }
+        }
+
+        void setActiveJournal(ImportJournal active) {
+            journal = active;
+        }
+    }
+
+    private static String hex(byte[] bytes) {
+        char[] out = new char[bytes.length * 2];
+        char[] digits = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = digits[v >>> 4];
+            out[i * 2 + 1] = digits[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static byte[] unhex(String s) {
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static SnapshotImportCoordinator coordinator(FakeCoreJournal core,
+            SnapshotImportStore... stores) {
+        return new SnapshotImportCoordinator(core, stores(stores));
+    }
+
+    private static void assertMarker(ImportJournal ignored, FakeStore store, Fixture f) {
+        SnapshotImportStore.AppliedMarker marker = store.readAppliedMarker();
+        assertNotNull(marker);
+        assertArrayEquals(f.snapshotId(), marker.appliedSnapshotId);
+        assertArrayEquals(f.checkpointHash(), marker.appliedCheckpointHash);
+        assertEquals(CL, marker.appliedCheckpointChainlength);
+    }
+
+    // ------------------------------------------------------------------
+    // Happy path and active completion marker
+    // ------------------------------------------------------------------
+
+    @Test
+    void importStagesCommitsSwapsAndCompletesInNameOrder() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        List<String> swapOrder = new ArrayList<>();
+        FakeStore z = new FakeStore("z-store", swapOrder);
+        FakeStore a = new FakeStore("a-store", swapOrder);
+        // Unsorted input order must be normalized to UTF-8 name order.
+        SnapshotImportCoordinator c = coordinator(core, z, a);
+
+        assertEquals(List.of("a-store", "z-store"),
+                c.stores().stream().map(SnapshotImportStore::storeName).toList());
+        // Pre-existing orphan staging from an older attempt is cleaned after completion.
+        byte[] oldSnapshot = hash(99);
+        a.stage(oldSnapshot, List.of(new StagedRow("pos_state:demo", new byte[] { 7 }, new byte[] { 8 })));
+
+        c.importSnapshot(request(f, "a-store", "z-store"));
+
+        assertEquals(List.of("a-store", "z-store"), swapOrder);
+        assertNull(core.journal);
+        assertEquals(1, core.completionWrites);
+        assertNotNull(core.floor);
+        assertArrayEquals(f.stateRoot(), core.lastCompletion.floor().stateRoot);
+        assertNotNull(core.lastCompletion.membership());
+        assertNotNull(core.lastCompletion.headerChainAnchor());
+        assertNotNull(core.lastCompletion.floorTerminator());
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, z, f);
+        assertFalse(a.hasStaging());
+        assertFalse(z.hasStaging());
+        assertNull(a.liveValue("pos_state:demo", new byte[] { 7 }));
+        assertArrayEquals(f.rows().get(0).leafValue,
+                a.liveValue("pos_state:demo", f.rows().get(0).leafKey));
+        assertArrayEquals(f.rows().get(0).leafValue,
+                z.liveValue("pos_state:demo", f.rows().get(0).leafKey));
+        assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
+    }
+
+    @Test
+    void activeCompletionMarkerIsLeftForRecoveryWhichClearsAndCleansStaging() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c = new SnapshotImportCoordinator(core, stores(a, b), true);
+
+        c.importSnapshot(request(f, "a-store", "b-store"));
+
+        assertNotNull(core.journal);
+        assertEquals(ImportJournal.PHASE_ACTIVE, core.journal.phase);
+        assertNotNull(core.floor);
+        assertTrue(a.hasStaging(), "staging is deleted only after completion cleanup");
+        assertTrue(b.hasStaging());
+        assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.CLEARED_ACTIVE_JOURNAL,
+                result.action());
+        assertNull(core.journal);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+    }
+
+    // ------------------------------------------------------------------
+    // Crash matrix
+    // ------------------------------------------------------------------
+
+    @Test
+    void crashBeforePreparedDuringStagingRecoversAsNoJournalOrphans() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        b.crashAfterStage = true;
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNull(core.journal, "no PREPARED journal was durable");
+        assertTrue(a.hasStaging());
+        assertTrue(b.hasStaging());
+        // Deterministic 0-based ordinal within (snapshot, store, domain) by leaf_key.
+        byte[] k0 = f.rows().get(0).leafKey;
+        byte[] k1 = f.rows().get(1).leafKey;
+        byte[] lower = StateCodec.compareUnsigned(k0, k1) <= 0 ? k0 : k1;
+        byte[] higher = lower == k0 ? k1 : k0;
+        assertEquals(0L, a.rowOrdinal(f.snapshotId(), "pos_state:demo", lower));
+        assertEquals(1L, a.rowOrdinal(f.snapshotId(), "pos_state:demo", higher));
+        assertNull(a.readAppliedMarker());
+        assertNull(b.readAppliedMarker());
+        assertEquals(0, a.liveDomains());
+        assertEquals(0, b.liveDomains());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.NO_JOURNAL_CLEANUP,
+                result.action());
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertNull(a.readAppliedMarker());
+        assertNull(b.readAppliedMarker());
+        assertEquals(0, a.swapCalls);
+        assertEquals(0, b.swapCalls);
+    }
+
+    @Test
+    void crashAfterPreparedBeforeCommittedDiscardsStagingAndClearsJournal() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.crashBeforeSavePhase = ImportJournal.PHASE_COMMITTED;
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNotNull(core.journal);
+        assertEquals(ImportJournal.PHASE_PREPARED, core.journal.phase);
+        assertEquals(2, core.journal.stores.size());
+        assertEquals("a-store", core.journal.stores.get(0).storeName);
+        assertEquals("b-store", core.journal.stores.get(1).storeName);
+        assertEquals(f.rows().size(), core.journal.stores.get(0).stagedRowCount);
+        assertArrayEquals(SnapshotRecords.stagedHash(a.readStaged(f.snapshotId())),
+                core.journal.stores.get(0).stagedHash);
+        assertTrue(c.refusesReadsWhileJournalPreparedOrCommitted());
+        assertEquals(0, a.liveDomains());
+        assertEquals(0, b.liveDomains());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.DISCARDED_PREPARED_IMPORT,
+                result.action());
+        assertNull(core.journal);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertEquals(0, a.swapCalls);
+        assertEquals(0, b.swapCalls);
+        assertNull(a.readAppliedMarker());
+        assertNull(b.readAppliedMarker());
+    }
+
+    @Test
+    void crashAfterCommittedBeforeAnySwapRollsForward() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        a.crashBeforeSwap = true;
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNotNull(core.journal);
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertTrue(c.refusesReadsWhileJournalPreparedOrCommitted());
+        assertNull(core.floor);
+        assertEquals(0, a.liveDomains());
+        assertEquals(0, b.liveDomains());
+        assertNull(a.readAppliedMarker());
+        assertNull(b.readAppliedMarker());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                result.action());
+        assertNull(core.journal);
+        assertNotNull(core.floor);
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+        assertEquals(1, a.liveDomains());
+        assertEquals(1, b.liveDomains());
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+    }
+
+    @Test
+    void midStoreSwapCrashRollsBackThatStoreAndRecoveryRerunsIt() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        a.crashInsideSwap = true;
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        // The store transaction rolled back atomically: live and marker unchanged.
+        assertEquals(0, a.liveDomains());
+        assertNull(a.readAppliedMarker());
+        assertEquals(0, b.liveDomains(), "later stores were not reached");
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                result.action());
+        assertNull(core.journal);
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+        assertEquals(1, a.liveDomains());
+        assertEquals(1, b.liveDomains());
+    }
+
+    @Test
+    void crashBetweenStoreSwapsSkipsAppliedStoreAndCompletesTheRest() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        b.crashBeforeSwap = true;
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertMarker(core.journal, a, f);
+        assertEquals(1, a.liveDomains());
+        assertNull(b.readAppliedMarker());
+        assertEquals(0, b.liveDomains());
+        int aSwapsBeforeRecovery = a.swapCalls;
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                result.action());
+        assertEquals(aSwapsBeforeRecovery, a.swapCalls,
+                "store whose marker already matches COMMITTED is not swapped again");
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+        assertEquals(1, b.liveDomains());
+        assertNull(core.journal);
+    }
+
+    @Test
+    void crashBeforeCompletionTransactionRollsForwardWithoutRepeatingSwaps() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.crashBeforeCompletion = true;
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+        assertNull(core.floor, "completion transaction rolled back before commit");
+        assertEquals(0, core.completionWrites);
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                result.action());
+        assertEquals(1, a.swapCalls);
+        assertEquals(1, b.swapCalls);
+        assertEquals(1, core.completionWrites);
+        assertNotNull(core.floor);
+        assertNull(core.journal);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+    }
+
+    @Test
+    void crashAfterCompletionJournalClearedRecoversAsNoJournalCleanup() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.crashAfterCompletion = true;
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNull(core.journal, "completion transaction cleared the journal");
+        assertNotNull(core.floor);
+        assertTrue(a.hasStaging(), "crash before post-completion staging cleanup");
+        assertTrue(b.hasStaging());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.NO_JOURNAL_CLEANUP,
+                result.action());
+        assertNotNull(core.floor);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+        assertEquals(1, core.completionWrites);
+    }
+
+    @Test
+    void crashAfterCompletionWithActiveMarkerRecoversByClearingMarker() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        core.crashAfterCompletion = true;
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        SnapshotImportCoordinator c = new SnapshotImportCoordinator(core, stores(a, b), true);
+
+        assertThrows(CrashError.class, () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNotNull(core.journal);
+        assertEquals(ImportJournal.PHASE_ACTIVE, core.journal.phase);
+        assertNotNull(core.floor);
+        assertTrue(a.hasStaging());
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.CLEARED_ACTIVE_JOURNAL,
+                result.action());
+        assertNull(core.journal);
+        assertNotNull(core.floor);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertMarker(core.journal, a, f);
+        assertMarker(core.journal, b, f);
+    }
+
+    @Test
+    void orphanStagingWithNoJournalIsDeletedEvenBesideOlderActiveMarker() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        SnapshotFloor local = localFloor();
+        core.floor = local;
+        core.setActiveJournal(new ImportJournal(ImportJournal.PHASE_ACTIVE,
+                local.snapshotId, local.snapshotCommitment, CL, SLOT, EPOCH, local.stateRoot,
+                local.stateCoverageDigest, List.of()));
+        // The ACTIVE marker described an older completed snapshot matching the
+        // floor; new orphan staging rows must not be masked by it.
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        byte[] orphanA = hash(70);
+        byte[] orphanB = hash(71);
+        a.stage(orphanA, List.of(new StagedRow("pos_state:demo", new byte[] { 1 }, new byte[] { 2 })));
+        b.stage(orphanB, List.of(new StagedRow("pos_state:demo", new byte[] { 3 }, new byte[] { 4 })));
+        a.writeAppliedMarker(hash(80), hash(81), 999L); // stale marker ahead of floor
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.CLEARED_ACTIVE_JOURNAL,
+                result.action());
+        assertNull(core.journal);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        // Markers reconciled to the local floor identity: ZERO snapshot id.
+        for (FakeStore store : List.of(a, b)) {
+            SnapshotImportStore.AppliedMarker marker = store.readAppliedMarker();
+            assertNotNull(marker);
+            assertArrayEquals(SnapshotRecords.ZERO_HASH, marker.appliedSnapshotId);
+            assertArrayEquals(core.floor.checkpointHash, marker.appliedCheckpointHash);
+            assertEquals(core.floor.checkpointChainlength, marker.appliedCheckpointChainlength);
+        }
+    }
+
+    @Test
+    void orphanStagingNoJournalNoFloorClearsStaleMarkers() throws Exception {
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        byte[] orphan = hash(72);
+        a.stage(orphan, List.of(new StagedRow("pos_state:demo", new byte[] { 1 }, new byte[] { 2 })));
+        a.writeAppliedMarker(hash(82), hash(83), 123L);
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.NO_JOURNAL_CLEANUP,
+                result.action());
+        assertFalse(a.hasStaging());
+        assertNull(a.readAppliedMarker());
+        assertNull(core.floor);
+    }
+
+    // ------------------------------------------------------------------
+    // ACTIVE marker matching/mismatching and read refusal helper
+    // ------------------------------------------------------------------
+
+    @Test
+    void activeMarkerMatchingFloorIsValidatedAndMismatchDefers() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        core.floor = f.floor();
+        core.setActiveJournal(activeJournal(f, CL, SLOT, EPOCH));
+        assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.CLEARED_ACTIVE_JOURNAL,
+                c.recover().action());
+        assertNull(core.journal);
+
+        // Mismatching slot: defer as corrupt, do not clear the marker.
+        core.setActiveJournal(activeJournal(f, CL, SLOT + 1, EPOCH));
+        assertThrows(BlockStoreException.class, c::refusesReadsWhileJournalPreparedOrCommitted);
+        assertThrows(BlockStoreException.class, c::recover);
+        assertNotNull(core.journal);
+        assertEquals(ImportJournal.PHASE_ACTIVE, core.journal.phase);
+
+        // ACTIVE without an authoritative floor also defers.
+        core.floor = null;
+        core.setActiveJournal(activeJournal(f, CL, SLOT, EPOCH));
+        assertThrows(BlockStoreException.class, c::recover);
+        assertNotNull(core.journal);
+    }
+
+    @Test
+    void refusesReadsWhileJournalPreparedOrCommittedHelper() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        SnapshotImportCoordinator c = coordinator(core, a);
+
+        assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
+        core.journal = new ImportJournal(ImportJournal.PHASE_PREPARED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), List.of());
+        assertTrue(c.refusesReadsWhileJournalPreparedOrCommitted());
+        core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(), List.of());
+        assertTrue(c.refusesReadsWhileJournalPreparedOrCommitted());
+        core.floor = f.floor();
+        core.journal = activeJournal(f, CL, SLOT, EPOCH);
+        assertFalse(c.refusesReadsWhileJournalPreparedOrCommitted());
+    }
+
+    // ------------------------------------------------------------------
+    // Local floor advance marker reconciliation
+    // ------------------------------------------------------------------
+
+    @Test
+    void localFloorAdvanceReconcilesAheadMarkersBackToCurrentFloor() throws Exception {
+        FakeCoreJournal core = new FakeCoreJournal();
+        SnapshotFloor local = localFloor();
+        core.floor = local;
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        a.writeAppliedMarker(hash(90), hash(91), CL); // stale imported marker
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        SnapshotImportCoordinator.RecoveryResult result = c.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.NO_JOURNAL_CLEANUP,
+                result.action());
+        for (FakeStore store : List.of(a, b)) {
+            SnapshotImportStore.AppliedMarker marker = store.readAppliedMarker();
+            assertNotNull(marker);
+            assertArrayEquals(SnapshotRecords.ZERO_HASH, marker.appliedSnapshotId);
+            assertArrayEquals(local.checkpointHash, marker.appliedCheckpointHash);
+            assertEquals(local.checkpointChainlength, marker.appliedCheckpointChainlength);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Failure before COMMITTED caught by the coordinator
+    // ------------------------------------------------------------------
+
+    @Test
+    void ordinaryPreCommittedFailureDiscardsStagingAndLeavesLiveUntouched() throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        FakeStore a = new FakeStore("a-store");
+        FakeStore b = new FakeStore("b-store");
+        b.failStage = true;
+        SnapshotImportCoordinator c = coordinator(core, a, b);
+
+        assertThrows(BlockStoreException.class,
+                () -> c.importSnapshot(request(f, "a-store", "b-store")));
+
+        assertNull(core.journal);
+        assertFalse(a.hasStaging());
+        assertFalse(b.hasStaging());
+        assertEquals(0, a.liveDomains());
+        assertEquals(0, b.liveDomains());
+        assertNull(a.readAppliedMarker());
+        assertNull(b.readAppliedMarker());
+        assertEquals(0, core.completionWrites);
+    }
+}

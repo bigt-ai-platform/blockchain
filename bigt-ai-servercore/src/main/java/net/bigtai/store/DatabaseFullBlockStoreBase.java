@@ -44,6 +44,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.OutputsMulti;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.SlotDataCodec;
 import net.bigtai.core.SpentBlockData;
 import net.bigtai.core.TXReward;
 import net.bigtai.core.Token;
@@ -148,8 +149,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	protected final String INSERT_BLOCKS_SQL = getInsert() + "  INTO blocks(hash,  height, block,  prevblockhash,"
 			+ "prevbranchblockhash,blocktype,  "
-			+ "chainlength, chainlengthlastupdate,  inserttime,  solid, confirmed  )"
-			+ " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ? ,  ?, ? )" + duplicateInsert();
+			+ "chainlength, chainlengthlastupdate,  inserttime,  solid, confirmed, slot  )"
+			+ " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ? ,  ?, ?, ? )" + duplicateInsert();
 
 	protected final String INSERT_OUTPUTS_SQL = getInsert()
 			+ " INTO outputs (hash, outputindex, coinvalue, scriptbytes, toaddress, addresstargetable,"
@@ -476,7 +477,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 
 	/* MATCHING EVENTS */
 	protected final String INSERT_MATCHING_EVENT_SQL = getInsert()
-			+ " INTO matching (txhash, tokenid, basetokenid, price, executedQuantity, inserttime) VALUES (?, ?, ?, ?, ?, ?)"
+			+ " INTO matching (txhash, tokenid, basetokenid, price, executedQuantity, inserttime, blockhash, chainlength)"
+			+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
 			+ duplicateInsert();
 	protected final String SELECT_MATCHING_EVENT = "SELECT txhash, tokenid,basetokenid,  price, executedQuantity, inserttime "
 			+ "FROM matching ";
@@ -715,6 +717,8 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 		// reset must drop it or a later test/replay reuses an outpoint the old
 		// chain already spent.
 		sqlStatements.add("DROP TABLE IF EXISTS spend_index");
+		sqlStatements.add("DROP TABLE IF EXISTS snapshot_staging");
+		sqlStatements.add("DROP TABLE IF EXISTS snapshot_apply_state");
 		return sqlStatements;
 	}
 
@@ -962,12 +966,32 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			s.setLong(j + 8, blockEvaluation.getInsertTime());
 			s.setLong(j + 9, blockEvaluation.getSolid());
 			s.setBoolean(j + 10, blockEvaluation.isConfirmed());
+			s.setLong(j + 11, headerSlotOf(block));
 
 			s.executeUpdate();
 			s.close();
 		} catch (SQLException e) {
 			if (!(e.getSQLState().equals(getDuplicateKeyErrorCode())))
 				throw e;
+		}
+	}
+
+	/**
+	 * Retained header slot for {@code blocks.slot} (R4/R27). A BEACON block
+	 * stores the signed SlotData slot (must be {@code >= 0}); every other
+	 * block type stores exactly {@code -1} and its body is never read. A
+	 * missing or unparseable BEACON slot also stores {@code -1}, which the
+	 * selector/root treats as missing state (defer), never as a valid slot.
+	 */
+	protected static long headerSlotOf(Block block) {
+		if (block == null || block.getBlockType() != BlockType.BLOCKTYPE_BEACON) {
+			return -1L;
+		}
+		try {
+			long slot = SlotDataCodec.slotOf(block);
+			return slot >= 0 ? slot : -1L;
+		} catch (Exception unparseableOrMissing) {
+			return -1L;
 		}
 	}
 
@@ -1029,6 +1053,27 @@ public abstract class DatabaseFullBlockStoreBase implements BlockStoreInterface 
 			throw new BlockStoreException(e);
 		}
 
+	}
+
+	/** R4/R27: retained {@code blocks.slot} header value, independent of a pruned body. */
+	@Override
+	public long getBlockSlot(Sha256Hash hash) throws BlockStoreException {
+		if (hash == null) {
+			return -1L;
+		}
+		try (PreparedStatement s = getConnection()
+				.prepareStatement("SELECT slot FROM blocks WHERE hash = ?")) {
+			s.setBytes(1, hash.getBytes());
+			try (ResultSet rs = s.executeQuery()) {
+				if (!rs.next()) {
+					return -1L;
+				}
+				long slot = rs.getLong(1);
+				return slot >= 0 ? slot : -1L;
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
 	}
 
 	@Override

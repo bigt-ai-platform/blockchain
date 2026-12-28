@@ -250,6 +250,61 @@ public abstract class NetworkParameters {
 	}
 
 	/**
+	 * R12: snapshot rule version. This is a protocol constant (2), not an
+	 * activation height or toggle: the rule set applies from genesis.
+	 */
+	public static final int SNAPSHOT_RULE_VERSION = 2;
+
+	public int getSnapshotRuleVersion() {
+		return SNAPSHOT_RULE_VERSION;
+	}
+
+	/**
+	 * R12/A.13: genesis-pinned 2592-byte ML-DSA-87 public key of the
+	 * module-set authority that signs the mandatory {@code
+	 * ModuleSelectionManifest}. Supplied at genesis through the
+	 * genesis/chain-parameter bundle (a parameter subclass setter); it has no
+	 * activation height and cannot change without a fresh genesis. The
+	 * private key is held out of band and never belongs in node config.
+	 *
+	 * <p>The default is the all-zero 2592-byte value so existing construction
+	 * paths compile and an unpinned chain still commits a stable value; a
+	 * chain that requires manifests must set the real genesis key and treat an
+	 * all-zero key as unconfigured.</p>
+	 */
+	protected byte[] moduleSetAuthorityPubkey =
+			new byte[net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES];
+
+	public byte[] getModuleSetAuthorityPubkey() {
+		return moduleSetAuthorityPubkey == null
+				? new byte[net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES]
+				: moduleSetAuthorityPubkey.clone();
+	}
+
+	public void setModuleSetAuthorityPubkey(byte[] pubkey) {
+		if (pubkey == null) {
+			throw new IllegalArgumentException("moduleSetAuthorityPubkey must not be null");
+		}
+		if (pubkey.length != net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES) {
+			throw new IllegalArgumentException("moduleSetAuthorityPubkey must be "
+					+ net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES
+					+ " bytes, got " + pubkey.length);
+		}
+		this.moduleSetAuthorityPubkey = pubkey.clone();
+	}
+
+	/** True when a non-zero genesis module-set authority key has been pinned. */
+	public boolean isModuleSetAuthorityPubkeyConfigured() {
+		byte[] key = getModuleSetAuthorityPubkey();
+		for (byte b : key) {
+			if (b != 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * VX-5 (2026-12-17 review): authorized CROSSTANGLE/LayerAnchor signer public
 	 * keys per L1 chain id, FIXED AT GENESIS. When non-empty for a chain, every
 	 * node derives the same authorized set from its parameters and the genesis
@@ -1312,6 +1367,9 @@ public abstract class NetworkParameters {
 		out.append(canonicalPart("MAX_REWARD_BLOCK_SIZE", MAX_REWARD_BLOCK_SIZE));
 		out.append(canonicalPart("CHAINLENGTH_CUTOFF", CHAINLENGTH_CUTOFF));
 		out.append(canonicalPart("FORWARD_BLOCK_HORIZON", FORWARD_BLOCK_HORIZON));
+		out.append(canonicalPart("snapshotRuleVersion", getSnapshotRuleVersion()));
+		out.append(canonicalPart("moduleSetAuthorityPubkey",
+				HEX.encode(getModuleSetAuthorityPubkey())));
 		return out.toString();
 	}
 
@@ -1338,7 +1396,8 @@ public abstract class NetworkParameters {
 				canonicalBridgeBootstrapStates());
 		groups.put("rule-activation-and-block-rules(hardeningChainlength,moneyFormatChainlength,"
 				+ "orderSettlementChain,orderPriceShift,allowedBlockTypes,addressHeaders,"
-				+ "spendableCoinbaseDepth,verificationFlags,protocolConstants)",
+				+ "spendableCoinbaseDepth,verificationFlags,protocolConstants,"
+				+ "snapshotRuleVersion,moduleSetAuthorityPubkey)",
 				canonicalRuleActivationAndBlockRules());
 		java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>(groups);
 		java.util.LinkedHashMap<String, byte[]> out = new java.util.LinkedHashMap<>();

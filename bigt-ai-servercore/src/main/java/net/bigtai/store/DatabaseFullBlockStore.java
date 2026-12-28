@@ -1977,6 +1977,18 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 				preparedStatement.setBigDecimal(4, new java.math.BigDecimal(match.getPrice()));
 				preparedStatement.setBigDecimal(5, new java.math.BigDecimal(match.getExecutedQuantity()));
 				preparedStatement.setLong(6, match.getInserttime());
+				// Additive R18 owner columns; NULL for legacy/direct inserts
+				// without a known confirming block.
+				if (match.getBlockhash() != null) {
+					preparedStatement.setBytes(7, match.getBlockhash());
+				} else {
+					preparedStatement.setNull(7, java.sql.Types.BINARY);
+				}
+				if (match.getChainlength() != null) {
+					preparedStatement.setLong(8, match.getChainlength());
+				} else {
+					preparedStatement.setNull(8, java.sql.Types.BIGINT);
+				}
 				preparedStatement.addBatch();
 			}
 			preparedStatement.executeBatch();

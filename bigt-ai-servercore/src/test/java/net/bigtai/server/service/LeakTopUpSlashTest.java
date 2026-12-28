@@ -501,12 +501,20 @@ class LeakTopUpSlashTest {
                     return blocks.get(arguments[0]);
                 case "getMaxConfirmedReward":
                     return null;
+                case "getParams":
+                    return params;
                 case "getRewardConfirmed":
                     // This fixture has no txreward rows; descent is parsed from
                     // the beacon headers, which is the same chain fact.
                     return false;
-                case "getRewardChainLength":
-                    return rewardChainlength((Block) blocks.get(arguments[0]));
+                case "getRewardChainLength": {
+                    Object target = arguments[0];
+                    if (target instanceof Block) {
+                        return rewardChainlength((Block) target);
+                    }
+                    return target instanceof Sha256Hash
+                            ? rewardChainlength(blocks.get(target)) : -1L;
+                }
                 case "getRewardConfirmedAtHeight": {
                     long requested = (Long) arguments[0];
                     for (Map.Entry<Sha256Hash, net.bigtai.core.BlockEvaluation> e

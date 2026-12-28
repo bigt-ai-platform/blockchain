@@ -53,6 +53,7 @@ import net.bigtai.core.TokenInfo;
 import net.bigtai.core.TokenType;
 import net.bigtai.core.TXReward;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
+import net.bigtai.state.SnapshotSelector;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionInput;
 import net.bigtai.core.TransactionOutPoint;
@@ -2027,6 +2028,17 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			if (sd == null) {
 				return false;
 			}
+			// R12: only an epoch-start boundary beacon may carry a non-zero
+			// snapshotCommitment. For a newly validated beacon the exact slot
+			// is the signed SlotData slot (also what populates the retained
+			// blocks.slot column at admission); there is no pruned-body
+			// ambiguity here. When the slot is unavailable the pure rule
+			// defers, and historical pruned beacons are not revalidated on
+			// this path (the selector uses retained blocks.slot/snapfloor).
+			if (!SnapshotSelector.beaconCommitmentAllowed(sd.getSlot(),
+					networkParameters.getSlotsPerEpoch(), sd.hasNonZeroSnapshotCommitment())) {
+				return false;
+			}
 			// C2: no stored reward parent -> the election set cannot be derived
 			// on this node yet. Defer (false is not cached) instead of using a
 			// fallback set that is not the beacon's own chain fact.
@@ -2107,6 +2119,9 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					&& net.bigtai.server.service.RandaoService.verifyProposerReveal(
 							expectedProposer, sd, store)
 					&& verifyEmbeddedAttestations(block, sd, store);
+		} catch (SnapshotSelector.DeferredSelectionException e) {
+			// Missing retained slot is defer/retry (R5), never Invalid.
+			throw new TransientCheckException("beacon slot unavailable for snapshot commitment check", e);
 		} catch (TransientCheckException e) {
 			throw e;
 		} catch (Exception e) {

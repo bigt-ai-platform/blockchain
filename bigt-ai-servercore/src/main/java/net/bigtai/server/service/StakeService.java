@@ -1688,11 +1688,74 @@ public class StakeService {
         }
     }
 
+    /**
+     * B10/R7: the branch-rollback unwind deletes are the only non-time-based
+     * exception on full-state Include rows and must refuse to unwind a beacon
+     * at or below the finalized checkpoint C. The comparison uses the beacon's
+     * reward-chain position against the canonical finalized checkpoint's
+     * position; a missing/unreadable position is a defer (throw), never a
+     * guessed unwind.
+     */
+    private static void refuseUnwindAtOrBelowFinalized(Sha256Hash beaconHash, BlockStoreInterface store) {
+        if (beaconHash == null || store == null) {
+            return;
+        }
+        long beaconChainlength;
+        try {
+            beaconChainlength = store.getRewardChainLength(beaconHash);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "branch beacon chainlength is unreadable for unwound beacon " + beaconHash, e);
+        }
+        if (beaconChainlength < 0) {
+            // No reward-chain row: the beacon is not a canonical reward block
+            // (or its row is already gone), so it cannot be the finalized anchor.
+            return;
+        }
+        CasperService.Checkpoint finalized;
+        try {
+            finalized = new CasperService().getLastFinalizedCheckpoint(store);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized checkpoint is unreadable while unwinding beacon " + beaconHash, e);
+        }
+        if (finalized == null || finalized.getBlockHash() == null) {
+            // No confirmed reward / finalized checkpoint exists yet: nothing is final.
+            return;
+        }
+        long finalizedChainlength;
+        try {
+            finalizedChainlength = store.getRewardChainLength(finalized.getBlockHash());
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized checkpoint chainlength is unreadable for unwound beacon "
+                            + beaconHash, e);
+        }
+        if (finalizedChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized checkpoint chainlength is unavailable for unwound beacon "
+                            + beaconHash);
+        }
+        if (beaconChainlength <= finalizedChainlength) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "refusing to unwind branch beacon " + beaconHash + " at chainlength "
+                            + beaconChainlength + " at or below finalized checkpoint "
+                            + finalized.getBlockHash() + " chainlength " + finalizedChainlength);
+        }
+    }
+
     /** Drop every STAKE-confirmation branch record written by {@code beaconHash}. */
     public static void clearStakeConfirmationsForBeacon(Sha256Hash beaconHash, BlockStoreInterface store) {
         if (beaconHash == null || store == null) {
             return;
         }
+        refuseUnwindAtOrBelowFinalized(beaconHash, store);
         try {
             String suffix = ":" + beaconHash.toString();
             for (String key : store.getPosStateKeysByServicePrefix(STAKE_CONFIRMATION_SERVICE, "")) {
@@ -4078,6 +4141,7 @@ public class StakeService {
         if (beaconHash == null || store == null) {
             return;
         }
+        refuseUnwindAtOrBelowFinalized(beaconHash, store);
         String suffix = ":" + beaconHash.toString();
         for (String service : new String[] { SLASH_LEDGER_SERVICE, EXIT_LEDGER_SERVICE }) {
             try {
@@ -4109,6 +4173,7 @@ public class StakeService {
         if (beaconHash == null || store == null) {
             return;
         }
+        refuseUnwindAtOrBelowFinalized(beaconHash, store);
         String beaconHex = Utils.HEX.encode(beaconHash.getBytes());
         try {
             store.deletePosState(BranchFacts.SERVICE, BranchFacts.key(beaconHash));

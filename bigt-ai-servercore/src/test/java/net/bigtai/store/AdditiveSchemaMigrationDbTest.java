@@ -8,8 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashSet;
+import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -17,8 +21,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.Block;
+import net.bigtai.core.BlockEvaluation;
+import net.bigtai.core.BlockType;
+import net.bigtai.core.RewardInfo;
+import net.bigtai.core.SlotData;
+import net.bigtai.core.SlotDataCodec;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
+import net.bigtai.ordermatch.MatchResult;
 
 /**
  * Regression for the 2026-11-17 L0 upgrade: the slashing release added
@@ -137,6 +149,73 @@ public class AdditiveSchemaMigrationDbTest {
                 Assumptions.abort("no local PostgreSQL available - skipping");
                 throw new IllegalStateException("unreachable");
             }
+        }
+    }
+
+    @Test
+    public void phase1AdditiveColumnsAndSnapshotTablesMigrateAndSlotIsPopulated()
+            throws Exception {
+        // Simulate an existing database that predates the Phase 1 additive
+        // schema: drop the new columns/tables, then run the startup migration.
+        try (Statement s = conn.createStatement()) {
+            s.execute("ALTER TABLE blocks DROP COLUMN slot");
+            s.execute("ALTER TABLE matching DROP COLUMN blockhash");
+            s.execute("ALTER TABLE matching DROP COLUMN chainlength");
+            s.execute("DROP TABLE snapshot_staging");
+            s.execute("DROP TABLE snapshot_apply_state");
+        }
+        store.updateDatabse();
+        assertTrue(store.columnExists("blocks", "slot"));
+        assertTrue(store.columnExists("matching", "blockhash"));
+        assertTrue(store.columnExists("matching", "chainlength"));
+        assertTrue(store.tableExists("snapshot_staging"));
+        assertTrue(store.tableExists("snapshot_apply_state"));
+        store.updateDatabse(); // idempotent
+
+        Block genesis = UtilGeneseBlock.createGenesis(params);
+        Block beacon = Block.createBlock(params, genesis, genesis);
+        beacon.setBlockType(BlockType.BLOCKTYPE_BEACON);
+        RewardInfo reward = new RewardInfo();
+        reward.setChainlength(1L);
+        reward.setPrevRewardHash(genesis.getHash());
+        reward.setBlocks(new HashSet<>());
+        net.bigtai.core.Transaction rewardTx = new net.bigtai.core.Transaction(params);
+        rewardTx.setData(reward.toByteArray());
+        beacon.addTransaction(rewardTx);
+        beacon.addTransaction(SlotDataCodec.toTransaction(params,
+                new SlotData(4242L, 530L, 0L, genesis.getHash())));
+        store.putUpdateStoredBlock(beacon, BlockEvaluation.buildInitial(beacon));
+
+        Block nonBeacon = Block.createBlock(params, genesis, genesis);
+        nonBeacon.setBlockType(BlockType.BLOCKTYPE_TRANSFER);
+        nonBeacon.addTransaction(SlotDataCodec.toTransaction(params,
+                new SlotData(7L, 0L, 0L, genesis.getHash())));
+        store.putUpdateStoredBlock(nonBeacon, BlockEvaluation.buildInitial(nonBeacon));
+
+        try (PreparedStatement ps = conn.prepareStatement("SELECT slot FROM blocks WHERE hash = ?")) {
+            ps.setBytes(1, beacon.getHash().getBytes());
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(4242L, rs.getLong(1), "BEACON stores the signed SlotData slot");
+            }
+            ps.setBytes(1, nonBeacon.getHash().getBytes());
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals(-1L, rs.getLong(1), "non-BEACON stores exactly -1");
+            }
+        }
+
+        // Legacy/direct matching insert without an owner keeps null owner
+        // columns (columns are additive and nullable).
+        store.insertMatchingEvent(List.of(new MatchResult("tx-legacy", "tok", "base",
+                BigInteger.ONE, BigInteger.ONE, 1L)));
+        try (Statement s = conn.createStatement();
+                ResultSet rs = s.executeQuery(
+                        "SELECT blockhash, chainlength FROM matching WHERE txhash = 'tx-legacy'")) {
+            assertTrue(rs.next());
+            assertEquals(null, rs.getBytes(1));
+            assertEquals(0L, rs.getLong(2));
+            assertTrue(rs.wasNull());
         }
     }
 }

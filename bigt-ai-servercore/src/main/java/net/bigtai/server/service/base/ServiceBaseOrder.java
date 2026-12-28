@@ -227,6 +227,16 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 
 	public void addMatchingEvents(OrderMatchingResult orderMatchingResult, String transactionHash, long matchBlockTime,
 			BlockStoreInterface store) throws BlockStoreException {
+		addMatchingEvents(orderMatchingResult, transactionHash, matchBlockTime, null, null, store);
+	}
+
+	/**
+	 * Confirm-time matching write that also records the confirming block owner
+	 * for the additive {@code matching.blockhash}/{@code chainlength} columns
+	 * (R18/A.6). The owner is nullable for callers that do not know it.
+	 */
+	public void addMatchingEvents(OrderMatchingResult orderMatchingResult, String transactionHash, long matchBlockTime,
+			byte[] blockhash, Long chainlength, BlockStoreInterface store) throws BlockStoreException {
 		// collect the spend order volumes and ticker to write to database
 		List<MatchResult> matchResultList = new ArrayList<MatchResult>();
 		try {
@@ -236,6 +246,8 @@ public abstract class ServiceBaseOrder extends ServiceBase {
 						MatchResult f = new MatchResult(transactionHash, entry.getKey().getOrderToken(),
 								entry.getKey().getOrderBaseToken(), ((OrderBookEvents.Match) event).price,
 								((OrderBookEvents.Match) event).executedQuantity, matchBlockTime);
+						f.setBlockhash(blockhash);
+						f.setChainlength(chainlength);
 						matchResultList.add(f);
 
 					}

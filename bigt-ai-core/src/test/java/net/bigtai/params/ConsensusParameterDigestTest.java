@@ -1,8 +1,11 @@
 package net.bigtai.params;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -13,6 +16,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.core.BlockType;
+import net.bigtai.crypto.pq.PQConstants;
 
 /**
  * Phase 3: one canonical digest commits every consensus-critical parameter and
@@ -237,5 +241,32 @@ class ConsensusParameterDigestTest {
                 setAnchorChainPubKeys(Map.of("L0", List.of("a", "b")));
             }
         }.consensusDigest());
+    }
+
+    @Test
+    void snapshotRuleVersionAndModuleSetAuthorityKeyAreCommitted() {
+        assertEquals(2, NetworkParameters.SNAPSHOT_RULE_VERSION);
+        TestParams base = new TestParams();
+        assertEquals(2, base.getSnapshotRuleVersion());
+        assertEquals(PQConstants.ML_DSA_87_PUBKEY_BYTES,
+                base.getModuleSetAuthorityPubkey().length);
+        assertFalse(base.isModuleSetAuthorityPubkeyConfigured());
+
+        byte[] key = new byte[PQConstants.ML_DSA_87_PUBKEY_BYTES];
+        key[0] = 1;
+        TestParams withKey = new TestParams();
+        withKey.setModuleSetAuthorityPubkey(key);
+        assertArrayEquals(key, withKey.getModuleSetAuthorityPubkey());
+        assertTrue(withKey.isModuleSetAuthorityPubkeyConfigured());
+        assertNotEquals(base.consensusDigestHex(), withKey.consensusDigestHex(),
+                "moduleSetAuthorityPubkey must change the consensus digest");
+        assertChangesDigest("snapshotRuleVersion", new TestParams() {
+            @Override
+            public int getSnapshotRuleVersion() {
+                return 3;
+            }
+        });
+        assertThrows(IllegalArgumentException.class,
+                () -> base.setModuleSetAuthorityPubkey(new byte[10]));
     }
 }

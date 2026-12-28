@@ -20,6 +20,16 @@ public class MatchResult implements Serializable {
     private String tokenid;
     private String basetokenid;
     private long inserttime;
+    /**
+     * Confirming block owner for the additive {@code matching.blockhash}
+     * column (R18/A.6). Null for legacy/direct inserts that have no owner.
+     */
+    private byte[] blockhash;
+    /**
+     * Reward-chain position of the confirming block for the additive
+     * {@code matching.chainlength} column (R18/A.6). Null when unknown.
+     */
+    private Long chainlength;
 
 
     public MatchResult() {
@@ -86,6 +96,22 @@ public class MatchResult implements Serializable {
 
     public void setBasetokenid(String basetokenid) {
         this.basetokenid = basetokenid;
+    }
+
+    public byte[] getBlockhash() {
+        return blockhash;
+    }
+
+    public void setBlockhash(byte[] blockhash) {
+        this.blockhash = blockhash;
+    }
+
+    public Long getChainlength() {
+        return chainlength;
+    }
+
+    public void setChainlength(Long chainlength) {
+        this.chainlength = chainlength;
     }
 
     @Override

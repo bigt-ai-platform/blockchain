@@ -82,6 +82,18 @@ public final class SnapshotSelector {
     }
 
     /**
+     * R12 pure boundary-commitment rule: only an epoch-start beacon may carry
+     * a non-zero {@code snapshotCommitment}; every other beacon must carry
+     * ZERO_HASH. A missing retained slot (negative) is missing state and
+     * throws {@link DeferredSelectionException} instead of classifying the
+     * beacon as boundary/non-boundary.
+     */
+    public static boolean beaconCommitmentAllowed(long retainedBeaconSlot, long slotsPerEpoch,
+            boolean nonZeroCommitment) {
+        return isEpochStart(retainedBeaconSlot, slotsPerEpoch) || !nonZeroCommitment;
+    }
+
+    /**
      * Selects the committed checkpoint for a beacon. Returns null when the
      * beacon is not an epoch-start boundary or before the first finalized
      * epoch (the boundary-beacon commitment is then ZERO_HASH).

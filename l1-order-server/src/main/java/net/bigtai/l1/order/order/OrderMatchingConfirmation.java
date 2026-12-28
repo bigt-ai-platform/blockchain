@@ -63,7 +63,10 @@ public class OrderMatchingConfirmation implements OrderConfirmationExtension {
             }
             store.updateOrderSpent(result.getSpentOrders());
             store.updateOrderConfirmed(result.getRemainingOrders(), true);
-            base.addMatchingEvents(result, result.getOutputTx().getHashAsString(), block.getTimeSeconds(), store);
+            Long ownerChainlength = blockWrap.getBlockEvaluation() == null ? null
+                    : Long.valueOf(blockWrap.getBlockEvaluation().getChainlength());
+            base.addMatchingEvents(result, result.getOutputTx().getHashAsString(), block.getTimeSeconds(),
+                    block.getHash().getBytes(), ownerChainlength, store);
         } else {
             Set<OrderRecord> updateOrder = new HashSet<>(result.getSpentOrders());
             for (OrderRecord order : updateOrder) {

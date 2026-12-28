@@ -555,10 +555,73 @@ public final class AncestryFold {
             return null;
         }
         AncestryCheckpointIndex.Fold checkpoint = AncestryCheckpointIndex.load(store, cursor);
-        if (checkpoint == null) {
+        if (checkpoint != null) {
+            return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents);
+        }
+        AncestryCheckpointIndex.FloorTerminator floor =
+                AncestryCheckpointIndex.loadFloor(store, cursor);
+        if (floor == null) {
             return null;
         }
-        return fromCheckpoint(checkpoint, positionBound, params, anchor, includeFactEvents);
+        long slots = params != null ? params.getSlotsPerEpoch() : 0L;
+        if (slots <= 0) {
+            throw new TransientCheckException(
+                    "snapshot floor terminator requires slotsPerEpoch at " + cursor);
+        }
+        // R17/§5.2: a position bound below the floor's window boundary is a
+        // deterministic pruned/deferred result, never a silent partial fold.
+        long windowStart = floor.chainlength()
+                - net.bigtai.state.SnapshotConstants.wConfirmed(slots);
+        if (positionBound >= 0 && positionBound < windowStart) {
+            throw new PrunedAncestryException("position " + positionBound
+                    + " is below the snapshot floor window at " + cursor);
+        }
+        return fromFloor(floor, positionBound, params, anchor, includeFactEvents);
+    }
+
+    /**
+     * Rebuild a fold prefix from a verified floor terminator (R17): the
+     * windowed B|/C|/E| rows are filtered at the caller's position bound and
+     * the fold is complete at the floor checkpoint without reading pre-floor
+     * bodies or pre-window brfact rows.
+     */
+    static AncestryFold fromFloor(AncestryCheckpointIndex.FloorTerminator floor,
+            long positionBound, NetworkParameters params, Sha256Hash anchor,
+            boolean includeFactEvents) {
+        List<Beacon> beacons = new ArrayList<>();
+        Map<Sha256Hash, Long> confirmed = new HashMap<>();
+        Map<Sha256Hash, Sha256Hash> confirmingBeacons = new HashMap<>();
+        for (Beacon b : floor.beacons()) {
+            if (b != null && (positionBound < 0 || b.chainlength() <= positionBound)) {
+                beacons.add(b);
+            }
+        }
+        for (Map.Entry<Sha256Hash, Long> e : floor.confirmed().entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) {
+                continue;
+            }
+            if (positionBound < 0 || e.getValue() <= positionBound) {
+                confirmed.put(e.getKey(), e.getValue());
+                Sha256Hash cb = floor.confirmingBeacons().get(e.getKey());
+                if (cb != null) {
+                    confirmingBeacons.put(e.getKey(), cb);
+                }
+            }
+        }
+        List<BranchFacts.LifecycleFact> events = null;
+        if (includeFactEvents) {
+            events = new ArrayList<>();
+            for (AncestryCheckpointIndex.FoldEvent fe : floor.events()) {
+                if (fe == null || fe.blockHash() == null) {
+                    continue;
+                }
+                if (positionBound < 0 || fe.position() <= positionBound) {
+                    events.add(fe.toLifecycleFact());
+                }
+            }
+        }
+        beacons.sort(Comparator.comparingLong(Beacon::chainlength));
+        return new AncestryFold(beacons, confirmed, confirmingBeacons, events, true, params, anchor);
     }
 
     private static void mergePrefix(Map<Sha256Hash, Long> confirmed,

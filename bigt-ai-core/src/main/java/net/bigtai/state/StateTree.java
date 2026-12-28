@@ -386,6 +386,46 @@ public final class StateTree {
         return StateCodec.domainHash("BIGT-STATE-V1", w.toBytes());
     }
 
+    /**
+     * Rebuilds a module SMT root from precomputed key materials and value
+     * hashes (A.10 floor membership image verification): keyHash =
+     * SHA256(0x02 || namespaceHash || keyMaterial) and
+     * leafHash = SHA256(0x03 || keyHash || valueHash). Duplicate keyHash
+     * values fail closed.
+     */
+    public static byte[] rootFromKeyMaterialsAndValueHashes(String namespace,
+            List<byte[]> keyMaterials, List<byte[]> valueHashes) {
+        if (keyMaterials == null || valueHashes == null || keyMaterials.size() != valueHashes.size()) {
+            throw new StateCodec.MalformedEncodingException("key/value list mismatch");
+        }
+        if (keyMaterials.isEmpty()) {
+            return EMPTY_ROOT.clone();
+        }
+        List<Node> nodes = new ArrayList<>(keyMaterials.size());
+        for (int i = 0; i < keyMaterials.size(); i++) {
+            byte[] kh = keyHash(namespace, keyMaterials.get(i));
+            byte[] vh = valueHashes.get(i);
+            if (vh == null || vh.length != HASH_BYTES) {
+                throw new StateCodec.MalformedEncodingException("valueHash must be 32 bytes");
+            }
+            nodes.add(new Node(kh, leafHash(kh, vh)));
+        }
+        nodes.sort((a, b) -> StateCodec.compareUnsigned(a.keyHash, b.keyHash));
+        for (int i = 1; i < nodes.size(); i++) {
+            if (Arrays.equals(nodes.get(i - 1).keyHash, nodes.get(i).keyHash)) {
+                throw new StateCodec.MalformedEncodingException("duplicate keyHash "
+                        + HexFormat.of().formatHex(nodes.get(i).keyHash));
+            }
+        }
+        for (int bit = DEPTH - 1; bit >= 0; bit--) {
+            nodes = parent(nodes, bit);
+        }
+        if (nodes.size() != 1) {
+            throw new IllegalStateException("SMT did not converge to one root");
+        }
+        return nodes.get(0).hash;
+    }
+
     private static List<Node> sortedNodes(String namespace, List<Leaf> leaves) {
         List<Node> nodes = new ArrayList<>(leaves.size());
         for (Leaf leaf : leaves) {

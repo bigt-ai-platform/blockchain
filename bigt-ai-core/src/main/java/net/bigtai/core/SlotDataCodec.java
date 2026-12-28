@@ -18,7 +18,7 @@ public final class SlotDataCodec {
 
     public static final String CLASS_COMPACT = "SlotData2";
 
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
 
     private SlotDataCodec() {
     }
@@ -93,6 +93,7 @@ public final class SlotDataCodec {
         readHash(in); // parentHash
         readHash(in); // dagStateRoot
         readHash(in); // attestationRoot
+        readFixedHash(in); // snapshotCommitment (32-byte boundary commitment)
         int nRoots = in.readInt();
         if (nRoots < -1 || nRoots > 4096) {
             throw new IOException("compact SlotData root count is not canonical: " + nRoots);
@@ -256,6 +257,7 @@ public final class SlotDataCodec {
         copyHash(in, canonical, zeroed);
         copyHash(in, canonical, zeroed);
         copyHash(in, canonical, zeroed);
+        copyFixedHash(in, canonical, zeroed); // snapshotCommitment
         int nRoots = in.readInt();
         if (nRoots < -1 || nRoots > 4096) {
             throw new IOException("compact SlotData root count is not canonical: " + nRoots);
@@ -329,6 +331,13 @@ public final class SlotDataCodec {
         zeroed.write(b);
     }
 
+    private static void copyFixedHash(DataInputStream in, DataOutputStream canonical,
+            DataOutputStream zeroed) throws IOException {
+        byte[] b = readFixedHash(in);
+        canonical.write(b);
+        zeroed.write(b);
+    }
+
     private static void copyBytes(DataInputStream in, DataOutputStream canonical, DataOutputStream zeroed)
             throws IOException {
         byte[] value = readBytesStrict(in);
@@ -347,6 +356,7 @@ public final class SlotDataCodec {
         writeHash(out, sd.getParentHash());
         writeHash(out, sd.getDagStateRoot());
         writeHash(out, sd.getAttestationRoot());
+        writeFixedHash(out, sd.getSnapshotCommitment());
         Sha256Hash[] roots = sd.getAttestationRoots();
         out.writeInt(roots == null ? -1 : roots.length);
         if (roots != null) {
@@ -396,6 +406,7 @@ public final class SlotDataCodec {
         sd.setParentHash(readHash(in));
         sd.setDagStateRoot(readHash(in));
         sd.setAttestationRoot(readHash(in));
+        sd.setSnapshotCommitment(Sha256Hash.wrap(readFixedHash(in)));
         int nRoots = in.readInt();
         if (nRoots < -1) {
             throw new IOException("non-canonical compact SlotData root count: " + nRoots);
@@ -508,5 +519,20 @@ public final class SlotDataCodec {
         byte[] b = new byte[32];
         in.readFully(b);
         return Sha256Hash.wrap(b);
+    }
+
+    /**
+     * R12 boundary commitment is a fixed 32-byte field (ZERO_HASH when not a
+     * boundary beacon), not a nullable hash flag: every canonical frame
+     * carries exactly 32 bytes here.
+     */
+    private static void writeFixedHash(DataOutputStream out, Sha256Hash h) throws IOException {
+        out.write(h == null ? Sha256Hash.ZERO_HASH.getBytes() : h.getBytes());
+    }
+
+    private static byte[] readFixedHash(DataInputStream in) throws IOException {
+        byte[] b = new byte[32];
+        in.readFully(b);
+        return b;
     }
 }

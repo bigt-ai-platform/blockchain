@@ -256,6 +256,89 @@ public final class AncestryCheckpointIndex {
         }
     }
 
+    private static final String FLOOR_PREFIX = "floor_";
+
+    /**
+     * R17/§5.2 verified floor terminator record (distinct from a cumulative
+     * {@link Fold}; never treated as a fold by {@link #load}).
+     */
+    public record FloorTerminator(Sha256Hash checkpoint, long chainlength, long epoch, long slot,
+            long highestFinalizedEpoch, boolean finalityComplete, byte[] stateRoot,
+            byte[] snapshotId, byte[] snapshotCommitment, byte[] coverageDigest,
+            List<AncestryFold.Beacon> beacons, Map<Sha256Hash, Long> confirmed,
+            Map<Sha256Hash, Sha256Hash> confirmingBeacons, List<FoldEvent> events) {
+    }
+
+    /** State key {@code floor_<checkpointHashHex>}. */
+    public static String floorKey(Sha256Hash checkpoint) {
+        return FLOOR_PREFIX + Utils.HEX.encode(checkpoint.getBytes());
+    }
+
+    /**
+     * Loads the verified floor terminator seeded by a snapshot import (R17) at
+     * exactly {@code checkpoint}, or null when none exists. A missing record
+     * is not invented; a present but corrupt/mismatched record defers
+     * ({@link TransientCheckException}) and never falls back to a genesis walk
+     * over missing bodies.
+     */
+    public static FloorTerminator loadFloor(BlockStoreInterface store, Sha256Hash checkpoint) {
+        if (store == null || checkpoint == null) {
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = store.getPosState(SERVICE, floorKey(checkpoint));
+        } catch (UnsupportedOperationException ignored) {
+            return null;
+        } catch (Exception e) {
+            throw new TransientCheckException("floor terminator is unreadable at " + checkpoint, e);
+        }
+        if (raw == null) {
+            return null;
+        }
+        net.bigtai.state.SnapshotRecords.FloorTerminator parsed;
+        try {
+            parsed = net.bigtai.state.SnapshotRecords.FloorTerminator.fromBytes(raw);
+        } catch (RuntimeException e) {
+            throw new TransientCheckException("corrupt floor terminator at " + checkpoint, e);
+        }
+        if (!java.util.Arrays.equals(parsed.header.checkpointHash, checkpoint.getBytes())) {
+            throw new TransientCheckException("floor terminator checkpoint mismatch at " + checkpoint);
+        }
+        if (!parsed.header.finalityComplete) {
+            throw new TransientCheckException("floor terminator finality flag is not verified at "
+                    + checkpoint);
+        }
+        List<AncestryFold.Beacon> beacons = new ArrayList<>();
+        for (net.bigtai.state.SnapshotRecords.FloorTerminator.BeaconRow row : parsed.beacons) {
+            beacons.add(new AncestryFold.Beacon(Sha256Hash.wrap(row.beaconHash), row.chainlength,
+                    row.epoch, row.epochStart));
+        }
+        Map<Sha256Hash, Long> confirmed = new LinkedHashMap<>();
+        Map<Sha256Hash, Sha256Hash> confirmingBeacons = new LinkedHashMap<>();
+        for (net.bigtai.state.SnapshotRecords.FloorTerminator.ConfirmedRow row : parsed.confirmed) {
+            Sha256Hash block = Sha256Hash.wrap(row.blockHash);
+            if (confirmed.put(block, row.confirmingChainlength) != null) {
+                throw new TransientCheckException("duplicate floor terminator C| row " + block);
+            }
+            confirmingBeacons.put(block, Sha256Hash.wrap(row.confirmingBeacon));
+        }
+        List<FoldEvent> events = new ArrayList<>();
+        for (net.bigtai.state.SnapshotRecords.FloorTerminator.EventRow row : parsed.events) {
+            events.add(new FoldEvent(row.position, Sha256Hash.wrap(row.blockHash), row.kind,
+                    row.pubkey, row.amount, row.withdrawalCredentials, Sha256Hash.wrap(row.txHash),
+                    row.activation, row.evaluationEpoch, Sha256Hash.wrap(row.confirmingBeacon),
+                    row.bondOutputIndex, row.applied));
+        }
+        beacons.sort(java.util.Comparator.comparingLong(AncestryFold.Beacon::chainlength));
+        net.bigtai.state.SnapshotRecords.FloorTerminator.Header h = parsed.header;
+        net.bigtai.state.SnapshotRecords.FloorTerminator.DigestRow d = parsed.digest;
+        return new FloorTerminator(checkpoint, h.chainlength, h.epoch, h.slot,
+                h.highestFinalizedEpoch, h.finalityComplete, d.stateRoot, d.snapshotId,
+                d.snapshotCommitment, d.coverageDigest, beacons, confirmed, confirmingBeacons,
+                events);
+    }
+
     /** Load the checkpoint snapshot at exactly {@code beacon}, or null. */
     public static Fold load(BlockStoreInterface store, Sha256Hash beacon) {
         if (store == null || beacon == null) {

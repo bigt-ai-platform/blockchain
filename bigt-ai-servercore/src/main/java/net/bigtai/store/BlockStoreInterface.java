@@ -454,6 +454,29 @@ public interface BlockStoreInterface {
 	
 	void prunedHistoryUTXO(Long maxRewardblock) throws BlockStoreException;
 
+	/**
+	 * Retained header slot for a block row (R4/R27): the signed {@code SlotData}
+	 * slot for a BEACON, or {@code -1} when the row is absent, non-BEACON or its
+	 * slot is missing/unreadable. Implementations backed by the additive
+	 * {@code blocks.slot} column should override this so a pruned body still
+	 * yields the retained header value; the default derives it from the body.
+	 */
+	default long getBlockSlot(Sha256Hash hash) throws BlockStoreException {
+		if (hash == null) {
+			return -1L;
+		}
+		Block block = get(hash);
+		if (block == null) {
+			return -1L;
+		}
+		try {
+			long slot = net.bigtai.core.SlotDataCodec.slotOf(block);
+			return slot >= 0 ? slot : -1L;
+		} catch (Exception unparseableOrMissing) {
+			return -1L;
+		}
+	}
+
 	void prunedPriceTicker(Long timeInSeconds) throws BlockStoreException;
 
 	void prunedClosedOrders(Long timeInSeconds) throws BlockStoreException;

@@ -1,5 +1,6 @@
 package net.bigtai.server.service;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -37,6 +38,7 @@ class StakeActivationFactUnwindTest {
                 .thenReturn(Map.of(stakeHash + ":" + beacon2, new byte[] { 1 }));
         when(store.getPosState(eq(StakeService.STAKE_CONFIRMATION_SERVICE), eq(stakeHash)))
                 .thenReturn(null);
+        when(store.getRewardChainLength(any())).thenReturn(-1L);
 
         StakeService.clearStakeConfirmationsForBeacon(beacon1, store);
 
@@ -58,6 +60,7 @@ class StakeActivationFactUnwindTest {
                 .thenReturn(Map.of());
         when(store.getPosState(eq(StakeService.STAKE_CONFIRMATION_SERVICE), eq(stakeHash)))
                 .thenReturn(null);
+        when(store.getRewardChainLength(any())).thenReturn(-1L);
 
         StakeService.clearStakeConfirmationsForBeacon(beacon, store);
 

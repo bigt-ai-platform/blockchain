@@ -12,6 +12,13 @@ public class SlotData {
     private long proposerIndex;
     private Sha256Hash parentHash;
     private Sha256Hash dagStateRoot;
+    /**
+     * R12 boundary-beacon state-snapshot commitment (32 bytes). It is
+     * {@link Sha256Hash#ZERO_HASH} on every non-epoch-start beacon and a
+     * non-zero {@code SHA256("BIGT-FSS-COMMIT-V1" || snapshotBodyHash)} on an
+     * epoch-start boundary beacon once a finalized checkpoint can be selected.
+     */
+    private Sha256Hash snapshotCommitment = Sha256Hash.ZERO_HASH;
     private Sha256Hash[] attestationRoots;
     private long feePool;
     private byte[] proposerSignature;
@@ -46,6 +53,7 @@ public class SlotData {
             dos.write(parentHash != null ? parentHash.getBytes() : new byte[32]);
             dos.write(dagStateRoot != null ? dagStateRoot.getBytes() : new byte[32]);
             dos.write(attestationRoot != null ? attestationRoot.getBytes() : new byte[32]);
+            dos.write(getSnapshotCommitment().getBytes());
             if (proposerReveal == null) {
                 dos.writeInt(-1);
             } else {
@@ -76,6 +84,15 @@ public class SlotData {
     public void setParentHash(Sha256Hash h) { this.parentHash = h; }
     public Sha256Hash getDagStateRoot() { return dagStateRoot; }
     public void setDagStateRoot(Sha256Hash h) { this.dagStateRoot = h; }
+    public Sha256Hash getSnapshotCommitment() {
+        return snapshotCommitment == null ? Sha256Hash.ZERO_HASH : snapshotCommitment;
+    }
+    public void setSnapshotCommitment(Sha256Hash h) {
+        this.snapshotCommitment = h == null ? Sha256Hash.ZERO_HASH : h;
+    }
+    public boolean hasNonZeroSnapshotCommitment() {
+        return !Sha256Hash.ZERO_HASH.equals(getSnapshotCommitment());
+    }
     public Sha256Hash[] getAttestationRoots() { return attestationRoots; }
     public void setAttestationRoots(Sha256Hash[] a) { this.attestationRoots = a; }
 
@@ -105,6 +122,7 @@ public class SlotData {
         c.proposerIndex = proposerIndex;
         c.parentHash = parentHash;
         c.dagStateRoot = dagStateRoot;
+        c.snapshotCommitment = getSnapshotCommitment();
         c.attestationRoots = attestationRoots == null ? null : attestationRoots.clone();
         c.feePool = feePool;
         c.attestationRoot = attestationRoot;

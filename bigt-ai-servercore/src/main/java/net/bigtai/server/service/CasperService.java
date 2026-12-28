@@ -3276,6 +3276,18 @@ public class CasperService {
                     }
                     break;
                 }
+                // R17/§5.2: a verified floor terminator seeded by snapshot import
+                // terminates finality scanning at C without pre-floor bodies.
+                AncestryCheckpointIndex.FloorTerminator floor =
+                        AncestryCheckpointIndex.loadFloor(store, cursor);
+                if (floor != null) {
+                    scan.highestFinalizedEpoch = Math.max(scan.highestFinalizedEpoch,
+                            floor.highestFinalizedEpoch());
+                    if (!floor.finalityComplete()) {
+                        scan.complete = false;
+                    }
+                    break;
+                }
                 if (steps++ >= EVER_FINALIZED_MAX_STEPS) {
                     scan.complete = false; // cap hit with ancestry still uncovered
                     scan.truncatedAtCap = true;

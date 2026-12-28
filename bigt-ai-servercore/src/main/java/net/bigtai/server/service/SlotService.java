@@ -36,6 +36,7 @@ import net.bigtai.server.service.base.ServiceBaseConnect;
 import net.bigtai.server.service.base.ServiceBaseReward;
 import net.bigtai.server.service.base.SettlementReferences;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.state.SnapshotSelector;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.bigtai.utils.Json;
@@ -2285,27 +2286,20 @@ public class SlotService {
      * </ul>
      */
     private void prunePosState(BlockStoreInterface store) throws Exception {
+        long slotsPerEpoch = slotsPerEpoch();
+        net.bigtai.server.service.CasperService.Checkpoint fin =
+                casperService == null ? null : casperService.getLastFinalizedCheckpoint(store);
         long chainFloor = 0;
-        if (casperService != null) {
-            net.bigtai.server.service.CasperService.Checkpoint fin = casperService.getLastFinalizedCheckpoint(store);
-            if (fin != null) {
-                chainFloor = Math.max(0, fin.epoch - 1); // keep one epoch of slack
-            }
+        if (fin != null) {
+            chainFloor = Math.max(0, fin.getEpoch() - 1); // node-local casper lookback
         }
-        // Same read horizon as the attestation lookback (10 epochs > the
-        // CHAINLENGTH_CUTOFF reward walk), expressed in the key's own domain.
+        // Node-local caches (Appendix B B7/B7a): not in the root, keep the
+        // local lookback needed to serve consensus.
         long wallFloor = pruneFloor(getCurrentEpoch(), CasperService.ATTESTATION_LOOKBACK_EPOCHS);
-        // posvalidators: per-epoch active-validator snapshots (wall-clock epoch).
-        pruneEpochKeys(store, "posvalidators", "validators_", wallFloor);
-        // pos: per-slot used-slot bindings (proposal equivocation) + proposer-boost
-        // sighting registry (wall-clock slot); pruneSlotKeys maps a slot key to
-        // its epoch (slot / slotsPerEpoch), the same domain as wallFloor.
         pruneSlotKeys(store, "pos", "usedslot_", wallFloor);
         pruneSlotKeys(store, "pos", "slotsight_", wallFloor);
-        pruneSlotKeys(store, "slotmap", "beacon_", wallFloor);
-        // chainlen: one-confirmed-beacon-per-chainlength markers (cross-slot
-        // reward-height gate). Keyed by reward chainlength; pruneSlotKeys maps
-        // it to a chain epoch via chainlength / slotsPerEpoch, matching chainFloor.
+        // chainlen: Derived-recompute marker (one confirmed beacon per
+        // chainlength); prune against the node-local finalized floor.
         pruneSlotKeys(store, "chainlen", "cl_", chainFloor);
         // casper: per-epoch checkpoints below the floor (genesis is retained).
         pruneEpochKeys(store, "casper", "ckpt_", chainFloor);
@@ -2313,13 +2307,33 @@ public class SlotService {
         if (casperService != null) {
             casperService.pruneCheckpointsBelow(chainFloor);
         }
-        // withdraw: the recorded per-epoch release set (F-02) is a CHAIN epoch
-        // key and is only read by the confirm batch at/above finality.
-        pruneEpochKeys(store, net.bigtai.server.service.StakeService.WITHDRAW_SERVICE, "rel_", chainFloor);
-        // leak: the inactivity-leak application/owner/delta rows are CHAIN epoch
-        // keys. Once the epoch is below the finality floor it can no longer be
-        // reorged, so the revert record is dead weight.
-        pruneLeakKeys(store, chainFloor);
+
+        // R15/R7: every Include-row cleanup is bounded by the finalized
+        // checkpoint C's deterministic window, never by the wall clock or the
+        // confirmed tip. Missing headers/slots are kept (defer), never guessed.
+        if (fin != null && fin.getBlockHash() != null) {
+            long finalizedChainlength = store.getRewardChainLength(fin.getBlockHash());
+            if (finalizedChainlength > 0) {
+                long chainEpochFloor = fin.getEpoch() - SnapshotSelector.epochWindow();
+                long checkpointSlot = store.getBlockSlot(fin.getBlockHash());
+                if (checkpointSlot >= 0) {
+                    long slotEpochFloor = checkpointSlot / slotsPerEpoch
+                            - SnapshotSelector.epochWindow();
+                    // posvalidators: validators_<slotEpoch>_<boundaryBeacon>[_chain]
+                    pruneEpochKeys(store, "posvalidators", "validators_", slotEpochFloor);
+                    // slotmap: beacon_<slot>, slot >= C.slot - W_slot
+                    long slotFloor = checkpointSlot
+                            - SnapshotSelector.slotWindow(slotsPerEpoch);
+                    pruneSlotNumberKeys(store, "slotmap", "beacon_", slotFloor);
+                }
+                // withdraw epoch-keyed rel_/relb_/wep_ and leak epoch keys:
+                // epoch >= E_chain(C) - W_epoch.
+                pruneWithdrawEpochKeys(store, chainEpochFloor);
+                long confirmedBoundary = SnapshotSelector.confirmedWindowStart(
+                        finalizedChainlength, slotsPerEpoch);
+                pruneLeakKeys(store, chainEpochFloor, confirmedBoundary);
+            }
+        }
         // attestation: full signed attestations persisted per slot (chain-read).
         pruneAttestationKeys(store);
     }
@@ -2413,10 +2427,12 @@ public class SlotService {
     }
 
     /**
-     * Prunes the inactivity-leak side tables. {@code applied_epoch_<e>},
-     * {@code delta_<e>_<pubkey>}, {@code base_<e>} and {@code done_<e>_<pubkey>}
-     * carry the epoch in the key; {@code owner_<beacon>} carries it in the value
-     * (the epoch the beacon applied).
+     * Prunes the inactivity-leak side tables. Epoch-keyed rows use the R15
+     * chain-epoch window {@code E_chain(C) - W_epoch}; block-keyed
+     * {@code owner_<beacon>} and {@code leakburn_<blockHash>_<txHash>_<index>}
+     * rows use the referenced {@code blocks} header chainlength against
+     * {@code C.cl - W_confirmed}. A missing header/key is kept (defer), never
+     * guessed from the value.
      *
      * <p>C-1 (2026-12-04 review): {@code delta_} rows are NEVER pruned. The
      * chain-derived finality read ({@code CasperService.checkpointStakeSet})
@@ -2434,9 +2450,44 @@ public class SlotService {
      * retained, because a later retry must compute the same delta.
      */
     private void pruneLeakKeys(BlockStoreInterface store, long chainFloor) throws Exception {
+        // Legacy/test hook without a confirmed boundary: prune only epoch keys.
+        pruneLeakKeys(store, chainFloor, Long.MIN_VALUE);
+    }
+
+    private void pruneLeakKeys(BlockStoreInterface store, long epochFloor, long confirmedBoundary)
+            throws Exception {
         for (String key : store.getPosStateKeysByServicePrefix(CasperService.LEAK_SERVICE, "")) {
+            if (key == null) {
+                continue;
+            }
             if (key.startsWith("delta_")) {
                 continue; // C-1: still subtracted by every reachable anchor at/after its epoch
+            }
+            if (key.startsWith("pending_")) {
+                continue; // still owed: never pruned (Node-local marker, B21)
+            }
+            if (key.startsWith("owner_")) {
+                if (confirmedBoundary != Long.MIN_VALUE) {
+                    Long position = blockHeaderChainlength(store,
+                            key.substring("owner_".length()));
+                    if (position != null && position < confirmedBoundary) {
+                        store.deletePosState(CasperService.LEAK_SERVICE, key);
+                    }
+                }
+                continue;
+            }
+            if (key.startsWith("leakburn_")) {
+                if (confirmedBoundary != Long.MIN_VALUE) {
+                    String rest = key.substring("leakburn_".length());
+                    int sep = rest.indexOf('_');
+                    if (sep > 0) {
+                        Long position = blockHeaderChainlength(store, rest.substring(0, sep));
+                        if (position != null && position < confirmedBoundary) {
+                            store.deletePosState(CasperService.LEAK_SERVICE, key);
+                        }
+                    }
+                }
+                continue;
             }
             Long epoch = epochFromKey("applied_epoch_", key);
             if (epoch == null) {
@@ -2449,11 +2500,13 @@ public class SlotService {
                 epoch = epochFromKey("cover_", key);
             }
             if (epoch == null) {
-                epoch = epochFromKey("base_", key);
-                if (epoch != null
-                        && store.getPosState(CasperService.LEAK_SERVICE, "pending_" + epoch) != null) {
-                    continue; // still owed: its basis must survive until it applies
-                }
+                epoch = epochFromKey("leakb_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("revert_", key);
+            }
+            if (epoch == null) {
+                epoch = epochFromKey("brevert_", key);
             }
             if (epoch == null) {
                 epoch = epochFromKey("baseupto_", key);
@@ -2462,19 +2515,104 @@ public class SlotService {
                     continue;
                 }
             }
-            // `pending_` is deliberately NOT parsed here: never prune it.
-            if (epoch == null && key.startsWith("owner_")) {
-                byte[] value = store.getPosState(CasperService.LEAK_SERVICE, key);
-                if (value != null) {
-                    try {
-                        epoch = Long.parseLong(new String(value, java.nio.charset.StandardCharsets.UTF_8).trim());
-                    } catch (NumberFormatException ignored) {
-                        epoch = null;
-                    }
+            if (epoch == null) {
+                epoch = epochFromKey("base_", key);
+                if (epoch != null
+                        && store.getPosState(CasperService.LEAK_SERVICE, "pending_" + epoch) != null) {
+                    continue; // still owed: its basis must survive until it applies
                 }
             }
-            if (epoch != null && epoch < chainFloor) {
+            if (epoch != null && epoch < epochFloor) {
                 store.deletePosState(CasperService.LEAK_SERVICE, key);
+            }
+        }
+    }
+
+    /**
+     * Resolve the {@code blocks} header chainlength of a hash named in a leak
+     * key. Missing/unreadable headers return null so the row is kept (defer;
+     * R15/B15 never guesses a position).
+     */
+    private static Long blockHeaderChainlength(BlockStoreInterface store, String blockHashText) {
+        if (store == null || blockHashText == null || blockHashText.isEmpty()) {
+            return null;
+        }
+        try {
+            Sha256Hash hash = Sha256Hash.wrap(blockHashText);
+            net.bigtai.core.BlockEvaluation evaluation = store.getBlockEvaluationsByhashs(hash);
+            if (evaluation == null) {
+                return null;
+            }
+            long chainlength = evaluation.getChainlength();
+            return chainlength >= 0 ? chainlength : null;
+        } catch (Exception missingHeader) {
+            return null;
+        }
+    }
+
+    /**
+     * Prunes withdraw epoch-keyed rows ({@code rel_<epoch>},
+     * {@code relb_<beaconHash>_<epoch>}, {@code wep_<beaconHex>_<epoch>}) below
+     * the R15 chain-epoch window {@code E_chain(C) - W_epoch}. Block-keyed rows
+     * and the node-local {@code cursor} are not pruned here.
+     */
+    private void pruneWithdrawEpochKeys(BlockStoreInterface store, long epochFloor) throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(
+                net.bigtai.server.service.StakeService.WITHDRAW_SERVICE, "")) {
+            Long epoch = withdrawEpochFromKey(key);
+            if (epoch != null && epoch < epochFloor) {
+                store.deletePosState(net.bigtai.server.service.StakeService.WITHDRAW_SERVICE, key);
+            }
+        }
+    }
+
+    /**
+     * Leading epoch of an epoch-keyed withdraw row, or null for block-keyed /
+     * malformed keys (left alone). {@code rel_<epoch>} carries it after the
+     * prefix; {@code relb_<hash>_<epoch>} and {@code wep_<hex>_<epoch>} carry
+     * it as the final underscore-separated field.
+     */
+    static Long withdrawEpochFromKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        if (key.startsWith("rel_")) {
+            return epochFromKey("rel_", key);
+        }
+        if (key.startsWith("relb_") || key.startsWith("wep_")) {
+            int sep = key.lastIndexOf('_');
+            if (sep <= 0 || sep + 1 >= key.length()) {
+                return null;
+            }
+            String tail = key.substring(sep + 1);
+            for (int i = 0; i < tail.length(); i++) {
+                if (!Character.isDigit(tail.charAt(i))) {
+                    return null;
+                }
+            }
+            try {
+                return Long.parseLong(tail);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /** Deletes numeric slot-keyed rows {@code <prefix><slot>} with slot < floor. */
+    private void pruneSlotNumberKeys(BlockStoreInterface store, String service, String prefix, long floor)
+            throws Exception {
+        for (String key : store.getPosStateKeysByServicePrefix(service, prefix)) {
+            if (key == null || !key.startsWith(prefix)) {
+                continue;
+            }
+            try {
+                long slot = Long.parseLong(key.substring(prefix.length()));
+                if (slot < floor) {
+                    store.deletePosState(service, key);
+                }
+            } catch (NumberFormatException ignored) {
+                // non-numeric key — leave it
             }
         }
     }

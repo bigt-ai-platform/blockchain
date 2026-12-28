@@ -53,6 +53,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    solid bigint NOT NULL,\n"
             + "    inserttime bigint NOT NULL,\n"
             + "    confirmingbeacon BYTEA,\n"
+            // R4/R27 retained selector source: signed SlotData slot for BEACON,
+            // canonical -1 for every non-BEACON block.
+            + "    slot bigint NOT NULL DEFAULT -1,\n"
             + "     PRIMARY KEY (hash) \n" 
             + ") ";
 
@@ -154,6 +157,9 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    price __MONEY__ NOT NULL,\n"
             + "    executedQuantity __MONEY__ NOT NULL,\n" 
             + "    inserttime bigint NOT NULL,\n"
+            // R18/A.6 additive owner columns (nullable; populated at confirm).
+            + "    blockhash BYTEA,\n"
+            + "    chainlength bigint,\n"
             + "    PRIMARY KEY (id) \n" 
             + ")\n";
 
@@ -287,6 +293,27 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             + "    value BYTEA,\n"
             + "    service_key_md5 UUID NOT NULL,\n"
             + "    CONSTRAINT pos_state_unique UNIQUE (service_key_md5)\n"
+            + ")";
+
+    // Node-local snapshot import staging (A.10, R24). Created in every store
+    // implementing the import capability; never in the root or imported, never
+    // deleted by time cleanup.
+    private static final String CREATE_SNAPSHOT_STAGING_TABLE = "CREATE TABLE IF NOT EXISTS snapshot_staging (\n"
+            + "    snapshot_id BYTEA NOT NULL,\n"
+            + "    store_name VARCHAR(64) NOT NULL,\n"
+            + "    domain VARCHAR(64) NOT NULL,\n"
+            + "    row_ordinal BIGINT NOT NULL,\n"
+            + "    leaf_key BYTEA NOT NULL,\n"
+            + "    leaf_value BYTEA NOT NULL,\n"
+            + "    row_hash BYTEA NOT NULL,\n"
+            + "    PRIMARY KEY (snapshot_id, store_name, domain, leaf_key)\n"
+            + ")";
+
+    private static final String CREATE_SNAPSHOT_APPLY_STATE_TABLE = "CREATE TABLE IF NOT EXISTS snapshot_apply_state (\n"
+            + "    store_name VARCHAR(64) PRIMARY KEY,\n"
+            + "    applied_snapshot_id BYTEA NOT NULL,\n"
+            + "    applied_checkpoint_hash BYTEA NOT NULL,\n"
+            + "    applied_checkpoint_chainlength BIGINT NOT NULL\n"
             + ")";
 
     private static final String CREATE_ATTESTATION_VOTES_TABLE = "CREATE TABLE attestation_votes (\n"
@@ -567,6 +594,8 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         sqlStatements.add(CREATE_SPEND_INDEX_SPENDER_INDEX);
         sqlStatements.add(CREATE_ATTESTATION_VOTES_TABLE);
         sqlStatements.add(CREATE_POS_STATE_TABLE);
+        sqlStatements.add(CREATE_SNAPSHOT_STAGING_TABLE);
+        sqlStatements.add(CREATE_SNAPSHOT_APPLY_STATE_TABLE);
         sqlStatements.add(CREATE_BATCHBLOCK_TABLE);
         sqlStatements.add(CREATE_TRANSACTIONSTATUS_TABLE);
         sqlStatements.add(CREATE_SUBTANGLE_PERMISSION_TABLE);
@@ -626,6 +655,7 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
             dbupdateversion("08");
         }
         ensureContractTables();
+        ensureSnapshotTables();
         ensureOutputsUniqueIndex();
         ensureAdditiveColumns();
         ensureMoneyColumns();
@@ -708,6 +738,19 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
     }
 
     /**
+     * R24/A.10: create the Node-local snapshot staging and applied-marker
+     * tables on an existing database. Module stores share this
+     * {@code updateDatabse()} (Order/Contract call {@code super}), so the one
+     * hook provisions every store implementing snapshot import.
+     */
+    protected void ensureSnapshotTables() throws BlockStoreException, SQLException {
+        List<String> sqlStatements = new ArrayList<String>();
+        sqlStatements.add(CREATE_SNAPSHOT_STAGING_TABLE);
+        sqlStatements.add(CREATE_SNAPSHOT_APPLY_STATE_TABLE);
+        updateTables(sqlStatements);
+    }
+
+    /**
      * Additive-column migrations for a database created by an earlier release.
      *
      * <p>
@@ -728,6 +771,11 @@ public class PostgreSQLFullBlockStore extends DatabaseFullBlockStore {
         // idempotent re-reference (keep the earliest position) from a reorg
         // re-confirmation on the winning branch (take the new position).
         ensureColumn("blocks", "confirmingbeacon", "bytea");
+        ensureColumn("blocks", "slot", "bigint NOT NULL DEFAULT -1");
+        // R18/A.6 additive matching owner columns (nullable; confirm-time
+        // writes populate them, legacy rows stay NULL).
+        ensureColumn("matching", "blockhash", "bytea");
+        ensureColumn("matching", "chainlength", "bigint");
         ensureColumn("chainblockqueue", "parent", "bytea");
         ensureColumn("chainblockqueue", "source", "bytea");
         ensureColumn("chainblockqueue", "qpriority", "integer DEFAULT 1");
