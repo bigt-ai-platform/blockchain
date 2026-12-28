@@ -14,6 +14,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
 import net.bigtai.l1.ordermatch.OrderMatchL1ServerStart;
+import net.bigtai.server.service.ConsensusHistoryPreflight;
 
 /**
  * In-process L1-ORDER integration harness.
@@ -38,6 +39,11 @@ public abstract class L1OrderIntegrationTest extends AbstractServerIntegrationTe
         System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_PUB_PROPERTY, Utils.HEX.encode(genesisKey.getPubKey()));
         System.setProperty(UtilGeneseBlock.L1_BOOTSTRAP_SAT_PROPERTY, "33000000000");
         System.clearProperty(UtilGeneseBlock.L1_CARRYOVER_CSV_PROPERTY);
+        // The shared test database is reused across test classes; a pruning
+        // test can leave a blanked block body that the next Spring context's
+        // replay preflight would reject. The harness explicitly accepts the
+        // reduced audit (R10); production keeps the fail-closed default.
+        System.setProperty(ConsensusHistoryPreflight.PRUNE_DOWNGRADE_PROPERTY, "true");
     }
 
     @Override
