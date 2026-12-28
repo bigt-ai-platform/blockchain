@@ -12,6 +12,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.kafka.streams.kstream.ForeachAction;
 import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.ProcessorSupplier;
+import org.apache.kafka.streams.processor.api.Record;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.params.MainNetParams;
@@ -90,6 +94,16 @@ public class KafkaRecordBoundTest {
             action.apply(key, payload);
             return null;
         }).when(stream).foreach(any(ForeachAction.class));
+        doAnswer(invocation -> {
+            ProcessorSupplier<String, byte[], Void, Void> supplier = invocation.getArgument(0);
+            Processor<String, byte[], Void, Void> processor = supplier.get();
+            ProcessorContext<Void, Void> context = mock(ProcessorContext.class);
+            org.mockito.Mockito.when(context.recordMetadata())
+                    .thenReturn(java.util.Optional.empty());
+            processor.init(context);
+            processor.process(new Record<>(key, payload, 0L));
+            return null;
+        }).when(stream).process(any(ProcessorSupplier.class), any(String[].class));
         handler.process(stream);
     }
 }

@@ -381,6 +381,20 @@ public class BlockService {
 	 * Block byte[] bytes
 	 */
 	public Optional<Block> addConnectedFromKafka(byte[] key, byte[] bytes) {
+		return addConnectedFromKafka(key, bytes, -1, -1L);
+	}
+
+	/**
+	 * R9 Kafka offset-aware ingress. When the node-local
+	 * {@link net.bigtai.store.KafkaFloorOffsetMarker} is present and matches the
+	 * persisted floor, offsets at or below the recorded floor offset are skipped
+	 * (committed without storing) and offsets above it are processed normally.
+	 * When the marker is absent, malformed, mismatched, unbound, or the caller
+	 * supplies no partition/offset ({@code partition < 0}), behaviour falls back
+	 * to the existing chainlength-based {@code KafkaFloorReplayGuard}.
+	 */
+	public Optional<Block> addConnectedFromKafka(byte[] key, byte[] bytes, int partition,
+			long offset) {
 		try {
 			logger.debug("addConnectedFromKafka from sendkey:{}", Arrays.toString(key));
 			if (bytes == null)
@@ -392,10 +406,9 @@ public class BlockService {
 			BlockStoreInterface replayStore = null;
 			try {
 				replayStore = storeService.getStore();
-				long floor = net.bigtai.kafka.KafkaFloorReplayGuard.persistedFloor(replayStore);
-				if (net.bigtai.kafka.KafkaFloorReplayGuard.shouldSkip(block, floor)) {
-					logger.debug("addConnectedFromKafka skipping pre-floor block {} (chainlength {} below floor {})",
-							block.getHashAsString(), block.getLastMiningRewardBlock(), floor);
+				if (isPreFloorKafkaRecord(replayStore, block, partition, offset)) {
+					logger.debug("addConnectedFromKafka skipping pre-floor block {} (chainlength {}, partition {}, offset {})",
+							block.getHashAsString(), block.getLastMiningRewardBlock(), partition, offset);
 					return Optional.of(block);
 				}
 			} catch (Exception ignore) {
@@ -422,6 +435,37 @@ public class BlockService {
 			logger.debug("addConnectedFromKafka with sendkey:{}", Arrays.toString(key), e);
 			return Optional.empty();
 		}
+	}
+
+	/**
+	 * Deterministic pre-floor suppression combining the explicit Kafka
+	 * offset marker with the existing chainlength replay guard. The offset
+	 * marker is authoritative only when it validates against the persisted
+	 * {@code snapfloor/floor}; otherwise the chainlength guard is retained.
+	 */
+	static boolean isPreFloorKafkaRecord(BlockStoreInterface store, Block block,
+			int partition, long offset) throws BlockStoreException {
+		if (store == null || block == null) {
+			return false;
+		}
+		long floor = net.bigtai.kafka.KafkaFloorReplayGuard.persistedFloor(store);
+		net.bigtai.store.KafkaFloorOffsetMarker.Decision decision =
+				net.bigtai.store.KafkaFloorOffsetMarker.decide(store, partition, offset);
+		if (decision.direction()
+				== net.bigtai.store.KafkaFloorOffsetMarker.Direction.SKIP_PRE_FLOOR) {
+			return true;
+		}
+		if (net.bigtai.kafka.KafkaFloorReplayGuard.shouldSkip(block, floor)) {
+			return true;
+		}
+		net.bigtai.store.KafkaFloorOffsetMarker.Marker marker = decision.marker();
+		if (marker != null && marker.floorChainlength() > 0L) {
+			long chainlength = block.getLastMiningRewardBlock();
+			if (chainlength >= 0L && chainlength < marker.floorChainlength()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public Optional<Block> addConnectedFromGossip(Block block) {

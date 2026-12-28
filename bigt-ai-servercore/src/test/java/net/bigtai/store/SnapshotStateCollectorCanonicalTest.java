@@ -44,6 +44,10 @@ import net.bigtai.server.service.StakeService;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotRecords;
+import net.bigtai.state.SnapshotRecords.FloorMembership;
+import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
 import net.bigtai.store.SnapshotStateRowSource.Row;
@@ -433,6 +437,30 @@ class SnapshotStateCollectorCanonicalTest {
                 result.deferred().toString());
     }
 
+    @Test
+    void verifiedFloorFeeBaselineDefersInsteadOfFabricating() throws Exception {
+        Fixture f = new Fixture();
+        Block c = BranchFactTestSupport.beacon(f.params, f.genesis, f.genesis.getHash(),
+                10L, List.of());
+        addFeeTransaction(c, f.params, 1000L, 900L);
+        f.putBlock(c, 10L, 80L, true);
+        f.recordConfirmed(c, List.of());
+        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
+                h(120).getBytes(), 0L, "test", h(121).getBytes(), c.getHash().getBytes(),
+                10L, 80L, 1L, h(122).getBytes(), new byte[32], new byte[32], h(123).getBytes(),
+                List.of(), SnapshotConstants.expectedHeaderAnchorChainlength(10L, SLOTS),
+                h(124).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                SnapshotFloor.FLAG_VERIFIED);
+        f.pos.put("snapfloor/floor", floor.encode());
+        SnapshotStateCollector.CheckpointContext cp =
+                new SnapshotStateCollector.CheckpointContext(c.getHash(), 10L, 80L, 1L, SLOTS);
+        SnapshotFeeAccounting.Result result = SnapshotFeeAccounting.canonicalFeeAtC(
+                f.store, f.params, c.getHash(), cp);
+        assertTrue(result.deferred());
+        assertEquals("verified-floor-fee-baseline-unavailable", result.deferReason());
+        assertEquals(null, result.value());
+    }
+
 
     // ---------------------------------------------------------------
     // test block builders
@@ -806,6 +834,127 @@ class SnapshotStateCollectorCanonicalTest {
                 c.getHash().getBytes())));
     }
 
+    @Test
+    void leakBlockKeyedBoundaryChecksExcludeWrongOrFutureBoundaryAndDeferProcessingResult()
+            throws Exception {
+        Fixture f = new Fixture();
+        Block b0 = f.beacon(f.genesis, f.genesis, 10L, 80L, List.of());
+        f.recordConfirmed(b0, List.of());
+        Block b1 = f.beacon(b0, b0, 20L, 160L, List.of());
+        f.recordConfirmed(b1, List.of());
+        Block b2 = f.beacon(b1, b1, 30L, 240L, List.of());
+        f.recordConfirmed(b2, List.of());
+        Block c = f.beacon(b2, b2, 100L, 800L, List.of());
+        f.recordConfirmed(c, List.of());
+        String tx = h(125).toString();
+
+        // Canonical boundary rows still defer the leak-processing value; pending
+        // is excluded and nothing is fabricated.
+        List<Row> canonicalRows = List.of(
+                posRow("leak", "pending_1", new byte[] {1}),
+                posRow("leak", "leakb_1", b0.getHash().getBytes()),
+                posRow("leak", "owner_" + b0.getHash(), "1".getBytes(StandardCharsets.UTF_8)),
+                posRow("leak", "leakburn_" + b0.getHash() + "_" + tx + "_0", new byte[] {1}));
+        SnapshotStateCollector.Result canonical = collector(f, canonicalRows).collect(c.getHash());
+        List<StateTree.Leaf> stake = canonical.moduleLeaves().get("stake");
+        assertFalse(hasLeaf(stake, posLeaf("leak", "pending_1", new byte[] {1})));
+        assertFalse(hasLeaf(stake, posLeaf("leak", "leakb_1", b0.getHash().getBytes())));
+        assertFalse(hasLeaf(stake, posLeaf("leak", "owner_" + b0.getHash(),
+                "1".getBytes(StandardCharsets.UTF_8))));
+        assertTrue(String.join("\n", canonical.deferred())
+                        .contains("canonical-leak-processing-result-unavailable"),
+                canonical.deferred().toString());
+
+        // Wrong boundary for the epoch is excluded deterministically.
+        SnapshotStateCollector.Result wrongOwner = collector(f,
+                List.of(posRow("leak", "owner_" + b1.getHash(),
+                        "1".getBytes(StandardCharsets.UTF_8)))).collect(c.getHash());
+        assertFalse(hasLeaf(wrongOwner.moduleLeaves().get("stake"),
+                posLeaf("leak", "owner_" + b1.getHash(),
+                        "1".getBytes(StandardCharsets.UTF_8))));
+        assertTrue(wrongOwner.deferred().stream()
+                        .noneMatch(d -> d.contains("pos_state:leak")),
+                wrongOwner.deferred().toString());
+
+        SnapshotStateCollector.Result wrongLeakb = collector(f,
+                List.of(posRow("leak", "leakb_1", b1.getHash().getBytes())))
+                .collect(c.getHash());
+        assertFalse(hasLeaf(wrongLeakb.moduleLeaves().get("stake"),
+                posLeaf("leak", "leakb_1", b1.getHash().getBytes())));
+        assertTrue(wrongLeakb.deferred().stream()
+                        .noneMatch(d -> d.contains("pos_state:leak")),
+                wrongLeakb.deferred().toString());
+
+        // Epoch 2's canonical boundary is b1; its matched boundary still defers
+        // the processing result rather than being included.
+        SnapshotStateCollector.Result matched = collector(f,
+                List.of(posRow("leak", "leakb_2", b1.getHash().getBytes())))
+                .collect(c.getHash());
+        assertFalse(hasLeaf(matched.moduleLeaves().get("stake"),
+                posLeaf("leak", "leakb_2", b1.getHash().getBytes())));
+        assertTrue(String.join("\n", matched.deferred())
+                        .contains("canonical-leak-processing-result-unavailable"),
+                matched.deferred().toString());
+
+        // Epoch 12 has not crossed its (12+1)*8=104 boundary at C.cl=100, so no
+        // canonical processing result can exist at C.
+        SnapshotStateCollector.Result future = collector(f, List.of(
+                        posRow("leak", "leakb_12", b2.getHash().getBytes()),
+                        posRow("leak", "owner_" + b2.getHash(),
+                                "12".getBytes(StandardCharsets.UTF_8))))
+                .collect(c.getHash());
+        assertFalse(hasLeaf(future.moduleLeaves().get("stake"),
+                posLeaf("leak", "leakb_12", b2.getHash().getBytes())));
+        assertFalse(hasLeaf(future.moduleLeaves().get("stake"),
+                posLeaf("leak", "owner_" + b2.getHash(),
+                        "12".getBytes(StandardCharsets.UTF_8))));
+        assertTrue(future.deferred().stream().noneMatch(d -> d.contains("pos_state:leak")),
+                future.deferred().toString());
+    }
+
+    // ---------------------------------------------------------------
+    // slashout / slashprogress
+    // ---------------------------------------------------------------
+
+    private static String slashOutcomeValue(byte[] pubkey, Sha256Hash mint, Sha256Hash slashing) {
+        return "applied|" + hex(pubkey) + "|-|100|-|0|-1|false|true|-|100|10|true|-1|-1|77|-|-|"
+                + mint + "|" + slashing;
+    }
+
+    @Test
+    void slashOutcomeValueMustBindKeySlashBlockAndProgressShapeIsChecked() throws Exception {
+        Fixture f = new Fixture();
+        byte[] pub = h(130).getBytes();
+        Block slash = slashingBlock(f.params, f.genesis, pub, 15L, h(131).getBytes());
+        setActionFact(f, slash, actionFact('L', pub));
+        f.putBlock(slash, 20L, -1L, true);
+        Block c = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of(slash.getHash()));
+        f.recordConfirmed(c, List.of(slash));
+        Sha256Hash mint = h(132);
+        String goodKey = c.getHash() + "|" + slash.getHash();
+        String legacyKey = slash.getHash().toString();
+        String goodValue = slashOutcomeValue(pub, mint, slash.getHash());
+        String wrongValue = slashOutcomeValue(pub, mint, h(133));
+        List<Row> rows = List.of(
+                posRow("slashout", goodKey, goodValue.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashout", legacyKey, goodValue.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashout", goodKey, wrongValue.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashprogress", goodKey, "100|10|true".getBytes(
+                        StandardCharsets.UTF_8)));
+        SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+        List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+        assertTrue(hasLeaf(stake, posLeaf("slashout", goodKey,
+                        goodValue.getBytes(StandardCharsets.UTF_8))),
+                "matching slashout row included; deferred=" + r.deferred());
+        assertTrue(hasLeaf(stake, posLeaf("slashout", legacyKey,
+                        goodValue.getBytes(StandardCharsets.UTF_8))));
+        assertFalse(hasLeaf(stake, posLeaf("slashout", goodKey,
+                        wrongValue.getBytes(StandardCharsets.UTF_8))),
+                "value naming another slashing block is excluded");
+        assertTrue(hasLeaf(stake, posLeaf("slashprogress", goodKey,
+                        "100|10|true".getBytes(StandardCharsets.UTF_8))));
+    }
+
     // ---------------------------------------------------------------
     // vault
     // ---------------------------------------------------------------
@@ -901,11 +1050,60 @@ class SnapshotStateCollectorCanonicalTest {
         SnapshotStateCollector.Result dr = new SnapshotStateCollector(g.store, src, g.params)
                 .collect(gc.getHash());
         List<StateTree.Leaf> dbr = dr.moduleLeaves().get("bridge");
-        assertTrue(hasLeaf(dbr, vaultLeaf("cid", h(75).toString(), gpegHash, false)),
-                "unspent row included");
+        assertFalse(hasLeaf(dbr, vaultLeaf("cid", h(75).toString(), gpegHash, false)),
+                "an incomplete release index cannot prove spent=false");
         assertFalse(hasLeaf(dbr, vaultLeaf("cid", h(74).toString(), gpegHash, true)));
-        assertTrue(dr.deferred().stream().anyMatch(d -> d.startsWith("deferred:vault:")),
+        String vaultDefers = String.join("\n", dr.deferred());
+        assertTrue(vaultDefers.contains("vault-spent-canonicalization-unavailable"),
                 dr.deferred().toString());
+    }
+
+    @Test
+    void vaultFloorBaselineSpentIsPreservedAndVerifiedAgainstFloorImage() throws Exception {
+        Fixture f = new Fixture();
+        byte[] pub = h(140).getBytes();
+        Block peg = crosstangleBlock(f.params, f.genesis, false, "cid", null, 10L);
+        f.putBlock(peg, 4890L, -1L, true);
+        Block floorBeacon = f.beacon(f.genesis, f.genesis, 4990L, 39_990L, List.of());
+        Block c = f.beacon(floorBeacon, floorBeacon, 5000L, 40_000L, List.of());
+        f.recordConfirmed(c, List.of());
+        String utxo = h(141).toString();
+        StateTree.Leaf floorLeaf = vaultLeaf("cid", utxo, peg.getHash().toString(), true);
+        byte[] moduleRoot = StateTree.root("bridge", List.of(floorLeaf));
+        FloorMembershipImage.ImageLeaf imageLeaf = new FloorMembershipImage.ImageLeaf(
+                floorLeaf.keyMaterial(), StateTree.valueHash(floorLeaf.valueBytes()));
+        FloorMembershipImage image = new FloorMembershipImage(moduleRoot,
+                List.of(imageLeaf));
+        byte[] keySetDigest = SnapshotRecords.keySetDigest("bridge", 1L,
+                List.of(StateTree.keyHash("bridge", floorLeaf.keyMaterial())));
+        FloorMembership.MembershipModule membershipModule =
+                new FloorMembership.MembershipModule("bridge", moduleRoot, 1L,
+                        FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
+        SnapshotFloor.ModuleEntry floorModule = new SnapshotFloor.ModuleEntry("bridge", 1L,
+                moduleRoot, new byte[32], 1L, 0L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
+        byte[] coverageDigest = h(142).getBytes();
+        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE,
+                1L, h(143).getBytes(), 0L, "test", h(144).getBytes(),
+                floorBeacon.getHash().getBytes(), 4990L, 39_990L, 4990L / SLOTS, stateRoot,
+                new byte[32], new byte[32], coverageDigest, List.of(floorModule),
+                SnapshotConstants.expectedHeaderAnchorChainlength(4990L, SLOTS),
+                h(145).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                SnapshotFloor.FLAG_VERIFIED);
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, 4990L,
+                List.of(membershipModule));
+        f.pos.put("snapfloor/floor", floor.encode());
+        f.pos.put("snapfloor/membership", membership.encode());
+        f.pos.put("snapfloor/mtree_bridge", image.encode());
+
+        List<Row> rows = List.of(vaultRow("cid", utxo, peg.getHash().toString(), true));
+        SnapshotStateCollector.Result r = collector(f, List.of(),
+                table("vault", VAULT_KINDS, rows)).collect(c.getHash());
+        assertTrue(hasLeaf(r.moduleLeaves().get("bridge"), floorLeaf),
+                "floor baseline spent=true preserved until a post-floor transition; deferred="
+                        + r.deferred());
+        assertTrue(r.deferred().stream().noneMatch(d -> d.contains("vault")),
+                r.deferred().toString());
     }
 
     // ---------------------------------------------------------------

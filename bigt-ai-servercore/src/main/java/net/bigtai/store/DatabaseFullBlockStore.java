@@ -1268,6 +1268,38 @@ public abstract class DatabaseFullBlockStore extends DatabaseFullBlockStoreBase
 	}
 
 	@Override
+	public void saveSettingValue(String name, byte[] value) throws BlockStoreException {
+		if (name == null || name.isEmpty() || name.length() > 32) {
+			throw new BlockStoreException("settings name must be 1..32 characters: " + name);
+		}
+		try {
+			int updated;
+			try (PreparedStatement update = getConnection().prepareStatement(UPDATE_SETTINGS_SQL)) {
+				update.setBytes(1, value);
+				update.setString(2, name);
+				updated = update.executeUpdate();
+			}
+			if (updated == 0) {
+				try (PreparedStatement insert = getConnection().prepareStatement(getInsertSettingsSQL())) {
+					insert.setString(1, name);
+					insert.setBytes(2, value);
+					insert.executeUpdate();
+				}
+				// A concurrent writer may have inserted the same name first and
+				// ON CONFLICT DO NOTHING swallowed our insert: re-apply the value so
+				// the write is genuinely idempotent/last-writer-wins.
+				try (PreparedStatement update = getConnection().prepareStatement(UPDATE_SETTINGS_SQL)) {
+					update.setBytes(1, value);
+					update.setString(2, name);
+					update.executeUpdate();
+				}
+			}
+		} catch (SQLException e) {
+			throw new BlockStoreException(e);
+		}
+	}
+
+	@Override
 	public void insertBatchBlock(Block block) throws BlockStoreException {
 
 		try (PreparedStatement preparedStatement = getConnection().prepareStatement(INSERT_BATCHBLOCK_SQL)) {

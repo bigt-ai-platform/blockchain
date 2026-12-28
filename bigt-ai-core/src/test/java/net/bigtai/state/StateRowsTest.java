@@ -41,7 +41,8 @@ public class StateRowsTest {
                 List.of(h(1), 258L, "ab"));
         // 32 raw bytes + 8-byte big-endian 258 + u32(2) + "ab"
         assertEquals(32 + 8 + 4 + 2, key.length);
-        assertEquals(0x01, key[32]);
+        // 258 = 0x0102 in 8-byte big-endian: 00 00 00 00 00 00 01 02
+        assertEquals(0x01, key[38]);
         assertEquals(0x02, key[39]);
         assertEquals(0x00, key[40]);
         assertEquals(0x00, key[41]);
@@ -66,8 +67,9 @@ public class StateRowsTest {
         List<Object> nullMemo = Arrays.asList("x", null, 7, false, BigInteger.ZERO);
         byte[] b = StateRows.encodeValue(cols, nullMemo);
         assertEquals(0x00, b[5]);
-        // 5 (text) + 1 (null presence) + 4 (i32) + 1 (bool) + 6 (bigint 0 = one byte)
-        assertEquals(17, b.length);
+        // 5 (text) + 1 (null presence) + 4 (i32) + 1 (bool)
+        // + 5 (bigint 0: u32(1) length prefix + one byte 0x00)
+        assertEquals(16, b.length);
     }
 
     @Test

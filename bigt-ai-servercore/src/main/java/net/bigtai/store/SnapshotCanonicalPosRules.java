@@ -84,6 +84,26 @@ final class SnapshotCanonicalPosRules {
     record RandaoMap(boolean complete, Map<String, byte[]> commitments, String reason) {
     }
 
+    enum LeakBoundaryState {
+        CROSSED, NOT_CROSSED, UNAVAILABLE
+    }
+
+    record LeakBoundary(LeakBoundaryState state, Sha256Hash hash, String reason) {
+        static LeakBoundary crossed(Sha256Hash hash) {
+            return new LeakBoundary(LeakBoundaryState.CROSSED, hash, null);
+        }
+
+        static LeakBoundary notCrossed() {
+            return new LeakBoundary(LeakBoundaryState.NOT_CROSSED, null,
+                    "leak-epoch-not-crossed-at-checkpoint");
+        }
+
+        static LeakBoundary unavailable(String reason) {
+            return new LeakBoundary(LeakBoundaryState.UNAVAILABLE, null,
+                    reason == null || reason.isBlank() ? "leak-boundary-unavailable" : reason);
+        }
+    }
+
     private final BlockStoreInterface store;
     private final NetworkParameters params;
     private final Sha256Hash checkpoint;
@@ -955,6 +975,61 @@ final class SnapshotCanonicalPosRules {
             }
         }
         return new RandaoMap(true, out, null);
+    }
+
+    /**
+     * The canonical leak boundary beacon for {@code leakEpoch} on
+     * {@code ancestry(C)}: the first (highest-position) reward-chain beacon at
+     * or below chainlength {@code (leakEpoch + 1) * slotsPerEpoch}, matching
+     * {@code CasperService.canonicalLeakBoundary}/{@code epochBoundaryHash}.
+     *
+     * <p>This is pure membership/position derivation from the ancestry fold;
+     * it does not replay the leak arithmetic. A leak epoch whose boundary has
+     * not been crossed at C cannot have a canonical processing result at C
+     * ({@link LeakBoundaryState#NOT_CROSSED}); a missing/ambiguous fold defers
+     * ({@link LeakBoundaryState#UNAVAILABLE}).</p>
+     */
+    LeakBoundary canonicalLeakBoundary(long leakEpoch) {
+        if (leakEpoch < 0) {
+            return LeakBoundary.unavailable("negative-leak-epoch");
+        }
+        long target;
+        try {
+            target = Math.multiplyExact(Math.addExact(leakEpoch, 1L), slotsPerEpoch);
+        } catch (ArithmeticException e) {
+            return LeakBoundary.unavailable("leak-boundary-position-overflow");
+        }
+        if (chainlength <= target) {
+            return LeakBoundary.notCrossed();
+        }
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return LeakBoundary.unavailable(foldDeferReason());
+        }
+        if (!fold.isComplete()) {
+            return LeakBoundary.unavailable("leak-ancestry-incomplete");
+        }
+        Sha256Hash best = null;
+        long bestPosition = Long.MIN_VALUE;
+        for (AncestryFold.Beacon beacon : fold.beacons()) {
+            if (beacon == null || beacon.hash() == null) {
+                continue;
+            }
+            long cl = beacon.chainlength();
+            if (cl <= chainlength && cl <= target) {
+                if (cl > bestPosition) {
+                    best = beacon.hash();
+                    bestPosition = cl;
+                } else if (cl == bestPosition && best != null
+                        && !best.equals(beacon.hash())) {
+                    return LeakBoundary.unavailable("leak-boundary-ambiguous");
+                }
+            }
+        }
+        if (best == null) {
+            return LeakBoundary.unavailable("leak-boundary-unavailable");
+        }
+        return LeakBoundary.crossed(best);
     }
 
     // ------------------------------------------------------------------

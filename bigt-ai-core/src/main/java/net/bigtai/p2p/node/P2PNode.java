@@ -36,6 +36,7 @@ import net.bigtai.p2p.wire.P2PMessage;
 import net.bigtai.p2p.wire.P2PProtocolException;
 import net.bigtai.p2p.wire.VersionMessage;
 import net.bigtai.params.NetworkParameters;
+import net.bigtai.state.SnapshotWireCodec;
 
 /**
  * Bitcoin-style P2P node: one TCP port carries handshake, addr discovery,
@@ -74,10 +75,12 @@ public final class P2PNode {
 
     private final P2PNodeConfig config;
     private final P2PListener listener;
+    private final SnapshotTransport snapshotTransport;
     private final P2PHashCodec hashCodec;
     private final P2PCodec codec;
     private final long nonce = ThreadLocalRandom.current().nextLong();
     private volatile long services;
+    private volatile boolean snapshotServing;
     private volatile int prunedBelow;
     private volatile long finalizedEpoch = 0;
     private volatile byte[] finalizedHash = new byte[32];
@@ -126,11 +129,25 @@ public final class P2PNode {
 
     public P2PNode(P2PNodeConfig config, P2PListener listener, P2PHashCodec hashCodec,
             long services, int prunedBelow) {
+        this(config, listener, hashCodec, services, prunedBelow, null);
+    }
+
+    public P2PNode(P2PNodeConfig config, P2PListener listener,
+            SnapshotTransport snapshotTransport) {
+        this(config, listener, P2PHashCodec.sha256d(), P2PServices.NODE_NETWORK, 0,
+                snapshotTransport);
+    }
+
+    public P2PNode(P2PNodeConfig config, P2PListener listener, P2PHashCodec hashCodec,
+            long services, int prunedBelow, SnapshotTransport snapshotTransport) {
         this.config = config;
         this.listener = listener;
+        this.snapshotTransport = snapshotTransport;
         this.hashCodec = hashCodec;
         this.codec = new P2PCodec(config.magic(), config.maxMessageBytes());
-        this.services = services;
+        // NODE_SNAPSHOT is advertised only while snapshot serving is enabled and
+        // a verified snapshot is indexed; never trust it from the base mask.
+        this.services = withSnapshotBit(services, false);
         this.prunedBelow = Math.max(0, prunedBelow);
     }
 
@@ -142,6 +159,36 @@ public final class P2PNode {
 
     public long services() {
         return services;
+    }
+
+    public boolean isSnapshotServing() {
+        return snapshotServing;
+    }
+
+    public boolean hasSnapshotTransport() {
+        return snapshotTransport != null;
+    }
+
+    /**
+     * Sets (or clears) the NODE_SNAPSHOT service bit. The bit is only set when
+     * a snapshot transport is installed and reports an indexed verified
+     * snapshot; clearing/advancing re-dials peers so the version/service bit is
+     * re-advertised (same behaviour as {@code prunedBelow}).
+     */
+    public void setSnapshotServing(boolean serving) {
+        boolean effective = serving
+                && snapshotTransport != null
+                && snapshotTransport.servingSnapshot();
+        if (this.snapshotServing == effective) {
+            return;
+        }
+        this.snapshotServing = effective;
+        updateChainState(services, prunedBelow);
+    }
+
+    private static long withSnapshotBit(long baseServices, boolean serving) {
+        long without = baseServices & ~P2PServices.NODE_SNAPSHOT;
+        return serving ? without | P2PServices.NODE_SNAPSHOT : without;
     }
 
     public int prunedBelow() {
@@ -156,10 +203,12 @@ public final class P2PNode {
      */
     public void updateChainState(long newServices, int newPrunedBelow) {
         int normalized = Math.max(0, newPrunedBelow);
-        if (this.services == newServices && this.prunedBelow == normalized) {
+        long normalizedServices = withSnapshotBit(newServices,
+                snapshotServing && snapshotTransport != null);
+        if (this.services == normalizedServices && this.prunedBelow == normalized) {
             return;
         }
-        this.services = newServices;
+        this.services = normalizedServices;
         this.prunedBelow = normalized;
         List<Peer> current = new ArrayList<>(peers);
         List<NetAddress> reconnect = new ArrayList<>();
@@ -182,7 +231,7 @@ public final class P2PNode {
                 LOG.fine(() -> "reconnect worker saturated for " + AddrMan.key(address));
             }
         }
-        LOG.info(() -> "P2P chain state updated: services=" + newServices
+        LOG.info(() -> "P2P chain state updated: services=" + normalizedServices
                 + " prunedBelow=" + normalized + "; re-dialing " + reconnect.size() + " peer(s)");
     }
 
@@ -259,6 +308,26 @@ public final class P2PNode {
                 return;
             }
         }
+    }
+
+    /**
+     * Sends one A.11/R26 snapshot frame to a connected peer. The payload is the
+     * raw common-header frame (the P2P command is the snapshot command name).
+     *
+     * @return true when a connected peer matched {@code address}
+     */
+    public boolean sendSnapshotMessage(NetAddress address, String command, byte[] payload) {
+        if (!P2PCommands.isSnapshotCommand(command)) {
+            throw new IllegalArgumentException("not a snapshot command: " + command);
+        }
+        P2PMessage message = new P2PMessage(command, payload);
+        for (Peer peer : peers) {
+            if (AddrMan.key(peer.remoteAddress).equals(AddrMan.key(address))) {
+                peer.send(message);
+                return true;
+            }
+        }
+        return false;
     }
 
     public record PeerStatus(NetAddress address, boolean inbound, long services,
@@ -578,6 +647,10 @@ public final class P2PNode {
     }
 
     private void handle(Peer peer, P2PMessage message) throws IOException {
+        if (P2PCommands.isSnapshotCommand(message.command())) {
+            handleSnapshot(peer, message);
+            return;
+        }
         switch (message.command()) {
             case P2PCommands.PING ->
                     peer.send(P2PMessage.pong(NonceMessage.parse(message.payload())));
@@ -613,6 +686,66 @@ public final class P2PNode {
                     receive(peer, InventoryItem.TYPE_ATTESTATION, message.payload());
             default -> LOG.fine(() -> "ignoring unknown command " + message.command());
         }
+    }
+
+    /**
+     * Dispatches snapshot commands to the optional {@link SnapshotTransport}.
+     * Without a transport, a request frame still receives a deterministic
+     * {@code snaprej} code 5 (unavailable); response/reject frames are ignored
+     * so two peers cannot bounce rejects forever.
+     */
+    private void handleSnapshot(Peer peer, P2PMessage message) {
+        byte[] payload = message.payload();
+        SnapshotTransport transport = this.snapshotTransport;
+        if (transport == null) {
+            if (SnapshotTransport.peekFrameKind(payload) == SnapshotWireCodec.FRAME_REQUEST) {
+                peer.send(snapshotReject(payload, SnapshotWireCodec.CODE_UNAVAILABLE,
+                        "snapshot serving unavailable"));
+            }
+            return;
+        }
+        try {
+            SnapshotTransport.Request request = new SnapshotTransport.Request(
+                    message.command(), peer.remoteAddress,
+                    SnapshotTransport.peekRequestId(payload), payload);
+            P2PMessage response = transport.handleSnapshot(request);
+            if (response != null) {
+                if (!P2PCommands.isSnapshotCommand(response.command())) {
+                    LOG.fine(() -> "snapshot handler returned non-snapshot command "
+                            + response.command());
+                    return;
+                }
+                peer.send(response);
+            }
+        } catch (RuntimeException e) {
+            LOG.log(Level.FINE, "snapshot handler failed for " + message.command() + ": "
+                    + e.getMessage());
+            if (SnapshotTransport.peekFrameKind(payload) == SnapshotWireCodec.FRAME_REQUEST) {
+                peer.send(snapshotReject(payload, SnapshotWireCodec.CODE_MALFORMED,
+                        "snapshot handler failed"));
+            }
+        }
+    }
+
+    private static P2PMessage snapshotReject(byte[] payload, int code, String detail) {
+        long requestId = SnapshotTransport.peekRequestId(payload);
+        if (requestId == 0) {
+            requestId = 1;
+        }
+        byte[] snapshotId = SnapshotTransport.peekSnapshotId(payload);
+        byte[] encoded;
+        try {
+            SnapshotWireCodec.Frame frame = new SnapshotWireCodec.Frame(
+                    SnapshotWireCodec.Command.SNAPREJ, SnapshotWireCodec.FRAME_REJECT,
+                    requestId, snapshotId, new SnapshotWireCodec.SnapRej(code, detail).encode());
+            encoded = frame.encode();
+        } catch (SnapshotWireCodec.SnapshotWireException e) {
+            encoded = new SnapshotWireCodec.Frame(SnapshotWireCodec.Command.SNAPREJ,
+                    SnapshotWireCodec.FRAME_REJECT, requestId, snapshotId,
+                    new SnapshotWireCodec.SnapRej(SnapshotWireCodec.CODE_MALFORMED, "")
+                            .encode()).encode();
+        }
+        return new P2PMessage(P2PCommands.SNAPREJ, encoded);
     }
 
     private AddrMessage advertisedAddresses() {

@@ -764,6 +764,14 @@ public interface BlockStoreInterface {
 
 	byte[] getSettingValue(String name) throws BlockStoreException;
 
+	/**
+	 * Writes one node-local {@code settings} row (idempotent upsert). Settings
+	 * are Node-local metadata outside every state root/snapshot; callers must
+	 * validate their own value. Used for the Kafka floor offset bootstrap
+	 * marker so no consensus {@code pos_state} service is introduced.
+	 */
+	void saveSettingValue(String name, byte[] value) throws BlockStoreException;
+
 	Token getCalMaxTokenIndex(String tokenid) throws BlockStoreException;
 
 	void insertBatchBlock(Block block) throws BlockStoreException;

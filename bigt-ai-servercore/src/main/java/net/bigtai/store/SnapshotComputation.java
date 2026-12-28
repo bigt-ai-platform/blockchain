@@ -2,6 +2,7 @@ package net.bigtai.store;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -19,9 +20,11 @@ import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
+import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.StateCodec;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
 
@@ -148,11 +151,17 @@ public final class SnapshotComputation {
         if (!fold.isComplete()) {
             throw new SnapshotDeferredException("ancestry fold is incomplete at " + checkpoint);
         }
+        // R17/§5.2: the floor terminator carries exactly the R15-windowed
+        // B|/C|/E| rows derived from canonical ancestry/brfact state, in a
+        // deterministic order (never a tip guess and never HashMap order).
+        long windowStart = Math.max(0L,
+                cp.chainlength() - SnapshotConstants.wConfirmed(cp.slotsPerEpoch()));
         List<FloorTerminator.BeaconRow> beacons = new ArrayList<>();
         for (AncestryFold.Beacon b : fold.beacons()) {
             beacons.add(new FloorTerminator.BeaconRow(b.hash().getBytes(), b.chainlength(),
                     b.epoch(), b.epochStart()));
         }
+        beacons = windowFloorBeacons(beacons, windowStart, cp.chainlength());
         Map<Sha256Hash, Sha256Hash> confirming = fold.confirmingBeacons();
         List<FloorTerminator.ConfirmedRow> confirmed = new ArrayList<>();
         for (Map.Entry<Sha256Hash, Long> e : fold.confirmedBlocks().entrySet()) {
@@ -164,6 +173,7 @@ public final class SnapshotComputation {
             confirmed.add(new FloorTerminator.ConfirmedRow(e.getKey().getBytes(), e.getValue(),
                     cb.getBytes()));
         }
+        confirmed = windowFloorConfirmed(confirmed, windowStart, cp.chainlength());
         List<FloorTerminator.EventRow> events = new ArrayList<>();
         for (BranchFacts.LifecycleFact f : fold.factEventsOrEmpty()) {
             events.add(new FloorTerminator.EventRow(f.position(), f.blockHash().getBytes(),
@@ -173,6 +183,7 @@ public final class SnapshotComputation {
                     f.confirmingBeacon() == null ? null : f.confirmingBeacon().getBytes(),
                     f.bondOutputIndex(), f.applied()));
         }
+        events = windowFloorEvents(events, windowStart, cp.chainlength());
 
         SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
                 coverage.schemaVersion(), params.getSnapshotRuleVersion(), parametersDigest,
@@ -196,5 +207,83 @@ public final class SnapshotComputation {
     /** Builds a snapshot source floor (floorSource=1) or local floor (0). */
     public static int floorSource(boolean snapshot) {
         return snapshot ? SnapshotFloor.FLOOR_SOURCE_SNAPSHOT : SnapshotFloor.FLOOR_SOURCE_LOCAL;
+    }
+
+    /**
+     * R17 window + deterministic order for {@code B|} terminator rows:
+     * {@code windowStart <= chainlength <= checkpointChainlength}.
+     */
+    static List<FloorTerminator.BeaconRow> windowFloorBeacons(
+            List<FloorTerminator.BeaconRow> rows, long windowStart, long checkpointChainlength) {
+        List<FloorTerminator.BeaconRow> out = new ArrayList<>();
+        if (rows != null) {
+            for (FloorTerminator.BeaconRow row : rows) {
+                if (row != null && row.chainlength >= windowStart
+                        && row.chainlength <= checkpointChainlength) {
+                    out.add(row);
+                }
+            }
+        }
+        out.sort(Comparator.comparingLong((FloorTerminator.BeaconRow r) -> r.chainlength)
+                .thenComparing(r -> r.beaconHash, StateCodec::compareUnsigned));
+        return out;
+    }
+
+    /**
+     * R17 window + deterministic order for {@code C|} terminator rows:
+     * {@code windowStart <= confirmingChainlength <= checkpointChainlength}.
+     */
+    static List<FloorTerminator.ConfirmedRow> windowFloorConfirmed(
+            List<FloorTerminator.ConfirmedRow> rows, long windowStart,
+            long checkpointChainlength) {
+        List<FloorTerminator.ConfirmedRow> out = new ArrayList<>();
+        if (rows != null) {
+            for (FloorTerminator.ConfirmedRow row : rows) {
+                if (row != null && row.confirmingChainlength >= windowStart
+                        && row.confirmingChainlength <= checkpointChainlength) {
+                    out.add(row);
+                }
+            }
+        }
+        out.sort(Comparator.comparingLong((FloorTerminator.ConfirmedRow r) -> r.confirmingChainlength)
+                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
+                .thenComparing(r -> r.confirmingBeacon, SnapshotComputation::compareNullableUnsigned));
+        return out;
+    }
+
+    /**
+     * R17 window + deterministic order for {@code E|} terminator rows:
+     * {@code windowStart <= position <= checkpointChainlength}.
+     */
+    static List<FloorTerminator.EventRow> windowFloorEvents(
+            List<FloorTerminator.EventRow> rows, long windowStart, long checkpointChainlength) {
+        List<FloorTerminator.EventRow> out = new ArrayList<>();
+        if (rows != null) {
+            for (FloorTerminator.EventRow row : rows) {
+                if (row != null && row.position >= windowStart
+                        && row.position <= checkpointChainlength) {
+                    out.add(row);
+                }
+            }
+        }
+        out.sort(Comparator.comparingLong((FloorTerminator.EventRow r) -> r.position)
+                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
+                .thenComparingInt(r -> r.kind)
+                .thenComparing(r -> r.pubkey, SnapshotComputation::compareNullableUnsigned)
+                .thenComparing(r -> r.txHash, SnapshotComputation::compareNullableUnsigned)
+                .thenComparing(r -> r.confirmingBeacon, SnapshotComputation::compareNullableUnsigned)
+                .thenComparingLong(r -> r.bondOutputIndex)
+                .thenComparingInt(r -> r.applied ? 1 : 0));
+        return out;
+    }
+
+    private static int compareNullableUnsigned(byte[] a, byte[] b) {
+        if (a == null) {
+            return b == null ? 0 : -1;
+        }
+        if (b == null) {
+            return 1;
+        }
+        return StateCodec.compareUnsigned(a, b);
     }
 }

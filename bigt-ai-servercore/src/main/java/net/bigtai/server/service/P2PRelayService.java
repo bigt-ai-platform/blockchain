@@ -104,6 +104,14 @@ public class P2PRelayService {
     private int syncScan;
     @Value("${p2p.syncRequestTtlMs:30000}")
     private long syncRequestTtlMs;
+    /**
+     * Per-peer fixed-window snapshot request budget. Over-budget requests are
+     * answered with {@code snaprej} code 6 (rate-limited); frame caps come from
+     * {@link net.bigtai.state.SnapshotWireCodec} (24 MiB + envelope for
+     * snapchnk, 24 MiB + 16 KiB for a single-leaf proof page).
+     */
+    @Value("${p2p.snapshotRateLimitPerSecondPerPeer:60}")
+    private int snapshotRateLimitPerSecondPerPeer;
 
     @Autowired
     private NetworkParameters networkParameters;
@@ -134,6 +142,9 @@ public class P2PRelayService {
             new LinkedBlockingQueue<>(5000);
     private final BlockingQueue<byte[]> appliedBlocks = new LinkedBlockingQueue<>(5000);
     private volatile P2PNode node;
+    private volatile SnapshotServingSource snapshotSource;
+    private volatile SnapshotVoteCollector snapshotVoteCollector;
+    private volatile SnapshotP2PHandler snapshotHandler;
     private volatile byte[] genesisHash = new byte[32];
     private volatile ScheduledExecutorService reannouncer;
     private volatile ScheduledExecutorService syncExecutor;
@@ -173,8 +184,16 @@ public class P2PRelayService {
                 userAgent, 0, maxPeers, maxMessageBytes, pingIntervalMs, connectIntervalMs,
                 genesis, consensusDigest, consensusGroups);
         try {
-            node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow);
+            SnapshotP2PHandler snapshots = new SnapshotP2PHandler(snapshotSource,
+                    snapshotVoteCollector, Math.max(0, snapshotRateLimitPerSecondPerPeer),
+                    System::currentTimeMillis);
+            node = new P2PNode(config, new Listener(), new HashCodec(), services, prunedBelow,
+                    snapshots);
             node.start();
+            this.snapshotHandler = snapshots;
+            if (snapshots.servingSnapshot()) {
+                node.setSnapshotServing(true);
+            }
             loadAddresses();
             refreshCheckpoint();
             reannouncer = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -232,6 +251,31 @@ public class P2PRelayService {
 
     public int port() {
         return node != null ? node.port() : -1;
+    }
+
+    /**
+     * Installs (or clears) the verified snapshot serving source and vote
+     * collector. NODE_SNAPSHOT is advertised only while a source is installed;
+     * clearing the source withdraws the bit and re-dials peers.
+     */
+    public void installSnapshotSource(SnapshotServingSource source,
+            SnapshotVoteCollector voteCollector) {
+        this.snapshotSource = source;
+        this.snapshotVoteCollector = voteCollector;
+        SnapshotP2PHandler handler = snapshotHandler;
+        if (handler != null) {
+            handler.setSource(source);
+            handler.setVoteCollector(voteCollector);
+        }
+        P2PNode running = node;
+        if (running != null) {
+            running.setSnapshotServing(source != null && handler != null
+                    && handler.servingSnapshot());
+        }
+    }
+
+    public SnapshotP2PHandler snapshotHandler() {
+        return snapshotHandler;
     }
 
     public void announceBlock(Block block) {

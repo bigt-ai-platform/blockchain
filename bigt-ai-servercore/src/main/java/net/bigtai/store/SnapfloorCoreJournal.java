@@ -4,6 +4,9 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -26,18 +29,34 @@ import net.bigtai.state.SnapshotRecords.SnapshotFloor;
  */
 public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.CoreJournal {
 
+    private static final Logger log = LoggerFactory.getLogger(SnapfloorCoreJournal.class);
+
     /** pos_state service holding the R17 floor terminator (A.3). */
     public static final String ANCCKPT_SERVICE = "ancckpt";
 
     private final BlockStoreInterface coreStore;
     private final SnapfloorState snapfloor;
+    private final KafkaFloorOffsetMarker.OffsetResolver kafkaOffsetResolver;
 
     public SnapfloorCoreJournal(BlockStoreInterface coreStore) {
+        this(coreStore, floor -> KafkaFloorOffsetMarker.OffsetBinding.UNBOUND);
+    }
+
+    /**
+     * @param kafkaOffsetResolver supplies the Kafka partition/offset that
+     *        corresponds to a newly committed floor; the default leaves the
+     *        marker unbound (the ingest path then falls back to the existing
+     *        pre-floor replay guard until a real position is bound)
+     */
+    public SnapfloorCoreJournal(BlockStoreInterface coreStore,
+            KafkaFloorOffsetMarker.OffsetResolver kafkaOffsetResolver) {
         if (coreStore == null) {
             throw new IllegalArgumentException("coreStore is required");
         }
         this.coreStore = coreStore;
         this.snapfloor = new SnapfloorState(coreStore);
+        this.kafkaOffsetResolver = kafkaOffsetResolver == null
+                ? floor -> KafkaFloorOffsetMarker.OffsetBinding.UNBOUND : kafkaOffsetResolver;
     }
 
     @Override
@@ -115,6 +134,22 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
                 snapfloor.saveJournal(completion.activeJournal());
             } else {
                 snapfloor.clearJournal();
+            }
+            // R9 node-local Kafka offset-to-floor bootstrap marker, written in
+            // the same completion transaction as the floor. It is Node-local
+            // metadata (settings table), never consensus state. A resolver /
+            // marker failure must not abort the authoritative floor commit:
+            // the ingest path then falls back to the chainlength replay guard.
+            try {
+                KafkaFloorOffsetMarker.OffsetBinding binding = kafkaOffsetResolver.resolve(floor);
+                if (binding == null) {
+                    binding = KafkaFloorOffsetMarker.OffsetBinding.UNBOUND;
+                }
+                KafkaFloorOffsetMarker.recordFloor(coreStore, floor, binding.partition(),
+                        binding.offset());
+            } catch (Exception markerFailure) {
+                log.warn("Kafka floor offset marker update failed for floor {} (replay guard fallback): {}",
+                        floor.checkpointChainlength, markerFailure.toString());
             }
             if (owner) {
                 coreStore.commitDatabaseBatchWrite();

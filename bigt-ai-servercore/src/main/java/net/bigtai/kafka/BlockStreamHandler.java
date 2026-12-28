@@ -4,6 +4,10 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.server.service.BlockService;
 
 import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
+import org.apache.kafka.streams.processor.api.RecordMetadata;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,12 +65,16 @@ public class BlockStreamHandler extends AbstractStreamHandler {
         final String keyHex;
         final byte[] key;
         final byte[] bytes;
+        final int partition;
+        final long offset;
         int attempts;
 
-        RetryEntry(String keyHex, byte[] key, byte[] bytes) {
+        RetryEntry(String keyHex, byte[] key, byte[] bytes, int partition, long offset) {
             this.keyHex = keyHex;
             this.key = key;
             this.bytes = bytes;
+            this.partition = partition;
+            this.offset = offset;
         }
     }
 
@@ -77,38 +85,72 @@ public class BlockStreamHandler extends AbstractStreamHandler {
 
     @Override
     protected void process(KStream<String, byte[]> stream) {
-        stream.foreach((key, bytes) -> {
-            if (foreignChainRecord(key))
-                return;
-            if (!recordWithinBound(bytes)) {
-                log.warn("Kafka block record dropped: payload out of bounds ({})",
-                        bytes == null ? -1 : bytes.length);
-                return;
+        // Use the Processor API (not foreach) so the source record's
+        // partition/offset is available to the R9 floor-offset marker check.
+        stream.process(() -> new Processor<String, byte[], Void, Void>() {
+            private ProcessorContext<Void, Void> context;
+
+            @Override
+            public void init(ProcessorContext<Void, Void> context) {
+                this.context = context;
             }
-            try {
-                String payloadKey = recordKey(key);
-                if (!blockService.addConnectedFromKafka(payloadKey.getBytes(), bytes).isPresent()) {
-                    enqueueRetry(payloadKey, bytes);
+
+            @Override
+            public void process(Record<String, byte[]> record) {
+                int partition = -1;
+                long offset = -1L;
+                try {
+                    if (context != null) {
+                        RecordMetadata metadata = context.recordMetadata().orElse(null);
+                        if (metadata != null) {
+                            partition = metadata.partition();
+                            offset = metadata.offset();
+                        }
+                    }
+                } catch (Exception ignore) {
+                    // metadata unavailable: ingest falls back to the replay guard
                 }
-            } catch (Throwable e) {
-                // PER-RECORD ISOLATION: a DB outage mid-ingest (postgres
-                // stop/restart, attackvector §29) must NEVER kill the stream
-                // thread. An uncaught exception here terminated the consumer
-                // permanently (pre-watchdog) or crash-looped it on the same
-                // committed offset (post-watchdog). Route the record to the
-                // retry buffer instead — it replays every 10s, so the block is
-                // ingested once the DB is back, no thread dies, no offset is
-                // lost.
-                if (bytes != null) {
-                    enqueueRetry(recordKey(key), bytes);
-                }
-                log.warn("Kafka block ingest failed (isolating record, retry buffer): {}", e.toString());
+                handleRecord(record.key(), record.value(), partition, offset);
             }
         });
         startReplayLoop();
     }
 
+    private void handleRecord(String key, byte[] bytes, int partition, long offset) {
+        if (foreignChainRecord(key))
+            return;
+        if (!recordWithinBound(bytes)) {
+            log.warn("Kafka block record dropped: payload out of bounds ({})",
+                    bytes == null ? -1 : bytes.length);
+            return;
+        }
+        try {
+            String payloadKey = recordKey(key);
+            if (!blockService.addConnectedFromKafka(payloadKey.getBytes(), bytes, partition, offset)
+                    .isPresent()) {
+                enqueueRetry(payloadKey, bytes, partition, offset);
+            }
+        } catch (Throwable e) {
+            // PER-RECORD ISOLATION: a DB outage mid-ingest (postgres
+            // stop/restart, attackvector §29) must NEVER kill the stream
+            // thread. An uncaught exception here terminated the consumer
+            // permanently (pre-watchdog) or crash-looped it on the same
+            // committed offset (post-watchdog). Route the record to the
+            // retry buffer instead — it replays every 10s, so the block is
+            // ingested once the DB is back, no thread dies, no offset is
+            // lost.
+            if (bytes != null) {
+                enqueueRetry(recordKey(key), bytes, partition, offset);
+            }
+            log.warn("Kafka block ingest failed (isolating record, retry buffer): {}", e.toString());
+        }
+    }
+
     private void enqueueRetry(String key, byte[] bytes) {
+        enqueueRetry(key, bytes, -1, -1L);
+    }
+
+    private void enqueueRetry(String key, byte[] bytes, int partition, long offset) {
         if (key == null || !recordWithinBound(bytes)) {
             log.warn("retry buffer: refusing out-of-bounds block record ({})",
                     bytes == null ? -1 : bytes.length);
@@ -128,7 +170,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
             // unparseable bytes keep the producer key; the replay drops them after
             // MAX_ATTEMPTS
         }
-        retryQueue.add(new RetryEntry(hashHex, key.getBytes(), bytes));
+        retryQueue.add(new RetryEntry(hashHex, key.getBytes(), bytes, partition, offset));
         retryBytes.addAndGet(bytes.length);
         while (retryQueue.size() > RETRY_CAPACITY || retryBytes.get() > retryMaxBytes) {
             RetryEntry dropped = retryQueue.poll();
@@ -170,7 +212,8 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                     RetryEntry entry = it.next();
                     attempted++;
                     entry.attempts++;
-                    if (blockService.addConnectedFromKafka(entry.key, entry.bytes).isPresent()) {
+                    if (blockService.addConnectedFromKafka(entry.key, entry.bytes,
+                            entry.partition, entry.offset).isPresent()) {
                         it.remove();
                         retryBytes.addAndGet(-entry.bytes.length);
                     } else if (entry.attempts >= MAX_ATTEMPTS) {
