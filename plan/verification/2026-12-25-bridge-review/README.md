@@ -1654,3 +1654,46 @@ Rollout order and verification:
 Follow-ups: delete/ignore GHCR `0.6.129`; monitor hk1004 load and hk1004 root
 disk (82 %); register a replacement validator; keep `hotfix/order-0.6.128-memo`
 for audit (not pushed to origin).
+
+## 2026-12-28 09:07 UTC follow-up: hk1004 catch-up and historical slashing alert
+
+The next `chainscheck` run raised CRITICAL on two independent signals:
+
+- **Two permanent slashing blocks** (chainlengths 3711 and 3712, block hashes
+  `2d2265…` and `d956b8…`). These are the same canonical evidence blocks from
+  the 2026-12-27 fork/equivocation incident described above, not a new
+  equivocation; peers still have the matching `txreward` rows.
+- **hk1004 about 692 blocks behind** (chainlength ~4975 vs 5672). Since hk1004
+  is the slashed observer (effective stake 0), live reconnection could not
+  close the gap quickly: logs showed `chain-connect deferred`, missing
+  referenced blocks, and roughly 2 s per block connect while the mesh advanced.
+
+Recovery (2026-12-28 UTC):
+
+- Backed up hk1004's stale database to
+  `/home/cui/hk1004-pre-catchup-20261228.dump` (179 MB).
+- Dumped canonical state from s2001 to
+  `/home/cui/ordermatch-s2001-canonical-20261228.dump` (187 MB).
+- Restored the s2001 dump into hk1004, dropped/recreated `ordermatch`,
+  analyzed, cleared the stale `sync` row in `lockobject`, and restarted
+  `0.6.128-hotfix1`.
+- During index warm-up hk1004 logged transient `PubkeyLookupException`
+  (`attester key not indexed yet`); these stopped by 09:20:12 UTC.
+- At 09:23:36 UTC all three nodes reported confirmed chainlength 5717 with
+  empty queue. At 09:24 consensus was 5718/5719/5719
+  (s1001/s2001/hk1004), finality agreed at finalized epoch 711 / finalized
+  chainlength 5688. The 09:26 ORDER check reported nodes at 5728..5729
+  (spread 1), confirmed heads all at 5728, finalized chainlength 5712
+  (finalized epoch 714), 4.0 blocks/min, mempool 0; hk1004 disk remains a WARN
+  at 82%.
+
+Monitoring adjustment:
+
+- `checkchains.sh` now limits the slashing FAIL count to
+  `SLASHING_WINDOW` chainlengths (default 1000). Historical canonical slashing
+  evidence (3711/3712) no longer pages every run; any new slashing block inside
+  the window still FAILs. The 09:24 check shows `slashing 0` under this window
+  and passes consensus/advance checks.
+- The remaining 1 h log FAIL for hk1004 was the warm-up
+  `PubkeyLookupException` burst; a `--since 5m` rerun showed 0 errors and left
+  only the hk1004 disk WARN. The 1 h alert clears by about 10:20 UTC.
