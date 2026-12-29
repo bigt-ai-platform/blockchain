@@ -756,6 +756,59 @@ performed.
   `logs/mvn-verify-final17.log`,
   `logs/mvn-verify-final17-social-resume.log`.
 
+### Follow-up: pre-floor stake generation resolution from floor baseline (commit `60366a16d`)
+
+- **Above-floor `slashout` with a pre-floor generation (High):**
+  `SnapshotCanonicalPosRules.slashOutcomeGeneration` no longer returns a
+  `FLOOR` row decision for a pre-floor generation reference, which made
+  `SnapshotStateCollector` validate the newly created above-floor outcome leaf
+  against the floor image and drop it. The generation is resolved through the
+  new `FloorBaselineStakeResolver`: the validator's `stake_deposits` row must
+  authenticate its at-floor baseline leaf against the verified floor
+  membership image and name the same generation pubkey/credentials/tx hash.
+  Authenticated pre-floor stake records are passed as a fallback to
+  `StakeService.canonicalSlashOutcome`, so exact seized/penalty replay works
+  when the old STAKE body/facts are pruned. Missing, mismatched or tampered
+  baselines fail closed with an explicit defer instead of an exclusion.
+- **Above-floor `posexit`/`posslash` branch rows for pre-window stakes
+  (High):** `SnapshotCanonicalPosRules.slashOrExit` resolves the expected
+  generation from the same authenticated floor-baseline stake row when the
+  windowed branch fold has no accepted STAKE generation, and keeps a genuine
+  above-floor branch row instead of classifying it off-ancestry solely
+  because the origin stake predates `W_confirmed`.
+- **Floor-baseline `stake_deposits` lifecycle authentication (High):**
+  `SnapshotStateCollector` authenticates the at-floor baseline leaf for every
+  `FLOOR` owner before emitting a changed leaf. It derives baseline lifecycle
+  candidates from retained windowed events at/below the floor (plus a
+  stripped-stored candidate for pre-window offences), requires an exact floor
+  membership value-hash match, returns `FLOOR` only when the canonical leaf
+  still equals that baseline, includes proven above-floor exit/slash
+  transitions, defers on a real baseline/value mismatch and excludes absent
+  keys. This applies both to in-window STAKE generations and to the
+  `gens.isEmpty()` pre-window branch.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `slashoutAboveFloorOldStakeGenerationResolvesFromFloorBaseline`,
+  `branchExitAndSlashAboveFloorOldStakeResolveFromFloorBaseline` and
+  `stakeInFloorWindowWithAboveFloorExitDoesNotDeferAndMatchesFullNode`:
+  an old stake outside the floor window with an above-floor applied slashout
+  and branch exit/slash, plus a floor 4900 / stake 4800 in-window stake with an
+  above-floor exit. Each compares full-node and floor-node row leaves and adds
+  a tampered-baseline negative asserting deferral rather than inclusion.
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` (34 tests, 0
+  failures), the snapshot collector/computation/import/floor/sync/DB suite
+  (127 test methods across 14 classes at 0 failures, including
+  `SnapshotSyncDbTest` 3, `SnapshotCommitmentDbTest` 3,
+  `SnapshotStateRootParityDbTest` 1 and `SnapshotStateCollectorDbTest` 2),
+  `mvn -q -DskipTests package` (exit 0) and
+  `helper/check-layer-deps.sh` (exit 0, `layer-dependency guard: OK`). The
+  targeted suite intentionally compares row leaves without the fixture's
+  finality-dependent `pos_state:randao`/`pos_state:fee` singletons, which a
+  vote-less unit fixture cannot derive identically for full vs floor folds.
+  Full `mvn -B verify` on committed tree `60366a16d` passed in 35:34 min
+  (`BUILD SUCCESS`, 806 test-run records / 7008 tests, 0 failures, 0 errors,
+  52 skipped, 795 unique test classes, all 8 modules SUCCESS; log
+  `logs/mvn-verify-final19.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -853,6 +906,11 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (floor-baseline pos-rule/stake follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (floor-baseline pos-rule/stake follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `690280bd0`, floor-baseline pos-rule/stake lifecycle follow-up) | exit 0, `BUILD SUCCESS`, 36:08 min, 806 test-run records / 7002 tests, 0 failures, 54 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final18.log`) |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorCanonicalTest' -Dsurefire.failIfNoSpecifiedTests=false` (pre-floor stake generation follow-up) | exit 0, 34 tests, 0 failures |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest,AncestryFoldTest,AncestryFoldReleaseFinalityTest,SnapshotCommitmentDbTest' -Dsurefire.failIfNoSpecifiedTests=false` (pre-floor stake generation follow-up) | exit 0, 127 tests, 0 failures, including real-PostgreSQL sync/commitment/parity/collector DB tests and 34 canonical collector tests |
+| `mvn -q -DskipTests package` (pre-floor stake generation follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (pre-floor stake generation follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `60366a16d`, pre-floor stake generation from floor baseline follow-up) | exit 0, `BUILD SUCCESS`, 35:34 min, 806 test-run records / 7008 tests, 0 failures, 0 errors, 52 skipped, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final19.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
