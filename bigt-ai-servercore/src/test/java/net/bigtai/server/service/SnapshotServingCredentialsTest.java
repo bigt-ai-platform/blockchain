@@ -44,6 +44,7 @@ import net.bigtai.state.SnapshotVoteCodec;
 import net.bigtai.state.StateCodec;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
+import net.bigtai.state.TrustAnchorCodec;
 import net.bigtai.state.ValidatorModule;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.SnapshotComputation;
@@ -70,7 +71,7 @@ class SnapshotServingCredentialsTest {
         return PROVIDER.generateKeyPair(PQConstants.ALG_ML_DSA_87, seed);
     }
 
-    private static final class Fixture {
+    static final class Fixture {
         final PQSignatureProvider.KeyPair authority = key(1);
         final PQSignatureProvider.KeyPair otherAuthority = key(2);
         final List<PQSignatureProvider.KeyPair> validatorPairs;
@@ -577,6 +578,187 @@ class SnapshotServingCredentialsTest {
                 () -> refused.rebuild(store, fx.floorBundle.floor()));
         assertTrue(ex.getMessage().contains("credentials rejected"), ex.getMessage());
         verifyNoInteractions(store);
+    }
+
+    private static List<TrustAnchorCodec.Validator> anchorValidators(
+            List<ValidatorModule.Entry> entries) {
+        List<TrustAnchorCodec.Validator> out = new ArrayList<>(entries.size());
+        for (int i = 0; i < entries.size(); i++) {
+            ValidatorModule.Entry entry = entries.get(i);
+            out.add(new TrustAnchorCodec.Validator(entry.pubkey(), entry.weight(), i));
+        }
+        return out;
+    }
+
+    private static TrustAnchorCodec.TrustAnchor trustAnchor(Fixture fx, int schemaVersion,
+            int ruleVersion, byte[] checkpointHash, long checkpointChainlength,
+            long checkpointSlot, long checkpointEpoch, byte[] validatorSetRoot,
+            List<TrustAnchorCodec.Validator> validatorSet) {
+        return new TrustAnchorCodec.TrustAnchor(TrustAnchorCodec.VERSION, schemaVersion,
+                ruleVersion, fx.chainId, fx.eraId, fx.genesis, fx.params.consensusDigest(),
+                checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch,
+                validatorSetRoot, validatorSet);
+    }
+
+    private static TrustAnchorCodec.TrustAnchor validAnchor(Fixture fx) {
+        return trustAnchor(fx, fx.built.body().schemaVersion(), fx.built.body().ruleVersion(),
+                fx.checkpoint, CL, SLOT, EPOCH, ValidatorModule.root(fx.validators),
+                anchorValidators(fx.validators));
+    }
+
+    @Test
+    void trustAnchorPinnedValidatorSetValidatesQcAndFailsClosedOnMismatch() throws Exception {
+        Fixture fx = new Fixture();
+        TrustAnchorCodec.TrustAnchor good = validAnchor(fx);
+        byte[] goodBytes = good.encode();
+        assertEquals(goodBytes.length, TrustAnchorCodec.TrustAnchor.decode(goodBytes).encode().length);
+
+        // Persisted trust-anchor file: QC is verified against the pinned validator set.
+        Path anchorFile = tempDir.resolve("trust-anchor.bin");
+        Files.write(anchorFile, goodBytes);
+        SnapshotRuntimeSettings fileSettings = fx.fileSettings(tempDir);
+        fileSettings.getServing().setTrustAnchorPath(anchorFile.toString());
+        SnapshotServingCredentials.Resolution valid =
+                fx.credentials(fileSettings).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.VALID, valid.status(), valid.reason());
+        assertTrue(valid.reason().contains("trust anchor"), valid.reason());
+
+        // Inline trust-anchor bytes are supported for explicit wiring.
+        String anchorB64 = Base64.getEncoder().encodeToString(goodBytes);
+        SnapshotRuntimeSettings inlineAnchor = fx.inlineSettings();
+        inlineAnchor.getServing().setTrustAnchorBase64(anchorB64);
+        SnapshotServingCredentials.Resolution inlineR =
+                fx.credentials(inlineAnchor).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.VALID, inlineR.status(), inlineR.reason());
+        assertTrue(inlineR.reason().contains("trust anchor"), inlineR.reason());
+
+        // No anchor configured preserves computed-validator-set behaviour and says so.
+        SnapshotServingCredentials.Resolution computed =
+                fx.credentials(fx.inlineSettings()).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.VALID, computed.status(), computed.reason());
+        assertTrue(computed.reason().contains("computed validator set"), computed.reason());
+
+        // Wrong checkpoint hash / chainlength / epoch / slot bindings fail closed.
+        List<byte[]> wrongCheckpoints = List.of(
+                trustAnchor(fx, fx.built.body().schemaVersion(), fx.built.body().ruleVersion(),
+                        filled(0x55, 32), CL, SLOT, EPOCH, ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode(),
+                trustAnchor(fx, fx.built.body().schemaVersion(), fx.built.body().ruleVersion(),
+                        fx.checkpoint, CL + 1, SLOT, EPOCH, ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode(),
+                trustAnchor(fx, fx.built.body().schemaVersion(), fx.built.body().ruleVersion(),
+                        fx.checkpoint, CL, SLOT, EPOCH + 1, ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode(),
+                trustAnchor(fx, fx.built.body().schemaVersion(), fx.built.body().ruleVersion(),
+                        fx.checkpoint, CL, SLOT + 1, EPOCH, ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode());
+        for (byte[] wrong : wrongCheckpoints) {
+            SnapshotRuntimeSettings settings = fx.inlineSettings();
+            settings.getServing().setTrustAnchorBase64(
+                    Base64.getEncoder().encodeToString(wrong));
+            SnapshotServingCredentials.Resolution r =
+                    fx.credentials(settings).resolve(fx.result);
+            assertEquals(SnapshotServingCredentials.Status.REFUSED, r.status(), r.reason());
+            assertTrue(r.reason().contains("trust anchor"), r.reason());
+        }
+
+        // Wrong schema/rule versions fail closed.
+        for (byte[] wrongVersion : List.of(
+                trustAnchor(fx, fx.built.body().schemaVersion() + 1,
+                        fx.built.body().ruleVersion(), fx.checkpoint, CL, SLOT, EPOCH,
+                        ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode(),
+                trustAnchor(fx, fx.built.body().schemaVersion(),
+                        fx.built.body().ruleVersion() + 1, fx.checkpoint, CL, SLOT, EPOCH,
+                        ValidatorModule.root(fx.validators),
+                        anchorValidators(fx.validators)).encode())) {
+            SnapshotRuntimeSettings settings = fx.inlineSettings();
+            settings.getServing().setTrustAnchorBase64(
+                    Base64.getEncoder().encodeToString(wrongVersion));
+            assertEquals(SnapshotServingCredentials.Status.REFUSED,
+                    fx.credentials(settings).resolve(fx.result).status());
+        }
+
+        // Anchor validator set that differs from the computed body's validator module fails.
+        List<ValidatorModule.Entry> otherEntries = List.of(
+                new ValidatorModule.Entry(key(40).publicKey(), java.math.BigInteger.ONE),
+                new ValidatorModule.Entry(key(41).publicKey(), java.math.BigInteger.ONE));
+        List<ValidatorModule.Entry> otherSorted = ValidatorModule.sortAndValidate(otherEntries);
+        byte[] otherAnchor = trustAnchor(fx, fx.built.body().schemaVersion(),
+                fx.built.body().ruleVersion(), fx.checkpoint, CL, SLOT, EPOCH,
+                ValidatorModule.root(otherSorted), anchorValidators(otherSorted)).encode();
+        SnapshotRuntimeSettings wrongSet = fx.inlineSettings();
+        wrongSet.getServing().setTrustAnchorBase64(
+                Base64.getEncoder().encodeToString(otherAnchor));
+        SnapshotServingCredentials.Resolution wrongSetR =
+                fx.credentials(wrongSet).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.REFUSED, wrongSetR.status(),
+                wrongSetR.reason());
+        assertTrue(wrongSetR.reason().contains("trust anchor"), wrongSetR.reason());
+
+        // Anchor validatorSetRoot that does not match its own validator set fails.
+        byte[] badRoot = filled(0x77, 32);
+        byte[] badRootAnchor = trustAnchor(fx, fx.built.body().schemaVersion(),
+                fx.built.body().ruleVersion(), fx.checkpoint, CL, SLOT, EPOCH, badRoot,
+                anchorValidators(fx.validators)).encode();
+        SnapshotRuntimeSettings badRootSettings = fx.inlineSettings();
+        badRootSettings.getServing().setTrustAnchorBase64(
+                Base64.getEncoder().encodeToString(badRootAnchor));
+        SnapshotServingCredentials.Resolution badRootR =
+                fx.credentials(badRootSettings).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.REFUSED, badRootR.status(),
+                badRootR.reason());
+        assertTrue(badRootR.reason().contains("validatorSetRoot")
+                || badRootR.reason().contains("validator set"), badRootR.reason());
+
+        // Unsorted anchor validator entries fail closed (R3/R16 ordering).
+        List<ValidatorModule.Entry> reversed = new ArrayList<>(fx.validators);
+        Collections.reverse(reversed);
+        byte[] unsortedAnchor = trustAnchor(fx, fx.built.body().schemaVersion(),
+                fx.built.body().ruleVersion(), fx.checkpoint, CL, SLOT, EPOCH,
+                ValidatorModule.root(fx.validators), anchorValidators(reversed)).encode();
+        SnapshotRuntimeSettings unsortedSettings = fx.inlineSettings();
+        unsortedSettings.getServing().setTrustAnchorBase64(
+                Base64.getEncoder().encodeToString(unsortedAnchor));
+        assertEquals(SnapshotServingCredentials.Status.REFUSED,
+                fx.credentials(unsortedSettings).resolve(fx.result).status());
+
+        // Non-canonical anchor bytes and missing anchor file fail closed.
+        byte[] nonCanonical = Arrays.copyOf(goodBytes, goodBytes.length + 1);
+        SnapshotRuntimeSettings nonCanonicalSettings = fx.inlineSettings();
+        nonCanonicalSettings.getServing().setTrustAnchorBase64(
+                Base64.getEncoder().encodeToString(nonCanonical));
+        assertEquals(SnapshotServingCredentials.Status.REFUSED,
+                fx.credentials(nonCanonicalSettings).resolve(fx.result).status());
+
+        SnapshotRuntimeSettings missingAnchor = fx.inlineSettings();
+        missingAnchor.getServing().setTrustAnchorPath(
+                tempDir.resolve("missing-anchor.bin").toString());
+        SnapshotServingCredentials.Resolution missingR =
+                fx.credentials(missingAnchor).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.REFUSED, missingR.status());
+        assertTrue(missingR.reason().contains("missing"), missingR.reason());
+
+        // Configuring only a trust anchor without manifest/QC fails closed.
+        SnapshotRuntimeSettings anchorOnly = new SnapshotRuntimeSettings();
+        anchorOnly.getServing().setTrustAnchorPath(anchorFile.toString());
+        SnapshotServingCredentials.Resolution anchorOnlyR =
+                fx.credentials(anchorOnly).resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.REFUSED, anchorOnlyR.status(),
+                anchorOnlyR.reason());
+
+        // Explicit override must agree with a configured trust anchor.
+        SnapshotServingCredentials conflicting = fx.credentials(inlineAnchor);
+        conflicting.configureValidatorSet(otherSorted);
+        SnapshotServingCredentials.Resolution conflictR =
+                conflicting.resolve(fx.result);
+        assertEquals(SnapshotServingCredentials.Status.REFUSED, conflictR.status());
+        assertTrue(conflictR.reason().contains("disagrees"), conflictR.reason());
+
+        SnapshotServingCredentials agreeing = fx.credentials(inlineAnchor);
+        agreeing.configureValidatorSet(fx.validators);
+        assertEquals(SnapshotServingCredentials.Status.VALID,
+                agreeing.resolve(fx.result).status());
     }
 
     private static void deleteTree(Path root) throws Exception {

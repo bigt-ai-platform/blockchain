@@ -61,6 +61,88 @@ corrupt or mismatched credentials fail closed and the source is not
 registered/advertised; absent credentials preserve the previous opt-in source
 without manifest/QC. The operator must also enable `snapshot.enabled=true`
 and, for local floor computation, `snapshot.localFloorAdvanceEnabled=true`.
+
+Optional QC trust-anchor pinning: set
+`snapshot.serving.trustAnchorPath=/secure/trust-anchor.bin` (or explicit
+inline `snapshot.serving.trustAnchorBase64`) to a canonical persisted
+`TrustAnchorCodec.TrustAnchor` file. The file contains public data only (no
+private keys). When configured, the anchor is decoded canonically and
+validated per R3/R16 (1..1024 sorted raw validator pubkeys, activation indexes,
+recomputed `validatorSetRoot`, and exact `C == A` binding of chain/era/
+genesis/parameters/schema/rule/checkpoint hash/chainlength/slot/epoch/validator
+root to the computed snapshot body); the QC is then verified against the
+anchor's pinned validator set. A wrong/unsorted/non-canonical anchor, a
+missing file, a commitment/checkpoint mismatch, or an explicit validator-set
+override that disagrees with the anchor is refused fail-closed. When no trust
+anchor property is configured, QC verification preserves the existing
+computed-validator-set behaviour and the validation log/reason reports
+`computed validator set`. Trust-anchor files are operator-pinned public anchor
+bundles encoded with `TrustAnchorCodec.TrustAnchor.encode()`; they are never
+derived from a snapshot or peer and are separate from the node's private keys.
+
+### 2.1 Operator tool for signed manifest and snapshot QC
+
+The operator tool is a non-production-invoked command
+(`net.bigtai.server.service.SnapshotServingCredentialTool`); node startup
+never calls it. Build it with the normal package step, then invoke via the
+helper wrapper (which resolves the runtime classpath with Maven):
+
+```bash
+mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore
+
+# Signed ModuleSelectionManifest (module flags or --coverage <canonical A.13 bytes>)
+helper/snapshot/snapshot-serving-credentials.sh manifest \
+  --authority-key /secure/authority-mldsa87.key \
+  --authority-pubkey /secure/authority-mldsa87.pub \
+  --chain-id L0 --era-id 0 \
+  --genesis-hash <64-hex> \
+  --parameters-digest <64-hex> \
+  --module-set-version 1 --module core=1 --module validator=1 \
+  --out /out-of-band/manifest.bin
+
+# Canonical snapshot QC over a computed snapshotCommitment
+helper/snapshot/snapshot-serving-credentials.sh qc \
+  --snapshot-commitment <64-hex> \
+  --checkpoint-hash <64-hex> \
+  --checkpoint-chainlength <n> \
+  --checkpoint-epoch <n> \
+  --validator /secure/validator-0.pub:1 \
+  --validator /secure/validator-1.pub:1 \
+  --validator /secure/validator-2.pub:1 \
+  --validator /secure/validator-3.pub:1 \
+  --vote /collected/vote-0.bin \
+  --vote /collected/vote-1.bin \
+  --vote /collected/vote-2.bin \
+  --out /out-of-band/qc.bin
+```
+
+`--vote` takes canonical `SnapshotVote.encode()` files collected from
+validators; `--signer-key /secure/validator-0.key` is an alternative that
+signs a vote locally with an operator-held validator key (the derived pubkey
+must be in `--validator`). A strict supermajority is required; unknown,
+duplicate, invalid or minority signatures are refused. Private key files may
+contain a raw 32-byte ML-DSA-87 FIPS seed, a raw 4896-byte expanded private
+key, or ASCII hex; pubkey files contain a raw 2592-byte pubkey or its hex.
+`--authority-key` is read only from that explicit argument, is never logged or
+persisted, and is zeroed after use; `--authority-pubkey` optionally proves the
+private key matches the genesis-pinned authority before signing. Both commands
+refuse missing/invalid inputs and write canonical output atomically
+(same-directory temp file plus atomic rename).
+
+Node properties for the produced artifacts:
+
+```properties
+snapshot.enabled=true
+snapshot.localFloorAdvanceEnabled=true
+snapshot.serving.manifestPath=/out-of-band/manifest.bin
+snapshot.serving.qcPath=/out-of-band/qc.bin
+# Optional: pin QC verification to the persisted public trust anchor
+snapshot.serving.trustAnchorPath=/secure/trust-anchor.bin
+```
+
+Explicit-wiring alternatives are `snapshot.serving.manifestBase64`,
+`snapshot.serving.qcBase64` and `snapshot.serving.trustAnchorBase64`. Do not
+put any private key in node configuration.
 The node-local persisted root cache (`settings` row `snaprootcache`) restores
 only after snapshot runtime initialization and is invalidated on
 unconfirm/reorg; it is bounded by the in-code defaults and excludes nothing

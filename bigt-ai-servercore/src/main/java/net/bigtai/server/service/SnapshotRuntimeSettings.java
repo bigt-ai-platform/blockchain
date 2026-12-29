@@ -64,6 +64,16 @@ public class SnapshotRuntimeSettings {
         private String manifestPath;
         /** Path to the canonical snapshot QC bytes. */
         private String qcPath;
+        /**
+         * Optional path to a canonical persisted {@code TrustAnchorCodec.TrustAnchor}
+         * bytes file. When set, QC verification uses the anchor's pinned validator
+         * set (and requires {@code C == A} with the computed snapshot body) instead
+         * of the validator set computed for the snapshot. Trust-anchor files contain
+         * public data only; private keys never belong in node configuration.
+         */
+        private String trustAnchorPath;
+        /** Optional inline base64 canonical trust anchor bytes (explicit wiring). */
+        private String trustAnchorBase64;
         /** Optional inline base64 signed manifest bytes (explicit wiring). */
         private String manifestBase64;
         /** Optional inline base64 snapshot QC bytes (explicit wiring). */
@@ -85,6 +95,22 @@ public class SnapshotRuntimeSettings {
             this.qcPath = qcPath;
         }
 
+        public String getTrustAnchorPath() {
+            return trustAnchorPath;
+        }
+
+        public void setTrustAnchorPath(String trustAnchorPath) {
+            this.trustAnchorPath = trustAnchorPath;
+        }
+
+        public String getTrustAnchorBase64() {
+            return trustAnchorBase64;
+        }
+
+        public void setTrustAnchorBase64(String trustAnchorBase64) {
+            this.trustAnchorBase64 = trustAnchorBase64;
+        }
+
         public String getManifestBase64() {
             return manifestBase64;
         }
@@ -104,14 +130,17 @@ public class SnapshotRuntimeSettings {
         /** True when any credential source has been configured. */
         public boolean isConfigured() {
             return hasText(manifestPath) || hasText(qcPath)
-                    || hasText(manifestBase64) || hasText(qcBase64);
+                    || hasText(manifestBase64) || hasText(qcBase64)
+                    || hasText(trustAnchorPath) || hasText(trustAnchorBase64);
         }
 
         @Override
         public String toString() {
             return "Serving [manifestPath=" + manifestPath + ", qcPath=" + qcPath
+                    + ", trustAnchorPath=" + trustAnchorPath
                     + ", manifestInline=" + hasText(manifestBase64)
-                    + ", qcInline=" + hasText(qcBase64) + "]";
+                    + ", qcInline=" + hasText(qcBase64)
+                    + ", trustAnchorInline=" + hasText(trustAnchorBase64) + "]";
         }
 
         private static boolean hasText(String value) {

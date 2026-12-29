@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import net.bigtai.crypto.pq.PQSignatureProvider;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
@@ -55,6 +56,23 @@ import net.bigtai.store.SnapshotImportStore;
  * never derived from the snapshot or peers (R2/R3/R13/R14/R24/R26).</p>
  */
 public final class SnapshotSyncService {
+
+    /** A.8 Include/Mixed pos_state domains that belong to the lookback module. */
+    private static final java.util.Set<String> LOOKBACK_POS_STATE_DOMAINS =
+            lookbackPosStateDomains();
+
+    private static java.util.Set<String> lookbackPosStateDomains() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (CoverageEntry entry : CoverageEntries.allEntries()) {
+            if ("lookback".equals(entry.module())
+                    && entry.domainTag().startsWith("pos_state:")
+                    && (entry.classCode() == CoverageEntry.CLASS_INCLUDE
+                            || entry.classCode() == CoverageEntry.CLASS_MIXED)) {
+                out.add(entry.domainTag());
+            }
+        }
+        return java.util.Set.copyOf(out);
+    }
 
     /** Sync outcome; only {@link #IMPORTED} may advance live state. */
     public enum Outcome {
@@ -1050,8 +1068,12 @@ public final class SnapshotSyncService {
                             parts.keyBytes(), leaf.valueBytes());
                     case LookbackCodec.DOMAIN_EQ -> LookbackCodec.EqEntry.decode(
                             parts.keyBytes(), leaf.valueBytes());
-                    default -> throw new Refusal("unknown lookback leaf domain "
-                            + parts.domainTag());
+                    default -> {
+                        if (!LOOKBACK_POS_STATE_DOMAINS.contains(parts.domainTag())) {
+                            throw new Refusal("unknown lookback leaf domain "
+                                    + parts.domainTag());
+                        }
+                    }
                 }
             }
         } catch (Refusal e) {

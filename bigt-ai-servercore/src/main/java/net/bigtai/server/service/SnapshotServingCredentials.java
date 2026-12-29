@@ -23,6 +23,7 @@ import net.bigtai.state.ModuleSelectionManifest;
 import net.bigtai.state.SnapshotBody;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotVoteCodec;
+import net.bigtai.state.TrustAnchorCodec;
 import net.bigtai.state.ValidatorModule;
 import net.bigtai.store.SnapshotComputation;
 
@@ -35,9 +36,11 @@ import net.bigtai.store.SnapshotComputation;
  * operator and never appears in node configuration. A node only receives the
  * signed manifest bytes and the validator-signed QC bytes (from files or
  * explicit inline base64) and verifies them against the genesis-pinned
- * {@link NetworkParameters#getModuleSetAuthorityPubkey()} and the validator
- * set computed for the snapshot (or an explicitly configured anchor validator
- * set).</p>
+ * {@link NetworkParameters#getModuleSetAuthorityPubkey()} and either the
+ * operator-pinned {@link TrustAnchorCodec.TrustAnchor} validator set
+ * ({@code snapshot.serving.trustAnchorPath}, which must bind {@code C == A} to
+ * the computed snapshot body) or, when no trust anchor is configured, the
+ * validator set computed for the snapshot (or an explicit override seam).</p>
  *
  * <p>Fail-closed: any missing/unreadable/corrupt/mismatched credential yields
  * {@link Status#REFUSED} and callers must not publish or advertise a serving
@@ -48,6 +51,13 @@ import net.bigtai.store.SnapshotComputation;
 public class SnapshotServingCredentials {
 
     private static final Logger log = LoggerFactory.getLogger(SnapshotServingCredentials.class);
+
+    /**
+     * Upper bound for a canonical persisted {@code TrustAnchor} file: 1024
+     * validator entries of 2592-byte pubkeys plus weight/index fields and the
+     * fixed header fit comfortably under 4 MiB.
+     */
+    static final int MAX_TRUST_ANCHOR_BYTES = 4 * 1024 * 1024;
 
     public enum Status {
         /** No credential source is configured (preserve existing behaviour). */
@@ -163,12 +173,17 @@ public class SnapshotServingCredentials {
             byte[] qcBytes = loadBytes(serving.getQcBase64(), serving.getQcPath(),
                     SnapshotConstants.MAX_QC_BYTES, "snapshot QC");
             validateManifest(result, params, body, manifestBytes);
-            validateQc(result, body, qcBytes);
+            TrustAnchorCodec.TrustAnchor trustAnchor = loadTrustAnchor(serving, body);
+            validateQc(result, body, qcBytes, trustAnchor);
+            String validatorSetSource = trustAnchor != null
+                    ? "trust anchor" : "computed validator set";
             log.info("snapshot serving credentials validated for checkpoint {} (cl {}, manifest"
-                            + " {} bytes, QC {} bytes)", body.checkpointHash(),
-                    body.checkpointChainlength(), manifestBytes.length, qcBytes.length);
+                            + " {} bytes, QC {} bytes, validator set from {})",
+                    body.checkpointHash(), body.checkpointChainlength(), manifestBytes.length,
+                    qcBytes.length, validatorSetSource);
             return Resolution.valid(manifestBytes, qcBytes,
-                    "operator-signed serving credentials validated");
+                    "operator-signed serving credentials validated against "
+                            + validatorSetSource);
         } catch (Refusal e) {
             log.warn("snapshot serving credentials refused: {}", e.getMessage());
             return Resolution.refused(e.getMessage());
@@ -229,6 +244,71 @@ public class SnapshotServingCredentials {
             throw new Refusal(what + " exceeds cap " + cap + " bytes");
         }
         return bytes;
+    }
+
+    /**
+     * Loads and validates the optional persisted trust anchor. Returns
+     * {@code null} when no trust anchor source is configured, preserving the
+     * computed-validator-set behaviour; any configured-but-invalid anchor
+     * fails closed.
+     */
+    private TrustAnchorCodec.TrustAnchor loadTrustAnchor(SnapshotRuntimeSettings.Serving serving,
+            SnapshotBody.Body body) {
+        boolean hasPath = serving.getTrustAnchorPath() != null
+                && !serving.getTrustAnchorPath().isBlank();
+        boolean hasInline = serving.getTrustAnchorBase64() != null
+                && !serving.getTrustAnchorBase64().isBlank();
+        if (!hasPath && !hasInline) {
+            return null;
+        }
+        byte[] anchorBytes = loadBytes(serving.getTrustAnchorBase64(),
+                serving.getTrustAnchorPath(), MAX_TRUST_ANCHOR_BYTES, "trust anchor");
+        TrustAnchorCodec.TrustAnchor anchor;
+        try {
+            anchor = TrustAnchorCodec.TrustAnchor.decode(anchorBytes);
+        } catch (RuntimeException e) {
+            throw new Refusal("malformed trust anchor: " + e.getMessage());
+        }
+        if (!Arrays.equals(anchor.encode(), anchorBytes)) {
+            throw new Refusal("trust anchor bytes are not canonical");
+        }
+        SnapshotBody.Module validatorModule =
+                body.modules().get(ValidatorModuleBuilder.MODULE_NAME);
+        if (validatorModule == null) {
+            throw new Refusal("computed snapshot body has no validator module for trust anchor");
+        }
+        try {
+            TrustAnchorCodec.validate(anchor, body.ruleVersion(), body.chainId(), body.eraId(),
+                    body.genesisHash(), body.parametersDigest(), body.checkpointSlot());
+            TrustAnchorCodec.requireSnapshotAtAnchor(anchor, body.schemaVersion(),
+                    body.ruleVersion(), body.chainId(), body.eraId(), body.genesisHash(),
+                    body.parametersDigest(), body.checkpointHash(),
+                    body.checkpointChainlength(), body.checkpointSlot(), body.checkpointEpoch(),
+                    validatorModule.root());
+        } catch (TrustAnchorCodec.AnchorValidationException e) {
+            throw new Refusal("trust anchor refused: " + e.getMessage());
+        } catch (RuntimeException e) {
+            throw new Refusal("trust anchor validator set invalid: " + e.getMessage());
+        }
+        List<ValidatorModule.Entry> entries = anchorEntries(anchor);
+        try {
+            ValidatorModule.requireSorted(entries);
+        } catch (RuntimeException e) {
+            throw new Refusal("trust anchor validator set invalid: " + e.getMessage());
+        }
+        if (!Arrays.equals(ValidatorModule.root(entries), anchor.validatorSetRoot())) {
+            throw new Refusal("trust anchor validatorSetRoot does not match its validator set");
+        }
+        return anchor;
+    }
+
+    private static List<ValidatorModule.Entry> anchorEntries(TrustAnchorCodec.TrustAnchor anchor) {
+        List<ValidatorModule.Entry> entries = new java.util.ArrayList<>(
+                anchor.validatorSet().size());
+        for (TrustAnchorCodec.Validator validator : anchor.validatorSet()) {
+            entries.add(new ValidatorModule.Entry(validator.pubkey(), validator.weight()));
+        }
+        return entries;
     }
 
     private void validateManifest(SnapshotComputation.Result result, NetworkParameters params,
@@ -292,7 +372,7 @@ public class SnapshotServingCredentials {
     }
 
     private void validateQc(SnapshotComputation.Result result, SnapshotBody.Body body,
-            byte[] qcBytes) {
+            byte[] qcBytes, TrustAnchorCodec.TrustAnchor trustAnchor) {
         SnapshotVoteCodec.Qc qc;
         try {
             qc = SnapshotVoteCodec.Qc.decode(qcBytes);
@@ -302,7 +382,7 @@ public class SnapshotServingCredentials {
         if (!Arrays.equals(qc.encode(), qcBytes)) {
             throw new Refusal("snapshot QC bytes are not canonical");
         }
-        List<ValidatorModule.Entry> validatorSet = resolveValidatorSet(result, body);
+        List<ValidatorModule.Entry> validatorSet = resolveValidatorSet(result, body, trustAnchor);
         byte[] bodyCommitment = body.snapshotCommitment();
         if (!Arrays.equals(qc.snapshotCommitment(), bodyCommitment)) {
             throw new Refusal("snapshot QC commitment disagrees with the computed body");
@@ -316,14 +396,27 @@ public class SnapshotServingCredentials {
                 validatorSet, body.checkpointHash(), body.checkpointChainlength(),
                 body.checkpointEpoch());
         if (!ok) {
-            throw new Refusal("snapshot QC failed verification against the computed validator set"
+            String source = trustAnchor != null ? "trust anchor validator set"
+                    : (validatorSetOverride != null
+                            ? "configured validator set" : "computed validator set");
+            throw new Refusal("snapshot QC failed verification against the " + source
                     + " (validator-set root, signer bitmap, ML-DSA-87 signatures or strict"
                     + " supermajority)");
         }
     }
 
     private List<ValidatorModule.Entry> resolveValidatorSet(SnapshotComputation.Result result,
-            SnapshotBody.Body body) {
+            SnapshotBody.Body body, TrustAnchorCodec.TrustAnchor trustAnchor) {
+        if (trustAnchor != null) {
+            List<ValidatorModule.Entry> anchorEntries = anchorEntries(trustAnchor);
+            if (validatorSetOverride != null
+                    && !sameValidatorSet(validatorSetOverride, anchorEntries)) {
+                throw new Refusal("configured explicit validator set disagrees with the"
+                        + " configured trust anchor validator set");
+            }
+            return validateAgainstBodyValidatorModule(body, anchorEntries,
+                    "trust anchor validator set");
+        }
         List<ValidatorModule.Entry> entries = validatorSetOverride;
         if (entries == null) {
             ValidatorModuleBuilder.Result validator = result.validator();
@@ -340,21 +433,40 @@ public class SnapshotServingCredentials {
             if (!Arrays.equals(ValidatorModule.root(entries), validator.validatorRoot())) {
                 throw new Refusal("computed validator set root does not match the computed result");
             }
-        } else {
-            try {
-                ValidatorModule.requireSorted(entries);
-            } catch (RuntimeException e) {
-                throw new Refusal("configured anchor validator set is invalid: " + e.getMessage());
-            }
+            return validateAgainstBodyValidatorModule(body, entries, "computed validator set");
         }
+        try {
+            ValidatorModule.requireSorted(entries);
+        } catch (RuntimeException e) {
+            throw new Refusal("configured anchor validator set is invalid: " + e.getMessage());
+        }
+        return validateAgainstBodyValidatorModule(body, entries, "configured validator set");
+    }
+
+    private List<ValidatorModule.Entry> validateAgainstBodyValidatorModule(SnapshotBody.Body body,
+            List<ValidatorModule.Entry> entries, String source) {
         SnapshotBody.Module validatorModule =
                 body.modules().get(ValidatorModuleBuilder.MODULE_NAME);
         if (validatorModule != null
                 && !Arrays.equals(validatorModule.root(), ValidatorModule.root(entries))) {
-            throw new Refusal("validator set disagrees with the snapshot body's validator module"
+            throw new Refusal(source + " disagrees with the snapshot body's validator module"
                     + " root");
         }
         return entries;
+    }
+
+    private static boolean sameValidatorSet(List<ValidatorModule.Entry> left,
+            List<ValidatorModule.Entry> right) {
+        if (left.size() != right.size()) {
+            return false;
+        }
+        for (int i = 0; i < left.size(); i++) {
+            if (!Arrays.equals(left.get(i).pubkey(), right.get(i).pubkey())
+                    || !left.get(i).weight().equals(right.get(i).weight())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final class Refusal extends RuntimeException {

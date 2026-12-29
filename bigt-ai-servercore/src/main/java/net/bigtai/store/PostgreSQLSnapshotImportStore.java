@@ -397,15 +397,33 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
         Map<String, byte[]> values = new LinkedHashMap<>();
         for (StagedRow row : rows) {
             String key;
+            byte[] value;
             try {
                 StateCodec.Reader reader = new StateCodec.Reader(row.leafKey);
                 key = reader.str();
                 reader.requireFinished();
+                // A.3/A.1 pos_state service leaves encode the nullable BYTEA
+                // value column: one presence tag followed by the length-prefixed
+                // bytes when present. The live pos_state.value column stores the
+                // raw bytes (or SQL NULL), never the canonical framing.
+                StateCodec.Reader valueReader = new StateCodec.Reader(row.leafValue);
+                int present = valueReader.u8();
+                if (present == 0) {
+                    value = null;
+                } else if (present == 1) {
+                    value = valueReader.bytes();
+                } else {
+                    throw new BlockStoreException("malformed pos_state value tag "
+                            + present + " for " + domain);
+                }
+                valueReader.requireFinished();
+            } catch (BlockStoreException e) {
+                throw e;
             } catch (RuntimeException e) {
-                throw new BlockStoreException("malformed pos_state key for " + domain
+                throw new BlockStoreException("malformed pos_state row for " + domain
                         + ": " + e.getMessage(), e);
             }
-            values.put(key, row.leafValue);
+            values.put(key, value);
         }
         return values;
     }

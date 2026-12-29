@@ -102,7 +102,13 @@ class SnapshotImportStoreDbTest {
     }
 
     private static StagedRow row(String key, byte[] value) {
-        return new StagedRow(DOMAIN, posKey(key), value);
+        StateCodec.Writer valueWriter = new StateCodec.Writer();
+        if (value == null) {
+            valueWriter.u8(0);
+        } else {
+            valueWriter.u8(1).bytes(value);
+        }
+        return new StagedRow(DOMAIN, posKey(key), valueWriter.toBytes());
     }
 
     @Test

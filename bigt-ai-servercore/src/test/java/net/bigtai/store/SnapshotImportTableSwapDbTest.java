@@ -262,7 +262,13 @@ class SnapshotImportTableSwapDbTest {
 
     private static StagedRow posStateRow(String key, byte[] value) {
         byte[] keyBytes = new StateCodec.Writer().str(key).toBytes();
-        return new StagedRow("pos_state:demo", keyBytes, value);
+        StateCodec.Writer valueWriter = new StateCodec.Writer();
+        if (value == null) {
+            valueWriter.u8(0);
+        } else {
+            valueWriter.u8(1).bytes(value);
+        }
+        return new StagedRow("pos_state:demo", keyBytes, valueWriter.toBytes());
     }
 
     // ------------------------------------------------------------------
