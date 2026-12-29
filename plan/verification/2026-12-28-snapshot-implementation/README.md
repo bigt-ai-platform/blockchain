@@ -388,6 +388,8 @@ performed.
 | `mvn -B -pl bigt-ai-servercore -am test -Dtest=SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,SnapshotStateCollectorCanonicalTest` | exit 0, 46 tests (27 canonical + 9 commitment service + 6 validation + 4 slot proposal), 0 failures |
 | `mvn -B -pl bigt-ai-servercore -am test -Dtest='Slot*Test,Casper*Test,Stake*Test,Beacon*Test,Snapshot*Test'` | exit 0, 257 tests, 0 failures |
 | `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest=SnapshotCommitmentDbTest,SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest` | exit 0, 20 tests (1 real-PostgreSQL `SnapshotCommitmentDbTest` + 9 + 4 + 6), 0 failures. The new DB test was added after the detached full verify and touches test code only; it was run targeted and the layer guard was re-run. |
+| `SnapshotCommitmentDbTest` real-PostgreSQL parity | builds two independent scratch PostgreSQL stores with a 24-beacon chain, verifies the default provider equals independent `SnapshotComputation` on both stores, checks stored/candidate selector and proposal assignment parity, checks a different checkpoint changes the commitment, checks missing state defers with `TransientCheckException`, and runs `LocalFloorService.computeAndAdvance` |
 
 ## Tests run
 
@@ -450,10 +452,13 @@ verified by this evidence:
    Invalid; missing state defers). Exact canonical A.7 replay now covers leak
    `delta_`/`done_`/`leakburn_`/`fstate_` and slashout `seized`/`penalty` plus
    `slashprogress`; basis/revert markers are deterministically excluded.
-   Remaining gaps: the commitment provider is only integration-tested via an
-   injected provider seam, not end-to-end against a real produced chain
-   (the default PostgreSQL provider path is compiled and reviewed, and the
-   parity/collector tests use constructed fixtures); there is still no
+   Remaining gaps: `SnapshotCommitmentDbTest` now exercises the default
+   PostgreSQL provider, stored/candidate selector, proposal assignment and
+   `LocalFloorService` against two real scratch PostgreSQL stores, but its
+   fixture creates empty column-compatible L1 Include tables because a bare
+   `PostgreSQLFullBlockStore` does not create module tables; a production-like
+   populated multi-module schema and a fresh-genesis mesh remain unverified.
+   There is still no
    automatic scheduling of snapshot-body persistence/serving or
    `LocalFloorService` after computation; no incremental authenticated tree
    or bounded confirm/unconfirm root cache exists (each new checkpoint computes
