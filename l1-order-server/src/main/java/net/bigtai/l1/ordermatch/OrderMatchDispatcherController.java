@@ -26,6 +26,7 @@ import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
 import net.bigtai.core.UTXO;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.layer1.service.OrderTickerService;
 import net.bigtai.layer1.service.OrderdataService;
 import net.bigtai.l1.order.store.OrderBlockStore;
@@ -37,6 +38,7 @@ import net.bigtai.response.ErrorResponse;
 import net.bigtai.response.OkResponse;
 import net.bigtai.server.BaseDispatcherController;
 import net.bigtai.l1.contract.data.Contractresult;
+import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.PrunedHistoryContract;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.ValidatorDutyService;
@@ -355,6 +357,11 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 				Sha256Hash lockBlockHash = Sha256Hash.wrap(lockHashRaw.toString());
 				int txIndex = request.get("txIndex") == null ? 0
 						: Integer.parseInt(request.get("txIndex").toString());
+				PrunedHistoryContract.assertBlockReadable(store, lockBlockHash, "block");
+				PrunedHistoryContract.requireEpochReadable(store, "bridge", fromEpoch,
+						networkParameters.getSlotsPerEpoch());
+				PrunedHistoryContract.requireEpochReadable(store, "bridge", targetEpoch,
+						networkParameters.getSlotsPerEpoch());
 				net.bigtai.bridge.lightclient.BridgeProofBundle bundle =
 						net.bigtai.bridge.lightclient.BridgeProofService
 								.buildProofBundleChoosingTarget(
@@ -362,6 +369,10 @@ public class OrderMatchDispatcherController extends BaseDispatcherController {
 										fromCheckpoint, targetEpoch, lockBlockHash,
 										txIndex, networkParameters, store);
 				this.outPointBinaryArray(httpServletResponse, bundle.toByteArray(), reqCmdName);
+			} catch (PrunedHistoryException e) {
+				throw e;
+			} catch (TransientCheckException e) {
+				throw e;
 			} catch (Exception e) {
 				this.outPrintJSONString(httpServletResponse, ErrorResponse.create(404),
 						watch, reqCmdName);

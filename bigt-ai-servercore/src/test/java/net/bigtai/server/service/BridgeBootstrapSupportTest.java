@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,6 +27,7 @@ import net.bigtai.core.TXReward;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.core.Utils;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.params.TestParams;
 import net.bigtai.store.BlockStoreInterface;
 
@@ -218,6 +220,59 @@ public class BridgeBootstrapSupportTest {
         assertTrue(rejected.getMessage().contains("not finalized"),
                 "an explicit epoch above the finalized checkpoint must be refused: "
                         + rejected.getMessage());
+    }
+
+    @Test
+    public void checkpointBootstrapRejectsBelowFloorEpochAndAllowsFloorBoundary()
+            throws Exception {
+        TestParams params = new TestParams();
+        long epoch = 3L;
+        long chainlength = epoch * params.getSlotsPerEpoch();
+        List<StakeRecord> active = List.of(seed(String.format("%064x", 0x44), 1_000L));
+        Sha256Hash prevReward = Sha256Hash.of("floor-checkpoint-prev".getBytes());
+        RewardInfo rewardInfo = new RewardInfo(prevReward, new HashSet<>(), chainlength);
+        rewardInfo.setValidatorSetHash(BridgeValidatorSetCommitment.hashStakeRecords(active));
+        Block boundary = Block.setBlock7(params, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH,
+                BlockType.BLOCKTYPE_BEACON.name(), 0, 0);
+        Transaction rewardTx = new Transaction(params);
+        rewardTx.setDataClassName("RewardInfo");
+        rewardTx.setData(rewardInfo.toByteArray());
+        boundary.addTransaction(rewardTx);
+        TXReward checkpointReward = new TXReward();
+        checkpointReward.setBlockHash(boundary.getHash());
+        checkpointReward.setChainLength(chainlength);
+        BlockStoreInterface base = checkpointStore(params, epoch, chainlength, boundary,
+                checkpointReward, prevReward, active, epoch);
+        byte[] body = ("{\"epoch\":" + epoch + "}").getBytes(StandardCharsets.UTF_8);
+
+        String retained = BridgeBootstrapSupport.specForRequest(params,
+                withPruneFloor(base, chainlength), body);
+        assertTrue(retained.startsWith(epoch + ":"),
+                "a checkpoint at the floor boundary must remain readable: " + retained);
+
+        PrunedHistoryException below = assertThrows(PrunedHistoryException.class,
+                () -> BridgeBootstrapSupport.specForRequest(params,
+                        withPruneFloor(base, chainlength + 1L), body));
+        assertEquals("pruned history: bridge epoch " + epoch + " is below retained floor "
+                + (chainlength + 1L), below.getMessage());
+    }
+
+    private static BlockStoreInterface withPruneFloor(BlockStoreInterface delegate, long floor) {
+        byte[] floorBytes = ByteBuffer.allocate(8).putLong(floor).array();
+        return (BlockStoreInterface) Proxy.newProxyInstance(
+                BridgeBootstrapSupportTest.class.getClassLoader(),
+                new Class<?>[] { BlockStoreInterface.class }, (proxy, method, args) -> {
+                    if ("getPosState".equals(method.getName())
+                            && args != null && args.length == 2
+                            && "prune".equals(args[0]) && "blocks".equals(args[1])) {
+                        return floorBytes;
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     @Test

@@ -1074,6 +1074,21 @@ public class CasperService {
         return null;
     }
 
+    /**
+     * Read-only chain-anchored epoch boundary for snapshot canonicalization.
+     * Returns the first reward-chain block at or below {@code epoch * slots}
+     * on the explicit tip's ancestry (genesis when no beacon lies below it),
+     * or {@code null} when the tip has not crossed the boundary yet.
+     */
+    public static Sha256Hash canonicalEpochBoundaryHash(long epoch, Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, NetworkParameters params) {
+        if (params == null) {
+            return null;
+        }
+        return epochBoundaryHash(epoch, tipHash, tipChainlength,
+                params.getSlotsPerEpoch(), store);
+    }
+
     public boolean isCheckpointJustified(long epoch) {
         Checkpoint cp = checkpoints.get(epoch);
         return cp != null && cp.justified;
@@ -4558,6 +4573,226 @@ public class CasperService {
             throw new net.bigtai.server.data.TransientCheckException(
                     "chain-anchored leak finality is not readable for epoch " + epoch, e);
         }
+    }
+
+    /**
+     * Read-only canonical leak finality for one epoch on a boundary beacon's
+     * own reward ancestry (A.7 canonical snapshot rules). This mirrors
+     * {@link #leakFinality} without persisting any {@code fstate_}/{@code cover_}
+     * rows and without consulting node-local persisted finality state.
+     */
+    public record CanonicalLeakFinality(long finalizedEpoch, boolean justified, boolean finalized,
+            Sha256Hash blockHash) {
+    }
+
+    /**
+     * A.7 read-only leak processing view for one epoch. {@code available} is
+     * false when the chain state needed to derive the epoch outcome is
+     * unavailable (the caller must defer); {@code leakActive} is true only when
+     * finality delay exceeds the inactivity penalty threshold and the epoch's
+     * quadratic leak is applied.
+     */
+    public record CanonicalLeakOutcome(boolean available, String deferReason,
+            long finalizedEpoch, boolean justified, boolean finalized, Sha256Hash targetBoundary,
+            long delay, long delayCanonical, boolean leakActive,
+            Map<String, BigInteger> basis, Set<String> voters) {
+        static CanonicalLeakOutcome unavailable(String reason) {
+            return new CanonicalLeakOutcome(false,
+                    reason == null || reason.isBlank() ? "leak-outcome-unavailable" : reason,
+                    0L, false, false, null, 0L, 0L, false, Map.of(), Set.of());
+        }
+
+        /** The exact UTF-8 value persisted in {@code leak/fstate_<epoch>_<freeze>}. */
+        public String fstateValue() {
+            return (targetBoundary == null ? "" : targetBoundary.toString())
+                    + ":" + justified + ":" + finalized + ":" + finalizedEpoch;
+        }
+    }
+
+    /**
+     * Computes the inert, chain-only leak outcome for {@code epoch} anchored on
+     * {@code boundaryBeacon}. No state is written; missing/unreadable chain
+     * state returns an unavailable outcome instead of fabricating a value.
+     */
+    public static CanonicalLeakOutcome canonicalLeakOutcome(long epoch, Block boundaryBeacon,
+            BlockStoreInterface store, NetworkParameters params) {
+        if (epoch < 0 || boundaryBeacon == null || store == null || params == null) {
+            return CanonicalLeakOutcome.unavailable("leak-outcome-inputs-unavailable");
+        }
+        long slotsPerEpoch = params.getSlotsPerEpoch();
+        if (slotsPerEpoch <= 0) {
+            return CanonicalLeakOutcome.unavailable("leak-outcome-slots-unavailable");
+        }
+        try {
+            long boundaryChainlength = chainlengthOfBlock(boundaryBeacon, store);
+            if (boundaryChainlength < 0) {
+                return CanonicalLeakOutcome.unavailable("leak-boundary-position-unavailable");
+            }
+            Map<String, AttestationData> included =
+                    includedAttestationsFrom(boundaryBeacon.getHash(), store, slotsPerEpoch);
+            CanonicalLeakFinality finality = canonicalLeakFinality(epoch, boundaryBeacon,
+                    boundaryChainlength, included, slotsPerEpoch, params, store);
+            if (finality == null) {
+                return CanonicalLeakOutcome.unavailable("leak-finality-unavailable");
+            }
+            Set<String> equivocators = chainEquivocators(included).getOrDefault(epoch, Set.of());
+            Set<String> voters;
+            try {
+                voters = votersInEpochWindow(epoch, boundaryBeacon, store, slotsPerEpoch,
+                        equivocators);
+            } catch (TransientCheckException e) {
+                return CanonicalLeakOutcome.unavailable(
+                        "leak-voters-unavailable:" + e.getMessage());
+            }
+            List<StakeRecord> active;
+            try {
+                active = SlotService.seatValidatorsForEpoch(epoch, boundaryBeacon, store,
+                        slotsPerEpoch);
+            } catch (TransientCheckException e) {
+                return CanonicalLeakOutcome.unavailable(
+                        "leak-basis-unavailable:" + e.getMessage());
+            }
+            Map<String, BigInteger> basis = new java.util.TreeMap<>();
+            if (active != null) {
+                for (StakeRecord v : active) {
+                    if (v == null || v.getPubkey() == null || v.getAmount() == null) {
+                        continue;
+                    }
+                    basis.put(Utils.HEX.encode(v.getPubkey()), v.getAmount());
+                }
+            }
+            long delay = epoch - finality.finalizedEpoch();
+            long delayCanonical = InactivityLeakMath.delayCanonical(delay, slotsPerEpoch);
+            boolean leakActive = delay > inactivityPenaltyThresholdEpochs(slotsPerEpoch);
+            return new CanonicalLeakOutcome(true, null, finality.finalizedEpoch(),
+                    finality.justified(), finality.finalized(), finality.blockHash(),
+                    delay, delayCanonical, leakActive, java.util.Collections.unmodifiableMap(basis),
+                    java.util.Collections.unmodifiableSet(voters));
+        } catch (TransientCheckException e) {
+            return CanonicalLeakOutcome.unavailable(
+                    e.getMessage() == null ? "leak-outcome-unavailable" : e.getMessage());
+        } catch (Exception e) {
+            return CanonicalLeakOutcome.unavailable(
+                    "leak-outcome-unavailable:" + e.getMessage());
+        }
+    }
+
+    private static CanonicalLeakFinality canonicalLeakFinality(long epoch, Block boundaryBeacon,
+            long boundaryChainlength, Map<String, AttestationData> included, long slotsPerEpoch,
+            NetworkParameters params, BlockStoreInterface store) throws Exception {
+        if (epoch < 0 || boundaryBeacon == null || store == null) {
+            return null;
+        }
+        if (epoch == 0) {
+            Sha256Hash genesis = epochBoundaryHash(0, boundaryBeacon.getHash(),
+                    boundaryChainlength, slotsPerEpoch, store);
+            if (genesis == null) {
+                return null;
+            }
+            return new CanonicalLeakFinality(0, true, true, genesis);
+        }
+        AncestryFinality ancestryFinality = finalityOnAncestry(boundaryBeacon, store,
+                slotsPerEpoch, epoch - 1);
+        if (!ancestryFinality.complete && !ancestryFinality.truncatedAtCap) {
+            return null;
+        }
+        long seedEpoch;
+        long seedFinalizedEpoch;
+        if (!ancestryFinality.complete && ancestryFinality.highestFinalizedEpoch < 0) {
+            // The persisted fstate fallback is node-local; a pure chain replay
+            // cannot reproduce a carried-forward row from truncated ancestry.
+            return null;
+        }
+        seedEpoch = Math.max(0L, ancestryFinality.highestFinalizedEpoch);
+        seedFinalizedEpoch = seedEpoch;
+        CanonicalLeakFinality state;
+        long startEpoch;
+        if (epoch - seedEpoch > ATTESTATION_LOOKBACK_EPOCHS) {
+            Sha256Hash previousBoundary = epochBoundaryHash(epoch - 1,
+                    boundaryBeacon.getHash(), boundaryChainlength, slotsPerEpoch, store);
+            if (previousBoundary == null) {
+                return null;
+            }
+            state = new CanonicalLeakFinality(seedFinalizedEpoch, false, false, previousBoundary);
+            startEpoch = epoch - 1;
+        } else {
+            Sha256Hash seedHash = epochBoundaryHash(seedEpoch, boundaryBeacon.getHash(),
+                    boundaryChainlength, slotsPerEpoch, store);
+            if (seedHash == null) {
+                return null;
+            }
+            state = new CanonicalLeakFinality(seedFinalizedEpoch, true,
+                    seedEpoch == seedFinalizedEpoch, seedHash);
+            startEpoch = seedEpoch;
+        }
+        Map<Long, Set<String>> equivocators = chainEquivocators(included);
+        for (long e = startEpoch + 1; e <= epoch; e++) {
+            CanonicalLeakFinality next = evaluateCanonicalLeakEpoch(e, boundaryBeacon,
+                    boundaryChainlength, state, included, equivocators, slotsPerEpoch, params,
+                    store);
+            if (next == null) {
+                return null;
+            }
+            state = next;
+        }
+        return state;
+    }
+
+    private static CanonicalLeakFinality evaluateCanonicalLeakEpoch(long epoch, Block boundaryBeacon,
+            long boundaryChainlength, CanonicalLeakFinality previous,
+            Map<String, AttestationData> included, Map<Long, Set<String>> equivocators,
+            long slotsPerEpoch, NetworkParameters params, BlockStoreInterface store)
+            throws Exception {
+        Sha256Hash target = epochBoundaryHash(epoch, boundaryBeacon.getHash(),
+                boundaryChainlength, slotsPerEpoch, store);
+        if (target == null) {
+            return null;
+        }
+        List<StakeRecord> active = SlotService.seatValidatorsForEpoch(epoch, boundaryBeacon,
+                store, slotsPerEpoch);
+        if (active == null) {
+            active = new ArrayList<>();
+        }
+        Map<String, BigInteger> stakeByPubkey = new HashMap<>();
+        BigInteger total = BigInteger.ZERO;
+        for (StakeRecord v : active) {
+            BigInteger weight = StakeService.effectiveBalance(v);
+            stakeByPubkey.put(Utils.HEX.encode(v.getPubkey()), weight);
+            total = total.add(weight);
+        }
+        VoteFoldResult fold = voteFoldOnAncestry(boundaryBeacon.getHash(), boundaryChainlength,
+                included, boundaryBeacon.getHash(), slotsPerEpoch, store, null, 0L, params);
+        Set<Long> justifiedEpochs = fold.justified;
+        BigInteger voted = BigInteger.ZERO;
+        BigInteger link = BigInteger.ZERO;
+        Map<String, AttestationData> chosen = fold.chosen(epoch);
+        for (Map.Entry<String, AttestationData> entry : chosen.entrySet()) {
+            BigInteger weight = stakeByPubkey.getOrDefault(entry.getKey(), BigInteger.ZERO);
+            if (weight.signum() <= 0) {
+                continue;
+            }
+            voted = voted.add(weight);
+            Sha256Hash source = entry.getValue().getSourceCheckpoint();
+            if (justifiedEpochs.contains(epoch - 1) && previous.blockHash() != null
+                    && previous.blockHash().equals(source)) {
+                link = link.add(weight);
+            }
+        }
+        boolean justified = total.signum() > 0 && isSupermajority(voted, total)
+                && justifiedEpochs.contains(epoch);
+        boolean finalized = false;
+        long finalizedEpoch = previous.finalizedEpoch();
+        if (justified && justifiedEpochs.contains(epoch - 1) && previous.blockHash() != null
+                && isSupermajority(link, total)) {
+            finalized = true;
+            finalizedEpoch = epoch;
+        }
+        return new CanonicalLeakFinality(finalizedEpoch, justified, finalized, target);
+    }
+
+    /** Public read-only wrapper for the deterministic leak mint tx hash. */
+    public static Sha256Hash canonicalLeakMintTxHash(long epoch, byte[] pubkey) {
+        return leakMintTxHash(epoch, pubkey);
     }
 
     private static long chainlengthOfBlock(Block block, BlockStoreInterface store) {

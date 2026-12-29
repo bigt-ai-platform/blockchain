@@ -86,6 +86,8 @@ public final class KafkaFloorOffsetBootstrap {
         RESET,
         /** Startup must be refused (policy or reset failure). */
         REFUSED,
+        /** Dry-run: at least one offset would be initialized/reset (no writes). */
+        DRY_RUN_WOULD_CHANGE,
         /** Admin plumbing failed; startup continues with replay-guard fallback. */
         ADMIN_ERROR
     }
@@ -96,7 +98,9 @@ public final class KafkaFloorOffsetBootstrap {
         RESET_COMMITTED_BELOW_FLOOR,
         REFUSED_BELOW_FLOOR,
         RESET_FAILED,
-        MISSING_PARTITION_BINDING
+        MISSING_PARTITION_BINDING,
+        WOULD_RESET_TO_FLOOR,
+        WOULD_REFUSE_BELOW_FLOOR
     }
 
     /** One partition's bootstrap decision/outcome. */
@@ -154,6 +158,17 @@ public final class KafkaFloorOffsetBootstrap {
      */
     public static Result bootstrap(BlockStoreInterface store, String topic, String groupId,
             OffsetAdmin admin, PositionSeeker seeker, Policy policy) {
+        return bootstrap(store, topic, groupId, admin, seeker, policy, false);
+    }
+
+    /**
+     * As {@link #bootstrap(BlockStoreInterface, String, String, OffsetAdmin,
+     * PositionSeeker, Policy)} but with an explicit dry-run mode: committed
+     * offsets are read and the would-be resets/refusals are logged, while no
+     * consumer-group offset is written and no seeker is invoked.
+     */
+    public static Result bootstrap(BlockStoreInterface store, String topic, String groupId,
+            OffsetAdmin admin, PositionSeeker seeker, Policy policy, boolean dryRun) {
         if (store == null || topic == null || topic.isBlank() || admin == null) {
             return new Result(Status.NO_FLOOR_MAPPING,
                     "missing store/topic/admin for Kafka floor offset bootstrap",
@@ -221,6 +236,7 @@ public final class KafkaFloorOffsetBootstrap {
         }
 
         boolean anyReset = false;
+        boolean anyDryRunChange = false;
         boolean anyRefused = false;
         String refusalReason = null;
         for (Integer partition : topicPartitions) {
@@ -245,6 +261,25 @@ public final class KafkaFloorOffsetBootstrap {
                 continue;
             }
             boolean newGroup = committedOffset == null;
+            if (dryRun) {
+                boolean wouldRefuse = effectivePolicy == Policy.REFUSE_IF_BELOW_FLOOR
+                        && !newGroup;
+                ActionKind kind = wouldRefuse
+                        ? ActionKind.WOULD_REFUSE_BELOW_FLOOR
+                        : ActionKind.WOULD_RESET_TO_FLOOR;
+                actions.add(new PartitionAction(partition, partition, committedOffset,
+                        floorOffset, target, kind));
+                anyDryRunChange = true;
+                String prefix = wouldRefuse ? REFUSAL_LOG_PREFIX : RESET_LOG_PREFIX;
+                String msg = prefix + " [DRY-RUN]: partition " + partition + " "
+                        + (newGroup ? "new group would initialize at " : "committed offset "
+                                + committedOffset + " is below floor target, would reset to ")
+                        + target + " (floorOffset=" + floorOffset + ", group=" + groupId
+                        + ", topic=" + topic + ")";
+                log.warn(msg);
+                messages.add(msg);
+                continue;
+            }
             if (effectivePolicy == Policy.REFUSE_IF_BELOW_FLOOR && !newGroup) {
                 actions.add(new PartitionAction(partition, partition, committedOffset,
                         floorOffset, target, ActionKind.REFUSED_BELOW_FLOOR));
@@ -295,6 +330,10 @@ public final class KafkaFloorOffsetBootstrap {
         }
         if (anyReset) {
             return new Result(Status.RESET, "floor offsets applied", actions, messages);
+        }
+        if (anyDryRunChange) {
+            return new Result(Status.DRY_RUN_WOULD_CHANGE,
+                    "dry-run: offsets would be aligned to the floor", actions, messages);
         }
         return new Result(Status.NO_CHANGE, "all committed offsets at/above floor", actions,
                 messages);

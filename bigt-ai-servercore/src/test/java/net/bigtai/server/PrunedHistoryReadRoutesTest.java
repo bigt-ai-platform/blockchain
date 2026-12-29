@@ -39,6 +39,7 @@ import net.bigtai.response.GetBlockListResponse;
 import net.bigtai.response.GetOutputsResponse;
 import net.bigtai.response.GetTransactionStatusResponse;
 import net.bigtai.response.GetTXRewardListResponse;
+import net.bigtai.response.UserDataResponse;
 import net.bigtai.server.config.ServerConfiguration;
 import net.bigtai.server.data.TransactionStatus;
 import net.bigtai.server.data.TransactionStatusRecord;
@@ -277,6 +278,81 @@ class PrunedHistoryReadRoutesTest {
         Harness deferred = withUnreadableFloor();
         assertDeferred(deferred.dispatch(ReqCmd.findRetryBlocks,
                 "{\"height\":\"1000\",\"address\":[\"addr\"]}"));
+    }
+
+    @Test
+    void findBlockEvaluationAndRetryDefaultHeightRangeIsPrunedOnPrunedNode()
+            throws Exception {
+        Harness harness = withFloorMetadata(100L, 1000L, 5000L);
+        assertPruned(harness.dispatch(ReqCmd.findBlockEvaluation,
+                        "{\"address\":[\"addr\"]}"),
+                "pruned history: header height 0 is below retained floor 100");
+        assertPruned(harness.dispatch(ReqCmd.findRetryBlocks,
+                        "{\"address\":[\"addr\"]}"),
+                "pruned history: header height 0 is below retained floor 100");
+
+        Harness deferred = withUnreadableFloor();
+        assertDeferred(deferred.dispatch(ReqCmd.findBlockEvaluation,
+                "{\"address\":[\"addr\"]}"));
+    }
+
+    // ------------------------------------------------------------------
+    // getBridgeBootstrapState (epoch checkpoint selector)
+    // ------------------------------------------------------------------
+
+    @Test
+    void getBridgeBootstrapStateBelowFloorEpochIsPruned() throws Exception {
+        Harness harness = withFloor(100L);
+        long slots = TestParams.get().getSlotsPerEpoch();
+        long epoch = Math.max(1L, (100L - 1L) / slots);
+        AbstractResponse response = harness.dispatch(ReqCmd.getBridgeBootstrapState,
+                "{\"epoch\":" + epoch + "}");
+        assertPruned(response,
+                "pruned history: bridge epoch " + epoch + " is below retained floor 100");
+    }
+
+    @Test
+    void getBridgeBootstrapStateAtFloorEpochIsAllowedAndUnreadableFloorDefers()
+            throws Exception {
+        long slots = TestParams.get().getSlotsPerEpoch();
+        long epoch = 3L;
+        long floor = epoch * slots;
+        Harness atFloor = withFloor(floor);
+        AbstractResponse allowed = atFloor.dispatch(ReqCmd.getBridgeBootstrapState,
+                "{\"epoch\":" + epoch + "}");
+        assertNormal(allowed);
+
+        Harness deferred = withUnreadableFloor();
+        assertDeferred(deferred.dispatch(ReqCmd.getBridgeBootstrapState,
+                "{\"epoch\":" + epoch + "}"));
+    }
+
+    @Test
+    void getBridgeBootstrapStateGenesisEpochNeedsNoFloorMetadata() throws Exception {
+        Harness harness = withUnreadableFloor();
+        AbstractResponse response = harness.dispatch(ReqCmd.getBridgeBootstrapState,
+                "{\"epoch\":0}");
+        // Genesis identity is not pruned history: the call may fail on missing
+        // genesis configuration in the mock, but never as PRUNED/DEFERRED.
+        assertNormal(response);
+    }
+
+    // ------------------------------------------------------------------
+    // full-state userdata query stays readable on a pruned node
+    // ------------------------------------------------------------------
+
+    @Test
+    void userDataListRetainedAndMissingRowsStayNormalOnPrunedNode() throws Exception {
+        Harness harness = withFloor(100L);
+        when(harness.userDataService.getUserDataList(anyInt(), any(), any()))
+                .thenReturn(UserDataResponse.createUserDataResponse(List.of("deadbeef")));
+        assertNormal(harness.dispatch(ReqCmd.userDataList,
+                "{\"blocktype\":1,\"pubKeyList\":[\"pub\"]}"));
+
+        when(harness.userDataService.getUserDataList(anyInt(), any(), any()))
+                .thenReturn(UserDataResponse.createUserDataResponse(List.of()));
+        assertNormal(harness.dispatch(ReqCmd.userDataList,
+                "{\"blocktype\":1,\"pubKeyList\":[\"missing\"]}"));
     }
 
     // ------------------------------------------------------------------

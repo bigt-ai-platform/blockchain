@@ -1324,9 +1324,6 @@ public abstract class BaseDispatcherController implements DisposableBean {
 			Map<String, Object> request)
 			throws BlockStoreException, PrunedHistoryException {
 		Object heightRaw = request.get("height");
-		if (heightRaw == null) {
-			return;
-		}
 		Object lastestAmount = request.get("lastestAmount");
 		boolean latestSelector = lastestAmount != null
 				&& !lastestAmount.toString().isEmpty()
@@ -1334,7 +1331,10 @@ public abstract class BaseDispatcherController implements DisposableBean {
 		if (latestSelector) {
 			return;
 		}
-		long height = Long.parseLong(heightRaw.toString());
+		// An absent height means "from 0" (the store query uses height >= 0);
+		// on a pruned node that range reaches below the floor and must fail
+		// closed instead of silently returning the retained suffix.
+		long height = heightRaw == null ? 0L : Long.parseLong(heightRaw.toString());
 		PrunedHistoryContract.requireHeightReadable(store, "header", height);
 	}
 

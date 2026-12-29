@@ -59,12 +59,21 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     @Autowired(required = false)
     net.bigtai.server.service.StoreService storeService;
 
+    /**
+     * Optional Spring-provided admin seam. When absent, the bootstrap only
+     * creates an {@code AdminClient} in explicitly enabled config modes; the
+     * default ({@code DISABLED}) creates no client and leaves offsets alone.
+     */
+    @Autowired(required = false)
+    KafkaFloorOffsetBootstrap.OffsetAdmin floorOffsetBootstrapAdmin;
+
     private volatile KafkaFloorOffsetBootstrap.Policy bootstrapPolicy =
             KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
 
     // Test seams for the startup bootstrap (no real broker required).
     net.bigtai.store.BlockStoreInterface bootstrapStore;
     KafkaFloorOffsetBootstrap.OffsetAdmin bootstrapAdmin;
+    KafkaFloorOffsetBootstrap.OffsetAdminFactory bootstrapAdminFactory;
     KafkaFloorOffsetBootstrap.PositionSeeker bootstrapSeeker;
     /** Test seam: derive a block's reward chainlength without real serialization. */
     java.util.function.ToLongFunction<byte[]> chainlengthObserverParser;
@@ -79,6 +88,11 @@ public class BlockStreamHandler extends AbstractStreamHandler {
         this.bootstrapSeeker = seeker;
         this.bootstrapPolicy = policy == null
                 ? KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR : policy;
+    }
+
+    /** Test seam: inject an admin factory (records client creation/close). */
+    void setBootstrapAdminFactory(KafkaFloorOffsetBootstrap.OffsetAdminFactory factory) {
+        this.bootstrapAdminFactory = factory;
     }
 
     private final ConcurrentLinkedQueue<RetryEntry> retryQueue = new ConcurrentLinkedQueue<>();
@@ -150,7 +164,7 @@ public class BlockStreamHandler extends AbstractStreamHandler {
     boolean bootstrapFloorOffsets(String bootstrapServers, String applicationId) {
         net.bigtai.store.BlockStoreInterface store = bootstrapStore;
         boolean ownedStore = false;
-        KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin ownedAdmin = null;
+        AutoCloseable ownedAdmin = null;
         try {
             if (store == null) {
                 if (storeService == null) {
@@ -159,18 +173,67 @@ public class BlockStreamHandler extends AbstractStreamHandler {
                 store = storeService.getStore();
                 ownedStore = true;
             }
-            KafkaFloorOffsetBootstrap.OffsetAdmin admin = bootstrapAdmin;
+            boolean explicitSeams = bootstrapAdmin != null || bootstrapSeeker != null;
+            KafkaConfiguration.FloorOffsetBootstrapMode mode =
+                    kafkaConfiguration == null ? KafkaConfiguration.FloorOffsetBootstrapMode.DISABLED
+                            : kafkaConfiguration.getFloorOffsetBootstrapMode();
+            boolean dryRun = false;
+            KafkaFloorOffsetBootstrap.Policy policy = bootstrapPolicy;
+            if (!explicitSeams) {
+                if (mode == KafkaConfiguration.FloorOffsetBootstrapMode.DISABLED) {
+                    // Default when no bootstrap admin/client is configured: no
+                    // AdminClient is created and auto.offset.reset=earliest
+                    // plus the deterministic replay guards stay in effect.
+                    log.debug("{}: Kafka floor offset bootstrap disabled by default (mode=DISABLED)",
+                            getClass().getSimpleName());
+                    return true;
+                }
+                dryRun = mode == KafkaConfiguration.FloorOffsetBootstrapMode.DRY_RUN;
+                policy = kafkaConfiguration.getFloorOffsetBootstrapPolicy();
+                if (policy == null) {
+                    policy = KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
+                }
+            }
+            KafkaFloorOffsetBootstrap.OffsetAdmin admin = bootstrapAdmin != null
+                    ? bootstrapAdmin : floorOffsetBootstrapAdmin;
+            if (admin == null && bootstrapAdminFactory != null) {
+                admin = bootstrapAdminFactory.create(bootstrapServers, topic());
+                if (admin instanceof AutoCloseable closeable) {
+                    ownedAdmin = closeable;
+                }
+            }
+            if (admin == null && !explicitSeams) {
+                if (bootstrapServers == null || bootstrapServers.isBlank()) {
+                    log.debug("{}: Kafka floor offset bootstrap skipped: no bootstrap servers configured",
+                            getClass().getSimpleName());
+                    return true;
+                }
+                KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin created =
+                        new KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin(
+                                bootstrapServers, topic());
+                ownedAdmin = created;
+                admin = created;
+            }
             if (admin == null) {
-                ownedAdmin = new KafkaFloorOffsetBootstrap.AdminClientOffsetAdmin(
-                        bootstrapServers, topic());
-                admin = ownedAdmin;
+                return true;
             }
             KafkaFloorOffsetBootstrap.Result result = KafkaFloorOffsetBootstrap.bootstrap(
-                    store, topic(), applicationId, admin, bootstrapSeeker, bootstrapPolicy);
+                    store, topic(), applicationId, admin, bootstrapSeeker, policy, dryRun);
             if (result.refused()) {
-                log.error("{}: aborting block-stream start: {}", getClass().getSimpleName(),
-                        result.reason());
-                return false;
+                if (!dryRun) {
+                    log.error("{}: aborting block-stream start: {}", getClass().getSimpleName(),
+                            result.reason());
+                    return false;
+                }
+                log.error("{}: [DRY-RUN] block-stream start would be refused: {}",
+                        getClass().getSimpleName(), result.reason());
+                return true;
+            }
+            if (dryRun && result.status()
+                    == KafkaFloorOffsetBootstrap.Status.DRY_RUN_WOULD_CHANGE) {
+                log.warn("{}: [DRY-RUN] Kafka floor offset bootstrap would apply {} action(s)",
+                        getClass().getSimpleName(), result.actions().size());
+                return true;
             }
             if (result.changedOffsets()) {
                 log.warn("{}: applied {} Kafka floor offset bootstrap action(s)",

@@ -1,0 +1,358 @@
+package net.bigtai.server.service;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
+
+import jakarta.annotation.PreDestroy;
+
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.server.service.SnapshotRuntimeCoordinator.RecoveryBinding;
+import net.bigtai.state.SnapshotRecords.ImportJournal;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.KafkaFloorOffsetMarker;
+import net.bigtai.store.KafkaFloorOffsetTracker;
+import net.bigtai.store.PostgreSQLFullBlockStore;
+import net.bigtai.store.PostgreSQLSnapshotImportStore;
+import net.bigtai.store.SnapfloorCoreJournal;
+import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.SnapshotImportCoordinator;
+import net.bigtai.store.SnapshotImportStore;
+
+/**
+ * Chain-agnostic startup/lifecycle wiring for the snapshot runtime
+ * (plan §5.1, R24/A.10, R26/A.11).
+ *
+ * <p>The bootstrap is entirely optional: every dependency is injected with
+ * {@code required = false}, and startup only acts when
+ * {@link SnapshotRuntimeSettings#isEnabled()} is true and a store/service is
+ * available. When no verified floor (and no import journal) exists it stays a
+ * no-op instead of failing startup; when recovery is needed it constructs the
+ * import coordinator using the shared {@link KafkaFloorOffsetTracker}
+ * resolver, attaches it to {@link SnapshotRuntimeService}, then runs
+ * {@code recoverAndBind()} and {@code refreshFromPersistedFloor()}.</p>
+ *
+ * <p>The listener runs at {@link Ordered#HIGHEST_PRECEDENCE} on
+ * {@link ApplicationReadyEvent}, i.e. after every bean's {@code @PostConstruct}
+ * (including the Kafka tracker's shared-resolver installation) and before the
+ * Kafka stream handlers' own ready listeners begin consuming, so the import
+ * journal recovery has completed before pre-floor replay could happen.</p>
+ *
+ * <p>Explicit hooks are provided for the module/import caller to publish a
+ * verified snapshot source after an import or local floor commit:
+ * {@link #onVerifiedFloorCommitted}, {@link #onImportCompleted},
+ * {@link #onImportStarted}, {@link #onImportFailed} and
+ * {@link #refreshFromPersistedFloor}.</p>
+ */
+@Component
+public class SnapshotRuntimeBootstrap {
+
+    private static final Logger log = LoggerFactory.getLogger(SnapshotRuntimeBootstrap.class);
+
+    public enum Status {
+        /** Settings absent/disabled or wiring dependencies unavailable. */
+        DISABLED,
+        /** Store/service configured, but no floor or journal exists to recover. */
+        NO_FLOOR,
+        /** Coordinator attached and recovery/floor refresh completed. */
+        RECOVERED,
+        /** Wiring or recovery failed; serving stays cleared and startup continues. */
+        FAILED
+    }
+
+    public record WiringResult(Status status, boolean attached, boolean recovered,
+            boolean advertised, String reason) {
+        public boolean active() {
+            return status == Status.RECOVERED;
+        }
+    }
+
+    @Autowired(required = false)
+    SnapshotRuntimeService runtimeService;
+
+    @Autowired(required = false)
+    StoreService storeService;
+
+    @Autowired(required = false)
+    SnapshotRuntimeSettings settings;
+
+    @Autowired(required = false)
+    KafkaFloorOffsetTracker floorOffsetTracker;
+
+    @Autowired(required = false)
+    List<SnapshotRuntimeStoreProvider> storeProviders;
+
+    private volatile SnapshotImportCoordinator importCoordinator;
+    private volatile BlockStoreInterface ownedCoreStore;
+    private volatile boolean wired;
+
+    /**
+     * Startup entry point. Runs before stream consumers are started so an
+     * interrupted/committed import journal is recovered first.
+     */
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    @EventListener(ApplicationReadyEvent.class)
+    public void onApplicationReady() {
+        if (settings == null || !settings.isEnabled()) {
+            log.debug("snapshot runtime bootstrap disabled (snapshot.enabled=false)");
+            return;
+        }
+        wireAndRecover();
+    }
+
+    /**
+     * Constructs the import coordinator when a snapshot floor or import
+     * journal exists, attaches it to the runtime service and performs startup
+     * recovery. Never throws: failures leave the snapshot runtime disabled and
+     * serving cleared so node startup is not wedged.
+     */
+    public synchronized WiringResult wireAndRecover() {
+        if (settings == null || !settings.isEnabled()) {
+            return new WiringResult(Status.DISABLED, false, false, false,
+                    "snapshot runtime settings are disabled or absent");
+        }
+        return wireAndRecoverInternal();
+    }
+
+    /** Explicit wiring that does not require {@code snapshot.enabled=true}. */
+    public synchronized WiringResult wireAndRecoverExplicit() {
+        return wireAndRecoverInternal();
+    }
+
+    private WiringResult wireAndRecoverInternal() {
+        if (runtimeService == null || storeService == null) {
+            log.debug("snapshot runtime bootstrap disabled: runtime service or store service absent");
+            return new WiringResult(Status.DISABLED, false, false, false,
+                    "snapshot runtime service or StoreService is unavailable");
+        }
+        BlockStoreInterface coreStore = null;
+        boolean keepStore = false;
+        try {
+            coreStore = storeService.getStore();
+            if (coreStore == null) {
+                return new WiringResult(Status.DISABLED, false, false, false,
+                        "StoreService returned no store");
+            }
+            SnapfloorState snapfloor = new SnapfloorState(coreStore);
+            SnapshotFloor floor = snapfloor.loadFloor();
+            ImportJournal journal = snapfloor.loadJournal();
+            if (floor == null && journal == null) {
+                // Nothing verified to recover: stay disabled/no-op rather than
+                // requiring snapshot staging tables or writing on boot.
+                log.debug("snapshot runtime bootstrap: no persisted floor or import journal; staying disabled");
+                return new WiringResult(Status.NO_FLOOR, false, false, false,
+                        "no persisted snapshot floor or import journal");
+            }
+
+            List<SnapshotImportStore> stores = openImportStores(coreStore);
+            if (stores.isEmpty()) {
+                log.warn("snapshot runtime bootstrap: no snapshot import store available for {}",
+                        coreStore.getClass().getName());
+                return new WiringResult(Status.FAILED, false, false, false,
+                        "no SnapshotImportStore available");
+            }
+
+            KafkaFloorOffsetMarker.OffsetResolver resolver = activeOffsetResolver();
+            SnapfloorCoreJournal journalWriter = new SnapfloorCoreJournal(coreStore, resolver);
+            SnapshotImportCoordinator coordinator =
+                    new SnapshotImportCoordinator(journalWriter, stores);
+            // Attach before recovery so the runtime service constructs its
+            // coordinator with this import coordinator and shared readiness.
+            runtimeService.attach(coordinator, null, null, null);
+            this.importCoordinator = coordinator;
+            this.wired = true;
+            keepStore = true;
+            retainOwnedStore(coreStore);
+
+            boolean recovered = false;
+            boolean advertised = false;
+            if (settings == null || settings.isRecoverOnStartup()) {
+                RecoveryBinding binding = runtimeService.recoverAndBind();
+                recovered = true;
+                advertised = binding != null && binding.advertised();
+                runtimeService.refreshFromPersistedFloor();
+            }
+            log.info("snapshot runtime bootstrap attached: floorPresent={} journalPresent={} "
+                            + "resolver={} recovered={} advertised={}",
+                    floor != null, journal != null,
+                    floorOffsetTracker != null ? "tracker" : "shared",
+                    recovered, advertised);
+            return new WiringResult(Status.RECOVERED, true, recovered, advertised, null);
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime bootstrap failed; snapshot serving stays disabled: {}",
+                    e.toString());
+            return new WiringResult(Status.FAILED, wired, false, false, e.toString());
+        } finally {
+            if (coreStore != null && !keepStore) {
+                try {
+                    coreStore.close();
+                } catch (Exception ignore) {
+                    // best effort
+                }
+            }
+        }
+    }
+
+    private List<SnapshotImportStore> openImportStores(BlockStoreInterface coreStore)
+            throws BlockStoreException {
+        Map<String, SnapshotImportStore> byName = new LinkedHashMap<>();
+        if (storeProviders != null && !storeProviders.isEmpty()) {
+            for (SnapshotRuntimeStoreProvider provider : storeProviders) {
+                if (provider == null) {
+                    continue;
+                }
+                List<SnapshotImportStore> opened = provider.openStores(coreStore);
+                if (opened == null) {
+                    continue;
+                }
+                for (SnapshotImportStore store : opened) {
+                    if (store != null) {
+                        byName.putIfAbsent(store.storeName(), store);
+                    }
+                }
+            }
+            return new ArrayList<>(byName.values());
+        }
+        if (coreStore instanceof PostgreSQLFullBlockStore pg) {
+            PostgreSQLSnapshotImportStore store =
+                    new PostgreSQLSnapshotImportStore(pg, SnapshotImportStore.CORE_STORE_NAME);
+            return List.of(store);
+        }
+        return List.of();
+    }
+
+    private KafkaFloorOffsetMarker.OffsetResolver activeOffsetResolver() {
+        if (floorOffsetTracker != null) {
+            return floorOffsetTracker;
+        }
+        return KafkaFloorOffsetTracker.sharedResolver();
+    }
+
+    private void retainOwnedStore(BlockStoreInterface store) {
+        BlockStoreInterface previous = this.ownedCoreStore;
+        this.ownedCoreStore = store;
+        if (previous != null && previous != store) {
+            try {
+                previous.close();
+            } catch (Exception ignore) {
+                // best effort
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Explicit hooks for post-import / post-floor-commit callers
+    // ------------------------------------------------------------------
+
+    /** A verified snapshot source was installed after a floor commit. */
+    public boolean onVerifiedFloorCommitted(SnapshotServingSource source,
+            SnapshotVoteCollector votes) {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return false;
+        }
+        try {
+            return service.onFloorIndexed(source, votes);
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime floor-commit hook failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    /** Callers starting a verified import mark serving cleared refusals. */
+    public void onImportStarted() {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return;
+        }
+        try {
+            service.onImportStarted();
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime import-start hook failed: {}", e.toString());
+        }
+    }
+
+    /** An import failed/aborted; stay cleared. */
+    public void onImportFailed() {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return;
+        }
+        try {
+            service.onImportFailed();
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime import-failed hook failed: {}", e.toString());
+        }
+    }
+
+    /**
+     * Completes an import: runs the post-import hooks and binds the verified
+     * source when it matches the persisted floor.
+     */
+    public List<String> onImportCompleted(SnapshotSyncService.ImportOutcome outcome,
+            SnapshotServingSource source, SnapshotVoteCollector votes) {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return List.of();
+        }
+        try {
+            return service.onImportCompleted(outcome, source, votes);
+        } catch (Exception e) {
+            log.warn("snapshot runtime import-completed hook failed: {}", e.toString());
+            return List.of();
+        }
+    }
+
+    /** Re-derive readiness/advertisement from the persisted floor. */
+    public boolean refreshFromPersistedFloor() {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return false;
+        }
+        try {
+            return service.refreshFromPersistedFloor();
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime floor refresh failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    /** Whether this bootstrap attached a live coordinator. */
+    public boolean isWired() {
+        return wired;
+    }
+
+    /** The coordinator built by this bootstrap (null before wiring). */
+    public SnapshotImportCoordinator importCoordinator() {
+        return importCoordinator;
+    }
+
+    /** The resolver ordering test seam: injected tracker first, shared fallback. */
+    KafkaFloorOffsetMarker.OffsetResolver activeOffsetResolverForTest() {
+        return activeOffsetResolver();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        BlockStoreInterface store = ownedCoreStore;
+        ownedCoreStore = null;
+        if (store != null) {
+            try {
+                store.close();
+            } catch (Exception ignore) {
+                // best effort
+            }
+        }
+    }
+}

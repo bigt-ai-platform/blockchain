@@ -25,8 +25,11 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AncestryFold;
+import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.InactivityLeakMath;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.utils.Json;
+import net.bigtai.state.SnapshotConstants;
 
 /**
  * Canonical A.7 membership/canonicalization rules for Include {@code pos_state}
@@ -122,6 +125,38 @@ final class SnapshotCanonicalPosRules {
     private boolean slashingScanResolved;
     private SlashingScan slashingScan;
     private final Map<Long, LeakBoundary> leakBoundaryCache = new HashMap<>();
+
+    /** Canonical processing outcome for one leak epoch at C (A.7). */
+    enum LeakProcessingState {
+        APPLIED, ABSENT, DEFER
+    }
+
+    record LeakEpochOutcome(LeakProcessingState state, String reason, Sha256Hash boundary,
+            CasperService.CanonicalLeakOutcome outcome) {
+        static LeakEpochOutcome absentOutcome() {
+            return new LeakEpochOutcome(LeakProcessingState.ABSENT, null, null, null);
+        }
+
+        static LeakEpochOutcome deferOutcome(String reason) {
+            return new LeakEpochOutcome(LeakProcessingState.DEFER,
+                    reason == null || reason.isBlank() ? "leak-processing-deferred" : reason,
+                    null, null);
+        }
+
+        boolean applied() {
+            return state == LeakProcessingState.APPLIED;
+        }
+
+        boolean absent() {
+            return state == LeakProcessingState.ABSENT;
+        }
+
+        boolean defer() {
+            return state == LeakProcessingState.DEFER;
+        }
+    }
+
+    private final Map<Long, LeakEpochOutcome> leakOutcomeCache = new HashMap<>();
 
     SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
             SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
@@ -912,6 +947,9 @@ final class SnapshotCanonicalPosRules {
             if (!generation.include()) {
                 return generation;
             }
+        } else if (fields != null && (fields.seized().signum() != 0
+                || fields.penalty().signum() != 0)) {
+            return Result.excluded(); // a canonical noop records zero seized/penalty
         }
         Sha256Hash evidence;
         try {
@@ -924,6 +962,25 @@ final class SnapshotCanonicalPosRules {
             Sha256Hash best = scan.bestByEvidence().get(hex(evidence));
             if (best != null && !best.equals(slashing) && "applied".equals(status)) {
                 return Result.excluded(); // superseded container is a deterministic noop
+            }
+        }
+        if ("applied".equals(status)) {
+            byte[] pubkeyBytes = decodeHex(fields.pubkeyHex());
+            if (pubkeyBytes == null) {
+                return Result.excluded();
+            }
+            StakeService.CanonicalSlashOutcome canonical =
+                    StakeService.canonicalSlashOutcome(body, pubkeyBytes, fields.generation(),
+                            anchor, fields.burnPosition(), store, params);
+            if (canonical == null || !canonical.available()) {
+                return Result.deferred("slashout-outcome:"
+                        + (canonical == null ? "slash-outcome-unavailable"
+                                : canonical.deferReason()));
+            }
+            if (fields.seized() == null || fields.penalty() == null
+                    || fields.seized().compareTo(canonical.seized()) != 0
+                    || fields.penalty().compareTo(canonical.penalty()) != 0) {
+                return Result.excluded();
             }
         }
         return Result.included();
@@ -1290,9 +1347,97 @@ final class SnapshotCanonicalPosRules {
             }
         }
         if (best == null) {
+            try {
+                Sha256Hash floor = CasperService.canonicalEpochBoundaryHash(
+                        leakEpoch + 1, checkpoint, chainlength, store, params);
+                if (floor != null) {
+                    return LeakBoundary.crossed(floor);
+                }
+            } catch (TransientCheckException e) {
+                return LeakBoundary.unavailable("leak-boundary:"
+                        + (e.getMessage() == null ? "unavailable" : e.getMessage()));
+            }
             return LeakBoundary.unavailable("leak-boundary-unavailable");
         }
         return LeakBoundary.crossed(best);
+    }
+
+    /**
+     * Whether a beacon whose chain epoch is {@code epoch + 1} exists on
+     * ancestry(C), i.e. whether the chain ever scheduled the leak application
+     * for {@code epoch}. Returns null when the ancestry fold is unavailable.
+     */
+    synchronized Boolean leakEpochScheduled(long epoch) {
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return null;
+        }
+        long slots = Math.max(1L, slotsPerEpoch);
+        for (AncestryFold.Beacon beacon : fold.beacons()) {
+            if (beacon == null || beacon.hash() == null) {
+                continue;
+            }
+            if (beacon.chainlength() / slots == epoch + 1L) {
+                return Boolean.TRUE;
+            }
+        }
+        return Boolean.FALSE;
+    }
+
+    /**
+     * A.7 canonical leak processing outcome for {@code epoch} at checkpoint C.
+     * APPLIED means the epoch was deterministically processed on ancestry(C)
+     * and the exact finality/delay/basis outcome is available; ABSENT means no
+     * canonical processing row can exist; DEFER means the chain inputs needed
+     * are unavailable.
+     */
+    synchronized LeakEpochOutcome leakEpochOutcome(long epoch) {
+        if (epoch < 0) {
+            return LeakEpochOutcome.absentOutcome();
+        }
+        LeakEpochOutcome cached = leakOutcomeCache.get(epoch);
+        if (cached != null) {
+            return cached;
+        }
+        LeakEpochOutcome computed = computeLeakEpochOutcome(epoch);
+        leakOutcomeCache.put(epoch, computed);
+        return computed;
+    }
+
+    private LeakEpochOutcome computeLeakEpochOutcome(long epoch) {
+        LeakBoundary boundary = canonicalLeakBoundary(epoch);
+        if (boundary.state() == LeakBoundaryState.NOT_CROSSED) {
+            return LeakEpochOutcome.absentOutcome();
+        }
+        if (boundary.state() == LeakBoundaryState.UNAVAILABLE) {
+            return LeakEpochOutcome.deferOutcome("leak-boundary:" + boundary.reason());
+        }
+        if (boundary.hash() == null) {
+            return LeakEpochOutcome.deferOutcome("leak-boundary-unavailable");
+        }
+        Boolean scheduled = leakEpochScheduled(epoch);
+        if (scheduled == null) {
+            return LeakEpochOutcome.deferOutcome("leak-ancestry:" + foldDeferReason());
+        }
+        if (!scheduled) {
+            return LeakEpochOutcome.absentOutcome();
+        }
+        Block boundaryBlock;
+        try {
+            boundaryBlock = readBlock(boundary.hash());
+        } catch (TransientCheckException e) {
+            return LeakEpochOutcome.deferOutcome("leak-boundary-body:" + e.getMessage());
+        }
+        if (boundaryBlock == null) {
+            return LeakEpochOutcome.deferOutcome("leak-boundary-body-missing:" + boundary.hash());
+        }
+        CasperService.CanonicalLeakOutcome outcome = CasperService.canonicalLeakOutcome(
+                epoch, boundaryBlock, store, params);
+        if (outcome == null || !outcome.available()) {
+            return LeakEpochOutcome.deferOutcome(outcome == null ? "leak-outcome-unavailable"
+                    : outcome.deferReason());
+        }
+        return new LeakEpochOutcome(LeakProcessingState.APPLIED, null, boundary.hash(), outcome);
     }
 
     /**
@@ -1414,6 +1559,169 @@ final class SnapshotCanonicalPosRules {
         } catch (Exception e) {
             return Result.deferred("leakburn-bond-payload-unreadable:" + e.getMessage());
         }
+    }
+
+    /**
+     * A.7 exact leakburn outcome: whether the canonical leak processing at
+     * {@code position} actually burned the original bond output named by the
+     * key. Returns EXCLUDE when no active leak epoch exists at that position or
+     * the bond is not eligible/live, INCLUDE when the bond is in the canonical
+     * burn set, and DEFER only when the needed ancestry outcome is unavailable.
+     */
+    Result leakBurnOutcome(Sha256Hash bondBlock, Sha256Hash txHash, long outputIndex,
+            String pubkeyHex, BigInteger amount, long position, long bondPosition) {
+        if (bondBlock == null || txHash == null || pubkeyHex == null || position < 0) {
+            return Result.excluded();
+        }
+        long slots = Math.max(1L, slotsPerEpoch);
+        long lo = Math.max(0L, position / slots - 2L);
+        long hi = Math.min(chainlength / slots, position / slots + 2L);
+        List<Long> candidates = new ArrayList<>();
+        String deferReason = null;
+        for (long epoch = lo; epoch <= hi; epoch++) {
+            LeakBoundary boundary = canonicalLeakBoundary(epoch);
+            if (boundary.state() == LeakBoundaryState.UNAVAILABLE
+                    && boundary.reason() != null
+                    && !"leak-boundary-unavailable".equals(boundary.reason())) {
+                deferReason = "leakburn-boundary:" + boundary.reason();
+                continue;
+            }
+            if (boundary.state() == LeakBoundaryState.CROSSED && boundary.hash() != null) {
+                Long cl = positionOnC(boundary.hash());
+                if (cl != null && cl == position) {
+                    candidates.add(epoch);
+                }
+            }
+        }
+        if (candidates.isEmpty()) {
+            return deferReason == null ? Result.excluded()
+                    : Result.deferred(deferReason);
+        }
+        String pub = normalizeHex(pubkeyHex);
+        for (Long epoch : candidates) {
+            LeakEpochOutcome eo = leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                deferReason = "leakburn-outcome:" + eo.reason();
+                continue;
+            }
+            if (eo.absent() || !eo.outcome().leakActive()) {
+                continue;
+            }
+            Boolean burned = bondWouldBurnAtLeak(epoch, eo, pub, bondBlock, txHash,
+                    outputIndex, amount, bondPosition, 0);
+            if (burned == null) {
+                deferReason = "leakburn-bond-ancestry-unavailable";
+                continue;
+            }
+            if (burned) {
+                return Result.included();
+            }
+        }
+        return deferReason == null ? Result.excluded() : Result.deferred(deferReason);
+    }
+
+    private Boolean bondWouldBurnAtLeak(long epoch, LeakEpochOutcome eo, String pubkeyHex,
+            Sha256Hash bondBlock, Sha256Hash txHash, long outputIndex, BigInteger amount,
+            long bondPosition, int depth) {
+        if (depth > SnapshotConstants.W_EPOCH + 2) {
+            return null;
+        }
+        CasperService.CanonicalLeakOutcome outcome = eo.outcome();
+        BigInteger pre = outcome.basis().get(pubkeyHex);
+        if (pre == null || pre.signum() <= 0 || outcome.voters().contains(pubkeyHex)) {
+            return Boolean.FALSE;
+        }
+        BigInteger nominal = InactivityLeakMath.delta(pre, outcome.delayCanonical(),
+                Math.max(1L, slotsPerEpoch));
+        if (nominal.signum() <= 0) {
+            return Boolean.FALSE;
+        }
+        Sha256Hash boundaryHash = eo.boundary();
+        Long boundaryPos = positionOnC(boundaryHash);
+        if (boundaryPos == null) {
+            return null;
+        }
+        if (bondPosition > boundaryPos) {
+            return Boolean.FALSE; // the bond did not exist yet at this leak
+        }
+        // A bond consumed by an earlier canonical leak cannot be burned again.
+        long fromEpoch = Math.max(0L, epoch - SnapshotConstants.W_EPOCH);
+        for (long earlier = fromEpoch; earlier < epoch; earlier++) {
+            LeakEpochOutcome prior = leakEpochOutcome(earlier);
+            if (prior.defer()) {
+                return null;
+            }
+            if (prior.absent() || !prior.outcome().leakActive()) {
+                continue;
+            }
+            Long priorPos = positionOnC(prior.boundary());
+            if (priorPos == null || priorPos >= boundaryPos) {
+                continue;
+            }
+            Boolean priorBurned = bondWouldBurnAtLeak(earlier, prior, pubkeyHex, bondBlock,
+                    txHash, outputIndex, amount, bondPosition, depth + 1);
+            if (priorBurned == null) {
+                return null;
+            }
+            if (priorBurned) {
+                return Boolean.FALSE;
+            }
+        }
+        return bondAcceptedAndLiveAt(boundaryHash, boundaryPos, pubkeyHex, bondBlock, txHash,
+                outputIndex, bondPosition);
+    }
+
+    private Boolean bondAcceptedAndLiveAt(Sha256Hash boundaryHash, long boundaryPos,
+            String pubkeyHex, Sha256Hash bondBlock, Sha256Hash txHash, long outputIndex,
+            long bondPosition) {
+        AncestryFold fold;
+        AncestryFold.Derived derived;
+        try {
+            fold = AncestryFold.walk(boundaryHash, boundaryPos, store, params);
+            derived = fold.derive(store);
+        } catch (TransientCheckException e) {
+            return null;
+        } catch (BlockStoreException e) {
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (!derived.acceptedStakeBlocks().contains(bondBlock)) {
+            return Boolean.FALSE;
+        }
+        Long bondConfirmedPosition = fold.positionOf(bondBlock);
+        if (bondConfirmedPosition == null) {
+            return Boolean.FALSE;
+        }
+        List<AncestryFold.BranchGeneration> gens = generationsFor(derived, pubkeyHex);
+        if (gens.isEmpty()) {
+            return Boolean.FALSE;
+        }
+        AncestryFold.BranchGeneration latest = gens.get(gens.size() - 1);
+        if (latest.startPosition() > bondConfirmedPosition) {
+            return Boolean.FALSE; // retired older generation
+        }
+        if (latest.exitPosition() >= 0 && latest.exitPosition() <= boundaryPos) {
+            return Boolean.FALSE;
+        }
+        if (latest.slashPosition() >= 0 && latest.slashPosition() <= boundaryPos) {
+            return Boolean.FALSE;
+        }
+        long boundaryEpoch = boundaryPos / Math.max(1L, slotsPerEpoch);
+        if (latest.releaseEpoch() >= 0 && latest.releaseEpoch() <= boundaryEpoch) {
+            return Boolean.FALSE;
+        }
+        try {
+            if (StakeService.bondSpentOnAncestry(bondBlock, txHash, outputIndex,
+                    boundaryHash, boundaryPos, store)) {
+                return Boolean.FALSE;
+            }
+        } catch (TransientCheckException e) {
+            return null;
+        } catch (BlockStoreException e) {
+            return null;
+        }
+        return Boolean.TRUE;
     }
 
     // ------------------------------------------------------------------

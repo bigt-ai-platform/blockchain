@@ -24,6 +24,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.CasperService;
+import net.bigtai.server.service.InactivityLeakMath;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
@@ -1948,6 +1949,14 @@ public final class SnapshotStateCollector {
             if (boundaryDecision != null) {
                 return boundaryDecision;
             }
+            Boolean scheduled = ctx.posRules.leakEpochScheduled(epoch);
+            if (scheduled == null) {
+                ctx.noteDefer("leak-owner-ancestry-unavailable");
+                return ServiceDecision.DEFER;
+            }
+            if (!scheduled) {
+                return ServiceDecision.EXCLUDE; // the epoch was never applied on this chain
+            }
             // {@code owner_<boundaryHash>} is the canonical boundary->epoch
             // alias written unconditionally by applyInactivityLeak after it
             // normalizes the anchor to canonicalLeakBoundary(epoch). Its value
@@ -2013,12 +2022,17 @@ public final class SnapshotStateCollector {
             if (!bondCheck.include()) {
                 return ServiceDecision.EXCLUDE;
             }
-            // The bond output and canonical leak-boundary position are proven;
-            // whether this epoch's leak actually burned that bond still needs
-            // the leak-processing replay, so fail closed instead of including
-            // possibly wrong bytes.
-            ctx.noteDefer("canonical-leak-processing-result-unavailable");
-            return ServiceDecision.DEFER;
+            SnapshotCanonicalPosRules.Result burnCheck = ctx.posRules.leakBurnOutcome(
+                    block, tx, outputIndex, leakBurn.pubkeyHex(), leakBurn.amount(),
+                    leakBurn.position(), cl);
+            if (burnCheck.defer()) {
+                ctx.noteDefer(burnCheck.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (!burnCheck.include()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            return ServiceDecision.INCLUDE;
         }
         String epochPrefix = null;
         for (String prefix : List.of("leakb_", "delta_", "done_", "revert_", "brevert_",
@@ -2099,6 +2113,15 @@ public final class SnapshotStateCollector {
             if (boundaryResult != null) {
                 return boundaryResult;
             }
+            SnapshotCanonicalPosRules.LeakEpochOutcome epochOutcome =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (epochOutcome.defer()) {
+                ctx.noteDefer("leakb-outcome:" + epochOutcome.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (epochOutcome.absent() || !epochOutcome.outcome().leakActive()) {
+                return ServiceDecision.EXCLUDE; // no leak was applied for this epoch
+            }
             // {@code leakb_<epoch>} is the canonical boundary beacon itself;
             // once matched to canonicalLeakBoundary(epoch) it is exact.
             return ServiceDecision.INCLUDE;
@@ -2144,6 +2167,76 @@ public final class SnapshotStateCollector {
             if (fstateDecision != null) {
                 return fstateDecision;
             }
+            SnapshotCanonicalPosRules.LeakEpochOutcome eo =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                ctx.noteDefer("leak-fstate-outcome:" + eo.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (eo.absent()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            String expected = eo.outcome().fstateValue();
+            String actual = new String(value, StandardCharsets.UTF_8);
+            return expected.equals(actual) ? ServiceDecision.INCLUDE
+                    : ServiceDecision.EXCLUDE;
+        }
+        if (epochPrefix.equals("base_") || epochPrefix.equals("baseupto_")) {
+            // A completed leak application (with or without an actual leak)
+            // deletes its basis pair; canonical state at C retains no basis.
+            SnapshotCanonicalPosRules.LeakEpochOutcome eo =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                ctx.noteDefer(epochPrefix + "-outcome:" + eo.reason());
+                return ServiceDecision.DEFER;
+            }
+            return ServiceDecision.EXCLUDE;
+        }
+        if (epochPrefix.equals("applied_epoch_") || epochPrefix.equals("cover_")) {
+            SnapshotCanonicalPosRules.LeakEpochOutcome eo =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                ctx.noteDefer(epochPrefix + "-outcome:" + eo.reason());
+                return ServiceDecision.DEFER;
+            }
+            return eo.applied() ? ServiceDecision.INCLUDE : ServiceDecision.EXCLUDE;
+        }
+        if (epochPrefix.equals("delta_") || epochPrefix.equals("done_")) {
+            SnapshotCanonicalPosRules.LeakEpochOutcome eo =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                ctx.noteDefer(epochPrefix + "-outcome:" + eo.reason());
+                return ServiceDecision.DEFER;
+            }
+            if (eo.absent() || !eo.outcome().leakActive()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            String pubHex = suffix.toLowerCase(Locale.ROOT);
+            BigInteger pre = eo.outcome().basis().get(pubHex);
+            if (pre == null || pre.signum() <= 0 || eo.outcome().voters().contains(pubHex)) {
+                return ServiceDecision.EXCLUDE;
+            }
+            BigInteger nominal = InactivityLeakMath.delta(pre, eo.outcome().delayCanonical(),
+                    Math.max(1L, ctx.cp.slotsPerEpoch()));
+            if (nominal.signum() <= 0) {
+                return ServiceDecision.EXCLUDE;
+            }
+            if (epochPrefix.equals("delta_")) {
+                return canonicalLeakDeltaMatches(value, pre, nominal)
+                        ? ServiceDecision.INCLUDE : ServiceDecision.EXCLUDE;
+            }
+            return ServiceDecision.INCLUDE;
+        }
+        if (epochPrefix.equals("revert_") || epochPrefix.equals("brevert_")) {
+            SnapshotCanonicalPosRules.LeakEpochOutcome eo =
+                    ctx.posRules.leakEpochOutcome(epoch);
+            if (eo.defer()) {
+                ctx.noteDefer(epochPrefix + "-outcome:" + eo.reason());
+                return ServiceDecision.DEFER;
+            }
+            // Revert intent markers exist only transiently during an unwind and
+            // are deleted before the canonical applied state is settled.
+            return ServiceDecision.EXCLUDE;
         }
         ctx.noteDefer("canonical-leak-processing-result-unavailable");
         return ServiceDecision.DEFER;
@@ -2227,6 +2320,102 @@ public final class SnapshotStateCollector {
         } catch (NumberFormatException e) {
             throw new FailClosedException("malformed leak delta value for " + key, e);
         }
+    }
+
+    private record LeakDeltaRecord(String version, BigInteger pre, BigInteger reduced,
+            BigInteger applied, BigInteger minted, List<BigInteger> burnedAmounts) {
+    }
+
+    private static LeakDeltaRecord parseLeakDeltaRecord(byte[] value) {
+        if (value == null) {
+            return null;
+        }
+        String text = new String(value, StandardCharsets.UTF_8);
+        try {
+            if (!(text.startsWith("v2:") || text.startsWith("v3:") || text.startsWith("v4:"))) {
+                BigInteger applied = new BigInteger(text.trim());
+                return new LeakDeltaRecord("legacy", null, null, applied, null, List.of());
+            }
+            String[] parts = text.split(":", -1);
+            if (parts.length < 4) {
+                return null;
+            }
+            String version = parts[0];
+            BigInteger pre = new BigInteger(parts[1]);
+            BigInteger reduced = new BigInteger(parts[2]);
+            BigInteger applied = new BigInteger(parts[3]);
+            if ("v2".equals(version)) {
+                return new LeakDeltaRecord(version, pre, reduced, applied, null, List.of());
+            }
+            if (parts.length < 7) {
+                return null;
+            }
+            BigInteger minted = new BigInteger(parts[6]);
+            boolean v4 = "v4".equals(version);
+            int countIndex = v4 ? 12 : 10;
+            if (parts.length <= countIndex) {
+                return null;
+            }
+            int count = Integer.parseInt(parts[countIndex]);
+            if (count < 0 || parts.length != countIndex + 1 + count) {
+                return null;
+            }
+            List<BigInteger> amounts = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                String[] fields = parts[countIndex + 1 + i].split("\\|", -1);
+                if (fields.length < 5) {
+                    return null;
+                }
+                amounts.add(new BigInteger(fields[3]));
+            }
+            return new LeakDeltaRecord(version, pre, reduced, applied, minted, amounts);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Exact A.7 value check for a {@code delta_<epoch>_<pubkey>} record: the
+     * recorded pre-leak basis must equal the canonical basis, the applied
+     * reduction must be bounded by the quadratic nominal delta, and any
+     * value-real bond swap must conserve exactly (minted = bonded - applied).
+     */
+    private static boolean canonicalLeakDeltaMatches(byte[] value, BigInteger expectedPre,
+            BigInteger nominal) {
+        LeakDeltaRecord rec = parseLeakDeltaRecord(value);
+        if (rec == null || rec.applied() == null || rec.applied().signum() <= 0
+                || rec.applied().compareTo(nominal) > 0) {
+            return false;
+        }
+        if ("legacy".equals(rec.version())) {
+            return true;
+        }
+        if (rec.pre() == null || !expectedPre.equals(rec.pre())
+                || rec.reduced() == null || rec.reduced().signum() < 0) {
+            return false;
+        }
+        if ("v2".equals(rec.version())) {
+            // Weight-only leak: applied = min(current, nominal). A clamped
+            // record (applied < nominal) zeroes the row, so reduced must be 0.
+            return rec.applied().equals(nominal) || rec.reduced().signum() == 0;
+        }
+        if (rec.minted() == null || rec.minted().signum() < 0
+                || rec.burnedAmounts() == null || rec.burnedAmounts().isEmpty()) {
+            return false;
+        }
+        BigInteger bondedTotal = BigInteger.ZERO;
+        for (BigInteger amount : rec.burnedAmounts()) {
+            if (amount == null || amount.signum() < 0) {
+                return false;
+            }
+            bondedTotal = bondedTotal.add(amount);
+        }
+        if (!rec.minted().equals(bondedTotal.subtract(rec.applied()))
+                || rec.applied().compareTo(bondedTotal) > 0) {
+            return false;
+        }
+        BigInteger limit = nominal.min(bondedTotal);
+        return rec.reduced().signum() == 0 || rec.applied().equals(limit);
     }
 
     private static void parseLeakBasisUpto(String key, byte[] value) {

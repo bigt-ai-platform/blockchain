@@ -6819,6 +6819,182 @@ public class StakeService {
     }
 
     /**
+     * A.7 read-only canonical slash outcome (seized bond value and correlated
+     * penalty) derived from on-ancestry state. Mirrors {@link #confiscateBond}
+     * and {@link #slashingPenaltyAt} without mutating any store row; missing
+     * chain state returns {@code available=false} so the caller can defer.
+     */
+    public record CanonicalSlashOutcome(boolean available, String deferReason,
+            BigInteger seized, BigInteger penalty) {
+        static CanonicalSlashOutcome unavailable(String reason) {
+            return new CanonicalSlashOutcome(false,
+                    reason == null || reason.isBlank() ? "slash-outcome-unavailable" : reason,
+                    BigInteger.ZERO, BigInteger.ZERO);
+        }
+    }
+
+    /**
+     * Read-only canonical slashout seized/penalty for one applying slashing
+     * container at {@code confirmingAnchor} (or its legacy branch-less form).
+     */
+    public static CanonicalSlashOutcome canonicalSlashOutcome(Block slashing, byte[] pubkey,
+            Sha256Hash generation, Sha256Hash confirmingAnchor, long burnPosition,
+            BlockStoreInterface store, NetworkParameters params) {
+        if (slashing == null || pubkey == null || store == null || params == null) {
+            return CanonicalSlashOutcome.unavailable("slash-outcome-inputs-unavailable");
+        }
+        StakeService svc = new StakeService();
+        svc.networkParameters = params;
+        try {
+            Sha256Hash evidenceAnchor = confirmingAnchor != null
+                    ? branchAnchorBefore(confirmingAnchor, store)
+                    : slashing.getPrevBlockHash();
+            if (evidenceAnchor == null) {
+                return CanonicalSlashOutcome.unavailable("slash-evidence-anchor-unavailable");
+            }
+            StakeRecord stake = canonicalSlashStake(pubkey, generation, evidenceAnchor, store, params);
+            if (stake == null) {
+                return CanonicalSlashOutcome.unavailable("slash-stake-unavailable");
+            }
+            BigInteger seized = canonicalSlashSeized(pubkey, stake, slashing, burnPosition, store);
+            if (seized == null) {
+                return CanonicalSlashOutcome.unavailable("slash-seized-unavailable");
+            }
+            if (seized.signum() <= 0) {
+                return new CanonicalSlashOutcome(true, null, BigInteger.ZERO, BigInteger.ZERO);
+            }
+            BigInteger penalty;
+            try {
+                if (confirmingAnchor != null) {
+                    long evalPosition = burnPosition >= 0 ? burnPosition
+                            : chainPositionOf(slashing, store);
+                    penalty = svc.slashingPenaltyAt(stake, slashing, store, confirmingAnchor,
+                            evalPosition);
+                } else {
+                    penalty = svc.slashingPenalty(stake, slashing, store);
+                }
+            } catch (net.bigtai.server.data.TransientCheckException e) {
+                return CanonicalSlashOutcome.unavailable("slash-penalty-unavailable:"
+                        + e.getMessage());
+            } catch (Exception e) {
+                return CanonicalSlashOutcome.unavailable("slash-penalty-unavailable:"
+                        + e.getMessage());
+            }
+            if (penalty == null || penalty.signum() < 0) {
+                penalty = BigInteger.ZERO;
+            }
+            if (penalty.compareTo(seized) > 0) {
+                penalty = seized;
+            }
+            return new CanonicalSlashOutcome(true, null, seized, penalty);
+        } catch (net.bigtai.server.data.TransientCheckException e) {
+            return CanonicalSlashOutcome.unavailable("slash-outcome-unavailable:"
+                    + e.getMessage());
+        } catch (Exception e) {
+            return CanonicalSlashOutcome.unavailable("slash-outcome-unavailable:"
+                    + e.getMessage());
+        }
+    }
+
+    private static StakeRecord canonicalSlashStake(byte[] pubkey, Sha256Hash generation,
+            Sha256Hash evidenceAnchor, BlockStoreInterface store, NetworkParameters params)
+            throws Exception {
+        String pubHex = Utils.HEX.encode(pubkey);
+        if (generation != null) {
+            try {
+                AncestryFold fold = branchFold(evidenceAnchor, store);
+                for (AncestryFold.BranchGeneration g : fold.generations(store)) {
+                    if (g != null && generation.equals(g.originStakeBlock())
+                            && pubHex.equals(g.pubkeyHex())) {
+                        return stakeRecordFromGeneration(g, store);
+                    }
+                }
+            } catch (Exception ignore) {
+                // fall back to the generation block body below
+            }
+            Block genBlock = store.get(generation);
+            if (genBlock == null) {
+                return null;
+            }
+            if (genBlock.getBlockType() != BlockType.BLOCKTYPE_STAKE) {
+                return null;
+            }
+            StakeRecord record = stakeRecordFromBlock(genBlock, store, params);
+            if (record == null || record.getPubkey() == null
+                    || !pubHex.equals(Utils.HEX.encode(record.getPubkey()))) {
+                return null;
+            }
+            long activation = stakeActivationOf(generation, evidenceAnchor, store);
+            if (activation >= 0) {
+                record.setActivatedEpoch(activation);
+            }
+            return record;
+        }
+        try {
+            AncestryFold.BranchGeneration latest = latestBranchGeneration(pubkey,
+                    evidenceAnchor, store);
+            if (latest != null) {
+                return stakeRecordFromGeneration(latest, store);
+            }
+        } catch (Exception ignore) {
+            // fall through to local legacy row
+        }
+        return store.getStakeDeposit(pubkey);
+    }
+
+    private static BigInteger canonicalSlashSeized(byte[] pubkey, StakeRecord stake,
+            Block slashingBlock, long burnPosition, BlockStoreInterface store) throws Exception {
+        List<net.bigtai.core.StakeBond> all = store.getStakeBondsIncludingBurned(pubkey);
+        if (all != null && !all.isEmpty()) {
+            BigInteger seized = BigInteger.ZERO;
+            for (net.bigtai.core.StakeBond bond : all) {
+                if (bond == null) {
+                    continue;
+                }
+                boolean burnedByThisSlash = burnOwnedByContainer(bond,
+                        slashingBlock.getHash(), store);
+                if (bond.getBurnedAt() >= 0) {
+                    if (burnedByThisSlash && bond.getAmount() != null) {
+                        seized = seized.add(bond.getAmount());
+                    }
+                    continue;
+                }
+                if (stake.getActivatedEpoch() >= 0 && bond.getActivatedEpoch() >= 0
+                        && bond.getActivatedEpoch() < stake.getActivatedEpoch()) {
+                    continue;
+                }
+                if (bondOutputSpentByRealSpend(bond, store)) {
+                    continue;
+                }
+                if (bond.getAmount() != null) {
+                    seized = seized.add(bond.getAmount());
+                }
+            }
+            return seized;
+        }
+        if (stake.getBlockHash() == null) {
+            return BigInteger.ZERO;
+        }
+        Sha256Hash txHash = stake.getTxHash();
+        if (txHash == null) {
+            Block block = store.get(stake.getBlockHash());
+            if (block == null || block.getTransactions() == null
+                    || block.getTransactions().isEmpty()) {
+                return null;
+            }
+            txHash = block.getTransactions().get(0).getHash();
+        }
+        net.bigtai.core.UTXO existing = store.getTransactionOutput(stake.getBlockHash(),
+                txHash, 0);
+        if (existing != null && existing.isSpent()
+                && existing.getSpenderBlockHash() != null
+                && !Sha256Hash.ZERO_HASH.equals(existing.getSpenderBlockHash())) {
+            return BigInteger.ZERO;
+        }
+        return stake.getAmount() == null ? BigInteger.ZERO : stake.getAmount();
+    }
+
+    /**
      * Whether the correlation-penalty schedule applies at {@code epoch}. Gated
      * by {@code pos.correlationSlashingActivationEpoch} so an already-running L0
      * never re-scores historical slashings: a live chain must set the activation

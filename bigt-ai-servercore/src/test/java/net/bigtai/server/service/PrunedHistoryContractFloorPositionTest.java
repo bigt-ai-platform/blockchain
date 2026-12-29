@@ -88,8 +88,43 @@ class PrunedHistoryContractFloorPositionTest {
         BlockStoreInterface store = store(1L, null, null);
         assertEquals(0L, PrunedHistoryContract.floorHeight(store));
         assertEquals(-1L, PrunedHistoryContract.floorBlockTimeSeconds(store));
+        assertEquals(-1L, PrunedHistoryContract.floorBlockSlot(store));
         PrunedHistoryContract.requireHeightReadable(store, "header", 0L);
         PrunedHistoryContract.requireTimeRangeReadable(store, "output", 0L, 1L);
+        PrunedHistoryContract.requireSlotReadable(store, "attestation", 0L);
+        PrunedHistoryContract.requireEpochReadable(store, "bridge", 1L,
+                new TestParams().getSlotsPerEpoch());
+    }
+
+    @Test
+    void slotAndEpochChecksRejectBelowFloorButAllowBoundaryAndDeferOnMissingMetadata()
+            throws Exception {
+        BlockStoreInterface store = store(100L, 1000L, 5000L);
+        when(store.getBlockSlot(FLOOR_HASH)).thenReturn(800L);
+        assertEquals(800L, PrunedHistoryContract.floorBlockSlot(store));
+        PrunedHistoryException slotBelow = assertThrows(PrunedHistoryException.class,
+                () -> PrunedHistoryContract.requireSlotReadable(store, "attestation", 799L));
+        assertEquals("pruned history: attestation slot 799 is below retained floor 100",
+                slotBelow.getMessage());
+        PrunedHistoryContract.requireSlotReadable(store, "attestation", 800L);
+
+        long slots = new TestParams().getSlotsPerEpoch();
+        long rawEpoch = 100L / slots;
+        final long epochAtFloor = rawEpoch * slots < 100L ? rawEpoch + 1L : rawEpoch;
+        PrunedHistoryContract.requireEpochReadable(store, "bridge", epochAtFloor, slots);
+        if (epochAtFloor > 1L) {
+            PrunedHistoryException epochBelow = assertThrows(PrunedHistoryException.class,
+                    () -> PrunedHistoryContract.requireEpochReadable(store, "bridge",
+                            epochAtFloor - 1L, slots));
+            assertEquals("pruned history: bridge epoch " + (epochAtFloor - 1L)
+                    + " is below retained floor 100", epochBelow.getMessage());
+        }
+        PrunedHistoryContract.requireEpochReadable(store, "bridge", 0L, slots);
+
+        BlockStoreInterface noSlot = store(100L, 1000L, 5000L);
+        when(noSlot.getBlockSlot(FLOOR_HASH)).thenReturn(-1L);
+        assertThrows(TransientCheckException.class,
+                () -> PrunedHistoryContract.requireSlotReadable(noSlot, "attestation", 900L));
     }
 
     @Test

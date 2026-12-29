@@ -203,6 +203,65 @@ public final class PrunedHistoryContract {
         return block.getTimeSeconds();
     }
 
+    /**
+     * Slot (seconds-scale consensus slot) of the reward-chain block at the
+     * persisted floor. A snapshot floor carries its verified checkpoint slot;
+     * otherwise the retained {@code blocks.slot} header column supplies it.
+     * Missing metadata is a defer, never a guessed value.
+     */
+    public static long floorBlockSlot(BlockStoreInterface store) throws BlockStoreException {
+        long floor = floorChainlength(store);
+        if (floor <= NO_FLOOR) {
+            return -1L;
+        }
+        SnapshotFloor snapshot = snapshotFloor(store);
+        if (snapshot != null && snapshot.checkpointChainlength == floor
+                && snapshot.checkpointSlot >= 0) {
+            return snapshot.checkpointSlot;
+        }
+        Sha256Hash hash = floorBlockHash(store, floor);
+        long slot = store.getBlockSlot(hash);
+        if (slot < 0) {
+            throw new TransientCheckException(
+                    "floor block slot unavailable for chainlength " + floor);
+        }
+        return slot;
+    }
+
+    /** Reject a slot selector below the persisted floor block's slot. */
+    public static void requireSlotReadable(BlockStoreInterface store, String kind, long slot)
+            throws BlockStoreException, PrunedHistoryException {
+        long floor = floorChainlength(store);
+        if (floor <= NO_FLOOR) {
+            return;
+        }
+        long floorSlot = floorBlockSlot(store);
+        if (slot < floorSlot) {
+            throw new PrunedHistoryException(kind, "slot " + slot, floor);
+        }
+    }
+
+    /**
+     * Reject an epoch checkpoint selector whose reward-chainlength position is
+     * below the persisted floor. Epoch 0 is genesis identity and is retained by
+     * the bootstrap/ancestry paths.
+     */
+    public static void requireEpochReadable(BlockStoreInterface store, String kind, long epoch,
+            long slotsPerEpoch) throws BlockStoreException, PrunedHistoryException {
+        if (epoch <= 0 || slotsPerEpoch <= 0) {
+            return;
+        }
+        long chainlength = BridgeLightClientCommitments.checkpointChainlength(
+                epoch, slotsPerEpoch);
+        if (chainlength <= NO_FLOOR) {
+            return;
+        }
+        long floor = floorChainlength(store);
+        if (floor > NO_FLOOR && chainlength < floor) {
+            throw new PrunedHistoryException(kind, "epoch " + epoch, floor);
+        }
+    }
+
     /** Reject a single height position below the persisted floor's block height. */
     public static void requireHeightReadable(BlockStoreInterface store, String kind, long height)
             throws BlockStoreException, PrunedHistoryException {

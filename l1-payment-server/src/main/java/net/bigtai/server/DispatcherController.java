@@ -16,6 +16,7 @@ import net.bigtai.params.ReqCmd;
 import net.bigtai.response.AbstractResponse;
 import net.bigtai.response.ErrorResponse;
 import net.bigtai.response.OkResponse;
+import net.bigtai.server.service.PrunedHistoryContract;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.server.service.ValidatorDutyService;
 import net.bigtai.store.BlockStoreInterface;
@@ -118,6 +119,7 @@ public class DispatcherController extends BaseDispatcherController {
 			String reqStr = new String(bodyByte, java.nio.charset.StandardCharsets.UTF_8);
 			Map<String, Object> request = Json.jsonmapper().readValue(reqStr, Map.class);
 			long slot = Long.parseLong(request.getOrDefault("slot", "0").toString());
+			PrunedHistoryContract.requireSlotReadable(store, "attestation", slot);
 			java.util.List<net.bigtai.core.AttestationData> attestations =
 					store.getAttestationsForSlot(slot);
 			Map<String, Object> result = new java.util.HashMap<>();

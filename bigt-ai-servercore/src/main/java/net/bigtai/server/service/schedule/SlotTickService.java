@@ -151,6 +151,14 @@ public class SlotTickService {
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<net.bigtai.server.service.SyncBlockService> syncBlockServiceProvider;
 
+    /**
+     * Optional, opt-in local-floor advancement hook (Phase 3b/R24). Disabled
+     * unless {@code snapshot.localFloorAdvanceEnabled=true}; never runs per
+     * block and only at completed-epoch boundaries after finality evaluation.
+     */
+    @Autowired(required = false)
+    net.bigtai.server.service.LocalFloorAdvanceHook localFloorAdvanceHook;
+
     private long lastProcessedEpoch = -1;
 
     /** Guards against concurrent ticks (the scheduled task can overlap). */
@@ -305,6 +313,8 @@ public class SlotTickService {
                     // core lookback window under the strict-finality gate so a
                     // late vote can still justify its epoch.
                     evaluateFinalityForTick(slotService, chainEpoch, store, finalizedEpochForTick);
+                    maybeAdvanceLocalFloor(
+                            casperServiceProvider.getIfAvailable(), store);
                     if (log.isDebugEnabled()) {
                         net.bigtai.server.service.CasperService casper = casperServiceProvider.getIfAvailable();
                         if (casper != null) {
@@ -332,6 +342,32 @@ public class SlotTickService {
         } finally {
             StoreService.exitPosContext();
             epochRunning.set(false);
+        }
+    }
+
+    /**
+     * Explicit epoch-boundary call point for the opt-in local-floor hook. The
+     * hook itself is disabled by default and idempotent per finalized
+     * checkpoint, so calling it once per evaluated epoch is cheap and safe;
+     * any deferral/failure is logged by the hook and never affects finality.
+     */
+    public net.bigtai.server.service.LocalFloorAdvanceHook.Result maybeAdvanceLocalFloor(
+            net.bigtai.server.service.CasperService casper,
+            net.bigtai.store.BlockStoreInterface store) {
+        net.bigtai.server.service.LocalFloorAdvanceHook hook = localFloorAdvanceHook;
+        if (hook == null || !hook.isEnabled() || casper == null || store == null) {
+            return null;
+        }
+        try {
+            net.bigtai.server.service.CasperService.Checkpoint fin =
+                    casper.getLastFinalizedCheckpoint(store);
+            if (fin == null || fin.getEpoch() <= 0L || fin.getBlockHash() == null) {
+                return null;
+            }
+            return hook.onFinalizedCheckpoint(fin.getEpoch(), fin.getBlockHash(), store);
+        } catch (Throwable t) {
+            log.debug("local floor advance hook skipped: {}", t.toString());
+            return null;
         }
     }
 }

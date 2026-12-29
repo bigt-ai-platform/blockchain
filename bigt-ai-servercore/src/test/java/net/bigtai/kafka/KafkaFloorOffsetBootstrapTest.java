@@ -279,4 +279,39 @@ class KafkaFloorOffsetBootstrapTest {
         assertTrue(handler.bootstrapFloorOffsets("unused", "group-1"));
         assertEquals(101L, admin.committed.get(0).longValue());
     }
+
+    @Test
+    void dryRunReportsWouldChangeWithoutWritingOrSeeking() throws Exception {
+        SnapshotFloor floor = storeFloor();
+        KafkaFloorOffsetMarker.recordFloor(store, floor, 0, 100L);
+        FakeAdmin admin = new FakeAdmin();
+        admin.topicPartitions.add(0);
+        admin.committed.put(0, 10L);
+        FakeSeeker seeker = new FakeSeeker();
+
+        KafkaFloorOffsetBootstrap.Result resetDry = KafkaFloorOffsetBootstrap.bootstrap(
+                store, "blocks", "group", admin, seeker,
+                KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR, true);
+        assertEquals(KafkaFloorOffsetBootstrap.Status.DRY_RUN_WOULD_CHANGE,
+                resetDry.status());
+        assertFalse(resetDry.refused());
+        assertFalse(resetDry.changedOffsets());
+        assertTrue(admin.sets.isEmpty(), "dry-run must never alter committed offsets");
+        assertTrue(seeker.seeks.isEmpty(), "dry-run must never seek the consumer");
+        assertEquals(10L, admin.committed.get(0).longValue());
+        assertEquals(KafkaFloorOffsetBootstrap.ActionKind.WOULD_RESET_TO_FLOOR,
+                resetDry.actions().get(0).action());
+        assertTrue(resetDry.messages().stream()
+                .anyMatch(m -> m.startsWith(KafkaFloorOffsetBootstrap.RESET_LOG_PREFIX)
+                        && m.contains("DRY-RUN")));
+
+        KafkaFloorOffsetBootstrap.Result refuseDry = KafkaFloorOffsetBootstrap.bootstrap(
+                store, "blocks", "group", admin, seeker,
+                KafkaFloorOffsetBootstrap.Policy.REFUSE_IF_BELOW_FLOOR, true);
+        assertEquals(KafkaFloorOffsetBootstrap.Status.DRY_RUN_WOULD_CHANGE,
+                refuseDry.status());
+        assertEquals(KafkaFloorOffsetBootstrap.ActionKind.WOULD_REFUSE_BELOW_FLOOR,
+                refuseDry.actions().get(0).action());
+        assertTrue(admin.sets.isEmpty());
+    }
 }

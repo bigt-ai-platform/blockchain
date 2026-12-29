@@ -302,6 +302,31 @@ pushed as an image, or applied to a running chain.
   `PrunedHistoryReadRoutesTest`, `ArchivePreflightReportTest`,
   `ConsensusHistoryPreflightArchiveTest`, `OrderTickerPrunedHistoryTest`.
 
+### Follow-up: startup wiring, exact leak/slash helpers, remaining RPC selectors
+
+- Startup/import wiring: `SnapshotRuntimeSettings`/
+  `SnapshotRuntimeStoreProvider`/`SnapshotRuntimeBootstrap` (optional
+  dependencies, `snapshot.enabled=false` default) attach
+  `SnapshotRuntimeService`, run `recoverAndBind`/`refreshFromPersistedFloor`
+  on `ApplicationReadyEvent`, and expose explicit floor/import hooks.
+  `KafkaConfiguration.floorOffsetBootstrapMode` defaults to `DISABLED`
+  (`DRY_RUN`/`ENFORCE`); `BlockStreamHandler` performs no admin work when
+  disabled and aborts only when enforce refuses. `LocalFloorAdvanceHook`
+  (opt-in `snapshot.localFloorAdvanceEnabled=false`) is called from
+  `SlotTickService.epochTick()` after finality evaluation.
+- Read-only canonical helpers on `CasperService`/`StakeService` expose
+  chain-anchored epoch boundaries, leak finality/outcome and slashout
+  seized/penalty replay without mutating store rows; used by
+  `SnapshotCanonicalPosRules`/`SnapshotStateCollector`.
+  Tests: `SnapshotStateCollectorCanonicalTest` (26),
+  `SnapshotRuntimeBootstrapTest` (6), `LocalFloorAdvanceHookTest` (5),
+  `BlockStreamHandlerBootstrapModeTest` (4), `PrunedHistoryReadRoutesTest` (28).
+- Remaining RPC selector coverage: bridge-bootstrap epoch/latestFinalized,
+  omitted-height block evaluation/retry, bridge-proof lock/epoch selectors,
+  and L1 payment/social attestation slot selectors now return deterministic
+  pruned/deferred errors. Full-state security reads still use local
+  `blocks.confirmed` pending the R20/B23 below-floor review.
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -337,6 +362,10 @@ The final full verify ran on code commit `2f0ff7746`.
 | `mvn -q -Pcontract -pl l1-contract-server -am test -Dtest='EVMControllerPrunedHistoryTest' -Dsurefire.failIfNoSpecifiedTests=false` | exit 0 (`EVMControllerPrunedHistoryTest`: 3 tests) |
 | `helper/check-layer-deps.sh` | exit 0 after P2P/Kafka/prune/RPC/local-floor follow-up |
 | `mvn -B verify` (final integrated run on `2f0ff7746`) | exit 0, `BUILD SUCCESS`, 40:37 min, 775 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final4.log`) |
+| `mvn -q -DskipTests install` (all modules) | exit 0 after startup wiring/exact replay/RPC selector follow-up |
+| `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorTest,SnapshotComputationTest,SnapshotRuntimeBootstrapTest,LocalFloorAdvanceHookTest,BlockStreamHandlerBootstrapModeTest,BlockStreamHandlerFloorOffsetTest,KafkaFloorOffsetBootstrapTest,SnapshotRuntimeCoordinatorTest,SnapshotServingLifecycleTest,SnapshotLiveReadinessTest,PrunedHistoryReadRoutesTest,PrunedHistoryContractFloorPositionTest,PrunedHistoryContractTest,BridgeBootstrapSupportTest'` | exit 0 |
+| `mvn -q -pl l1-order-server,l1-payment-server,l1-social-server test -Dtest='OrderTickerPrunedHistoryTest,BridgeProofPrunedHistoryTest,DispatcherControllerPrunedHistoryTest'` | exit 0 |
+| `helper/check-layer-deps.sh` | exit 0 after third follow-up |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -353,7 +382,10 @@ verified by this evidence:
    `applied_epoch_`/`cover_`/`revert_`/`brevert_` value replay and leakburn
    actual-burn outcome, exact slashout `seized`/correlated `penalty` (need
    CasperService leak finality/voter replay and canonical bond-set/slash-window
-   replay), and unreadable/missing ancestry facts or bodies. A fee across a
+   replay), and unreadable/missing ancestry facts or bodies. Read-only
+   canonical Casper/Stake helpers now exist and several exact leak/slash
+   checks are implemented, but unavailable rule inputs still defer explicitly.
+   A fee across a
    verified floor is now verified against the floor membership leaf hash, but
    still defers when no candidate baseline matches. There is **no production
    epoch-boundary caller that computes/emits `SlotData.snapshotCommitment` or
@@ -372,8 +404,10 @@ verified by this evidence:
    now exist and are unit-tested, but no production startup/import service
    calls `attach`/`recoverAndBind`/`onImportCompleted` yet; only in-memory
    cache resets are supplied as post-import hooks, and there is no live
-   network sync test beyond fake senders. Full live-node snapshot serving/
-   import wiring remains incomplete.
+   network sync test beyond fake senders. `SnapshotRuntimeBootstrap` now
+   provides opt-in startup/import wiring (`snapshot.enabled=false` default)
+   and explicit hooks; module-specific store-provider beans for multi-DB L1
+   nodes and live end-to-end serving/import wiring remain incomplete.
 3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
    node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
    startup bootstrap reset/refusal, and handler/retry observation are
@@ -381,19 +415,24 @@ verified by this evidence:
    real-broker integration drill; the production snapshot import wiring must
    construct `SnapshotImportCoordinator` after the Spring
    `KafkaFloorOffsetTracker` bean installs the shared resolver, and
-   admin-reset latency/real consumer-group behavior is not measured.
+   admin-reset latency/real consumer-group behavior is not measured. The
+   bootstrap mode defaults to `DISABLED`; enabling `DRY_RUN`/`ENFORCE` is
+   operator configuration.
 4. **Pruned-history RPC/API and archive artifact: implemented with minor
    gaps.** Error codes 121/122 and the canonical archive artifact are
    implemented and tested across the named routes; legacy non-canonical
    archive report text is still accepted with a warning for compatibility,
-   and not every possible height/time/state selector route has been audited.
+   and full-state security reads still use local `blocks.confirmed` pending
+   the R20/B23 below-floor review.
 5. **R20/B16 cleanup: implemented with explicit local-floor caller.** The
    cleanup runs after spent-output/order cleanup and requires the durable
    anchor or covering fold/floor; `LocalFloorService` can persist the local
-   floor/anchor but is not scheduled from the finality/epoch-boundary path,
-   and no production caller advances a local floor yet, so R20 header
-   deletion remains deferred on a node without a snapshot import or explicit
-   local-floor caller. `txreward` cleanup relies on the reward-ledger
+   floor/anchor; `LocalFloorAdvanceHook` wires an opt-in call from
+   `SlotTickService.epochTick()` (`snapshot.localFloorAdvanceEnabled=false`
+   default), so R20 header deletion remains deferred unless an operator
+   enables that flag or a snapshot import exists. There is still no
+   epoch-boundary `SlotData.snapshotCommitment` producer. `txreward` cleanup
+   relies on the reward-ledger
    chainlength under the anchor guard; orphan-ledger rows are not separately
    re-checked against a header row.
 6. **Operational gates:** `helper/fulltest/run-tests.sh`,

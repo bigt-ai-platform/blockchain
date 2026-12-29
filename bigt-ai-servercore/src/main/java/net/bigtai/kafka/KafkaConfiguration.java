@@ -23,6 +23,29 @@ public class KafkaConfiguration {
     private String transactionTopic;
     private String attestationTopic;
 
+    /**
+     * R9 floor-aligned consumer-group offset bootstrap mode at stream start.
+     * Defaults to {@link FloorOffsetBootstrapMode#DISABLED}, so no AdminClient
+     * is created and the existing {@code auto.offset.reset=earliest} plus
+     * deterministic replay guards remain the safe fallback unless an operator
+     * explicitly enables the bootstrap.
+     */
+    private FloorOffsetBootstrapMode floorOffsetBootstrapMode =
+            FloorOffsetBootstrapMode.DISABLED;
+
+    /** Policy applied when the bootstrap is in {@code ENFORCE} mode. */
+    private KafkaFloorOffsetBootstrap.Policy floorOffsetBootstrapPolicy =
+            KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
+
+    public enum FloorOffsetBootstrapMode {
+        /** Do not touch consumer-group offsets; no admin client is created. */
+        DISABLED,
+        /** Read committed offsets and log would-be resets without writing. */
+        DRY_RUN,
+        /** Align committed offsets to the floor and refuse on failure. */
+        ENFORCE
+    }
+
     // Optional: absent only in bare unit tests; the resolved topics then fall
     // back to the unsuffixed base name. Package-private for same-package tests.
     @Autowired(required = false)
@@ -74,12 +97,70 @@ public class KafkaConfiguration {
         this.attestationTopic = attestationTopic;
     }
 
+    public FloorOffsetBootstrapMode getFloorOffsetBootstrapMode() {
+        return floorOffsetBootstrapMode;
+    }
+
+    public void setFloorOffsetBootstrapMode(FloorOffsetBootstrapMode floorOffsetBootstrapMode) {
+        this.floorOffsetBootstrapMode = floorOffsetBootstrapMode == null
+                ? FloorOffsetBootstrapMode.DISABLED : floorOffsetBootstrapMode;
+    }
+
+    /**
+     * Convenience string setter accepting {@code disabled}, {@code dry-run}
+     * and {@code enforce} (hyphen/underscore/case insensitive).
+     */
+    public void setFloorOffsetBootstrap(String mode) {
+        if (mode == null || mode.isBlank()) {
+            this.floorOffsetBootstrapMode = FloorOffsetBootstrapMode.DISABLED;
+            return;
+        }
+        String normalized = mode.trim().toLowerCase().replace('-', '_');
+        this.floorOffsetBootstrapMode = switch (normalized) {
+            case "dry_run", "dryrun", "dry" -> FloorOffsetBootstrapMode.DRY_RUN;
+            case "enforce", "enabled", "on", "true" -> FloorOffsetBootstrapMode.ENFORCE;
+            default -> FloorOffsetBootstrapMode.DISABLED;
+        };
+    }
+
+    public String getFloorOffsetBootstrap() {
+        return floorOffsetBootstrapMode.name().toLowerCase().replace('_', '-');
+    }
+
+    public KafkaFloorOffsetBootstrap.Policy getFloorOffsetBootstrapPolicy() {
+        return floorOffsetBootstrapPolicy;
+    }
+
+    public void setFloorOffsetBootstrapPolicy(
+            KafkaFloorOffsetBootstrap.Policy floorOffsetBootstrapPolicy) {
+        this.floorOffsetBootstrapPolicy = floorOffsetBootstrapPolicy == null
+                ? KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR : floorOffsetBootstrapPolicy;
+    }
+
+    /** String-friendly policy setter ({@code reset}, {@code refuse}, {@code fallback}). */
+    public void setFloorOffsetBootstrapPolicyName(String policy) {
+        if (policy == null || policy.isBlank()) {
+            this.floorOffsetBootstrapPolicy = KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
+            return;
+        }
+        String normalized = policy.trim().toLowerCase().replace('-', '_');
+        this.floorOffsetBootstrapPolicy = switch (normalized) {
+            case "refuse", "refuse_if_below_floor" ->
+                    KafkaFloorOffsetBootstrap.Policy.REFUSE_IF_BELOW_FLOOR;
+            case "fallback", "unbound_fallback" ->
+                    KafkaFloorOffsetBootstrap.Policy.UNBOUND_FALLBACK;
+            default -> KafkaFloorOffsetBootstrap.Policy.RESET_TO_FLOOR;
+        };
+    }
+
     @Override
     public String toString() {
         return "KafkaConfiguration [bootstrapServers=" + bootstrapServers
                 + ", consumerIdSuffix=" + consumerIdSuffix
                 + ", blockTopic=" + getBlockTopic()
                 + ", transactionTopic=" + getTransactionTopic()
-                + ", attestationTopic=" + getAttestationTopic() + "]";
+                + ", attestationTopic=" + getAttestationTopic()
+                + ", floorOffsetBootstrapMode=" + floorOffsetBootstrapMode
+                + ", floorOffsetBootstrapPolicy=" + floorOffsetBootstrapPolicy + "]";
     }
 }

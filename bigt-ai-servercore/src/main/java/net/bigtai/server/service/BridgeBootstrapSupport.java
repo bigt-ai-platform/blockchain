@@ -102,6 +102,8 @@ public final class BridgeBootstrapSupport {
             throw new IllegalStateException(
                     "a chain store is required to derive a checkpoint bridge bootstrap");
         }
+        PrunedHistoryContract.requireEpochReadable(store, "bridge", epoch,
+                params.getSlotsPerEpoch());
         // C5 (latest review): an operator-supplied epoch must be FINALIZED on the
         // confirmed ancestry, never merely confirmed. Otherwise a recovery
         // bootstrap could pin an unfinalized, reorgable checkpoint as an L1
