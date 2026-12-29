@@ -557,6 +557,50 @@ performed.
   0 failures. `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore`
   passed; `helper/check-layer-deps.sh` OK.
 
+### Follow-up: credential tooling/trust anchor, real-DB end-to-end sync and import fixes
+
+- Operator credential tooling: new `SnapshotServingCredentialTool` plus
+  `helper/snapshot/snapshot-serving-credentials.sh` provide operator-only
+  `manifest` and `qc` commands. They read the authority/validator private keys
+  only from explicit operator-supplied files, zero key material after use,
+  refuse invalid/missing inputs, never log or persist private keys, write
+  canonical bytes atomically and are never invoked by node startup.
+- Trust-anchor-pinned QC validation: `SnapshotRuntimeSettings` adds
+  `snapshot.serving.trustAnchorPath`/`trustAnchorBase64` (no private key in
+  node config). `SnapshotServingCredentials` validates a canonical
+  `TrustAnchor` (R3/R16: sorted unique raw validator pubkeys, <=1024,
+  validator-set-root recomputation, exact `C == A` body/checkpoint/parameters
+  binding) and verifies the serving QC against the anchor's pinned validator
+  set when configured; missing/bad/mismatched anchor fails closed, and the
+  computed-validator-set behavior is preserved when no anchor is configured.
+  The operator tool does not generate TrustAnchor files.
+- Real-PostgreSQL end-to-end test: `SnapshotSyncDbTest` (DB-optional) builds
+  real source/target scratch stores with a deterministic finalized chain and
+  populated Include tables, computes real `SnapshotComputation`/
+  `SnapshotServingSource` artifacts, signs manifest/QC/anchor fixtures with
+  ML-DSA test keys, and drives `SnapshotSyncService`/`SnapshotImportCoordinator`
+  through verify/stage/commit/swap. It verifies floor/membership/anchor/
+  terminator/marker/readiness/serving, imported table and pos_state rows,
+  idempotent rerun/recovery, and negative bad-QC/wrong-authority/tampered-
+  chunk refusals with the target untouched.
+- Main-source fixes found by that test: (a) `PostgreSQLSnapshotImportStore`
+  now decodes the canonical nullable BYTEA framing of `pos_state:<service>`
+  leaf values into the live raw `pos_state.value` (or SQL NULL) instead of
+  writing the framed bytes verbatim; existing import DB tests were updated to
+  stage canonical framed values. (b) `SnapshotSyncService` now accepts A.8
+  Include/Mixed `pos_state:` leaf domains belonging to the `lookback` module
+  (`brfact`, `posvalidators`, `refout`, `slotmap`) alongside the synthetic
+  lookback codec leaves, so a real snapshot with windowed `brfact` rows
+  verifies instead of refusing the lookback module.
+
+#### Targeted test evidence (credential tooling, trust anchor, real-DB e2e)
+
+| Command | Result |
+|---|---|
+| `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore` | exit 0 |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotSyncDbTest,SnapshotImportTableSwapDbTest,SnapshotImportStoreDbTest,SnapshotSyncServiceTest,SnapshotServingCredentialsTest,SnapshotServingCredentialToolTest,SnapshotRootCachePersistenceTest,SnapshotRuntimeBootstrapRootCacheTest,SnapshotServingSourceRebuilderTest,LocalFloorAdvanceHookTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest'` | exit 0, 90 tests, 0 failures (2 e2e DB, 6 table swap, 1 import store DB, 18 sync service, 8 credentials, 3 credential tool, 12 persistence, 3 bootstrap cache, 4 rebuilder, 11 floor hook, 10 bootstrap, 12 coordinator) |
+| `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -573,7 +617,9 @@ passed 6/6 on immediate rerun), and the resumed
 full verify (signed serving credentials, persisted root cache and L1 store
 provider) ran cleanly in one run on code commit `76a781181`; the generic
 table-domain import-writer follow-up ran cleanly in one run on code commit
-`103365fc8`.
+`103365fc8`; the credential-tooling/trust-anchor/real-DB-e2e and pos_state/
+lookback import-fix follow-up ran cleanly in one run on code commit
+`bb20d9435`.
 
 | Command | Result |
 |---|---|
@@ -614,6 +660,7 @@ table-domain import-writer follow-up ran cleanly in one run on code commit
 | `mvn -B verify -rf :layer0-server` (commit `2a19f0759`, resumed) | exit 0, `BUILD SUCCESS`, 20:18 min, `layer0-server`/`l1-order-server`/`l1-payment-server`/`l1-social-server` all SUCCESS; combined with the first run all 8 modules passed on the same code commit, 786 unique test classes (see `mvn-verify.exit`; logs: `/tmp/jcui/mvn-verify-final7.log`, `/tmp/jcui/mvn-verify-final7b.log`) |
 | `mvn -B verify` (commit `76a781181`) | exit 0, `BUILD SUCCESS`, 41:17 min, 790 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final8.log`) |
 | `mvn -B verify` (commit `103365fc8`) | exit 0, `BUILD SUCCESS`, 35:08 min, 791 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final9.log`) |
+| `mvn -B verify` (commit `bb20d9435`) | exit 0, `BUILD SUCCESS`, 36:41 min, 793 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final10.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -640,14 +687,15 @@ verified by this evidence:
    production-like multi-DB/fresh-genesis mesh remains unverified. Opt-in
    local-floor serving registration/startup rebuild and the bounded
    `SnapshotRootCache` with post-commit unconfirm invalidation now exist;
-   operator-supplied signed manifest/QC credentials and a persisted
+   operator-supplied signed manifest/QC credentials, optional
+   `snapshot.serving.trustAnchorPath` validator-set pinning and a persisted
    node-local `settings` cache of finalized bodies/module artifacts now exist
    (cross-restart reuse and fail-closed validation), but locally computed
-   serving requires those out-of-band credentials, automatic trust-anchor
-   lookup is not wired, there is still no persisted mutation-incremental
-   authenticated tree across confirm/unconfirm (leaf collection, lookback/
-   validator derivation and module hashing still run per new checkpoint/leaf
-   set), and there is no benchmark evidence for the plan's root-time targets;
+   serving requires those out-of-band credentials, there is still no persisted
+   mutation-incremental authenticated tree across confirm/unconfirm (leaf
+   collection, lookback/validator derivation and module hashing still run per
+   new checkpoint/leaf set), and there is no benchmark evidence for the plan's
+   root-time targets;
    genuinely unavailable ancestry/stake/fee-baseline inputs still fail closed
    with explicit `deferred` diagnostics. The candidate selector's conservative exact-boundary
    `e-2` choice is documented above. A configured genesis-pinned
@@ -671,9 +719,11 @@ verified by this evidence:
    `SnapshotServingSourceRebuilder`; L1 has a single-store
    `L1SharedSnapshotRuntimeStoreProvider` (correct for the current
    single-database topology), generic A.8 table-domain swap writers and
-   operator-signed serving credentials can be attached, but multi-DB module
-   splitting, live end-to-end PostgreSQL/P2P serving/import drills and an
-   actual fresh-genesis snapshot sync run remain incomplete.
+   operator-signed serving credentials can be attached, and
+   `SnapshotSyncDbTest` now exercises the full verify/stage/commit/swap import
+   path against two real PostgreSQL scratch stores over an in-process
+   transport, but multi-DB module splitting, real-network P2P serving/import
+   drills and an actual fresh-genesis snapshot sync run remain incomplete.
 3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
    node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
    startup bootstrap reset/refusal, and handler/retry observation are
