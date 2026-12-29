@@ -13,23 +13,40 @@ import net.bigtai.core.SecurityActionInfo;
 import net.bigtai.core.SecurityClaimInfo;
 import net.bigtai.core.SecurityEntitlement;
 import net.bigtai.core.SecuritySnapshot;
-import net.bigtai.l1.order.store.OrderBlockStore;
-import net.bigtai.core.UserData;
 import net.bigtai.core.UTXO;
+import net.bigtai.core.UserData;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.PrunedHistoryException;
+import net.bigtai.l1.order.security.CanonicalSecurityRowFilter;
+import net.bigtai.l1.order.store.OrderBlockStore;
 import net.bigtai.store.BlockStoreInterface;
 
 /**
  * Read-only security queries for the L1-order API. Actions/claims are stored as
  * UserData rows; snapshots/entitlements are projected into security_* tables.
+ *
+ * <p>Visibility is delegated to the shared
+ * {@link CanonicalSecurityRowFilter}: a row is included when its owning block
+ * is canonically confirmed on the current ancestry, queued earlier in the
+ * current confirm pass, or pruned/absent at/below a verified snapshot floor
+ * with a verified full-state floor membership/terminator proof. Rows whose
+ * chain position or floor proof cannot be read defer rather than silently
+ * disappearing; a below-retained-floor row without a verified floor proof
+ * reports {@link PrunedHistoryException}.</p>
  */
 @Service
 public class SecurityQueryService {
 
-    public List<Map<String, Object>> actions(BlockStoreInterface store, String tokenId) throws BlockStoreException {
+    public List<Map<String, Object>> actions(BlockStoreInterface store, String tokenId)
+            throws BlockStoreException, PrunedHistoryException {
         List<Map<String, Object>> result = new ArrayList<>();
-        for (UserData row : store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal())) {
-            if (row.getBlockhash() == null || !store.isBlockConfirmed(row.getBlockhash())) {
+        List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
+        if (rows == null) {
+            return result;
+        }
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
+        for (UserData row : rows) {
+            if (row == null || !filter.include(row)) {
                 continue;
             }
             try {
@@ -44,9 +61,15 @@ public class SecurityQueryService {
         return result;
     }
 
-    public Map<String, Object> action(BlockStoreInterface store, String actionId) throws BlockStoreException {
-        for (UserData row : store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal())) {
-            if (row.getBlockhash() == null || !store.isBlockConfirmed(row.getBlockhash())) {
+    public Map<String, Object> action(BlockStoreInterface store, String actionId)
+            throws BlockStoreException, PrunedHistoryException {
+        List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
+        if (rows == null) {
+            return null;
+        }
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
+        for (UserData row : rows) {
+            if (row == null || !filter.include(row)) {
                 continue;
             }
             try {
@@ -61,10 +84,16 @@ public class SecurityQueryService {
         return null;
     }
 
-    public List<Map<String, Object>> claims(BlockStoreInterface store, String actionId) throws BlockStoreException {
+    public List<Map<String, Object>> claims(BlockStoreInterface store, String actionId)
+            throws BlockStoreException, PrunedHistoryException {
         List<Map<String, Object>> result = new ArrayList<>();
-        for (UserData row : store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal())) {
-            if (row.getBlockhash() == null || !store.isBlockConfirmed(row.getBlockhash())) {
+        List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal());
+        if (rows == null) {
+            return result;
+        }
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
+        for (UserData row : rows) {
+            if (row == null || !filter.include(row)) {
                 continue;
             }
             try {

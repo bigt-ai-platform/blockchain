@@ -21,6 +21,7 @@ import net.bigtai.core.UserData;
 import net.bigtai.core.Utils;
 import net.bigtai.crypto.pq.PQScriptUtils;
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.exception.PrunedHistoryException;
 import net.bigtai.response.MultiSignByRequest;
 import net.bigtai.server.stablecoin.StablecoinPolicySupport;
 import net.bigtai.store.BlockStoreInterface;
@@ -219,14 +220,30 @@ public final class SecurityActionSupport {
     }
 
     /**
-     * Confirmed, or confirmed earlier in the current confirm pass (its flag is
-     * queued, not flushed). Without the second half, two claims with one
-     * nullifier, or two actions with one sequence, referenced by the same
-     * beacon both passed pre-confirm and both confirmed.
+     * Canonical row visibility shared with {@code SecurityQueryService}: rows
+     * whose owning block is canonically confirmed on the current branch, queued
+     * earlier in the current confirm pass (keeping same-pass duplicate
+     * action/sequence/nullifier prevention), or at/below a verified snapshot
+     * floor with floor membership proof are included; unconfirmed/side-branch/
+     * orphan rows are excluded. Unreadable state fails closed via the shared
+     * predicate's deferral exception, and a below-retained-floor row without
+     * proof fails closed with the canonical {@link PrunedHistoryException}
+     * (propagated unchanged; public signatures stay {@code BlockStoreException}
+     * for consensus handler compatibility).
      */
-    static boolean confirmedOrQueued(BlockStoreInterface store, Sha256Hash blockhash) throws BlockStoreException {
-        return store.isBlockConfirmed(blockhash)
-                || net.bigtai.server.service.base.ServiceBaseConfirmation.isQueuedForConfirmation(blockhash);
+    private static boolean includeCanonical(CanonicalSecurityRowFilter filter, UserData row)
+            throws BlockStoreException {
+        try {
+            return filter.include(row);
+        } catch (PrunedHistoryException e) {
+            sneakyThrow(e);
+            return false;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> void sneakyThrow(Throwable e) throws E {
+        throw (E) e;
     }
 
     /** Confirmed action row by action id, or null. */
@@ -236,9 +253,14 @@ public final class SecurityActionSupport {
             return null;
         }
         List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
+        if (rows == null) {
+            return null;
+        }
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
         for (UserData row : rows) {
-            if (row.getBlockhash() == null || !ACTION_DATA_CLASS.equals(row.getDataclassname())
-                    || !confirmedOrQueued(store, row.getBlockhash())) {
+            if (row == null || row.getBlockhash() == null
+                    || !ACTION_DATA_CLASS.equals(row.getDataclassname())
+                    || !includeCanonical(filter, row)) {
                 continue;
             }
             try {
@@ -260,10 +282,15 @@ public final class SecurityActionSupport {
             return null;
         }
         List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal());
+        if (rows == null) {
+            return null;
+        }
         StoredAction latest = null;
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
         for (UserData row : rows) {
-            if (row.getBlockhash() == null || !ACTION_DATA_CLASS.equals(row.getDataclassname())
-                    || !confirmedOrQueued(store, row.getBlockhash())) {
+            if (row == null || row.getBlockhash() == null
+                    || !ACTION_DATA_CLASS.equals(row.getDataclassname())
+                    || !includeCanonical(filter, row)) {
                 continue;
             }
             try {
@@ -290,9 +317,14 @@ public final class SecurityActionSupport {
             return false;
         }
         List<UserData> rows = store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal());
+        if (rows == null) {
+            return false;
+        }
+        CanonicalSecurityRowFilter filter = new CanonicalSecurityRowFilter(store);
         for (UserData row : rows) {
-            if (row.getBlockhash() == null || !CLAIM_DATA_CLASS.equals(row.getDataclassname())
-                    || !confirmedOrQueued(store, row.getBlockhash())) {
+            if (row == null || row.getBlockhash() == null
+                    || !CLAIM_DATA_CLASS.equals(row.getDataclassname())
+                    || !includeCanonical(filter, row)) {
                 continue;
             }
             try {

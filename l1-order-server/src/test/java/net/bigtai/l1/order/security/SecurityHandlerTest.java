@@ -103,6 +103,22 @@ class SecurityHandlerTest {
                 .thenReturn(new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 5L));
     }
 
+    /**
+     * Canonical confirmation for an action row's owning block: durable
+     * confirming-beacon provenance backed by the unique confirmed reward row at
+     * its chainlength (never the node-local {@code blocks.confirmed} flag).
+     */
+    private static void confirmActionBlock(BlockStoreInterface store, Sha256Hash actionBlockHash)
+            throws Exception {
+        Sha256Hash beacon = Sha256Hash.of(("action-beacon-" + actionBlockHash)
+                .getBytes(StandardCharsets.UTF_8));
+        when(store.getRewardChainLength(actionBlockHash)).thenReturn(-1L);
+        when(store.getConfirmingBeacon(actionBlockHash)).thenReturn(beacon);
+        when(store.getRewardChainLength(beacon)).thenReturn(6L);
+        when(store.getRewardConfirmedAtHeight(6L))
+                .thenReturn(new TXReward(beacon, true, false, Sha256Hash.ZERO_HASH, null, 6L));
+    }
+
     private SecurityActionInfo action(String tokenid, long sequence) {
         SecurityActionInfo a = new SecurityActionInfo();
         a.setActionType(SecurityActionType.CASH_DIVIDEND.name());
@@ -345,7 +361,7 @@ class SecurityHandlerTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
         confirmToken(store, tokenBlockHash);
-        when(store.isBlockConfirmed(actionBlockHash)).thenReturn(true);
+        confirmActionBlock(store, actionBlockHash);
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal()))
                 .thenReturn(List.of(actionRow));
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal()))
@@ -479,7 +495,7 @@ class SecurityHandlerTest {
         BlockStoreInterface store = mock(BlockStoreInterface.class);
         when(store.getTokenID(tokenid)).thenReturn(List.of(token));
         confirmToken(store, tokenBlockHash);
-        when(store.isBlockConfirmed(actionBlockHash)).thenReturn(true);
+        confirmActionBlock(store, actionBlockHash);
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_ACTION.ordinal()))
                 .thenReturn(List.of(actionRow));
         when(store.getUserDataListByBlocktype(BlockType.BLOCKTYPE_SECURITY_CLAIM.ordinal()))
