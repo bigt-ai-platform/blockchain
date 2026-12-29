@@ -625,6 +625,57 @@ performed.
   canonical confirmed action beacon (not only `blocks.confirmed`); the updated
   fixture passes, and the full clean verify is recorded above.
 
+### Follow-up: review-fix closure (commit `be27e87ec`)
+
+- **Chain-parameter floor verification (P0-1):** `SnapshotFloorAssembler`,
+  `SnapshotComputation`, `SnapshotFloorVerifier`, `SnapshotImportCoordinator`,
+  `SnapshotSyncService` and startup wiring now carry the configured
+  `slotsPerEpoch` instead of pinning the 8-slot baseline; floor assembly
+  records the chain-derived anchor, import verifies with the configured value,
+  and mismatches are refused. Tests cover 8, 32, 6 and mismatch rejection.
+- **Canonical floorterm rows (P0-2):** `SnapshotComputation` persists the
+  windowed `B|/C|/E|` rows as an authenticated `lookback:floorterm` leaf in the
+  snapshot body; `SnapshotSyncService` imports the verified rows into the
+  `floor_<C>` terminator instead of empty lists; `SnapshotFloorVerifier`
+  validates window bounds, epoch derivation, strict canonical ordering,
+  duplicate identity and verifies header round-trip; `SnapshotSyncDbTest`
+  compares imported and locally computed terminator bytes and compares a
+  floor-prefixed fold at a later checkpoint against the full-node fold.
+- **Floor membership routing (P0-3):** `SnapshotStateCollector` routes an
+  owner with no retained header, or an owner at/below the floor, through
+  `FloorCheck` when a verified floor exists; tests cover matching, absent and
+  value-mismatch leaves with a complete floor fold.
+- **Empty modules/domains (P0-4/P1-5):** zero-leaf selected modules are
+  canonical (`EMPTY_ROOT`, empty manifest root, `chunkCount=0`) through
+  computation, serving, sync, floor assembly/verification and import;
+  `PostgreSQLSnapshotImportStore.swapStaged` clears every source-empty
+  Include table and `pos_state:<service>` domain for the store. End-to-end
+  tests cover a zero-leaf `bridge` module in real PostgreSQL sync at 8 and 32
+  slots and a zero-leaf module in the in-memory sync test.
+- **Unconfigured commitment / QC / reset docs (P1-6/P2-7/P2-8):**
+  `ServiceBaseCheck` requires a ZERO snapshot commitment when no module-set
+  authority is configured; `SnapshotVoteCodec` enforces canonical QC encoding
+  in verify/sync; `helper/prod/l0-reset.md` documents snapshot runtime
+  disablement and serving credential regeneration for a fresh genesis.
+- **Latest review closure:** `txreward` prev-link validation accepts a known
+  ancestry position at/below the floor (`chainlengthOfOnAncestry(prev) ==
+  cl - 1`) and defers only when the position is truly unknown, unblocking
+  snapshot computation after a floor; `SnapshotSyncDbTest` exercises 8 and 32
+  slots in PostgreSQL (80-beacon fixture, checkpoint 16/64) and asserts a
+  zero-leaf module plus post-import fold parity at beacon 80;
+  `SnapshotSyncServiceTest` covers zero-leaf modules at 8 and 32 slots;
+  `lookback:floorterm` and `SnapshotRecords.FloorTerminator.EventRow`
+  canonicalize null event amounts to zero, reject the non-canonical null
+  amount on decode, and the verifier enforces canonical terminator round-trip.
+- Targeted evidence: `SnapshotStateCollectorTest` (10 tests),
+  `SnapshotSyncServiceTest` (21 tests), `SnapshotSyncDbTest` (3 real-PostgreSQL
+  runs at 8/32 slots including the zero-leaf and later-fold parity checks),
+  `LookbackCodecTest`, `SnapshotRecordsTest`, `SnapshotFloorVerifierTest`,
+  `mvn -q -DskipTests package`, `helper/check-layer-deps.sh` and full
+  `mvn -B verify` (exit 0, `BUILD SUCCESS`, 35:22 min, 795 unique test
+  classes, all 8 modules SUCCESS; log
+  `/tmp/jcui/mvn-verify-final14.log`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -649,7 +700,10 @@ the only failure was `SecurityClaimPayChainlengthZeroDbTest`, whose fixture
 made an action visible only through the node-local `blocks.confirmed` flag
 that the follow-up intentionally stops trusting; the fixture now seeds a
 canonical confirmed action beacon in `ef233a353`, and a full `mvn -B verify`
-on `ef233a353` ran cleanly in one run.
+on `ef233a353` ran cleanly in one run. The review-fix closure commit
+`be27e87ec` ran cleanly in one full `mvn -B verify` (35:22 min, 795 unique
+test classes) with the targeted PostgreSQL-backed sync/collector/codec checks
+also passing.
 
 | Command | Result |
 |---|---|
@@ -694,6 +748,11 @@ on `ef233a353` ran cleanly in one run.
 | `mvn -B verify` (commit `c9827ea46`, security visibility follow-up) | exit 1 at `l1-order-server`: `bigt-ai-core`/`bigt-ai-servercore`/`bigt-ai-bridge`/`layer0-server` SUCCESS; 1 failure `SecurityClaimPayChainlengthZeroDbTest` because the fixture seeded only node-local `blocks.confirmed` for the action (log: `/tmp/jcui/mvn-verify-final11.log`) |
 | `mvn -q -pl l1-order-server -Dtest=SecurityClaimPayChainlengthZeroDbTest test` (after fixture fix `ef233a353`) | exit 0, 1 test, 0 failures |
 | `mvn -B verify` (commit `ef233a353`, full clean run) | exit 0, `BUILD SUCCESS`, 36:20 min, 795 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final12.log`) |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotSyncDbTest,SnapshotStateCollectorTest,SnapshotSyncServiceTest -Dsurefire.failIfNoSpecifiedTests=false test` (review-fix closure) | exit 0, 3 real-PostgreSQL sync runs (8/32 slots, zero-leaf module, later-fold parity), 10 collector tests, 21 sync-service tests, 0 failures |
+| `mvn -q -pl bigt-ai-core -Dtest=SnapshotRecordsTest,LookbackCodecTest,SnapshotFloorVerifierTest test` (review-fix closure) | exit 0 |
+| `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -q -DskipTests package` | exit 0 |
+| `mvn -B verify` (commit `be27e87ec`, review-fix closure) | exit 0, `BUILD SUCCESS`, 35:22 min, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final14.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 

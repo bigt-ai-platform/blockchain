@@ -1,16 +1,18 @@
 command: mvn -B verify
-commit: ef233a353 (fixture content present at verify start; working tree: evidence README/mvn-verify.exit only)
-started: 2026-12-29T15:41:15Z
-finished: 2026-12-29T16:17:36Z
-duration: 36:20 min
+commit: be27e87ec (review-fix closure content present at verify start; committed after the run)
+started: 2026-12-29T18:49:14Z
+finished: 2026-12-29T19:24:38Z
+duration: 35:22 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
   l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
 test classes run: 795
-log: /tmp/jcui/mvn-verify-final12.log
+log: /tmp/jcui/mvn-verify-final14.log
 
 prior full runs:
+- ef233a353: exit 0, BUILD SUCCESS, 36:20 min, 795 test classes (log /tmp/jcui/mvn-verify-final12.log)
+- review-fix closure failed first full attempt on bigt-ai-core SnapshotRecordsTest fixture (expected/actual confirmed rows differed); fixture corrected and rerun above (log /tmp/jcui/mvn-verify-final13.log)
 - c9827ea46: exit 1 at l1-order-server, SecurityClaimPayChainlengthZeroDbTest fixture seeded only node-local blocks.confirmed for the action; all earlier modules SUCCESS (log /tmp/jcui/mvn-verify-final11.log)
 - bb20d9435: exit 0, BUILD SUCCESS, 36:41 min, 793 test classes (log /tmp/jcui/mvn-verify-final10.log)
 - 103365fc8: exit 0, BUILD SUCCESS, 35:08 min, 791 test classes (log /tmp/jcui/mvn-verify-final9.log)
