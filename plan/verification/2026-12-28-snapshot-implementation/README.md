@@ -331,7 +331,7 @@ pushed as an image, or applied to a running chain.
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
 follow-up commits listed in this file; each row states the scope it covered.
-The final full verify ran on code commit `2f0ff7746`.
+The final full verify ran on code commit `dfe91d5f9`.
 
 | Command | Result |
 |---|---|
@@ -366,6 +366,7 @@ The final full verify ran on code commit `2f0ff7746`.
 | `mvn -q -pl bigt-ai-servercore test -Dtest='SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorTest,SnapshotComputationTest,SnapshotRuntimeBootstrapTest,LocalFloorAdvanceHookTest,BlockStreamHandlerBootstrapModeTest,BlockStreamHandlerFloorOffsetTest,KafkaFloorOffsetBootstrapTest,SnapshotRuntimeCoordinatorTest,SnapshotServingLifecycleTest,SnapshotLiveReadinessTest,PrunedHistoryReadRoutesTest,PrunedHistoryContractFloorPositionTest,PrunedHistoryContractTest,BridgeBootstrapSupportTest'` | exit 0 |
 | `mvn -q -pl l1-order-server,l1-payment-server,l1-social-server test -Dtest='OrderTickerPrunedHistoryTest,BridgeProofPrunedHistoryTest,DispatcherControllerPrunedHistoryTest'` | exit 0 |
 | `helper/check-layer-deps.sh` | exit 0 after third follow-up |
+| `mvn -B verify` (final integrated run on `dfe91d5f9`) | exit 0, `BUILD SUCCESS`, 33:55 min, 781 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final5.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 

@@ -1,15 +1,16 @@
 command: mvn -B verify
-commit: 2f0ff7746 (working tree: evidence README/mvn-verify.exit only)
-started: 2026-12-28T22:37:00Z
-finished: 2026-12-28T23:17:41Z
-duration: 40:37 min
+commit: dfe91d5f9 (working tree: evidence README/mvn-verify.exit only)
+started: 2026-12-29T08:32:30Z
+finished: 2026-12-29T09:06:26Z
+duration: 33:55 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
   l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
-test classes run: 775
-log: /tmp/mvn-verify-final4.log
+test classes run: 781
+log: /tmp/mvn-verify-final5.log
 
 prior full runs:
+- 2f0ff7746: exit 0, BUILD SUCCESS, 40:37 min, 775 test classes (log /tmp/mvn-verify-final4.log)
 - 18d612e8b: exit 0, BUILD SUCCESS, 35:53 min, 758 test classes (log /tmp/mvn-verify-final3.log)
 - 6f41ebd6a: exit 0, BUILD SUCCESS, 45:50 min, 753 test classes (log /tmp/mvn-verify-snapshot-final.log)
