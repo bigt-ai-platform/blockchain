@@ -1,26 +1,17 @@
-command: mvn -B verify (two-part on same code commit)
-commit: 2a19f0759 (working tree: evidence README/mvn-verify.exit only)
-first run:
-  command: mvn -B verify
-  started: 2026-12-29T10:29:29Z
-  finished: 2026-12-29T10:48:03Z
-  duration: 18:33 min
-  exit: 1
-  result: BUILD FAILURE at layer0-server (1 failure, ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused: pre-existing 64-candidate hash-lottery flake; 64 siblings built, none lower than marker)
-  modules passed before failure: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge
-  immediate targeted rerun: mvn -B -pl layer0-server -Dtest=ParallelBranchReconcileTest test, exit 0, 6/6 passed
-resumed run:
-  command: mvn -B verify -rf :layer0-server
-  started: 2026-12-29T10:49:31Z
-  finished: 2026-12-29T11:09:49Z
-  duration: 20:18 min
-  exit: 0
-  result: BUILD SUCCESS
-  modules passed: layer0-server, l1-order-server, l1-payment-server, l1-social-server
-combined on code commit 2a19f0759: all 8 modules passed (786 unique test classes)
-logs: /tmp/jcui/mvn-verify-final7.log (first), /tmp/jcui/mvn-verify-final7b.log (resumed)
+command: mvn -B verify
+commit: 76a781181 (working tree: evidence README/operator-handover/mvn-verify.exit only)
+started: 2026-12-29T11:27:00Z
+finished: 2026-12-29T12:08:17Z
+duration: 41:17 min
+exit: 0
+result: BUILD SUCCESS
+modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
+  l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
+test classes run: 790
+log: /tmp/jcui/mvn-verify-final8.log
 
 prior full runs:
+- 2a19f0759: two-part exit 0 (first run exit 1 on pre-existing ParallelBranchReconcileTest 64-candidate hash-lottery flake; immediate rerun 6/6 passed; resumed -rf :layer0-server exit 0), 20:18 resumed, 786 unique test classes (logs /tmp/jcui/mvn-verify-final7.log, /tmp/jcui/mvn-verify-final7b.log)
 - f9885c130: exit 0, BUILD SUCCESS, 34:17 min, 783 test classes (log /tmp/jcui/mvn-verify-final6.log)
 - dfe91d5f9: exit 0, BUILD SUCCESS, 33:55 min, 781 test classes (log /tmp/mvn-verify-final5.log)
 - 2f0ff7746: exit 0, BUILD SUCCESS, 40:37 min, 775 test classes (log /tmp/mvn-verify-final4.log)

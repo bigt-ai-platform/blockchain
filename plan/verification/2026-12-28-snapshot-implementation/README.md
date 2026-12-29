@@ -448,6 +448,75 @@ performed.
 | `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotRootCacheTest,SnapshotServingSourceRebuilderTest,LocalFloorAdvanceHookTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest,SnapshotCommitmentDbTest,SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,SnapshotComputationTest,SnapshotStateRootParityDbTest,LocalFloorServiceTest,ServiceVerifyRewardRetryableTest'` | exit 0, 88 tests, 0 failures (includes 11 `SnapshotRootCacheTest`, 4 `SnapshotServingSourceRebuilderTest`, 11 `LocalFloorAdvanceHookTest`, 10 `SnapshotRuntimeBootstrapTest`, 12 `SnapshotRuntimeCoordinatorTest`, 2 `SnapshotCommitmentDbTest`) |
 | `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
 
+### Follow-up: signed serving credentials, persisted root cache and L1 store provider
+
+- Operator out-of-band serving credentials: new `SnapshotServingCredentials`
+  loads/validates a signed `ModuleSelectionManifest` and `SnapshotQC` from
+  `snapshot.serving.manifestPath`/`snapshot.serving.qcPath` (or inline
+  `snapshot.serving.manifestBase64`/`qcBase64`), returning `ABSENT`/`VALID`/
+  `REFUSED` without throwing. Manifest validation checks the cap, canonical
+  re-encode equality, ML-DSA-87 signature against the genesis-pinned
+  `moduleSetAuthorityPubkey`, chain/era/genesis/parameters/schema/rule/module
+  selection/coverage equality with the computed body; QC validation checks the
+  cap, canonical equality, body/commitment/checkpoint binding, validator-set
+  reconstruction/equality and full `SnapshotVoteCodec.verify` (signatures,
+  bitmap, strict supermajority). `LocalFloorAdvanceHook` and
+  `SnapshotServingSourceRebuilder` attach valid bytes to
+  `SnapshotServingSource.fromComputation(result, manifest, qc)`, preserve
+  absent-credential behavior and fail closed when configured credentials are
+  refused. No authority private key field exists in node config; operator
+  tooling to generate the signed files and operational docs for these
+  properties are not included. QC verification uses the computed validator set
+  or an explicit override seam; automatic lookup of a persisted
+  `TrustAnchorCodec.TrustAnchor` validator set is not wired.
+- Persisted root cache: new `SnapshotRootCachePersistence` stores finalized
+  snapshot bodies and content-addressed per-module SMT artifacts in one
+  node-local `settings` row (`snaprootcache`, the same non-consensus mechanism
+  as the Kafka offset marker; no `pos_state`, coverage-manifest or state-root
+  change). Defaults: 16 bodies/16 MiB total and 64 module artifacts/16 MiB
+  module bytes; oldest bodies evict and unreferenced modules prune. The
+  single-row upsert is the atomic write boundary; bundle SHA-256, magic,
+  version, parameter/key context, chunk hashes, canonical chunking, manifests,
+  leaf-set digests and state roots are validated on load, and corrupt or
+  mismatched bundles are never served (the row is cleared). Startup restore is
+  wired into `SnapshotRuntimeBootstrap` only when snapshot runtime is enabled
+  or explicitly wired; shutdown detaches the shared backing. Invalidation
+  deletes affected persisted bodies and prunes unreferenced modules on all
+  `SnapshotRootCache` invalidation boundaries; module artifacts are pure
+  functions of the leaf set and survive reorgs. Cross-restart reuse covers
+  finalized bodies/commitments and unchanged module SMT artifacts, but leaf
+  collection, lookback/validator derivation, floor assembly and full
+  `SnapshotComputation.Result` reconstruction still run per checkpoint: there
+  is still no persisted mutation-incremental authenticated tree across
+  confirm/unconfirm state mutations.
+- L1 shared-store provider: L1 is single-database per node (`StoreService`
+  wraps one shared dataSource connection; `OrderPostgreSQLFullBlockStore` and
+  `ContractPostgreSQLFullBlockStore` both extend `ContractStoreBase` ->
+  `PostgreSQLFullBlockStore` and hold all order/contract/security/stake/core
+  tables in that one DB; payment/social use the same generic store).
+  `L1SharedSnapshotRuntimeStoreProvider` (Spring bean scanned by order and
+  contract runtimes) therefore enumerates exactly one
+  `PostgreSQLSnapshotImportStore` named `core`, failing closed for null/non-PG
+  stores or opener failures and remaining idempotent without duplicate core
+  application. If L1 later splits module databases the provider must be
+  extended; `PostgreSQLSnapshotImportStore` still has no table-domain
+  `LiveDomainWriter` registrations for L1 (unknown domains fail closed).
+- Real PostgreSQL fixture: `SnapshotCommitmentDbTest` gained an
+  on-ancestry included `stake_deposits` row (deterministic STAKE block
+  confirmed at position 10, `C|`/`E|` ancestry folds, full schema columns with
+  deliberately non-canonical raw lifecycle flags) and verifies inclusion count,
+  commitment sensitivity/determinism, canonicalized flags ignored, and
+  off-ancestry row exclusion.
+
+#### Targeted test evidence (signed credentials, persisted cache, L1 provider)
+
+| Command | Result |
+|---|---|
+| `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore,l1-order-server` and `mvn -q -DskipTests -Pcontract -pl l1-contract-server -am package` | exit 0 |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotServingCredentialsTest,SnapshotRootCachePersistenceTest,SnapshotRuntimeBootstrapRootCacheTest,SnapshotRootCacheTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest,LocalFloorAdvanceHookTest,SnapshotServingSourceRebuilderTest,SnapshotCommitmentDbTest,SnapshotCommitmentServiceTest,SnapshotServingLifecycleTest,SnapshotP2PHandlerTest,SnapshotComputationTest,LocalFloorServiceTest'` | exit 0, 112 tests, 0 failures (7 credentials, 12 persistence, 3 bootstrap root-cache, 3 commitment DB) |
+| `mvn -B -pl l1-order-server -am test -Dtest='L1SharedSnapshotRuntimeStoreProviderTest,OrderOmittedReferenceSummaryTest,OrderMatchStoreFactoryTest'` | exit 0, 9 tests, 0 failures |
+| `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -460,7 +529,9 @@ full run stopped at `layer0-server` on the pre-existing
 `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused`
 hash-lottery flake (its 64-candidate search can miss a very low marker; it
 passed 6/6 on immediate rerun), and the resumed
-`mvn -B verify -rf :layer0-server` passed all remaining modules.
+`mvn -B verify -rf :layer0-server` passed all remaining modules. The latest
+full verify (signed serving credentials, persisted root cache and L1 store
+provider) ran cleanly in one run on code commit `76a781181`.
 
 | Command | Result |
 |---|---|
@@ -499,6 +570,7 @@ passed 6/6 on immediate rerun), and the resumed
 | `mvn -B verify` (final integrated run on `f9885c130`) | exit 0, `BUILD SUCCESS`, 34:17 min, 783 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final6.log`) |
 | `mvn -B verify` (commit `2a19f0759`, first full run) | exit 1 at `layer0-server`: core/servercore/bridge modules SUCCESS, 1 failure in pre-existing `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` (64-candidate hash-lottery flake: 64 siblings built, no lower hash found; unrelated to snapshot changes); immediate targeted rerun `-pl layer0-server -Dtest=ParallelBranchReconcileTest` passed 6/6 |
 | `mvn -B verify -rf :layer0-server` (commit `2a19f0759`, resumed) | exit 0, `BUILD SUCCESS`, 20:18 min, `layer0-server`/`l1-order-server`/`l1-payment-server`/`l1-social-server` all SUCCESS; combined with the first run all 8 modules passed on the same code commit, 786 unique test classes (see `mvn-verify.exit`; logs: `/tmp/jcui/mvn-verify-final7.log`, `/tmp/jcui/mvn-verify-final7b.log`) |
+| `mvn -B verify` (commit `76a781181`) | exit 0, `BUILD SUCCESS`, 41:17 min, 790 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final8.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -525,12 +597,16 @@ verified by this evidence:
    production-like multi-DB/fresh-genesis mesh remains unverified. Opt-in
    local-floor serving registration/startup rebuild and the bounded
    `SnapshotRootCache` with post-commit unconfirm invalidation now exist;
-   however locally computed serving sources have an empty manifest/null QC,
-   there is no persisted mutation-incremental authenticated tree across
-   confirm/unconfirm (leaf collection and module hashing still run per new
-   checkpoint/leaf set), and there is no benchmark evidence for the plan's
-   root-time targets; genuinely unavailable ancestry/stake/fee-baseline inputs
-   still fail closed with explicit `deferred` diagnostics. The candidate selector's conservative exact-boundary
+   operator-supplied signed manifest/QC credentials and a persisted
+   node-local `settings` cache of finalized bodies/module artifacts now exist
+   (cross-restart reuse and fail-closed validation), but locally computed
+   serving requires those out-of-band credentials, automatic trust-anchor
+   lookup is not wired, there is still no persisted mutation-incremental
+   authenticated tree across confirm/unconfirm (leaf collection, lookback/
+   validator derivation and module hashing still run per new checkpoint/leaf
+   set), and there is no benchmark evidence for the plan's root-time targets;
+   genuinely unavailable ancestry/stake/fee-baseline inputs still fail closed
+   with explicit `deferred` diagnostics. The candidate selector's conservative exact-boundary
    `e-2` choice is documented above. A configured genesis-pinned
    `moduleSetAuthorityPubkey` is required for nonzero commitments; an
    all-zero/unconfigured key retains the pre-protocol ZERO behavior, so an
@@ -549,9 +625,12 @@ verified by this evidence:
    provides opt-in startup/import wiring (`snapshot.enabled=false` default),
    explicit hooks, local-floor serving registration via
    `LocalFloorAdvanceHook`, and startup serving-source rebuild via
-   `SnapshotServingSourceRebuilder`; module-specific store-provider beans for
-   multi-DB L1 nodes, signed manifest/QC on locally computed serving sources
-   and live end-to-end PostgreSQL/P2P serving/import wiring remain incomplete.
+   `SnapshotServingSourceRebuilder`; L1 has a single-store
+   `L1SharedSnapshotRuntimeStoreProvider` (correct for the current
+   single-database topology) and operator-signed serving credentials can be
+   attached, but multi-DB module splitting, L1 table-domain
+   `LiveDomainWriter` registrations and live end-to-end PostgreSQL/P2P
+   serving/import wiring remain incomplete.
 3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
    node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
    startup bootstrap reset/refusal, and handler/retry observation are

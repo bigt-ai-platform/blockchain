@@ -50,6 +50,22 @@ Expected evidence: `two-node-mesh.md` with the genesis hash, image digest,
 commit, parameter digest, authority key fingerprint, epoch/boundary hashes
 and the two nodes' root/floor/terminator values.
 
+Serving credentials (new opt-in properties): a node that serves a locally
+computed snapshot to other nodes needs operator-produced out-of-band
+credentials, because the authority private key never belongs in node config:
+`snapshot.serving.manifestPath` (signed canonical `ModuleSelectionManifest`)
+and `snapshot.serving.qcPath` (canonical `SnapshotQC` over the computed
+body/commitment/checkpoint), or explicit inline
+`snapshot.serving.manifestBase64`/`snapshot.serving.qcBase64`. Missing,
+corrupt or mismatched credentials fail closed and the source is not
+registered/advertised; absent credentials preserve the previous opt-in source
+without manifest/QC. The operator must also enable `snapshot.enabled=true`
+and, for local floor computation, `snapshot.localFloorAdvanceEnabled=true`.
+The node-local persisted root cache (`settings` row `snaprootcache`) restores
+only after snapshot runtime initialization and is invalidated on
+unconfirm/reorg; it is bounded by the in-code defaults and excludes nothing
+from consensus state.
+
 ## 3. Production-like benchmarks (Phase 0.5/3b/3c)
 
 On a restored production-scale dataset (disposable cluster):
