@@ -1,0 +1,299 @@
+package net.bigtai.server.service;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.Test;
+
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.SnapfloorState;
+
+/**
+ * R4/R12/R13 SnapshotCommitmentService selector, retained-slot and provider
+ * failure-matrix tests (configured vs unconfigured, invalid vs defer).
+ */
+class SnapshotCommitmentServiceTest {
+
+    private static final long SLOTS = 8L;
+
+    private static byte[] fill(int seed) {
+        byte[] out = new byte[32];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) (seed + i + 1);
+        }
+        return out;
+    }
+
+    private static byte[] commitment(int seed) {
+        return Sha256Hash.of(fill(seed)).getBytes();
+    }
+
+    private static NetworkParameters configuredParams() {
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS);
+        byte[] key = new byte[net.bigtai.crypto.pq.PQConstants.ML_DSA_87_PUBKEY_BYTES];
+        key[0] = 1;
+        params.setModuleSetAuthorityPubkey(key);
+        return params;
+    }
+
+    private static NetworkParameters unconfiguredParams() {
+        TestParams params = new TestParams();
+        params.setSlotsPerEpoch(SLOTS);
+        return params;
+    }
+
+    private static BlockStoreInterface emptyStore() throws Exception {
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockSlot(any())).thenReturn(-1L);
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        return store;
+    }
+
+    private static SnapshotSelector.Selection selection(byte[] hash, long cl, long slot,
+            long epoch) {
+        return new SnapshotSelector.Selection(hash, cl, slot, epoch);
+    }
+
+    @Test
+    void unconfiguredChainReturnsZeroWithoutTouchingSelectorOrProvider() {
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch) -> {
+                    throw new AssertionError("provider must not run on an unconfigured chain");
+                },
+                (store, params, bh, cl, slot, parent) -> {
+                    throw new AssertionError("selector must not run on an unconfigured chain");
+                });
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        assertEquals(Sha256Hash.ZERO_HASH, service.expectedCommitmentForCandidate(store,
+                unconfiguredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
+        assertEquals(Sha256Hash.ZERO_HASH, service.expectedCommitmentForStored(store,
+                unconfiguredParams(), Sha256Hash.of(fill(2)), 2 * SLOTS, SLOTS));
+    }
+
+    @Test
+    void configuredBoundaryReturnsProviderCommitmentAndCachesPerCheckpoint() throws Exception {
+        byte[] cpHash = fill(3);
+        byte[] expected = commitment(4);
+        AtomicInteger calls = new AtomicInteger();
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch) -> {
+                    calls.incrementAndGet();
+                    assertArrayEquals(cpHash, cp.getBytes());
+                    assertEquals(2 * SLOTS, cl);
+                    assertEquals(SLOTS, slot);
+                    assertEquals(1L, epoch);
+                    return expected;
+                },
+                (store, params, bh, cl, slot, parent) -> selection(cpHash, 2 * SLOTS, SLOTS, 1L));
+        NetworkParameters params = configuredParams();
+        BlockStoreInterface store = emptyStore();
+
+        Sha256Hash first = service.expectedCommitmentForCandidate(store, params, SLOTS,
+                2 * SLOTS, Sha256Hash.of(fill(5)));
+        Sha256Hash second = service.expectedCommitmentForCandidate(store, params, SLOTS,
+                2 * SLOTS, Sha256Hash.of(fill(5)));
+        assertEquals(Sha256Hash.wrap(expected), first);
+        assertEquals(first, second);
+        assertEquals(1, calls.get(), "the same checkpoint must reuse the cached commitment");
+    }
+
+    @Test
+    void nonBoundaryAndPreFirstFinalityAreZero() throws Exception {
+        AtomicInteger providerCalls = new AtomicInteger();
+        SnapshotCommitmentService nonBoundary = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch) -> {
+                    providerCalls.incrementAndGet();
+                    return commitment(9);
+                },
+                SnapshotCommitmentService.defaultSelector((store, params, tip, cl, maxEpoch) -> {
+                    throw new AssertionError("ancestry must not be read for a non-boundary beacon");
+                }));
+        BlockStoreInterface store = emptyStore();
+        assertEquals(Sha256Hash.ZERO_HASH, nonBoundary.expectedCommitmentForCandidate(store,
+                configuredParams(), SLOTS + 1, 2 * SLOTS, Sha256Hash.of(fill(1))),
+                "a non-epoch-start beacon carries ZERO");
+        assertEquals(0, providerCalls.get());
+
+        SnapshotCommitmentService preFinality = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> {
+                    providerCalls.incrementAndGet();
+                    return commitment(9);
+                },
+                (s, params, bh, cl, slot, parent) -> null);
+        assertEquals(Sha256Hash.ZERO_HASH, preFinality.expectedCommitmentForCandidate(store,
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))),
+                "before the first finalized epoch the commitment is ZERO");
+        assertEquals(0, providerCalls.get());
+    }
+
+    @Test
+    void candidateSelectorDefersOnMissingRetainedAndValidatedSlot() throws Exception {
+        AtomicInteger providerCalls = new AtomicInteger();
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch) -> {
+                    providerCalls.incrementAndGet();
+                    return commitment(1);
+                },
+                SnapshotCommitmentService.defaultSelector(
+                        (store, params, tip, cl, maxEpoch) -> {
+                            throw new AssertionError("ancestry must not be read without a slot");
+                        }));
+        BlockStoreInterface store = emptyStore();
+        assertThrows(TransientCheckException.class,
+                () -> service.expectedCommitmentForCandidate(store, configuredParams(), -1L,
+                        2 * SLOTS, Sha256Hash.of(fill(2))),
+                "missing retained/validated slot is a defer, never NONE");
+        assertEquals(0, providerCalls.get());
+    }
+
+    @Test
+    void candidateSelectorPassesStrictlyBelowExclusiveEpochAndExcludesExactBoundary() throws Exception {
+        AtomicLong seenMaxEpoch = new AtomicLong(-1);
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (store, params, cp, cl, slot, epoch) -> commitment(7),
+                SnapshotCommitmentService.defaultSelector((store, params, tip, cl, maxEpoch) -> {
+                    seenMaxEpoch.set(maxEpoch);
+                    return new SnapshotSelector.Anchor(fill(7), 2 * SLOTS, SLOTS, 1L);
+                }));
+        BlockStoreInterface store = emptyStore();
+        // Non-multiple chainlength 20 at epoch 2: latest provable finalized is e-1 = 1.
+        Sha256Hash c = service.expectedCommitmentForCandidate(store, configuredParams(), SLOTS,
+                20L, Sha256Hash.of(fill(2)));
+        assertEquals(Sha256Hash.wrap(commitment(7)), c);
+        assertEquals(1L, seenMaxEpoch.get());
+
+        // Exact epoch boundary chainlength 16: the candidate's own unknown hash
+        // would be the epoch-2 boundary, so epoch 1 is not used and max is e-2.
+        seenMaxEpoch.set(-1);
+        Sha256Hash exact = service.expectedCommitmentForCandidate(store, configuredParams(),
+                SLOTS, 2 * SLOTS, Sha256Hash.of(fill(2)));
+        assertEquals(Sha256Hash.ZERO_HASH, exact,
+                "chainlength exactly at the beacon epoch boundary cannot finalize e-1 yet");
+        assertEquals(-1L, seenMaxEpoch.get());
+    }
+
+    @Test
+    void storedBeaconUsesRetainedSlotEvenWhenBodyIsBlanked() throws Exception {
+        byte[] beaconHash = fill(11);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockSlot(Sha256Hash.wrap(beaconHash))).thenReturn(2 * SLOTS);
+        when(store.get(any())).thenReturn(null); // body pruned/blanked
+        when(store.getPosState(anyString(), anyString())).thenReturn(null);
+        SnapshotCommitmentService service = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> commitment(12),
+                SnapshotCommitmentService.defaultSelector(
+                        (s, params, tip, cl, maxEpoch) ->
+                                new SnapshotSelector.Anchor(fill(13), 2 * SLOTS, SLOTS, 1L)));
+        Sha256Hash got = service.expectedCommitmentForStored(store, configuredParams(),
+                Sha256Hash.wrap(beaconHash), 3 * SLOTS, -1L);
+        assertEquals(Sha256Hash.wrap(commitment(12)), got);
+        verify(store, never()).get(any());
+    }
+
+    @Test
+    void retainedSlotFallsBackToVerifiedSnapfloorAndDefersOnMissingOrCorrupt() throws Exception {
+        byte[] cp = fill(21);
+        BlockStoreInterface store = mock(BlockStoreInterface.class);
+        when(store.getBlockSlot(any())).thenReturn(-1L);
+        SnapshotFloor floor = new SnapshotFloor(
+                SnapshotConstants.SCHEMA_VERSION_BASELINE, 2L, fill(1), 0L, "bigt-test", cp, cp,
+                5000L, 4000L, 625L, fill(2), net.bigtai.state.SnapshotRecords.ZERO_HASH,
+                net.bigtai.state.SnapshotRecords.ZERO_HASH, fill(3), List.of(),
+                SnapshotConstants.expectedHeaderAnchorChainlength(5000L, 8L), fill(4),
+                SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
+                .thenReturn(floor.encode());
+        assertEquals(4000L, SnapshotCommitmentService.retainedSlotOrNull(store,
+                Sha256Hash.wrap(cp)));
+
+        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
+                .thenReturn(null);
+        assertNull(SnapshotCommitmentService.retainedSlotOrNull(store, Sha256Hash.wrap(cp)),
+                "no retained blocks.slot row and no floor metadata is absent, not a slot");
+
+        when(store.getPosState(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY))
+                .thenReturn(new byte[] { 1, 2, 3 });
+        assertThrows(TransientCheckException.class,
+                () -> SnapshotCommitmentService.retainedSlotOrNull(store, Sha256Hash.wrap(cp)),
+                "corrupt snapfloor metadata defers");
+    }
+
+    @Test
+    void unreadableAncestryAndProviderFailureDefer() throws Exception {
+        BlockStoreInterface store = emptyStore();
+        SnapshotCommitmentService readonly = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> commitment(1),
+                (s, params, bh, cl, slot, parent) -> {
+                    throw new SnapshotSelector.DeferredSelectionException("incomplete ancestry");
+                });
+        assertThrows(TransientCheckException.class,
+                () -> readonly.expectedCommitmentForCandidate(store, configuredParams(), SLOTS,
+                        2 * SLOTS, Sha256Hash.of(fill(1))));
+
+        SnapshotCommitmentService failingProvider = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> {
+                    throw new TransientCheckException("row source unavailable");
+                },
+                (s, params, bh, cl, slot, parent) -> selection(fill(2), 2 * SLOTS, SLOTS, 1L));
+        assertThrows(TransientCheckException.class,
+                () -> failingProvider.expectedCommitmentForCandidate(store, configuredParams(),
+                        SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))));
+
+        SnapshotCommitmentService zeroProvider = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> new byte[32],
+                (s, params, bh, cl, slot, parent) -> selection(fill(2), 2 * SLOTS, SLOTS, 1L));
+        assertThrows(TransientCheckException.class,
+                () -> zeroProvider.expectedCommitmentForCandidate(store, configuredParams(),
+                        SLOTS, 2 * SLOTS, Sha256Hash.of(fill(1))),
+                "a zero provider result is a defer, never a fabricated zero commitment");
+    }
+
+    @Test
+    void configuredProposalAssignsExpectedAndDefersWithoutWritingWrongValue() {
+        byte[] expected = commitment(31);
+        SnapshotCommitmentService ok = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> expected,
+                (s, params, bh, cl, slot, parent) -> selection(fill(31), 2 * SLOTS, SLOTS, 1L));
+        net.bigtai.core.SlotData sd = new net.bigtai.core.SlotData(SLOTS, 1L, 0L,
+                Sha256Hash.wrap(fill(4)));
+        assertTrue(ok.assignProposalCommitment(sd, mock(BlockStoreInterface.class),
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(4))));
+        assertEquals(Sha256Hash.wrap(expected), sd.getSnapshotCommitment());
+
+        SnapshotCommitmentService deferred = new SnapshotCommitmentService(
+                (s, params, cp, cl, slot, epoch) -> {
+                    throw new TransientCheckException("state missing");
+                },
+                (s, params, bh, cl, slot, parent) -> selection(fill(31), 2 * SLOTS, SLOTS, 1L));
+        net.bigtai.core.SlotData sd2 = new net.bigtai.core.SlotData(SLOTS, 1L, 0L,
+                Sha256Hash.wrap(fill(4)));
+        sd2.setSnapshotCommitment(Sha256Hash.wrap(fill(99)));
+        assertTrue(!deferred.assignProposalCommitment(sd2, mock(BlockStoreInterface.class),
+                configuredParams(), SLOTS, 2 * SLOTS, Sha256Hash.of(fill(4))),
+                "explicit defer returns false");
+        assertEquals(Sha256Hash.ZERO_HASH, sd2.getSnapshotCommitment(),
+                "deferred proposal must not leave a wrong nonzero commitment");
+    }
+}

@@ -32,6 +32,7 @@ import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.StakeRecord;
+import net.bigtai.core.StakeBond;
 import net.bigtai.core.Transaction;
 import net.bigtai.core.TransactionOutput;
 import net.bigtai.core.TXReward;
@@ -41,6 +42,7 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.BranchFactTestSupport;
+import net.bigtai.server.service.CasperService;
 import net.bigtai.server.service.InactivityLeakMath;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.state.CoverageEntries;
@@ -191,6 +193,7 @@ class SnapshotStateCollectorCanonicalTest {
         final Map<Long, TXReward> confirmedAtHeight = new HashMap<>();
         final Set<Sha256Hash> unreadable = new HashSet<>();
         final List<StakeRecord> activeStakes = new ArrayList<>();
+        final Map<String, List<StakeBond>> bonds = new LinkedHashMap<>();
         final Block genesis;
 
         Fixture() throws Exception {
@@ -244,6 +247,12 @@ class SnapshotStateCollectorCanonicalTest {
                             (String) inv.getArgument(1)));
             when(store.getActiveStakeDepositsOnAncestry(anyLong(), any(Sha256Hash.class)))
                     .thenAnswer(inv -> new ArrayList<>(activeStakes));
+            when(store.getStakeBonds(any(byte[].class))).thenAnswer(inv ->
+                    new ArrayList<>(bonds.getOrDefault(hex((byte[]) inv.getArgument(0)),
+                            List.of())));
+            when(store.getStakeBondsIncludingBurned(any(byte[].class))).thenAnswer(inv ->
+                    new ArrayList<>(bonds.getOrDefault(hex((byte[]) inv.getArgument(0)),
+                            List.of())));
 
             this.genesis = UtilGeneseBlock.createGenesis(params);
             putBlock(genesis, 0L, -1L, true);
@@ -1307,25 +1316,36 @@ class SnapshotStateCollectorCanonicalTest {
         f.recordConfirmed(b0, List.of(stake));
         Block c = f.beacon(b0, b0, 224L, 224L * slots, List.of());
         f.recordConfirmed(c, List.of());
+        Sha256Hash stakeTxHash = stake.getTransactions().get(0).getHash();
         StakeRecord active = new StakeRecord(pub, stakeAmount, null);
+        active.setBlockHash(stake.getHash());
+        active.setTxHash(stakeTxHash);
         active.setActivatedEpoch(0);
         f.activeStakes.add(active);
+        f.bonds.put(pubHex, List.of(new StakeBond(stake.getHash(), stakeTxHash, 0, pub,
+                stakeAmount, 0L)));
 
         // Epoch 5 is scheduled by b0 (chain epoch 6), its canonical boundary is
         // b0 at chainlength 192, and delay 5 (threshold 4 at 32 slots) makes
         // the quadratic leak active.
         BigInteger nominal = InactivityLeakMath.delta(stakeAmount, 5L, slots);
         assertTrue(nominal.signum() > 0, "expected a positive nominal delta");
-        BigInteger reduced = stakeAmount.subtract(nominal);
+        CasperService.CanonicalLeakOutcome canonicalOutcome =
+                CasperService.canonicalLeakOutcome(5L, b0, f.store, f.params);
+        assertTrue(canonicalOutcome.available(), canonicalOutcome.deferReason());
+        CasperService.CanonicalLeakDelta canonicalDelta =
+                canonicalOutcome.deltas().get(pubHex);
+        assertNotNull(canonicalDelta, "canonical leak delta must derive");
+        assertTrue(canonicalDelta.valueReal(), "bond-backed leak is value-real");
+        assertTrue(canonicalDelta.applied().compareTo(nominal) <= 0);
+        byte[] deltaValue = canonicalDelta.recordValue().getBytes(StandardCharsets.UTF_8);
         String deltaKey = "delta_5_" + pubHex;
         String doneKey = "done_5_" + pubHex;
-        byte[] deltaValue = ("v2:" + stakeAmount + ":" + reduced + ":" + nominal)
-                .getBytes(StandardCharsets.UTF_8);
         String fstateKey = "fstate_5_" + b0.getHash();
         byte[] fstateValue = (f.genesis.getHash() + ":false:false:0")
                 .getBytes(StandardCharsets.UTF_8);
         String burnKey = "leakburn_" + stake.getHash() + "_"
-                + stake.getTransactions().get(0).getHash() + "_0";
+                + stakeTxHash + "_0";
         byte[] burnValue = (pubHex + "|" + stakeAmount + "|192")
                 .getBytes(StandardCharsets.UTF_8);
 
@@ -1365,14 +1385,26 @@ class SnapshotStateCollectorCanonicalTest {
         assertTrue(r.deferred().stream().noneMatch(d -> d.contains("pos_state:leak")),
                 r.deferred().toString());
 
-        // Exact delta replay: wrong basis, wrong clamp shape, over-nominal
-        // applied, and wrong value-real conservation are all excluded.
-        List<byte[]> badDeltas = List.of(
-                ("v2:999:" + reduced + ":" + nominal).getBytes(StandardCharsets.UTF_8),
-                ("v2:" + stakeAmount + ":" + reduced + ":" + nominal.add(BigInteger.ONE))
-                        .getBytes(StandardCharsets.UTF_8),
-                ("v2:" + stakeAmount + ":1:" + nominal.subtract(BigInteger.ONE))
-                        .getBytes(StandardCharsets.UTF_8));
+        // Exact delta replay: wrong basis, wrong applied/reduced, over-mint and
+        // a modified burned-bond amount are all excluded.
+        String[] recParts = canonicalDelta.recordValue().split(":", -1);
+        List<String> badRecords = new ArrayList<>();
+        for (int field : new int[] {1, 2, 3, 6}) {
+            String[] copy = recParts.clone();
+            copy[field] = new BigInteger(copy[field]).add(BigInteger.ONE).toString();
+            badRecords.add(String.join(":", copy));
+        }
+        String[] burnParts = recParts[13].split("\\|", -1);
+        burnParts[3] = new BigInteger(burnParts[3]).subtract(BigInteger.ONE).toString();
+        String[] burnCopy = recParts.clone();
+        burnCopy[13] = String.join("|", burnParts);
+        badRecords.add(String.join(":", burnCopy));
+        List<byte[]> badDeltas = new ArrayList<>();
+        for (String bad : badRecords) {
+            badDeltas.add(bad.getBytes(StandardCharsets.UTF_8));
+        }
+        badDeltas.add(("v2:" + stakeAmount + ":" + canonicalDelta.reduced() + ":" + nominal)
+                .getBytes(StandardCharsets.UTF_8));
         for (byte[] bad : badDeltas) {
             SnapshotStateCollector.Result br = collector(f,
                     List.of(posRow("leak", deltaKey, bad))).collect(c.getHash());
@@ -1383,34 +1415,15 @@ class SnapshotStateCollectorCanonicalTest {
                     br.deferred().toString());
         }
 
-        // Value-real v3/v4 records conserve minted = bonded - applied.
-        String stakeTxHash = stake.getTransactions().get(0).getHash().toString();
-        String bondEntry = stake.getHash() + "|" + stakeTxHash + "|0|" + stakeAmount + "|0";
-        BigInteger minted = stakeAmount.subtract(nominal);
-        Sha256Hash mintBlock = h(230);
-        Sha256Hash mintTx = h(231);
-        byte[] v3 = ("v3:" + stakeAmount + ":" + reduced + ":" + nominal + ":"
-                + mintBlock + ":" + mintTx + ":" + minted + ":0:aa:addr:1:" + bondEntry)
+        // A later-epoch fabricated burn is not part of this epoch's canonical
+        // burn set, even if the outpoint exists.
+        String extraBurnKey = "leakburn_" + stake.getHash() + "_" + stakeTxHash + "_1";
+        byte[] extraBurnVal = (pubHex + "|" + stakeAmount + "|192")
                 .getBytes(StandardCharsets.UTF_8);
-        byte[] v4 = ("v4:" + stakeAmount + ":" + reduced + ":" + nominal + ":"
-                + mintBlock + ":" + mintTx + ":" + minted
-                + ":0:aa:addr:bb:sink:1:" + bondEntry).getBytes(StandardCharsets.UTF_8);
-        byte[] badV4 = ("v4:" + stakeAmount + ":" + reduced + ":" + nominal + ":"
-                + mintBlock + ":" + mintTx + ":" + minted.add(BigInteger.ONE)
-                + ":0:aa:addr:bb:sink:1:" + bondEntry).getBytes(StandardCharsets.UTF_8);
-        for (byte[] good : List.of(v3, v4)) {
-            SnapshotStateCollector.Result gr = collector(f,
-                    List.of(posRow("leak", deltaKey, good))).collect(c.getHash());
-            assertTrue(hasLeaf(gr.moduleLeaves().get("stake"),
-                    posLeaf("leak", deltaKey, good)),
-                    "canonical value-real delta accepted: "
-                            + new String(good, StandardCharsets.UTF_8) + "; deferred="
-                            + gr.deferred());
-        }
-        SnapshotStateCollector.Result badV4Result = collector(f,
-                List.of(posRow("leak", deltaKey, badV4))).collect(c.getHash());
-        assertFalse(hasLeaf(badV4Result.moduleLeaves().get("stake"),
-                posLeaf("leak", deltaKey, badV4)));
+        SnapshotStateCollector.Result extraBurn = collector(f,
+                List.of(posRow("leak", extraBurnKey, extraBurnVal))).collect(c.getHash());
+        assertFalse(hasLeaf(extraBurn.moduleLeaves().get("stake"),
+                posLeaf("leak", extraBurnKey, extraBurnVal)));
 
         // A leakburn not at the canonical leak boundary is excluded.
         byte[] wrongPosBurn = (pubHex + "|" + stakeAmount + "|160")
@@ -1504,8 +1517,12 @@ class SnapshotStateCollectorCanonicalTest {
         assertFalse(hasLeaf(stake, posLeaf("slashout", goodKey,
                         wrongValue.getBytes(StandardCharsets.UTF_8))),
                 "value naming another slashing block is excluded");
-        assertTrue(hasLeaf(stake, posLeaf("slashprogress", goodKey,
-                        "100|10|true".getBytes(StandardCharsets.UTF_8))));
+        assertFalse(hasLeaf(stake, posLeaf("slashprogress", goodKey,
+                "100|10|true".getBytes(StandardCharsets.UTF_8))));
+        assertTrue(String.join("\n", r.deferred())
+                        .contains("pos_state:slashprogress:slashprogress-outcome:"),
+                "missing canonical stake input also defers slashprogress: "
+                        + r.deferred());
     }
 
     @Test
@@ -1556,8 +1573,12 @@ class SnapshotStateCollectorCanonicalTest {
         assertFalse(hasLeaf(stake, posLeaf("slashout", wrongAnchorKey,
                         val1.getBytes(StandardCharsets.UTF_8))),
                 "anchor not the fold's confirming beacon is excluded");
-        assertTrue(hasLeaf(stake, posLeaf("slashprogress", goodL1Key,
-                        "100|10|true".getBytes(StandardCharsets.UTF_8))));
+        assertFalse(hasLeaf(stake, posLeaf("slashprogress", goodL1Key,
+                "100|10|true".getBytes(StandardCharsets.UTF_8))));
+        assertTrue(String.join("\n", r.deferred())
+                        .contains("pos_state:slashprogress:slashprogress-outcome:"),
+                "winning slashprogress defers without canonical stake: "
+                        + r.deferred());
         assertFalse(hasLeaf(stake, posLeaf("slashprogress", wrongAnchorKey,
                         "100|10|true".getBytes(StandardCharsets.UTF_8))),
                 "slashprogress uses the same confirming-anchor binding");
@@ -1801,11 +1822,23 @@ class SnapshotStateCollectorCanonicalTest {
         String appliedWithZero = slashOutcomeValue("applied", hex(pub),
                 stake.getHash().toString(), 100L, "-", 0L, -1L, false, true, "-",
                 0L, 0L, true, 99L, w, mint.toString(), slash.getHash().toString());
+        String goodProgress = seized + "|" + penalty + "|true";
+        String wrongProgressSeized = (seized + 1) + "|" + penalty + "|true";
+        long otherPenalty = penalty > 0 ? penalty - 1 : Math.min(seized, 1);
+        String wrongProgressPenalty = seized + "|" + otherPenalty + "|true";
+        String wrongProgressMinted = seized + "|" + penalty + "|false";
         List<Row> rows = List.of(
                 posRow("slashout", key, good.getBytes(StandardCharsets.UTF_8)),
                 posRow("slashout", key, wrongSeized.getBytes(StandardCharsets.UTF_8)),
                 posRow("slashout", key, wrongPenalty.getBytes(StandardCharsets.UTF_8)),
-                posRow("slashout", key, appliedWithZero.getBytes(StandardCharsets.UTF_8)));
+                posRow("slashout", key, appliedWithZero.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashprogress", key, goodProgress.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashprogress", key,
+                        wrongProgressSeized.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashprogress", key,
+                        wrongProgressPenalty.getBytes(StandardCharsets.UTF_8)),
+                posRow("slashprogress", key,
+                        wrongProgressMinted.getBytes(StandardCharsets.UTF_8)));
         SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
         List<StateTree.Leaf> leaves = r.moduleLeaves().get("stake");
         assertTrue(hasLeaf(leaves, posLeaf("slashout", key,
@@ -1815,8 +1848,59 @@ class SnapshotStateCollectorCanonicalTest {
             assertFalse(hasLeaf(leaves, posLeaf("slashout", key,
                     bad.getBytes(StandardCharsets.UTF_8))), "must exclude " + bad);
         }
+        assertTrue(hasLeaf(leaves, posLeaf("slashprogress", key,
+                        goodProgress.getBytes(StandardCharsets.UTF_8))),
+                "canonical slashprogress accepted; deferred=" + r.deferred());
+        for (String bad : List.of(wrongProgressSeized, wrongProgressPenalty,
+                wrongProgressMinted)) {
+            assertFalse(hasLeaf(leaves, posLeaf("slashprogress", key,
+                    bad.getBytes(StandardCharsets.UTF_8))), "must exclude progress " + bad);
+        }
         assertTrue(r.deferred().stream()
-                        .noneMatch(d -> d.contains("pos_state:slashout")),
+                        .noneMatch(d -> d.contains("pos_state:slashout")
+                                || d.contains("pos_state:slashprogress")),
+                r.deferred().toString());
+    }
+
+    @Test
+    void leakDeltaAndLeakburnDeferWhenRequiredBondInputIsUnavailable() throws Exception {
+        long slots = 32L;
+        Fixture f = new Fixture(params(slots));
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                StakeService.MIN_STAKE, 50L);
+        f.putBlock(stake, 50L, -1L, true);
+        Block b0 = f.beacon(f.genesis, f.genesis, 192L, 192L * slots,
+                List.of(stake.getHash()));
+        f.recordConfirmed(b0, List.of(stake));
+        Block c = f.beacon(b0, b0, 224L, 224L * slots, List.of());
+        f.recordConfirmed(c, List.of());
+        StakeRecord active = new StakeRecord(pub, StakeService.MIN_STAKE, null);
+        active.setBlockHash(stake.getHash());
+        active.setTxHash(stake.getTransactions().get(0).getHash());
+        active.setActivatedEpoch(0);
+        f.activeStakes.add(active);
+        // The bond row is absent and the named STAKE block body is missing:
+        // replay cannot prove weight-only vs value-real, so it must defer.
+        f.unreadable.add(stake.getHash());
+        String burnKey = "leakburn_" + stake.getHash() + "_"
+                + stake.getTransactions().get(0).getHash() + "_0";
+        byte[] burnValue = (pubHex + "|" + StakeService.MIN_STAKE + "|192")
+                .getBytes(StandardCharsets.UTF_8);
+        List<Row> rows = List.of(
+                posRow("leak", "delta_5_" + pubHex,
+                        "v2:1:0:1".getBytes(StandardCharsets.UTF_8)),
+                posRow("leak", "done_5_" + pubHex, new byte[] {1}),
+                posRow("leak", burnKey, burnValue));
+        SnapshotStateCollector.Result r = collector(f, rows).collect(c.getHash());
+        List<StateTree.Leaf> leaves = r.moduleLeaves().get("stake");
+        assertFalse(hasLeaf(leaves, posLeaf("leak", "delta_5_" + pubHex,
+                "v2:1:0:1".getBytes(StandardCharsets.UTF_8))));
+        assertFalse(hasLeaf(leaves, posLeaf("leak", "done_5_" + pubHex, new byte[] {1})));
+        assertFalse(hasLeaf(leaves, posLeaf("leak", burnKey, burnValue)));
+        assertTrue(r.deferred().stream().anyMatch(d -> d.contains("pos_state:leak")),
                 r.deferred().toString());
     }
 

@@ -97,6 +97,7 @@ import net.bigtai.server.core.BlockWrap;
 import net.bigtai.server.data.SolidityState;
 import net.bigtai.server.data.SolidityState.State;
 import net.bigtai.server.service.CacheBlockService;
+import net.bigtai.server.service.SnapshotCommitmentService;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.utils.ContextPropagatingThreadFactory;
 import net.bigtai.utils.DomainValidator;
@@ -130,6 +131,28 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 	// inclusion-integrity result never changes either.
 	private static final java.util.Map<Sha256Hash, Boolean> EMBEDDED_ATT_CACHE =
 			new java.util.concurrent.ConcurrentHashMap<>();
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	private SnapshotCommitmentService snapshotCommitmentService;
+
+	/** Explicit test/module wiring seam for the snapshot commitment service. */
+	public void setSnapshotCommitmentService(SnapshotCommitmentService service) {
+		this.snapshotCommitmentService = service;
+	}
+
+	private SnapshotCommitmentService snapshotCommitmentService() {
+		SnapshotCommitmentService service = snapshotCommitmentService;
+		if (service == null) {
+			synchronized (this) {
+				service = snapshotCommitmentService;
+				if (service == null) {
+					service = new SnapshotCommitmentService();
+					snapshotCommitmentService = service;
+				}
+			}
+		}
+		return service;
+	}
 
 	// Bootstrap-window beacons whose verification failed: logged once per
 	// block so a rejoining node's retry loop cannot spam the log.
@@ -2039,6 +2062,15 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 					networkParameters.getSlotsPerEpoch(), sd.hasNonZeroSnapshotCommitment())) {
 				return false;
 			}
+			// R4/R12: on a configured-authority chain the epoch-start boundary
+			// commitment must equal the deterministic selector + state-at-C
+			// commitment. Wrong/missing when nonzero is expected, or a nonzero
+			// value when the selector expects NONE/ZERO, is Invalid. Missing
+			// state/ancestry defers (TransientCheckException). Unconfigured
+			// chains keep the pre-protocol rule above.
+			if (!verifySnapshotCommitment(block, sd, store)) {
+				return false;
+			}
 			// C2: no stored reward parent -> the election set cannot be derived
 			// on this node yet. Defer (false is not cached) instead of using a
 			// fallback set that is not the beacon's own chain fact.
@@ -2130,6 +2162,44 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 				throw new TransientCheckException("beacon SlotData read failed", e);
 			}
 			return false;
+		}
+	}
+
+	/**
+	 * R12 configured-authority boundary commitment validation. Uses the
+	 * already-validated SlotData slot (never decodes a prunable body), the
+	 * beacon's declared reward chainlength and its reward-parent ancestry.
+	 * Returns true for unconfigured chains (prior behaviour). Deferrals are
+	 * propagated as {@link TransientCheckException}, never a negative verdict.
+	 */
+	boolean verifySnapshotCommitment(Block block, net.bigtai.core.SlotData sd,
+			BlockStoreInterface store) {
+		if (networkParameters == null
+				|| !networkParameters.isModuleSetAuthorityPubkeyConfigured()) {
+			return true;
+		}
+		if (block == null || sd == null) {
+			return false;
+		}
+		long chainlength = declaredRewardChainlength(block);
+		Sha256Hash rewardParentHash = declaredRewardParentHash(block);
+		Sha256Hash expected = snapshotCommitmentService().expectedCommitmentForCandidate(
+				store, networkParameters, sd.getSlot(), chainlength, rewardParentHash);
+		return expected.equals(sd.getSnapshotCommitment());
+	}
+
+	/** The beacon's declared reward-parent hash, or null when unreadable/absent. */
+	private static Sha256Hash declaredRewardParentHash(Block block) {
+		try {
+			if (block == null || block.getTransactions() == null
+					|| block.getTransactions().isEmpty()) {
+				return null;
+			}
+			RewardInfo ri = new RewardInfo()
+					.parseChecked(block.getTransactions().get(0).getData());
+			return ri == null ? null : ri.getPrevRewardHash();
+		} catch (Exception e) {
+			return null;
 		}
 	}
 

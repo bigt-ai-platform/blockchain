@@ -3245,6 +3245,66 @@ public class CasperService {
     }
 
     /**
+     * R4 strict-below-epoch variant of {@link #finalizedAnchorOnAncestry}.
+     *
+     * <p>Returns the latest finalized checkpoint on this ancestry whose epoch is
+     * strictly below {@code maxExclusiveEpoch}, or {@code null} before the first
+     * finalized epoch. Unlike the bare helper (which derives its cap from
+     * {@code tipChainlength / slotsPerEpoch}), this passes
+     * {@code maxExclusiveEpoch - 1} to {@link #finalityOnAncestry} so a
+     * non-multiple chainlength can never yield an anchor at or above the
+     * caller's epoch. Incomplete/unreadable ancestry defers with
+     * {@link net.bigtai.server.data.TransientCheckException}.</p>
+     */
+    public static ChainFinalityAnchor finalizedAnchorOnAncestryBelow(Sha256Hash tipHash,
+            long tipChainlength, BlockStoreInterface store, long slotsPerEpoch,
+            long maxExclusiveEpoch) {
+        if (tipHash == null || store == null || slotsPerEpoch <= 0) {
+            return null;
+        }
+        if (tipChainlength < 0) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finality tip chainlength is unavailable for " + tipHash);
+        }
+        if (maxExclusiveEpoch <= 1) {
+            return null; // epoch 0 is the shared floor, not a finalized epoch
+        }
+        long chainEpochLimit = maxExclusiveEpoch - 1;
+        AncestryFinality fin = finalityOnAncestry(tipHash, tipChainlength, store, slotsPerEpoch,
+                chainEpochLimit);
+        if (!fin.complete) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finality ancestry is incomplete for " + tipHash);
+        }
+        long finalizedEpoch = fin.highestFinalizedEpoch;
+        if (finalizedEpoch < 1) {
+            return null;
+        }
+        if (finalizedEpoch >= maxExclusiveEpoch) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized epoch " + finalizedEpoch + " is not below requested epoch "
+                            + maxExclusiveEpoch + " for " + tipHash);
+        }
+        Sha256Hash anchor = epochBoundaryHash(finalizedEpoch, tipHash, tipChainlength,
+                slotsPerEpoch, store);
+        if (anchor == null) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "finalized boundary is unavailable at epoch " + finalizedEpoch
+                            + " for " + tipHash);
+        }
+        long anchorChainlength = rewardChainlengthOf(anchor, store);
+        if (anchorChainlength < 0) {
+            try {
+                anchorChainlength = Math.multiplyExact(finalizedEpoch, slotsPerEpoch);
+            } catch (ArithmeticException overflow) {
+                throw new net.bigtai.server.data.TransientCheckException(
+                        "finalized anchor position overflows at epoch " + finalizedEpoch, overflow);
+            }
+        }
+        return new ChainFinalityAnchor(finalizedEpoch, anchor, anchorChainlength);
+    }
+
+    /**
      * Body-free finality read: the beacon is identified by hash + position, and
      * the ancestry is read from branch facts when old block bytes are pruned.
      */
@@ -4592,14 +4652,28 @@ public class CasperService {
      * finality delay exceeds the inactivity penalty threshold and the epoch's
      * quadratic leak is applied.
      */
+    public record CanonicalLeakBond(Sha256Hash blockHash, Sha256Hash txHash, long outputIndex,
+            BigInteger amount, long activatedEpoch) {
+    }
+
+    /** Exact canonical delta record written for one validator at one leak epoch. */
+    public record CanonicalLeakDelta(String recordValue, BigInteger pre, BigInteger reduced,
+            BigInteger applied, BigInteger minted, List<CanonicalLeakBond> burned,
+            Sha256Hash mintBlock, Sha256Hash mintTx, long mintActivatedEpoch) {
+        public boolean valueReal() {
+            return burned != null && !burned.isEmpty();
+        }
+    }
+
     public record CanonicalLeakOutcome(boolean available, String deferReason,
             long finalizedEpoch, boolean justified, boolean finalized, Sha256Hash targetBoundary,
             long delay, long delayCanonical, boolean leakActive,
-            Map<String, BigInteger> basis, Set<String> voters) {
+            Map<String, BigInteger> basis, Set<String> voters,
+            Map<String, CanonicalLeakDelta> deltas, Map<String, String> deltaDeferReasons) {
         static CanonicalLeakOutcome unavailable(String reason) {
             return new CanonicalLeakOutcome(false,
                     reason == null || reason.isBlank() ? "leak-outcome-unavailable" : reason,
-                    0L, false, false, null, 0L, 0L, false, Map.of(), Set.of());
+                    0L, false, false, null, 0L, 0L, false, Map.of(), Set.of(), Map.of(), Map.of());
         }
 
         /** The exact UTF-8 value persisted in {@code leak/fstate_<epoch>_<freeze>}. */
@@ -4653,21 +4727,69 @@ public class CasperService {
                         "leak-basis-unavailable:" + e.getMessage());
             }
             Map<String, BigInteger> basis = new java.util.TreeMap<>();
+            Map<String, StakeRecord> activeByPubkey = new java.util.HashMap<>();
             if (active != null) {
                 for (StakeRecord v : active) {
                     if (v == null || v.getPubkey() == null || v.getAmount() == null) {
                         continue;
                     }
-                    basis.put(Utils.HEX.encode(v.getPubkey()), v.getAmount());
+                    String pubHex = Utils.HEX.encode(v.getPubkey());
+                    basis.put(pubHex, v.getAmount());
+                    activeByPubkey.put(pubHex, v);
                 }
             }
             long delay = epoch - finality.finalizedEpoch();
             long delayCanonical = InactivityLeakMath.delayCanonical(delay, slotsPerEpoch);
             boolean leakActive = delay > inactivityPenaltyThresholdEpochs(slotsPerEpoch);
+            Map<String, CanonicalLeakDelta> deltas = new java.util.LinkedHashMap<>();
+            Map<String, String> deltaDeferReasons = new java.util.LinkedHashMap<>();
+            if (leakActive) {
+                for (Map.Entry<String, BigInteger> entry : basis.entrySet()) {
+                    String pubHex = entry.getKey();
+                    if (voters.contains(pubHex)) {
+                        continue;
+                    }
+                    BigInteger pre = entry.getValue();
+                    if (pre == null || pre.signum() <= 0) {
+                        continue;
+                    }
+                    byte[] pubkey;
+                    try {
+                        pubkey = Utils.HEX.decode(pubHex);
+                    } catch (Exception ignore) {
+                        continue;
+                    }
+                    try {
+                        StakeRecord v = store.getStakeDeposit(pubkey);
+                        if (v == null) {
+                            v = activeByPubkey.get(pubHex);
+                        }
+                        if (v == null || v.getAmount() == null) {
+                            deltaDeferReasons.put(pubHex,
+                                    "leak-stake-unavailable:" + pubHex);
+                            continue;
+                        }
+                        CanonicalLeakDelta delta = canonicalLeakDelta(epoch, boundaryBeacon,
+                                boundaryChainlength, pre, delayCanonical, slotsPerEpoch, v, pubkey,
+                                store, params);
+                        if (delta != null) {
+                            deltas.put(pubHex, delta);
+                        }
+                    } catch (TransientCheckException e) {
+                        deltaDeferReasons.put(pubHex, "leak-delta-unavailable:"
+                                + (e.getMessage() == null ? pubHex : e.getMessage()));
+                    } catch (Exception e) {
+                        deltaDeferReasons.put(pubHex, "leak-delta-unavailable:"
+                                + (e.getMessage() == null ? pubHex : e.getMessage()));
+                    }
+                }
+            }
             return new CanonicalLeakOutcome(true, null, finality.finalizedEpoch(),
                     finality.justified(), finality.finalized(), finality.blockHash(),
                     delay, delayCanonical, leakActive, java.util.Collections.unmodifiableMap(basis),
-                    java.util.Collections.unmodifiableSet(voters));
+                    java.util.Collections.unmodifiableSet(voters),
+                    java.util.Collections.unmodifiableMap(deltas),
+                    java.util.Collections.unmodifiableMap(deltaDeferReasons));
         } catch (TransientCheckException e) {
             return CanonicalLeakOutcome.unavailable(
                     e.getMessage() == null ? "leak-outcome-unavailable" : e.getMessage());
@@ -6547,12 +6669,6 @@ public class CasperService {
             }
             burned = new ArrayList<>(List.of(legacy));
         }
-        if (burned.isEmpty()) {
-            // No bonded value at all (genesis/config seed): nothing is
-            // withdrawable, so reducing the weight creates no value gap.
-            return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
-                    nominalApplied, null, null, -1L, null, null, null, null);
-        }
         // H10 (2026-12-03 review): a bond that is ALREADY spent (a slashing
         // confiscation marks it spent with ZERO_HASH; a withdrawal spends it
         // with the real block) has no value left to burn. Re-minting it would
@@ -6573,10 +6689,124 @@ public class CasperService {
                         bond.getBlockHash(), bond.getOutputIndex(), Utils.HEX.encode(pubkey));
             }
         }
-        burned = burnable;
+        return planLeakBondSwapWithBonds(epoch, boundaryBeacon, v, pubkey, nominalApplied,
+                burnable, store, networkParameters != null ? networkParameters : store.getParams());
+    }
+
+    /**
+     * Read-only canonical delta replay for one validator at the epoch boundary.
+     * Mirrors the arithmetic in {@link #applyInactivityLeak} without mutating
+     * any row: same basis, quadratic delta, clamp and bond-swap plan.
+     */
+    private static CanonicalLeakDelta canonicalLeakDelta(long epoch, Block boundaryBeacon,
+            long boundaryChainlength, BigInteger pre, long delayCanonical, long slotsPerEpoch,
+            StakeRecord v, byte[] pubkey, BlockStoreInterface store, NetworkParameters params)
+            throws Exception {
+        if (v == null || v.getAmount() == null || pre == null || pre.signum() <= 0) {
+            return null;
+        }
+        BigInteger delta = InactivityLeakMath.delta(pre, delayCanonical,
+                Math.max(1L, slotsPerEpoch));
+        if (delta.signum() <= 0) {
+            return null;
+        }
+        BigInteger current = v.getAmount();
+        BigInteger newAmount = current.subtract(delta).max(BigInteger.ZERO);
+        BigInteger applied = current.subtract(newAmount);
+        if (applied.signum() <= 0) {
+            return null;
+        }
+        List<net.bigtai.core.StakeBond> burnable = canonicalLeakBondsAtBoundary(v, pubkey,
+                boundaryBeacon, boundaryChainlength, store, params);
+        if (burnable == null) {
+            return null; // apply refuses a row whose bond cannot be resolved
+        }
+        LeakBondSwap swap = planLeakBondSwapWithBonds(epoch, boundaryBeacon, v, pubkey, applied,
+                burnable, store, params);
+        if (swap == null) {
+            return null;
+        }
+        newAmount = current.subtract(swap.reduction).max(BigInteger.ZERO);
+        applied = current.subtract(newAmount);
+        if (applied.signum() <= 0) {
+            return null;
+        }
+        byte[] encoded = encodeLeakRecord(pre, newAmount, applied, swap);
+        List<CanonicalLeakBond> burned = new ArrayList<>();
+        for (net.bigtai.core.StakeBond bond : swap.burned) {
+            burned.add(new CanonicalLeakBond(bond.getBlockHash(), bond.getTxHash(),
+                    bond.getOutputIndex(), bond.getAmount(), bond.getActivatedEpoch()));
+        }
+        return new CanonicalLeakDelta(new String(encoded, StandardCharsets.UTF_8), pre, newAmount,
+                applied, swap.minted, List.copyOf(burned), swap.mintBlockHash, swap.mintTxHash,
+                swap.mintActivatedEpoch);
+    }
+
+    /**
+     * Canonical bond set as it stood at the leak boundary on this branch:
+     * live bonds plus bonds burned by THIS boundary, excluding bonds visibly
+     * burned (slash/withdrawal/earlier leak) before or at the boundary.
+     * Returns null when the apply path would refuse the row because it names a
+     * stake block whose bonded output cannot be resolved.
+     */
+    private static List<net.bigtai.core.StakeBond> canonicalLeakBondsAtBoundary(StakeRecord v,
+            byte[] pubkey, Block boundaryBeacon, long boundaryChainlength,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
+        List<net.bigtai.core.StakeBond> all = store.getStakeBondsIncludingBurned(pubkey);
+        if (all == null || all.isEmpty()) {
+            List<net.bigtai.core.StakeBond> live = store.getStakeBonds(pubkey);
+            if (live != null && !live.isEmpty()) {
+                all = live;
+            }
+        }
+        if (all == null || all.isEmpty()) {
+            if (v.getBlockHash() != null) {
+                Block bondBlock = store.get(v.getBlockHash());
+                if (bondBlock == null) {
+                    throw new TransientCheckException("leak-bond-block-missing:"
+                            + v.getBlockHash());
+                }
+                net.bigtai.core.StakeBond legacy = legacyBond(v, store);
+                if (legacy == null) {
+                    return null; // apply refuses a weight-only reduction
+                }
+                all = List.of(legacy);
+            } else {
+                return new ArrayList<>();
+            }
+        }
+        List<net.bigtai.core.StakeBond> burnable = new ArrayList<>();
+        Sha256Hash boundaryHash = boundaryBeacon.getHash();
+        for (net.bigtai.core.StakeBond bond : all) {
+            if (bond == null) {
+                continue;
+            }
+            if (boundaryHash != null && boundaryHash.equals(bond.getBurnedBy())) {
+                burnable.add(bond); // burned by the very leak being replayed
+                continue;
+            }
+            if (StakeService.burnVisibleOnAncestry(bond, boundaryHash, boundaryChainlength,
+                    store)) {
+                continue;
+            }
+            if (StakeService.bondSpentOnAncestry(bond, boundaryHash, boundaryChainlength, store)) {
+                continue;
+            }
+            burnable.add(bond);
+        }
+        return burnable;
+    }
+
+    private static LeakBondSwap planLeakBondSwapWithBonds(long epoch, Block boundaryBeacon,
+            StakeRecord v, byte[] pubkey, BigInteger nominalApplied,
+            List<net.bigtai.core.StakeBond> burned, BlockStoreInterface store,
+            NetworkParameters params) throws Exception {
+        if (burned == null) {
+            burned = new ArrayList<>();
+        }
         if (burned.isEmpty()) {
-            // Every bond was confiscated or withdrawn: the weight reduction is
-            // still valid, but there is no value to move.
+            // No bonded value at all (genesis/config seed): nothing is
+            // withdrawable, so reducing the weight creates no value gap.
             return new LeakBondSwap(new ArrayList<>(), BigInteger.ZERO, BigInteger.ZERO,
                     nominalApplied, null, null, -1L, null, null, null, null);
         }
@@ -6590,7 +6820,7 @@ public class CasperService {
         if (reduction.signum() <= 0) {
             return null;
         }
-        String[] payee = leakMintPayee(v, burned, store);
+        String[] payee = leakMintPayee(v, burned, store, params);
         if (payee == null) {
             log.warn("Inactivity leak: no withdrawal credentials/script for pubkey={}; "
                     + "refusing a value-unsafe leak", Utils.HEX.encode(pubkey));
@@ -6600,8 +6830,6 @@ public class CasperService {
         byte[] sinkScript = null;
         String sinkAddress = "";
         try {
-            net.bigtai.params.NetworkParameters params = networkParameters != null
-                    ? networkParameters : store.getParams();
             if (params != null) {
                 sinkScript = PenaltySink.script(params).getProgram();
                 sinkAddress = PenaltySink.addressBase58(params);
@@ -6656,12 +6884,12 @@ public class CasperService {
      * carries credentials, the whole bonded value is re-bonded to them, so a
      * top-up deposited to the same recorded owner keeps one owner at the leak.
      */
-    private String[] leakMintPayee(StakeRecord v, List<net.bigtai.core.StakeBond> burned,
-            BlockStoreInterface store) throws Exception {
+    private static String[] leakMintPayee(StakeRecord v, List<net.bigtai.core.StakeBond> burned,
+            BlockStoreInterface store, NetworkParameters params) throws Exception {
         byte[] credentials = v.getWithdrawalCredentials();
-        if (networkParameters != null && credentials != null && credentials.length > 0) {
+        if (params != null && credentials != null && credentials.length > 0) {
             byte[] ownerHash = credentials.length == 20 ? credentials : Utils.sha256hash160(credentials);
-            net.bigtai.core.Address owner = net.bigtai.core.Address.fromHash160(networkParameters, ownerHash);
+            net.bigtai.core.Address owner = net.bigtai.core.Address.fromHash160(params, ownerHash);
             return new String[] {
                     Utils.HEX.encode(net.bigtai.script.ScriptBuilder.createOutputScript(owner).getProgram()),
                     owner.toBase58() };
@@ -6673,9 +6901,9 @@ public class CasperService {
                 return new String[] { Utils.HEX.encode(out.getScript().getProgram()), out.getAddress() };
             }
         }
-        if (networkParameters != null && v.getPubkey() != null) {
+        if (params != null && v.getPubkey() != null) {
             net.bigtai.core.Address owner = net.bigtai.core.Address
-                    .fromHash160(networkParameters, Utils.sha256hash160(v.getPubkey()));
+                    .fromHash160(params, Utils.sha256hash160(v.getPubkey()));
             return new String[] {
                     Utils.HEX.encode(net.bigtai.script.ScriptBuilder.createOutputScript(owner).getProgram()),
                     owner.toBase58() };

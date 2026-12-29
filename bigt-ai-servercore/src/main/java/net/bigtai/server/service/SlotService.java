@@ -269,6 +269,44 @@ public class SlotService {
     @Autowired
     private CasperService casperService;
 
+    @Autowired(required = false)
+    private SnapshotCommitmentService snapshotCommitmentService;
+
+    /** Explicit test/module wiring seam for the snapshot commitment service. */
+    public void setSnapshotCommitmentService(SnapshotCommitmentService service) {
+        this.snapshotCommitmentService = service;
+    }
+
+    private SnapshotCommitmentService snapshotCommitmentService() {
+        SnapshotCommitmentService service = snapshotCommitmentService;
+        if (service == null) {
+            synchronized (this) {
+                service = snapshotCommitmentService;
+                if (service == null) {
+                    service = new SnapshotCommitmentService();
+                    snapshotCommitmentService = service;
+                }
+            }
+        }
+        return service;
+    }
+
+    /**
+     * R12 proposal commitment: assigns ZERO for unconfigured/non-boundary/
+     * pre-finality beacons and the computed commitment on a configured
+     * epoch-start boundary. Returns false on an explicit state deferral so the
+     * caller skips the proposal instead of committing a wrong/zero boundary
+     * value.
+     */
+    boolean setSnapshotCommitmentForProposal(SlotData slotData, long slot, long chainlength,
+            Sha256Hash rewardParentHash, BlockStoreInterface store) {
+        if (slotData == null) {
+            return false;
+        }
+        return snapshotCommitmentService().assignProposalCommitment(slotData, store,
+                networkParameters, slot, chainlength, rewardParentHash);
+    }
+
     @Autowired
     private StakeService stakeService;
 
@@ -2100,6 +2138,17 @@ public class SlotService {
         }
 
         SlotData slotData = new SlotData(slot, epoch, proposerIdx, trunk.getHash());
+        // R12: the epoch-start boundary beacon commits
+        // SHA256("BIGT-FSS-COMMIT-V1" || snapshotBodyHash) for the finalized
+        // checkpoint strictly below this beacon's chain epoch. Non-boundary and
+        // pre-first-finality beacons keep ZERO; an unconfigured chain keeps the
+        // pre-protocol ZERO. A missing/unreadable snapshot state defers and we
+        // skip this proposal rather than emit a value validation will reject.
+        if (!setSnapshotCommitmentForProposal(slotData, slot, chainlength, prevRewardHash, store)) {
+            log.warn("propose: snapshot commitment deferred at slot {} chainlength {} — skipping proposal",
+                    slot, chainlength);
+            return null;
+        }
         // 2026-12-23 decision 3: every beacon carries its elected proposer's
         // mandatory RANDAO reveal. It is covered by the beacon commitment and
         // cheap for verifiers to bind to the stake record's committed value.

@@ -1,0 +1,492 @@
+package net.bigtai.server.service;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.TXReward;
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.core.Utils;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.server.data.TransientCheckException;
+import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.SnapshotSelector;
+import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.PostgreSQLFullBlockStore;
+import net.bigtai.store.SnapshotComputation;
+import net.bigtai.store.SnapshotStateRowSource;
+import net.bigtai.store.SnapfloorState;
+
+/**
+ * R4/R12/R13 epoch-boundary snapshot commitment production.
+ *
+ * <p>The service selects the committed snapshot checkpoint {@code C} strictly
+ * below the beacon's chain epoch from the beacon's own reward ancestry, derives
+ * the deterministic snapshot body at {@code C} through
+ * {@link SnapshotComputation} and returns
+ * {@code SHA256("BIGT-FSS-COMMIT-V1" || snapshotBodyHash)}. It is the single
+ * production and validation path, so proposer and verifier compute the same
+ * commitment by construction.</p>
+ *
+ * <p>Configured-chain gate: an all-zero {@code moduleSetAuthorityPubkey} is
+ * the pre-protocol default and every method returns {@link Sha256Hash#ZERO_HASH}
+ * without touching the provider. Existing unconfigured chains and tests keep
+ * their zero-commitment behaviour.</p>
+ *
+ * <p>Failure semantics (R5): missing/unreadable retained slot/floor metadata,
+ * incomplete/unreadable ancestry, absent snapshot state and provider deferrals
+ * raise {@link TransientCheckException} (defer/retry), never a fabricated
+ * value. A wrong nonzero commitment is rejected by the caller, never deferred
+ * here.</p>
+ */
+@Component
+public class SnapshotCommitmentService {
+
+    private static final Logger log = LoggerFactory.getLogger(SnapshotCommitmentService.class);
+
+    private static final int CACHE_MAX_ENTRIES = 64;
+
+    /** Derives the snapshot body commitment at the selected checkpoint C. */
+    @FunctionalInterface
+    public interface CommitmentProvider {
+        byte[] snapshotCommitment(BlockStoreInterface store, NetworkParameters params,
+                Sha256Hash checkpoint, long chainlength, long slot, long epoch) throws Exception;
+    }
+
+    /** Resolves a finalized checkpoint anchor on an ancestry. */
+    @FunctionalInterface
+    public interface AncestryProvider {
+        /**
+         * Latest finalized checkpoint with epoch {@code <= maxEpoch} on the
+         * ancestry of {@code tipHash}, or null before the first finalized epoch.
+         * Missing/incomplete ancestry must throw a defer exception.
+         */
+        SnapshotSelector.Anchor finalizedAtOrBelow(BlockStoreInterface store,
+                NetworkParameters params, Sha256Hash tipHash, long tipChainlength,
+                long maxEpoch);
+    }
+
+    /**
+     * Selects the committed checkpoint for a beacon. Exactly one of
+     * {@code rewardParentHash} (candidate path: a newly proposed/validated
+     * beacon not yet in the store) or a stored {@code beaconHash} identifies
+     * the ancestry.
+     */
+    @FunctionalInterface
+    public interface Selector {
+        SnapshotSelector.Selection select(BlockStoreInterface store, NetworkParameters params,
+                Sha256Hash beaconHash, long beaconChainlength, long validatedBeaconSlot,
+                Sha256Hash rewardParentHash);
+    }
+
+    private final CommitmentProvider provider;
+    private final Selector selector;
+    private final Map<String, byte[]> cache = new LinkedHashMap<>(16, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > CACHE_MAX_ENTRIES;
+        }
+    };
+
+    public SnapshotCommitmentService() {
+        this(SnapshotCommitmentService::computePostgreSqlSnapshotCommitment,
+                defaultSelector(defaultAncestryProvider()));
+    }
+
+    public SnapshotCommitmentService(CommitmentProvider provider, Selector selector) {
+        if (provider == null || selector == null) {
+            throw new IllegalArgumentException("provider and selector are required");
+        }
+        this.provider = provider;
+        this.selector = selector;
+    }
+
+    // ------------------------------------------------------------------
+    // Public production/validation entry points
+    // ------------------------------------------------------------------
+
+    /**
+     * Expected commitment for a newly proposed/validated beacon: epoch-start
+     * is decided from the validated SlotData slot (falling back to the retained
+     * {@code blocks.slot} when a stored row exists), and finalized ancestry is
+     * read on the beacon's reward ancestry below the candidate. The candidate's
+     * own not-yet-stored hash is never used.
+     */
+    public Sha256Hash expectedCommitmentForCandidate(BlockStoreInterface store,
+            NetworkParameters params, long validatedBeaconSlot, long beaconChainlength,
+            Sha256Hash rewardParentHash) {
+        if (params == null) {
+            throw new IllegalArgumentException("network parameters are required");
+        }
+        if (!params.isModuleSetAuthorityPubkeyConfigured()) {
+            return Sha256Hash.ZERO_HASH;
+        }
+        SnapshotSelector.Selection selection;
+        try {
+            selection = selector.select(store, params, null, beaconChainlength,
+                    validatedBeaconSlot, rewardParentHash);
+        } catch (SnapshotSelector.DeferredSelectionException e) {
+            throw new TransientCheckException(
+                    "snapshot checkpoint selection deferred: " + e.getMessage(), e);
+        }
+        if (selection == null) {
+            return Sha256Hash.ZERO_HASH;
+        }
+        return Sha256Hash.wrap(commitmentForSelection(store, params, selection));
+    }
+
+    /**
+     * Expected commitment for a stored/persisted beacon identified by hash and
+     * reward chainlength (retained {@code blocks.slot} or {@code snapfloor/floor}
+     * supplies the checkpoint slot).
+     */
+    public Sha256Hash expectedCommitmentForStored(BlockStoreInterface store,
+            NetworkParameters params, Sha256Hash beaconHash, long beaconChainlength,
+            long validatedBeaconSlot) {
+        if (params == null) {
+            throw new IllegalArgumentException("network parameters are required");
+        }
+        if (!params.isModuleSetAuthorityPubkeyConfigured()) {
+            return Sha256Hash.ZERO_HASH;
+        }
+        SnapshotSelector.Selection selection;
+        try {
+            selection = selector.select(store, params, beaconHash, beaconChainlength,
+                    validatedBeaconSlot, null);
+        } catch (SnapshotSelector.DeferredSelectionException e) {
+            throw new TransientCheckException(
+                    "snapshot checkpoint selection deferred: " + e.getMessage(), e);
+        }
+        if (selection == null) {
+            return Sha256Hash.ZERO_HASH;
+        }
+        return Sha256Hash.wrap(commitmentForSelection(store, params, selection));
+    }
+
+    /** Clears the per-checkpoint commitment cache (tests/restarts). */
+    public synchronized void clearCache() {
+        cache.clear();
+    }
+
+    // ------------------------------------------------------------------
+    // Commitment cache + provider
+    // ------------------------------------------------------------------
+
+    private synchronized byte[] cached(String key) {
+        byte[] hit = cache.get(key);
+        return hit == null ? null : hit.clone();
+    }
+
+    private synchronized void remember(String key, byte[] value) {
+        cache.put(key, value.clone());
+    }
+
+    private byte[] commitmentForSelection(BlockStoreInterface store, NetworkParameters params,
+            SnapshotSelector.Selection selection) {
+        if (selection.checkpointHash() == null || selection.checkpointHash().length != 32
+                || selection.chainlength() < 0 || selection.slot() < 0
+                || selection.epoch() < 0) {
+            throw new TransientCheckException(
+                    "snapshot checkpoint selection is incomplete: " + selection);
+        }
+        String key = cacheKey(params, selection);
+        byte[] cached = cached(key);
+        if (cached != null) {
+            return cached;
+        }
+        byte[] computed;
+        try {
+            computed = provider.snapshotCommitment(store, params,
+                    Sha256Hash.wrap(selection.checkpointHash()), selection.chainlength(),
+                    selection.slot(), selection.epoch());
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (SnapshotSelector.DeferredSelectionException e) {
+            throw new TransientCheckException(
+                    "snapshot commitment deferred: " + e.getMessage(), e);
+        } catch (SnapshotSelector.InvalidSelectionException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransientCheckException(
+                    "snapshot commitment state unavailable at checkpoint "
+                            + Sha256Hash.wrap(selection.checkpointHash()), e);
+        }
+        if (computed == null || computed.length != 32 || allZero(computed)) {
+            throw new TransientCheckException(
+                    "snapshot provider produced no usable commitment at checkpoint "
+                            + Sha256Hash.wrap(selection.checkpointHash()));
+        }
+        remember(key, computed);
+        return computed.clone();
+    }
+
+    private static String cacheKey(NetworkParameters params, SnapshotSelector.Selection s) {
+        return Utils.HEX.encode(params.consensusDigest()) + "|"
+                + Utils.HEX.encode(s.checkpointHash()) + "|" + s.chainlength() + "|"
+                + s.slot() + "|" + s.epoch();
+    }
+
+    /**
+     * Default production provider: computes the real state-at-C body through
+     * {@link SnapshotComputation} against a PostgreSQL row source. A non-
+     * PostgreSQL store, unreadable state or absent genesis defers.
+     */
+    public static byte[] computePostgreSqlSnapshotCommitment(BlockStoreInterface store,
+            NetworkParameters params, Sha256Hash checkpoint, long chainlength, long slot,
+            long epoch) throws Exception {
+        if (!(store instanceof PostgreSQLFullBlockStore pg)) {
+            throw new TransientCheckException(
+                    "snapshot commitment requires a PostgreSQLFullBlockStore state source");
+        }
+        byte[] genesisHash = resolveGenesisHash(pg, params);
+        if (genesisHash == null || genesisHash.length != 32) {
+            throw new TransientCheckException("genesis hash unavailable for snapshot commitment");
+        }
+        try {
+            SnapshotComputation.Result result = SnapshotComputation.compute(pg, params,
+                    checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+            byte[] commitment = result.body().body().snapshotCommitment();
+            if (commitment == null || commitment.length != 32 || allZero(commitment)) {
+                throw new TransientCheckException(
+                        "snapshot body produced a zero commitment at " + checkpoint);
+            }
+            return commitment;
+        } catch (TransientCheckException e) {
+            throw e;
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException(
+                    "snapshot state is not readable at " + checkpoint, e);
+        } catch (SnapshotStateRowSource.RowSourceException e) {
+            throw new TransientCheckException(
+                    "snapshot state row source failed at " + checkpoint, e);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new TransientCheckException(
+                    "snapshot computation deferred at " + checkpoint, e);
+        }
+    }
+
+    private static byte[] resolveGenesisHash(BlockStoreInterface store, NetworkParameters params)
+            throws BlockStoreException {
+        TXReward genesisReward = store.getRewardConfirmedAtHeight(0);
+        if (genesisReward != null && genesisReward.getBlockHash() != null) {
+            return genesisReward.getBlockHash().getBytes();
+        }
+        if (params == null) {
+            return null;
+        }
+        return UtilGeneseBlock.createGenesis(params).getHash().getBytes();
+    }
+
+    // ------------------------------------------------------------------
+    // R4 selector (default implementation)
+    // ------------------------------------------------------------------
+
+    /** Default R4 selector: retained-slot epoch-start + strict-below-epoch anchor. */
+    public static Selector defaultSelector(AncestryProvider ancestry) {
+        if (ancestry == null) {
+            throw new IllegalArgumentException("ancestry provider is required");
+        }
+        return (store, params, beaconHash, beaconChainlength, validatedBeaconSlot,
+                rewardParentHash) -> {
+            if (params == null || store == null) {
+                throw new SnapshotSelector.DeferredSelectionException(
+                        "store and parameters are required for snapshot selection");
+            }
+            long slots = params.getSlotsPerEpoch();
+            if (slots <= 0) {
+                throw new SnapshotSelector.InvalidSelectionException(
+                        "slotsPerEpoch must be positive");
+            }
+            long retained = -1L;
+            if (beaconHash != null) {
+                Long retainedSlot = retainedSlotOrNull(store, beaconHash);
+                if (retainedSlot != null) {
+                    retained = retainedSlot;
+                }
+            }
+            long beaconSlot = retained >= 0 ? retained : validatedBeaconSlot;
+            if (beaconSlot < 0) {
+                throw new SnapshotSelector.DeferredSelectionException(
+                        "missing retained/validated beacon slot");
+            }
+            if (!SnapshotSelector.isEpochStart(beaconSlot, slots)) {
+                return null;
+            }
+            if (beaconChainlength < 0) {
+                throw new SnapshotSelector.DeferredSelectionException(
+                        "missing beacon chainlength");
+            }
+            long epoch = beaconChainlength / slots;
+            if (epoch <= 0) {
+                return null; // epoch 0 is the shared floor, not a finalized checkpoint
+            }
+            if (rewardParentHash != null) {
+                // Candidate (proposed/validated, not yet stored): read the
+                // candidate's reward ancestry below it. When the candidate sits
+                // exactly at an epoch boundary its own hash would be that
+                // boundary; exclude that epoch so selection never depends on the
+                // not-yet-signed beacon hash.
+                long maxFinalizedEpoch = (beaconChainlength % slots == 0)
+                        ? epoch - 2 : epoch - 1;
+                if (maxFinalizedEpoch < 1) {
+                    return null;
+                }
+                SnapshotSelector.Anchor anchor = ancestry.finalizedAtOrBelow(store, params,
+                        rewardParentHash, beaconChainlength, maxFinalizedEpoch);
+                return toSelection(anchor, epoch);
+            }
+            if (beaconHash == null) {
+                throw new SnapshotSelector.DeferredSelectionException(
+                        "beacon ancestry anchor is unavailable");
+            }
+            return SnapshotSelector.select(beaconHash.getBytes(), beaconChainlength, beaconSlot,
+                    slots, (h, cl, spe, maxExclusiveEpoch) -> {
+                        if (maxExclusiveEpoch < 1) {
+                            return null;
+                        }
+                        // SnapshotSelector.select passes (beaconEpoch - 1) as
+                        // the inclusive upper bound.
+                        return ancestry.finalizedAtOrBelow(store, params, Sha256Hash.wrap(h), cl,
+                                maxExclusiveEpoch);
+                    });
+        };
+    }
+
+    private static SnapshotSelector.Selection toSelection(SnapshotSelector.Anchor anchor,
+            long beaconEpoch) {
+        if (anchor == null) {
+            return null;
+        }
+        if (anchor.epoch() >= beaconEpoch) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "finalized anchor epoch " + anchor.epoch()
+                            + " is not below beacon epoch " + beaconEpoch);
+        }
+        if (anchor.slot() < 0) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "checkpoint slot is not retained");
+        }
+        if (anchor.chainlength() < 0) {
+            throw new SnapshotSelector.DeferredSelectionException(
+                    "checkpoint chainlength is not retained");
+        }
+        return new SnapshotSelector.Selection(anchor.checkpointHash(), anchor.chainlength(),
+                anchor.slot(), anchor.epoch());
+    }
+
+    /** Default ancestry reader backed by {@link CasperService} + retained slots. */
+    public static AncestryProvider defaultAncestryProvider() {
+        return (store, params, tipHash, tipChainlength, maxEpoch) -> {
+            if (maxEpoch < 1) {
+                return null;
+            }
+            long slots = params.getSlotsPerEpoch();
+            CasperService.ChainFinalityAnchor anchor;
+            try {
+                anchor = CasperService.finalizedAnchorOnAncestryBelow(tipHash, tipChainlength,
+                        store, slots, maxEpoch + 1);
+            } catch (TransientCheckException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new TransientCheckException(
+                        "finalized anchor below epoch " + maxEpoch + " is unreadable", e);
+            }
+            if (anchor == null) {
+                return null;
+            }
+            Long slot = retainedSlotOrNull(store, anchor.blockHash());
+            if (slot == null || slot < 0) {
+                throw new TransientCheckException(
+                        "checkpoint slot is not retained for " + anchor.blockHash());
+            }
+            return new SnapshotSelector.Anchor(anchor.blockHash().getBytes(),
+                    anchor.chainlength(), slot, anchor.epoch());
+        };
+    }
+
+    /**
+     * R4 retained checkpoint slot: the additive {@code blocks.slot} header
+     * column first, else a verified {@code snapfloor/floor} record whose
+     * checkpoint hash matches. Returns {@code null} when neither source exists;
+     * unreadable/corrupt metadata defers with {@link TransientCheckException}.
+     * Never decodes a prunable block body.
+     */
+    public static Long retainedSlotOrNull(BlockStoreInterface store, Sha256Hash blockHash) {
+        if (store == null || blockHash == null) {
+            return null;
+        }
+        try {
+            long slot = store.getBlockSlot(blockHash);
+            if (slot >= 0) {
+                return slot;
+            }
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException("blocks.slot is unreadable for " + blockHash, e);
+        }
+        try {
+            SnapshotFloor floor = new SnapfloorState(store).loadFloor();
+            if (floor == null) {
+                return null;
+            }
+            if (!java.util.Arrays.equals(floor.checkpointHash, blockHash.getBytes())) {
+                return null;
+            }
+            if ((floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
+                throw new TransientCheckException("snapfloor/floor is not verified");
+            }
+            if (floor.checkpointSlot < 0) {
+                throw new TransientCheckException("snapfloor/floor checkpointSlot is missing");
+            }
+            return floor.checkpointSlot;
+        } catch (BlockStoreException e) {
+            throw new TransientCheckException("snapfloor metadata is unreadable", e);
+        }
+    }
+
+    /**
+     * Optional proposal helper: returns true when the commitment was assigned
+     * (zero for unconfigured/non-boundary/pre-finality, provider value for a
+     * boundary), false when production explicitly deferred. Callers must skip
+     * the proposal on false rather than commit a wrong/zero boundary value.
+     */
+    public boolean assignProposalCommitment(net.bigtai.core.SlotData slotData,
+            BlockStoreInterface store, NetworkParameters params, long slot,
+            long beaconChainlength, Sha256Hash rewardParentHash) {
+        if (slotData == null) {
+            throw new IllegalArgumentException("slotData is required");
+        }
+        if (params == null || !params.isModuleSetAuthorityPubkeyConfigured()) {
+            slotData.setSnapshotCommitment(Sha256Hash.ZERO_HASH);
+            return true;
+        }
+        try {
+            Sha256Hash commitment = expectedCommitmentForCandidate(store, params, slot,
+                    beaconChainlength, rewardParentHash);
+            slotData.setSnapshotCommitment(commitment);
+            return true;
+        } catch (TransientCheckException e) {
+            log.warn("snapshot commitment deferred at slot {} chainlength {}: {}",
+                    slot, beaconChainlength, e.getMessage());
+            slotData.setSnapshotCommitment(Sha256Hash.ZERO_HASH);
+            return false;
+        }
+    }
+
+    private static boolean allZero(byte[] bytes) {
+        for (byte b : bytes) {
+            if (b != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+}

@@ -37,6 +37,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -6856,7 +6857,11 @@ public class StakeService {
             if (stake == null) {
                 return CanonicalSlashOutcome.unavailable("slash-stake-unavailable");
             }
-            BigInteger seized = canonicalSlashSeized(pubkey, stake, slashing, burnPosition, store);
+            long evalPosition = burnPosition >= 0 ? burnPosition
+                    : (confirmingAnchor != null ? chainPositionOf(slashing, store)
+                            : chainPositionOf(slashing, store));
+            BigInteger seized = canonicalSlashSeized(pubkey, stake, slashing, evidenceAnchor,
+                    evalPosition, store);
             if (seized == null) {
                 return CanonicalSlashOutcome.unavailable("slash-seized-unavailable");
             }
@@ -6865,14 +6870,10 @@ public class StakeService {
             }
             BigInteger penalty;
             try {
-                if (confirmingAnchor != null) {
-                    long evalPosition = burnPosition >= 0 ? burnPosition
-                            : chainPositionOf(slashing, store);
-                    penalty = svc.slashingPenaltyAt(stake, slashing, store, confirmingAnchor,
-                            evalPosition);
-                } else {
-                    penalty = svc.slashingPenalty(stake, slashing, store);
-                }
+                Sha256Hash penaltyAnchor = confirmingAnchor != null ? confirmingAnchor
+                        : slashing.getPrevBlockHash();
+                penalty = svc.canonicalSlashingPenaltyAt(stake, slashing, store, penaltyAnchor,
+                        evalPosition, params);
             } catch (net.bigtai.server.data.TransientCheckException e) {
                 return CanonicalSlashOutcome.unavailable("slash-penalty-unavailable:"
                         + e.getMessage());
@@ -6943,7 +6944,8 @@ public class StakeService {
     }
 
     private static BigInteger canonicalSlashSeized(byte[] pubkey, StakeRecord stake,
-            Block slashingBlock, long burnPosition, BlockStoreInterface store) throws Exception {
+            Block slashingBlock, Sha256Hash evidenceAnchor, long evalPosition,
+            BlockStoreInterface store) throws Exception {
         List<net.bigtai.core.StakeBond> all = store.getStakeBondsIncludingBurned(pubkey);
         if (all != null && !all.isEmpty()) {
             BigInteger seized = BigInteger.ZERO;
@@ -6953,10 +6955,20 @@ public class StakeService {
                 }
                 boolean burnedByThisSlash = burnOwnedByContainer(bond,
                         slashingBlock.getHash(), store);
-                if (bond.getBurnedAt() >= 0) {
-                    if (burnedByThisSlash && bond.getAmount() != null) {
+                if (burnedByThisSlash) {
+                    if (bond.getAmount() != null) {
                         seized = seized.add(bond.getAmount());
                     }
+                    continue;
+                }
+                // A burn/spend visible on this branch at or before the
+                // evaluation position removes the bond from the canonical
+                // pre-slash bond set; a sibling-branch burn does not.
+                if (StakeService.burnVisibleOnAncestry(bond, evidenceAnchor, evalPosition,
+                        store)) {
+                    continue;
+                }
+                if (StakeService.bondSpentOnAncestry(bond, evidenceAnchor, evalPosition, store)) {
                     continue;
                 }
                 if (stake.getActivatedEpoch() >= 0 && bond.getActivatedEpoch() >= 0
@@ -6992,6 +7004,72 @@ public class StakeService {
             return BigInteger.ZERO;
         }
         return stake.getAmount() == null ? BigInteger.ZERO : stake.getAmount();
+    }
+
+    /**
+     * A.7 read-only canonical correlated penalty replay from the branch fold:
+     * the denominator is the canonical seat set, and the slashed-in-window
+     * numerator comes from on-ancestry slash generation facts rather than this
+     * node's local stake/ledger rows. Missing/incomplete ancestry defers.
+     */
+    private BigInteger canonicalSlashingPenaltyAt(StakeRecord stake, Block block,
+            BlockStoreInterface store, Sha256Hash anchorHash, long evalChainlength,
+            NetworkParameters params) throws Exception {
+        if (stake == null || stake.getAmount() == null || stake.getAmount().signum() <= 0) {
+            return BigInteger.ZERO;
+        }
+        BigInteger bond = stake.getAmount();
+        BigInteger basePenalty = bond.divide(BigInteger.valueOf(SLASH_PENALTY_DIVISOR));
+        long slots = Math.max(1L, params.getSlotsPerEpoch());
+        Sha256Hash anchor = anchorHash != null ? anchorHash : block.getPrevBlockHash();
+        long currentEpoch = evalChainlength >= 0 ? evalChainlength / slots
+                : chainEpochOf(block, store);
+        BigInteger totalEffective = BigInteger.ZERO;
+        for (StakeRecord v : SlotService.seatValidatorsForEpoch(currentEpoch, anchor, store,
+                slots)) {
+            totalEffective = totalEffective.add(effectiveWeight(v));
+        }
+        if (totalEffective.signum() <= 0) {
+            return bond;
+        }
+        AncestryFold fold = AncestryFold.walk(anchor, evalChainlength, store, params);
+        if (!fold.isComplete()) {
+            throw new net.bigtai.server.data.TransientCheckException(
+                    "slash-penalty ancestry is incomplete at " + anchor);
+        }
+        AncestryFold.Derived derived = fold.derive(store);
+        long windowChainlength = correlationPenaltyWindowEpochs(slots) * slots;
+        BigInteger slashedWeight = BigInteger.ZERO;
+        if (evalChainlength >= 0) {
+            for (Map.Entry<String, Long> entry : derived.slashed().entrySet()) {
+                Long slashedAt = entry.getValue();
+                if (slashedAt == null || slashedAt < 0 || slashedAt > evalChainlength) {
+                    continue;
+                }
+                if (evalChainlength - slashedAt > windowChainlength) {
+                    continue;
+                }
+                StakeRecord s = derived.stakes().get(entry.getKey());
+                if (s == null) {
+                    continue;
+                }
+                slashedWeight = slashedWeight.add(historicalOrSeedWeight(s, anchor,
+                        evalChainlength, store));
+            }
+        }
+        String stakePub = Utils.HEX.encode(stake.getPubkey());
+        Long stakeSlash = derived.slashed().get(stakePub);
+        boolean slashedOnBranch = stakeSlash != null && stakeSlash >= 0
+                && (evalChainlength < 0 || stakeSlash <= evalChainlength);
+        if (!slashedOnBranch) {
+            slashedWeight = slashedWeight.add(historicalOrSeedWeight(stake, anchor,
+                    evalChainlength, store));
+        }
+        BigInteger correlated = slashedWeight
+                .multiply(BigInteger.valueOf(CORRELATION_PENALTY_MULTIPLIER))
+                .multiply(bond)
+                .divide(totalEffective);
+        return correlated.min(bond).max(basePenalty);
     }
 
     /**

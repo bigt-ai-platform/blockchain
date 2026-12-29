@@ -818,6 +818,106 @@ final class SnapshotCanonicalPosRules {
         return Result.included();
     }
 
+    /**
+     * A.7 exact canonical value for a {@code slashprogress} row: the recorded
+     * {@code seized|penalty|minted} must equal the canonical slash replay for
+     * the on-ancestry slashing block at the confirming anchor (a superseded
+     * container is the deterministic {@code 0|0|true} no-op). Missing stake or
+     * ancestry inputs defer rather than fabricate.
+     */
+    Result slashProgress(Sha256Hash slashing, Sha256Hash anchor, BigInteger seized,
+            BigInteger penalty, boolean minted) {
+        Result binding = slashKeyBinding(slashing, anchor);
+        if (!binding.include()) {
+            return binding;
+        }
+        Block body;
+        try {
+            body = readBlock(slashing);
+        } catch (TransientCheckException e) {
+            return Result.deferred("slashprogress-slashing-body:" + e.getMessage());
+        }
+        if (body == null) {
+            return Result.deferred("slashprogress-slashing-body-missing:" + slashing);
+        }
+        long burnPosition;
+        if (anchor != null) {
+            Long anchorCl = positionOnC(anchor);
+            if (anchorCl == null) {
+                return Result.deferred("slashprogress-anchor-position-unavailable");
+            }
+            burnPosition = anchorCl > 0 ? anchorCl - 1L : -1L;
+        } else {
+            Long slashCl = headerChainlength.apply(slashing);
+            if (slashCl == null) {
+                slashCl = positionOnC(slashing);
+            }
+            if (slashCl == null) {
+                return Result.deferred("slashprogress-slashing-position-unavailable");
+            }
+            burnPosition = slashCl;
+        }
+        Sha256Hash evidence;
+        try {
+            evidence = StakeService.evidenceHashOfBlock(body, store);
+        } catch (RuntimeException e) {
+            return Result.deferred("slashprogress-evidence-unavailable:"
+                    + e.getMessage());
+        }
+        if (evidence != null) {
+            SlashingScan scan = slashingScan();
+            if (scan.evidenceIncomplete()) {
+                return Result.deferred("slashprogress-evidence-scan-unavailable");
+            }
+            Sha256Hash best = scan.bestByEvidence().get(hex(evidence));
+            if (best != null && !best.equals(slashing)) {
+                return seized.signum() == 0 && penalty.signum() == 0 && minted
+                        ? Result.included() : Result.excluded();
+            }
+        }
+        ActionFact af = readActionFact(slashing);
+        String expectedPubkey = null;
+        if (af != null) {
+            if (af.kind() != 'L') {
+                return Result.deferred("slashprogress-slashing-fact-not-slashing");
+            }
+            if (af.pubkey() != null) {
+                expectedPubkey = hex(af.pubkey());
+            }
+        } else {
+            String lifecycle;
+            try {
+                lifecycle = StakeService.lifecycleConflictKey(body, store);
+            } catch (RuntimeException e) {
+                return Result.deferred("slashprogress-slashing-pubkey-unreadable:"
+                        + e.getMessage());
+            }
+            if (lifecycle != null && lifecycle.startsWith("lifecycle:")) {
+                String candidate = lifecycle.substring("lifecycle:".length());
+                if (decodeHex(candidate) != null) {
+                    expectedPubkey = normalizeHex(candidate);
+                }
+            }
+        }
+        if (expectedPubkey == null) {
+            return Result.deferred("slashprogress-slashing-pubkey-unavailable");
+        }
+        byte[] pubkeyBytes = decodeHex(expectedPubkey);
+        if (pubkeyBytes == null) {
+            return Result.excluded();
+        }
+        StakeService.CanonicalSlashOutcome canonical = StakeService.canonicalSlashOutcome(
+                body, pubkeyBytes, null, anchor, burnPosition, store, params);
+        if (canonical == null || !canonical.available()) {
+            return Result.deferred("slashprogress-outcome:"
+                    + (canonical == null ? "slash-outcome-unavailable"
+                            : canonical.deferReason()));
+        }
+        return minted && seized.compareTo(canonical.seized()) == 0
+                && penalty.compareTo(canonical.penalty()) == 0
+                ? Result.included() : Result.excluded();
+    }
+
     /** Deterministic rich fields of a {@code slashout} value (A.7). */
     record SlashOutcomeFields(Sha256Hash generation, String pubkeyHex,
             byte[] withdrawalCredentials, Sha256Hash stakeTxHash, BigInteger amount,
@@ -1607,14 +1707,23 @@ final class SnapshotCanonicalPosRules {
             if (eo.absent() || !eo.outcome().leakActive()) {
                 continue;
             }
-            Boolean burned = bondWouldBurnAtLeak(epoch, eo, pub, bondBlock, txHash,
-                    outputIndex, amount, bondPosition, 0);
-            if (burned == null) {
-                deferReason = "leakburn-bond-ancestry-unavailable";
+            CasperService.CanonicalLeakOutcome outcome = eo.outcome();
+            String defer = outcome.deltaDeferReasons().get(pub);
+            if (defer != null) {
+                deferReason = "leakburn-outcome:" + defer;
                 continue;
             }
-            if (burned) {
-                return Result.included();
+            CasperService.CanonicalLeakDelta delta = outcome.deltas().get(pub);
+            if (delta == null || !delta.valueReal()) {
+                continue;
+            }
+            for (CasperService.CanonicalLeakBond bond : delta.burned()) {
+                if (bond.blockHash() != null && bond.blockHash().equals(bondBlock)
+                        && bond.txHash() != null && bond.txHash().equals(txHash)
+                        && bond.outputIndex() == outputIndex
+                        && bond.amount() != null && bond.amount().compareTo(amount) == 0) {
+                    return Result.included();
+                }
             }
         }
         return deferReason == null ? Result.excluded() : Result.deferred(deferReason);

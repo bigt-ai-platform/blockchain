@@ -24,7 +24,6 @@ import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.AncestryFold;
 import net.bigtai.server.service.CasperService;
-import net.bigtai.server.service.InactivityLeakMath;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
@@ -1658,17 +1657,22 @@ public final class SnapshotStateCollector {
                 refund, reporterReward, mintTx, namedSlash);
     }
 
-    private static void validateSlashProgressValue(String key, byte[] value) {
+    private record ParsedSlashProgress(BigInteger seized, BigInteger penalty, boolean minted) {
+    }
+
+    private static ParsedSlashProgress parseSlashProgressValue(String key, byte[] value) {
         if (value == null) {
-            return;
+            throw new FailClosedException("missing slashprogress value for " + key);
         }
         String[] p = new String(value, StandardCharsets.UTF_8).split("\\|", -1);
         if (p.length != 3) {
             throw new FailClosedException("malformed slashprogress value for " + key);
         }
+        BigInteger seized;
+        BigInteger penalty;
         try {
-            BigInteger seized = new BigInteger(p[0]);
-            BigInteger penalty = new BigInteger(p[1]);
+            seized = new BigInteger(p[0]);
+            penalty = new BigInteger(p[1]);
             if (seized.signum() < 0 || penalty.signum() < 0) {
                 throw new FailClosedException("negative slashprogress amount for " + key);
             }
@@ -1681,6 +1685,7 @@ public final class SnapshotStateCollector {
         if (!"true".equals(p[2]) && !"false".equals(p[2])) {
             throw new FailClosedException("malformed slashprogress minted flag for " + key);
         }
+        return new ParsedSlashProgress(seized, penalty, "true".equals(p[2]));
     }
 
     private static RowDecision slashOutcomeRowDecision(Context ctx, String service, String key,
@@ -1724,11 +1729,12 @@ public final class SnapshotStateCollector {
                 }
             }
         } else {
-            validateSlashProgressValue(key, value);
+            ParsedSlashProgress progress = parseSlashProgressValue(key, value);
             if (!allFloor) {
-                SnapshotCanonicalPosRules.Result binding = ctx.posRules.slashKeyBinding(
-                        slashKey.slashing(), slashKey.anchor());
-                RowDecision ruled = posRuleDecision(ctx, binding);
+                SnapshotCanonicalPosRules.Result canonical = ctx.posRules.slashProgress(
+                        slashKey.slashing(), slashKey.anchor(), progress.seized(),
+                        progress.penalty(), progress.minted());
+                RowDecision ruled = posRuleDecision(ctx, canonical);
                 if (ruled != RowDecision.INCLUDE) {
                     return ruled;
                 }
@@ -2212,17 +2218,19 @@ public final class SnapshotStateCollector {
                 return ServiceDecision.EXCLUDE;
             }
             String pubHex = suffix.toLowerCase(Locale.ROOT);
-            BigInteger pre = eo.outcome().basis().get(pubHex);
-            if (pre == null || pre.signum() <= 0 || eo.outcome().voters().contains(pubHex)) {
-                return ServiceDecision.EXCLUDE;
+            String deltaDefer = eo.outcome().deltaDeferReasons().get(pubHex);
+            if (deltaDefer != null) {
+                ctx.noteDefer(epochPrefix + "-replay:" + deltaDefer);
+                return ServiceDecision.DEFER;
             }
-            BigInteger nominal = InactivityLeakMath.delta(pre, eo.outcome().delayCanonical(),
-                    Math.max(1L, ctx.cp.slotsPerEpoch()));
-            if (nominal.signum() <= 0) {
-                return ServiceDecision.EXCLUDE;
+            CasperService.CanonicalLeakDelta canonical =
+                    eo.outcome().deltas().get(pubHex);
+            if (canonical == null) {
+                return ServiceDecision.EXCLUDE; // not leaked in the canonical outcome
             }
             if (epochPrefix.equals("delta_")) {
-                return canonicalLeakDeltaMatches(value, pre, nominal)
+                return Arrays.equals(value,
+                        canonical.recordValue().getBytes(StandardCharsets.UTF_8))
                         ? ServiceDecision.INCLUDE : ServiceDecision.EXCLUDE;
             }
             return ServiceDecision.INCLUDE;
@@ -2372,50 +2380,6 @@ public final class SnapshotStateCollector {
         } catch (NumberFormatException e) {
             return null;
         }
-    }
-
-    /**
-     * Exact A.7 value check for a {@code delta_<epoch>_<pubkey>} record: the
-     * recorded pre-leak basis must equal the canonical basis, the applied
-     * reduction must be bounded by the quadratic nominal delta, and any
-     * value-real bond swap must conserve exactly (minted = bonded - applied).
-     */
-    private static boolean canonicalLeakDeltaMatches(byte[] value, BigInteger expectedPre,
-            BigInteger nominal) {
-        LeakDeltaRecord rec = parseLeakDeltaRecord(value);
-        if (rec == null || rec.applied() == null || rec.applied().signum() <= 0
-                || rec.applied().compareTo(nominal) > 0) {
-            return false;
-        }
-        if ("legacy".equals(rec.version())) {
-            return true;
-        }
-        if (rec.pre() == null || !expectedPre.equals(rec.pre())
-                || rec.reduced() == null || rec.reduced().signum() < 0) {
-            return false;
-        }
-        if ("v2".equals(rec.version())) {
-            // Weight-only leak: applied = min(current, nominal). A clamped
-            // record (applied < nominal) zeroes the row, so reduced must be 0.
-            return rec.applied().equals(nominal) || rec.reduced().signum() == 0;
-        }
-        if (rec.minted() == null || rec.minted().signum() < 0
-                || rec.burnedAmounts() == null || rec.burnedAmounts().isEmpty()) {
-            return false;
-        }
-        BigInteger bondedTotal = BigInteger.ZERO;
-        for (BigInteger amount : rec.burnedAmounts()) {
-            if (amount == null || amount.signum() < 0) {
-                return false;
-            }
-            bondedTotal = bondedTotal.add(amount);
-        }
-        if (!rec.minted().equals(bondedTotal.subtract(rec.applied()))
-                || rec.applied().compareTo(bondedTotal) > 0) {
-            return false;
-        }
-        BigInteger limit = nominal.min(bondedTotal);
-        return rec.reduced().signum() == 0 || rec.applied().equals(limit);
     }
 
     private static void parseLeakBasisUpto(String key, byte[] value) {
