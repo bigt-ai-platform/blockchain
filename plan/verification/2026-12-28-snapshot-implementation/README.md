@@ -848,6 +848,11 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (floor-baseline follow-up) | exit 0 |
 | `mvn -B verify` (commit `2a576d0d3`, floor-baseline follow-up) | exit 0, `BUILD SUCCESS`, 37:23 min, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/goal-home/.jcode/scratch/mvn-verify-final15.log`) |
 | `mvn -B verify` (commit `63109763a`, floor-baseline `pos_state`/vault follow-up) | two full runs: all modules through `l1-payment-server` SUCCESS, both STOP at pre-existing `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey` NPE under full-build load; isolated test and `-rf :l1-social-server` standalone verify pass 66/66 (logs `logs/mvn-verify-final16.log`, `logs/mvn-verify-final17.log`, `logs/mvn-verify-final17-social-resume.log`) |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest' -Dsurefire.failIfNoSpecifiedTests=false` (floor-baseline pos-rule/stake follow-up) | exit 0, 107 tests, 0 failures, including real-PostgreSQL sync/parity/collector DB tests and 31 canonical collector tests |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotStateCollectorCanonicalTest -Dsurefire.failIfNoSpecifiedTests=false test` (final absent-floor assertions) | exit 0, 31 tests, 0 failures |
+| `mvn -q -DskipTests package` (floor-baseline pos-rule/stake follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (floor-baseline pos-rule/stake follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `690280bd0`, floor-baseline pos-rule/stake lifecycle follow-up) | exit 0, `BUILD SUCCESS`, 36:08 min, 806 test-run records / 7002 tests, 0 failures, 54 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final18.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 

@@ -1,23 +1,20 @@
 command: mvn -B verify
-commit: 63109763a (floor-baseline pos_state services and vault release; verify ran on the committed tree)
-started: 2026-12-29T20:38:07Z
-finished: 2026-12-29T21:50:52Z
-duration: 36:54 min
-exit: 1
-result: BUILD FAILURE only in l1-social-server UserdataL1Test.testSaveUserDataWithECKey
-  (NPE: contactInfo1 null under full-build load; first full run
-  logs/mvn-verify-final16.log failed the same test, all earlier modules
-  SUCCESS in both runs). Isolated UserdataL1Test passes, and standalone
-  `mvn -B verify -rf :l1-social-server` after `mvn -q -DskipTests install`
-  passes 66/66 tests (log logs/mvn-verify-final17-social-resume.log).
+commit: 690280bd0 (floor-baseline canonical pos rules and stake lifecycle; verify ran on the committed tree)
+started: 2026-12-29T22:16:55Z
+finished: 2026-12-29T22:53:05Z
+duration: 36:08 min
+exit: 0
+result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge,
-  layer0-server, l1-order-server, l1-payment-server SUCCESS;
-  l1-social-server FAILURE on the flake above
-targeted tests: SnapshotStateCollectorTest 15/15; SnapshotStateCollectorCanonicalTest 28/28;
+  layer0-server, l1-order-server, l1-payment-server, l1-social-server SUCCESS
+tests: 806 test-run records, 7002 tests, 0 failures, 0 errors, 54 skipped
+targeted tests: SnapshotStateCollectorCanonicalTest 31/31 (final tree);
+  combined snapshot/collector/import/sync/parity DB suite 107/107;
   mvn -q -DskipTests package exit 0; helper/check-layer-deps.sh OK
-log: logs/mvn-verify-final17.log (first full run: logs/mvn-verify-final16.log)
+log: logs/mvn-verify-final18.log
 
 prior full runs:
+- 63109763a: exit 1 only on l1-social-server UserdataL1Test.testSaveUserDataWithECKey flake; isolated and standalone resume passed 66/66 (logs logs/mvn-verify-final16.log, logs/mvn-verify-final17.log, logs/mvn-verify-final17-social-resume.log)
 - 2a576d0d3: exit 0, BUILD SUCCESS, 37:23 min, 795 test classes (log /goal-home/.jcode/scratch/mvn-verify-final15.log)
 - be27e87ec: exit 0, BUILD SUCCESS, 35:22 min, 795 test classes (log /tmp/jcui/mvn-verify-final14.log)
 - ef233a353: exit 0, BUILD SUCCESS, 36:20 min, 795 test classes (log /tmp/jcui/mvn-verify-final12.log)
