@@ -61,15 +61,26 @@ public class SnapshotServingSourceRebuilder {
     @Autowired(required = false)
     private NetworkParameters networkParameters;
 
+    @Autowired(required = false)
+    private SnapshotServingCredentials servingCredentials;
+
     private volatile RowSourceFactory rowSourceFactory;
     private volatile Computation computation;
 
     /** Explicit wiring for tests/modules; null entries restore defaults. */
     public void configure(NetworkParameters networkParameters,
             RowSourceFactory rowSourceFactory, Computation computation) {
+        configure(networkParameters, rowSourceFactory, computation, null);
+    }
+
+    /** Explicit wiring including the operator-signed serving credentials seam. */
+    public void configure(NetworkParameters networkParameters,
+            RowSourceFactory rowSourceFactory, Computation computation,
+            SnapshotServingCredentials servingCredentials) {
         this.networkParameters = networkParameters;
         this.rowSourceFactory = rowSourceFactory;
         this.computation = computation;
+        this.servingCredentials = servingCredentials;
     }
 
     /**
@@ -139,7 +150,26 @@ public class SnapshotServingSourceRebuilder {
         log.info("snapshot serving source rebuilt from persisted floor at checkpoint {} (cl {},"
                         + " floorSource={})", checkpoint, floor.checkpointChainlength,
                 floor.floorSource);
-        return SnapshotServingSource.fromComputation(result, null, null);
+        byte[] manifestBytes = null;
+        byte[] qcBytes = null;
+        SnapshotServingCredentials credentials = this.servingCredentials;
+        if (credentials != null) {
+            SnapshotServingCredentials.Resolution resolution = credentials.resolve(result);
+            switch (resolution.status()) {
+                case ABSENT -> log.info("snapshot serving credentials not configured; rebuilt"
+                        + " source will carry no manifest/QC: {}", resolution.reason());
+                case VALID -> {
+                    manifestBytes = resolution.manifestBytes();
+                    qcBytes = resolution.qcBytes();
+                }
+                case REFUSED -> throw new BlockStoreException(
+                        "snapshot serving source rebuild refused: serving credentials rejected ("
+                                + resolution.reason() + ")");
+                default -> throw new BlockStoreException(
+                        "snapshot serving source rebuild refused: unexpected credential status");
+            }
+        }
+        return SnapshotServingSource.fromComputation(result, manifestBytes, qcBytes);
     }
 
     private static SnapshotStateRowSource defaultRowSource(BlockStoreInterface store) {

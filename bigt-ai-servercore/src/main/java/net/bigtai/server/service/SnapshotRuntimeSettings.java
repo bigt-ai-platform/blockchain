@@ -38,6 +38,87 @@ public class SnapshotRuntimeSettings {
      */
     private boolean localFloorAdvanceEnabled = false;
 
+    /**
+     * Operator-supplied serving credentials: a signed {@code
+     * ModuleSelectionManifest} and a snapshot QC signed by the validated
+     * checkpoint validators. Provided out of band as files (or inline base64
+     * for explicit wiring). The module-set authority private key never lives
+     * in node configuration; only the operator produces these artifacts.
+     * Defaults are empty, i.e. credentials are absent and local-floor serving
+     * keeps its previous opt-in behaviour (source published without a
+     * manifest/QC).
+     */
+    private Serving serving = new Serving();
+
+    public Serving getServing() {
+        return serving;
+    }
+
+    public void setServing(Serving serving) {
+        this.serving = serving == null ? new Serving() : serving;
+    }
+
+    /** Operator-provided serving credential paths/sources (no private keys). */
+    public static class Serving {
+        /** Path to the signed canonical {@code ModuleSelectionManifest} bytes. */
+        private String manifestPath;
+        /** Path to the canonical snapshot QC bytes. */
+        private String qcPath;
+        /** Optional inline base64 signed manifest bytes (explicit wiring). */
+        private String manifestBase64;
+        /** Optional inline base64 snapshot QC bytes (explicit wiring). */
+        private String qcBase64;
+
+        public String getManifestPath() {
+            return manifestPath;
+        }
+
+        public void setManifestPath(String manifestPath) {
+            this.manifestPath = manifestPath;
+        }
+
+        public String getQcPath() {
+            return qcPath;
+        }
+
+        public void setQcPath(String qcPath) {
+            this.qcPath = qcPath;
+        }
+
+        public String getManifestBase64() {
+            return manifestBase64;
+        }
+
+        public void setManifestBase64(String manifestBase64) {
+            this.manifestBase64 = manifestBase64;
+        }
+
+        public String getQcBase64() {
+            return qcBase64;
+        }
+
+        public void setQcBase64(String qcBase64) {
+            this.qcBase64 = qcBase64;
+        }
+
+        /** True when any credential source has been configured. */
+        public boolean isConfigured() {
+            return hasText(manifestPath) || hasText(qcPath)
+                    || hasText(manifestBase64) || hasText(qcBase64);
+        }
+
+        @Override
+        public String toString() {
+            return "Serving [manifestPath=" + manifestPath + ", qcPath=" + qcPath
+                    + ", manifestInline=" + hasText(manifestBase64)
+                    + ", qcInline=" + hasText(qcBase64) + "]";
+        }
+
+        private static boolean hasText(String value) {
+            return value != null && !value.isBlank();
+        }
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -65,6 +146,7 @@ public class SnapshotRuntimeSettings {
     @Override
     public String toString() {
         return "SnapshotRuntimeSettings [enabled=" + enabled + ", recoverOnStartup="
-                + recoverOnStartup + ", localFloorAdvanceEnabled=" + localFloorAdvanceEnabled + "]";
+                + recoverOnStartup + ", localFloorAdvanceEnabled=" + localFloorAdvanceEnabled
+                + ", serving=" + serving + "]";
     }
 }

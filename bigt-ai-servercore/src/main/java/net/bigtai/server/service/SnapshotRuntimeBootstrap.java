@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 import jakarta.annotation.PreDestroy;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.SnapshotRuntimeCoordinator.RecoveryBinding;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
@@ -30,6 +31,8 @@ import net.bigtai.store.SnapfloorCoreJournal;
 import net.bigtai.store.SnapfloorState;
 import net.bigtai.store.SnapshotImportCoordinator;
 import net.bigtai.store.SnapshotImportStore;
+import net.bigtai.store.SnapshotRootCache;
+import net.bigtai.store.SnapshotRootCachePersistence;
 
 /**
  * Chain-agnostic startup/lifecycle wiring for the snapshot runtime
@@ -189,6 +192,7 @@ public class SnapshotRuntimeBootstrap {
             this.wired = true;
             keepStore = true;
             retainOwnedStore(coreStore);
+            warmPersistentRootCache(coreStore);
 
             boolean recovered = false;
             boolean advertised = false;
@@ -271,6 +275,37 @@ public class SnapshotRuntimeBootstrap {
             } catch (Exception ignore) {
                 // best effort
             }
+        }
+    }
+
+    /**
+     * Warms the shared {@link SnapshotRootCache} from its node-local
+     * persistent {@code settings} row when the snapshot runtime is actually
+     * enabled/wired. Failures are logged and never block startup; when
+     * {@code snapshot.enabled=false} this method is never reached.
+     */
+    private void warmPersistentRootCache(BlockStoreInterface coreStore) {
+        try {
+            NetworkParameters params = coreStore.getParams();
+            if (params == null) {
+                log.debug("snapshot root cache restore skipped: store has no network parameters");
+                return;
+            }
+            SnapshotRootCachePersistence persistence =
+                    new SnapshotRootCachePersistence(coreStore, params);
+            SnapshotRootCachePersistence.RestoreResult restored =
+                    SnapshotRootCache.shared().attachPersistence(persistence);
+            if (restored == null) {
+                return;
+            }
+            if (restored.cleared()) {
+                log.warn("snapshot root cache persisted bundle was cleared (corrupt={} wrongParams={})",
+                        !restored.wrongParams(), restored.wrongParams());
+            }
+            log.info("snapshot root cache warmed: bodies={} modules={} dropped={}",
+                    restored.bodyCount(), restored.modules().size(), restored.dropped());
+        } catch (RuntimeException e) {
+            log.warn("snapshot root cache restore failed; continuing memory-only: {}", e.toString());
         }
     }
 
@@ -482,6 +517,9 @@ public class SnapshotRuntimeBootstrap {
     public void shutdown() {
         BlockStoreInterface store = ownedCoreStore;
         ownedCoreStore = null;
+        if (store != null) {
+            SnapshotRootCache.shared().detachPersistence(store);
+        }
         if (store != null) {
             try {
                 store.close();

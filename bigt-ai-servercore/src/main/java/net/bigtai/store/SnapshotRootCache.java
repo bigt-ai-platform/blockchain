@@ -50,6 +50,32 @@ import net.bigtai.state.StateTree;
  * this is not an incremental authenticated tree over chain mutations.</li>
  * </ol>
  *
+ * <p><b>Persistence:</b> when a {@link SnapshotRootCachePersistence} is
+ * attached (startup wiring through {@link
+ * net.bigtai.server.service.SnapshotRuntimeBootstrap} once the snapshot
+ * runtime is enabled), finalized bodies keyed by the full cache key and the
+ * per-module SMT artifacts they reference are written to one bounded
+ * node-local {@code settings} row. They survive process restart: module
+ * artifacts restore into the in-memory module cache and the snapshot
+ * commitment path can answer an exact persisted key without recomputation.
+ * Only self-consistent finalized artifacts (finality complete, recomputed
+ * state root matching, key/context bindings matching) are persisted; the
+ * backing is fail-closed to corrupt/partial/wrong-parameter content and is
+ * invalidated on the same unconfirm/reorg boundaries as the in-memory entries.
+ * The backing is pure node-local acceleration: it is not consensus state, is
+ * not part of any state root/snapshot body and does not change the coverage
+ * manifest.</p>
+ *
+ * <p><b>Remaining gap:</b> leaf collection from the store
+ * ({@link SnapshotStateCollector}), lookback/validator module derivation,
+ * floor assembly and the full {@link SnapshotComputation.Result} are still
+ * recomputed per checkpoint after restart; full in-memory results are not
+ * reconstructed from persistence, and there is no mutation-incremental
+ * authenticated tree carried across checkpoints. The exact cross-restart
+ * reuse granularity is the content-addressed per-module root/chunk/manifest
+ * artifact (per module leaf set) and the finalized snapshot body/commitment
+ * (per exact checkpoint/context key).</p>
+ *
  * <p><b>Invalidation / dirty semantics:</b> cached results are only valid for
  * the chain state they were derived from. An unconfirm/state-change boundary
  * must call one of the {@code invalidate*} methods. Affected entries are
@@ -159,6 +185,7 @@ public final class SnapshotRootCache {
     private long totalBytes;
     private long moduleBytes;
     private long generation;
+    private volatile SnapshotRootCachePersistence persistence;
 
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
@@ -194,6 +221,47 @@ public final class SnapshotRootCache {
 
     public static SnapshotRootCache shared() {
         return SHARED;
+    }
+
+    /**
+     * Attaches a bounded persistent backing to this cache, restores validated
+     * persisted module artifacts into the in-memory module cache and keeps the
+     * persisted body/root entries available to the snapshot commitment fast
+     * path. Returns the restore outcome; a null argument detaches.
+     */
+    public synchronized SnapshotRootCachePersistence.RestoreResult attachPersistence(
+            SnapshotRootCachePersistence persistence) {
+        this.persistence = persistence;
+        if (persistence == null) {
+            return null;
+        }
+        SnapshotRootCachePersistence.RestoreResult restored = persistence.restore();
+        synchronized (lock) {
+            for (SnapshotRootCachePersistence.StoredModule sm : restored.modules()) {
+                ModuleKey key = new ModuleKey(sm.key().moduleName(), sm.key().version(),
+                        sm.key().leafSetDigest());
+                if (modules.containsKey(key)) {
+                    continue;
+                }
+                ModuleArtifact artifact = new ModuleArtifact(sm.module(), sm.chunks(),
+                        sm.manifests(), sm.bytes());
+                storeModuleArtifactLocked(key, artifact);
+            }
+        }
+        return restored;
+    }
+
+    /** Detaches the persistent backing when it is bound to {@code store} (or any when null). */
+    public synchronized void detachPersistence(BlockStoreInterface store) {
+        SnapshotRootCachePersistence current = persistence;
+        if (current != null && (store == null || current.store() == store)) {
+            persistence = null;
+        }
+    }
+
+    /** The attached persistent backing, or null when running memory-only. */
+    public SnapshotRootCachePersistence persistence() {
+        return persistence;
     }
 
     public int maxEntries() {
@@ -322,6 +390,17 @@ public final class SnapshotRootCache {
         }
         Key key = keyFor(params, checkpoint, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL)
                 .withSelection(chainlength, slot, epoch);
+        SnapshotRootCachePersistence persistent = persistence;
+        if (persistent != null) {
+            SnapshotRootCachePersistence.StoredBody stored = persistent.findBody(key);
+            if (stored != null) {
+                byte[] commitment = stored.body().snapshotCommitment();
+                if (commitment != null && commitment.length == 32 && !allZero(commitment)) {
+                    hits.incrementAndGet();
+                    return commitment;
+                }
+            }
+        }
         try {
             SnapshotComputation.Result result = getOrCompute(key,
                     () -> SnapshotComputation.compute(pg, params, checkpoint, 0L, genesisHash,
@@ -403,6 +482,7 @@ public final class SnapshotRootCache {
                             + entry.checkpoint() + " was invalidated while computing");
                 } else {
                     putEntryLocked(key, entry);
+                    persistBodyLocked(key, entry);
                 }
                 if (inFlight.get(key) == future) {
                     inFlight.remove(key);
@@ -620,6 +700,16 @@ public final class SnapshotRootCache {
                     fit.remove();
                 }
             }
+            SnapshotRootCachePersistence persistent = this.persistence;
+            if (persistent != null) {
+                switch (kind) {
+                    case ALL -> persistent.invalidateAll();
+                    case CHECKPOINT -> persistent.invalidateCheckpoint(checkpoint);
+                    case AT_OR_BELOW ->
+                            persistent.invalidateAtOrBelowChainlength(boundary);
+                    case FROM -> persistent.invalidateFromChainlength(boundary);
+                }
+            }
         }
     }
 
@@ -740,27 +830,132 @@ public final class SnapshotRootCache {
                 moduleHits.incrementAndGet();
                 return existing;
             }
-            if (artifact.bytes() <= maxModuleBytes) {
-                ModuleArtifact old = modules.put(key, artifact);
-                if (old != null) {
-                    moduleBytes -= old.bytes();
-                }
-                moduleBytes += artifact.bytes();
-                Iterator<Map.Entry<ModuleKey, ModuleArtifact>> it =
-                        modules.entrySet().iterator();
-                while (it.hasNext() && (modules.size() > maxModuleArtifacts
-                        || moduleBytes > maxModuleBytes)) {
-                    Map.Entry<ModuleKey, ModuleArtifact> eldest = it.next();
-                    if (eldest.getKey().equals(key) && modules.size() == 1
-                            && moduleBytes <= maxModuleBytes) {
-                        break;
-                    }
-                    moduleBytes -= eldest.getValue().bytes();
-                    it.remove();
-                }
-            }
+            storeModuleArtifactLocked(key, artifact);
         }
         return artifact;
+    }
+
+    private void storeModuleArtifactLocked(ModuleKey key, ModuleArtifact artifact) {
+        if (artifact.bytes() > maxModuleBytes) {
+            return;
+        }
+        ModuleArtifact old = modules.put(key, artifact);
+        if (old != null) {
+            moduleBytes -= old.bytes();
+        }
+        moduleBytes += artifact.bytes();
+        Iterator<Map.Entry<ModuleKey, ModuleArtifact>> it = modules.entrySet().iterator();
+        while (it.hasNext() && (modules.size() > maxModuleArtifacts
+                || moduleBytes > maxModuleBytes)) {
+            Map.Entry<ModuleKey, ModuleArtifact> eldest = it.next();
+            if (eldest.getKey().equals(key) && modules.size() == 1
+                    && moduleBytes <= maxModuleBytes) {
+                break;
+            }
+            moduleBytes -= eldest.getValue().bytes();
+            it.remove();
+        }
+        if (moduleBytes < 0) {
+            moduleBytes = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Persistent body entries
+    // ------------------------------------------------------------------
+
+    /**
+     * Persists a finalized, self-consistent body and the per-module SMT
+     * artifacts it references. Called under {@code lock} after the in-memory
+     * entry was accepted (not dirty, within cache bounds). Failures never
+     * affect the in-memory cache.
+     */
+    private void persistBodyLocked(Key key, Entry entry) {
+        SnapshotRootCachePersistence persistent = persistence;
+        if (persistent == null || entry == null || entries.get(key) != entry) {
+            return;
+        }
+        SnapshotComputation.Result result = entry.result();
+        if (result == null || !result.finalityComplete() || result.body() == null
+                || result.body().body() == null) {
+            return;
+        }
+        SnapshotBody.Body body = result.body().body();
+        if (!bodyMatchesKey(body, key)
+                || body.checkpointChainlength() != entry.chainlength()
+                || body.checkpointSlot() != entry.slot()
+                || body.checkpointEpoch() != entry.epoch()) {
+            return;
+        }
+        try {
+            List<SnapshotRootCachePersistence.StoredModule> moduleRecords = new ArrayList<>();
+            Map<String, List<StateTree.Chunk>> chunksByModule = result.body().chunks();
+            Map<String, List<StateTree.ManifestEntry>> manifestsByModule =
+                    result.body().manifests();
+            for (Map.Entry<String, SnapshotBody.Module> e : body.modules().entrySet()) {
+                String moduleName = e.getKey();
+                SnapshotBody.Module module = e.getValue();
+                List<StateTree.Chunk> chunks = chunksByModule == null ? null
+                        : chunksByModule.get(moduleName);
+                List<StateTree.ManifestEntry> manifests = manifestsByModule == null ? null
+                        : manifestsByModule.get(moduleName);
+                if (chunks == null || manifests == null) {
+                    return;
+                }
+                String leafSetDigest = leafSetDigestFromChunks(moduleName, module.version(),
+                        chunks);
+                if (leafSetDigest == null) {
+                    return;
+                }
+                long bytes = 256L + chunks.size() * 128L + manifests.size() * 128L;
+                for (StateTree.Chunk chunk : chunks) {
+                    bytes += chunk.bytes().length;
+                }
+                moduleRecords.add(new SnapshotRootCachePersistence.StoredModule(
+                        new SnapshotRootCachePersistence.ModuleKey(moduleName, module.version(),
+                                leafSetDigest),
+                        module, chunks, manifests, bytes));
+            }
+            persistent.saveBody(key, body, moduleRecords);
+        } catch (RuntimeException e) {
+            // Persistence is node-local acceleration only; never fail a compute.
+        }
+    }
+
+    /** True when the decoded body is self-consistent with the cache key. */
+    static boolean bodyMatchesKey(SnapshotBody.Body body, Key key) {
+        if (body == null || key == null) {
+            return false;
+        }
+        if (body.chainId() == null || !body.chainId().equals(key.chainId())) {
+            return false;
+        }
+        if (body.ruleVersion() != key.snapshotRuleVersion()) {
+            return false;
+        }
+        if (!hex(body.parametersDigest()).equalsIgnoreCase(key.parametersDigest())) {
+            return false;
+        }
+        if (!hex(body.checkpointHash()).equalsIgnoreCase(key.checkpoint())) {
+            return false;
+        }
+        if (!hex(body.genesisHash()).equalsIgnoreCase(key.genesisHash())) {
+            return false;
+        }
+        if (body.eraId() != key.eraId()) {
+            return false;
+        }
+        if (key.floorSource() != SnapshotFloor.FLOOR_SOURCE_LOCAL
+                && key.floorSource() != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
+            return false;
+        }
+        if (key.chainlength() >= 0 && key.chainlength() != body.checkpointChainlength()) {
+            return false;
+        }
+        if (key.slot() >= 0 && key.slot() != body.checkpointSlot()) {
+            return false;
+        }
+        return key.epoch() < 0 || key.epoch() == body.checkpointEpoch();
     }
 
     private static String leafSetDigest(String moduleName, int version,
@@ -769,6 +964,47 @@ public final class SnapshotRootCache {
         for (StateTree.Leaf leaf : leaves) {
             records.add(leaf.encodeRecord());
         }
+        return leafSetDigestFromEncodedRecords(moduleName, version, records);
+    }
+
+    /** Canonical leaf-set digest derived directly from persisted chunk bytes. */
+    static String leafSetDigestFromChunks(String moduleName, int version,
+            List<StateTree.Chunk> chunks) {
+        if (moduleName == null || moduleName.isEmpty() || version < 1 || chunks == null) {
+            return null;
+        }
+        List<byte[]> records = new ArrayList<>();
+        try {
+            for (StateTree.Chunk chunk : chunks) {
+                if (chunk == null || chunk.bytes() == null) {
+                    return null;
+                }
+                StateCodec.Reader r = new StateCodec.Reader(chunk.bytes());
+                while (r.remaining() > 0) {
+                    long kmLen = r.u32();
+                    if (kmLen > StateTree.MAX_KEY_MATERIAL_BYTES || kmLen > r.remaining()) {
+                        return null;
+                    }
+                    byte[] km = r.raw((int) kmLen);
+                    long valueLen = r.u32();
+                    if (valueLen > r.remaining()) {
+                        return null;
+                    }
+                    byte[] value = r.raw((int) valueLen);
+                    records.add(StateTree.encodeLeafRecord(km, value));
+                }
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return leafSetDigestFromEncodedRecords(moduleName, version, records);
+    }
+
+    /** Digest over canonical leaf records; package-visible for persistence validation. */
+    static String leafSetDigestFromEncodedRecords(String moduleName, int version,
+            List<byte[]> recordsIn) {
+        List<byte[]> records = new ArrayList<>(recordsIn.size());
+        records.addAll(recordsIn);
         records.sort(StateCodec::compareUnsigned);
         MessageDigest md;
         try {

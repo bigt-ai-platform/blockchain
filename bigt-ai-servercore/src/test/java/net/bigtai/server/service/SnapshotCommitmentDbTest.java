@@ -33,6 +33,7 @@ import net.bigtai.core.BlockType;
 import net.bigtai.crypto.pq.BcPQSignatureProvider;
 import net.bigtai.crypto.pq.PQConstants;
 import net.bigtai.crypto.pq.PQSignatureProvider;
+import net.bigtai.core.PQKey;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.core.SlotData;
@@ -347,6 +348,158 @@ class SnapshotCommitmentDbTest {
                 "cleanup of local/side residue must not change the canonical commitment");
     }
 
+    /**
+     * R18/R21 coverage for the {@code stake_deposits} Include table: an
+     * on-ancestry row with a non-null owner block is canonicalized and
+     * included (and mutation-sensitive), while off-ancestry/null-blockhash
+     * rows are excluded and raw lifecycle flags are ignored.
+     */
+    @Test
+    void realPostgresOnAncestryStakeDepositsIncludedAndOffAncestryExcluded() throws Exception {
+        Block checkpoint = beads.get(16L);
+        long checkpointChainlength = 16L;
+        long checkpointSlot = 16L;
+        long checkpointEpoch = 2L;
+        Sha256Hash checkpointHash = checkpoint.getHash();
+        byte[] genesisHash = genesis.getHash().getBytes();
+        long stakeConfirmPosition = 10L;
+
+        // Baseline: only the null-blockhash bootstrap validator row exists, so
+        // stake_deposits contributes nothing to the commitment.
+        byte[] baseline = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertArrayEquals(baseline,
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeB, params,
+                        checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch),
+                "baseline stores must agree");
+        SnapshotComputation.Result baselineIndependent = SnapshotComputation.compute(storeA,
+                params, checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertEquals(0L,
+                baselineIndependent.collected().rowCounts().getOrDefault("stake_deposits", 0L),
+                "null-blockhash stake_deposits row must be excluded");
+
+        // Deterministic STAKE block confirmed at position 10 on the reward
+        // ancestry of checkpoint C (chainlength 16).
+        PQKey depositor = PQKey.fromMLDSA(fill32(0x55));
+        Block stake = BranchFactTestSupport.stakeBlock(params, genesis, depositor,
+                StakeService.MIN_STAKE, 5L);
+        byte[] stakePubkey = depositor.getPubKey();
+        byte[] stakeCreds = depositor.getPubKeyHash();
+        Sha256Hash stakeTxHash = stake.getTransactions().get(0).getHash();
+
+        for (PostgreSQLFullBlockStore store : List.of(storeA, storeB)) {
+            store.put(stake);
+            store.updateBlockEvaluationChainlength(stake.getHash(), stakeConfirmPosition);
+            store.updateBlockEvaluationConfirmed(stake.getHash(), true);
+            addConfirmedStakeToFolds(store, stake, stakeConfirmPosition, 16L, 17L, 24L);
+        }
+
+        // Blob with required schema columns and deliberately non-canonical raw
+        // lifecycle flags: the collector derives canonical lifecycle/randao
+        // from the ancestry generation and ignores the raw mutable flags.
+        StakeRecord included = new StakeRecord(stakePubkey, StakeService.MIN_STAKE, stakeCreds);
+        included.setBlockHash(stake.getHash());
+        included.setTxHash(stakeTxHash);
+        included.setActivatedEpoch(999L);
+        included.setSlashed(true);
+        included.setExiting(true);
+        included.setWithdrawableEpoch(999L);
+        included.setRefundLock(false);
+        included.setRandaoCommitment(fill32(0x61));
+        storeA.saveStakeDeposit(included);
+        storeB.saveStakeDeposit(included);
+
+        byte[] withStakeA1 = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        byte[] withStakeA2 = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        byte[] withStakeB = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeB, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertNotNull(withStakeA1);
+        assertEquals(32, withStakeA1.length);
+        assertFalse(allZero(withStakeA1));
+        assertArrayEquals(withStakeA1, withStakeA2, "on-ancestry row must be deterministic");
+        assertArrayEquals(withStakeA1, withStakeB,
+                "independent stores must agree on the on-ancestry stake_deposits row");
+        assertFalse(Arrays.equals(baseline, withStakeA1),
+                "an on-ancestry included stake_deposits row must change the commitment");
+
+        SnapshotComputation.Result independent = SnapshotComputation.compute(storeA, params,
+                checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertEquals(1L, independent.collected().rowCounts().getOrDefault("stake_deposits", 0L),
+                "exactly the on-ancestry row must be included: "
+                        + independent.collected().rowCounts());
+        assertTrue(independent.collected().deferred().stream()
+                        .noneMatch(d -> d.contains("stake_deposits")),
+                "on-ancestry stake_deposits must not defer: "
+                        + independent.collected().deferred());
+        assertArrayEquals(independent.body().body().snapshotCommitment(), withStakeA1,
+                "provider must equal independent computation with stake_deposits");
+
+        // Mutation sensitivity: changing an included canonical column changes
+        // the commitment; the untouched store B stays at the baseline value.
+        updateStakeAmount(connA, stakePubkey, StakeService.MIN_STAKE.longValue() + 1L);
+        byte[] mutated = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertFalse(Arrays.equals(withStakeA1, mutated),
+                "mutating an included stake_deposits column must change the commitment");
+        assertArrayEquals(withStakeA1,
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeB, params,
+                        checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch),
+                "store B must remain at the on-ancestry baseline commitment");
+        updateStakeAmount(connA, stakePubkey, StakeService.MIN_STAKE.longValue());
+        assertArrayEquals(withStakeA1,
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA, params,
+                        checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch),
+                "restoring the included stake_deposits column must restore the commitment");
+
+        // Canonicalization: raw lifecycle flags are overridden from ancestry
+        // (R18/A.6), so toggling them must not change the commitment.
+        try (PreparedStatement ps = connA.prepareStatement(
+                "UPDATE stake_deposits SET activated_epoch = -1, slashed = false,"
+                        + " exiting = false, withdrawable_epoch = -1, refund_lock = true"
+                        + " WHERE pubkey = ?")) {
+            ps.setBytes(1, stakePubkey);
+            ps.executeUpdate();
+        }
+        assertArrayEquals(withStakeA1,
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA, params,
+                        checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch),
+                "raw stake_deposits lifecycle flags must be canonicalized from ancestry");
+
+        // Off-ancestry control row (non-null blockhash not on ancestry(C))
+        // must be excluded: adding it and mutating it leaves the commitment and
+        // included row count unchanged.
+        byte[] offPubkey = fill32(0x72);
+        StakeRecord offAncestry = new StakeRecord(offPubkey, StakeService.MIN_STAKE, fill32(0x73));
+        offAncestry.setBlockHash(Sha256Hash.wrap(fill32(0x71)));
+        offAncestry.setTxHash(Sha256Hash.wrap(fill32(0x74)));
+        offAncestry.setActivatedEpoch(-1L);
+        offAncestry.setRandaoCommitment(fill32(0x75));
+        storeA.saveStakeDeposit(offAncestry);
+        byte[] withOffAncestry = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertArrayEquals(withStakeA1, withOffAncestry,
+                "off-ancestry stake_deposits row must be excluded");
+        SnapshotComputation.Result offIndependent = SnapshotComputation.compute(storeA, params,
+                checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertEquals(1L,
+                offIndependent.collected().rowCounts().getOrDefault("stake_deposits", 0L),
+                "only the on-ancestry row may be counted: "
+                        + offIndependent.collected().rowCounts());
+        updateStakeAmount(connA, offPubkey, StakeService.MIN_STAKE.longValue() + 5L);
+        assertArrayEquals(withStakeA1,
+                SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(storeA, params,
+                        checkpointHash, checkpointChainlength, checkpointSlot, checkpointEpoch),
+                "mutating an excluded off-ancestry row must not change the commitment");
+    }
+
     // ------------------------------------------------------------------
     // Populated module-table fixture (test-only copy of L1 store DDL)
     // ------------------------------------------------------------------
@@ -639,6 +792,16 @@ class SnapshotCommitmentDbTest {
         }
     }
 
+    private static void updateStakeAmount(Connection conn, byte[] pubkey, long amount)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE stake_deposits SET amount = ? WHERE pubkey = ?")) {
+            ps.setLong(1, amount);
+            ps.setBytes(2, pubkey);
+            ps.executeUpdate();
+        }
+    }
+
     private static void insertPosState(Connection conn, String service, String key,
             byte[] value) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
@@ -735,6 +898,53 @@ class SnapshotCommitmentDbTest {
         store.savePosState("ancckpt",
                 "fold_" + Utils.HEX.encode(beacon.getHash().getBytes()),
                 sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Adds a confirmed non-beacon C| row to the durable ancestry checkpoint
+     * folds at the requested chainlengths (idempotent). The fold is the R21
+     * proof that the owner block is on the reward ancestry of C.
+     */
+    private void addConfirmedStakeToFolds(PostgreSQLFullBlockStore store, Block stake,
+            long confirmPosition, long... foldChainlengths) throws Exception {
+        String stakeHash = stake.getHash().toString();
+        String confirmingBeacon = beads.get(confirmPosition).getHash().toString();
+        String confirmedRow = "C|" + stakeHash + "|" + confirmPosition + "|" + confirmingBeacon + "\n";
+        StakeRecord record = StakeService.stakeRecordFromBlock(stake, store, params);
+        assertNotNull(record, "stake fixture must derive a stake record");
+        long evaluationEpoch = StakeService.evaluationEpoch(stake, store,
+                params.getSlotsPerEpoch());
+        String eventRow = "E|" + confirmPosition + "|" + stakeHash + "|S|"
+                + Utils.HEX.encode(record.getPubkey()) + "|" + record.getAmount() + "|"
+                + (record.getWithdrawalCredentials() == null ? "-"
+                        : Utils.HEX.encode(record.getWithdrawalCredentials())) + "|"
+                + record.getTxHash() + "|" + record.getActivatedEpoch() + "|"
+                + evaluationEpoch + "|" + confirmingBeacon + "|0|1\n";
+        for (long foldChainlength : foldChainlengths) {
+            Block foldBeacon = beads.get(foldChainlength);
+            String key = "fold_" + Utils.HEX.encode(foldBeacon.getHash().getBytes());
+            byte[] raw = store.getPosState("ancckpt", key);
+            assertNotNull(raw, "checkpoint fold missing at chainlength " + foldChainlength);
+            String text = new String(raw, StandardCharsets.UTF_8);
+            boolean changed = false;
+            if (!text.contains(confirmedRow)) {
+                if (!text.endsWith("\n")) {
+                    text += "\n";
+                }
+                text += confirmedRow;
+                changed = true;
+            }
+            if (!text.contains(eventRow)) {
+                if (!text.endsWith("\n")) {
+                    text += "\n";
+                }
+                text += eventRow;
+                changed = true;
+            }
+            if (changed) {
+                store.savePosState("ancckpt", key, text.getBytes(StandardCharsets.UTF_8));
+            }
+        }
     }
 
     /**

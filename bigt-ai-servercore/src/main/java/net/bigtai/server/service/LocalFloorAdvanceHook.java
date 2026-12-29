@@ -113,6 +113,9 @@ public class LocalFloorAdvanceHook {
     @Autowired(required = false)
     private SnapshotVoteCollector voteCollector;
 
+    @Autowired(required = false)
+    private SnapshotServingCredentials servingCredentials;
+
     /** Explicit advancer seam (tests/modules); null uses LocalFloorService. */
     volatile Advancer advancer;
 
@@ -124,18 +127,28 @@ public class LocalFloorAdvanceHook {
     /** Explicit wiring seam for tests and non-Spring callers. */
     void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
             KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer) {
-        configure(settings, networkParameters, floorOffsetTracker, advancer, null);
+        configure(settings, networkParameters, floorOffsetTracker, advancer, null, null);
     }
 
     /** Explicit wiring seam including a serving registrar for tests/modules. */
     void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
             KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer,
             ServingRegistrar servingRegistrar) {
+        configure(settings, networkParameters, floorOffsetTracker, advancer, servingRegistrar,
+                null);
+    }
+
+    /** Explicit wiring seam including a serving credentials provider for tests/modules. */
+    void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
+            KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer,
+            ServingRegistrar servingRegistrar,
+            SnapshotServingCredentials servingCredentials) {
         this.settings = settings;
         this.networkParameters = networkParameters;
         this.floorOffsetTracker = floorOffsetTracker;
         this.advancer = advancer;
         this.servingRegistrar = servingRegistrar;
+        this.servingCredentials = servingCredentials;
         this.snapshotRuntimeService = null;
         this.voteCollector = null;
         this.lastAdvancedCheckpoint = null;
@@ -191,9 +204,13 @@ public class LocalFloorAdvanceHook {
             } else if (!isServingEnabled()) {
                 registrationNote = "snapshot runtime serving disabled (snapshot.enabled=false)";
             } else {
-                servingRegistered = registerServingSource(advanced.computation(), null);
+                ServingRegistration registration =
+                        registerServingSourceDetailed(advanced.computation(), null);
+                servingRegistered = registration.registered();
                 if (!servingRegistered) {
-                    registrationNote = "snapshot serving registration not active or refused";
+                    registrationNote = registration.reason() != null
+                            ? registration.reason()
+                            : "snapshot serving registration not active or refused";
                 }
             }
             log.info("local floor advanced at finalized epoch {} checkpoint {} (cl {})",
@@ -230,21 +247,51 @@ public class LocalFloorAdvanceHook {
      */
     public boolean registerServingSource(SnapshotComputation.Result result,
             SnapshotVoteCollector votes) {
+        return registerServingSourceDetailed(result, votes).registered();
+    }
+
+    private record ServingRegistration(boolean registered, String reason) {
+    }
+
+    private ServingRegistration registerServingSourceDetailed(SnapshotComputation.Result result,
+            SnapshotVoteCollector votes) {
         if (result == null) {
-            return false;
+            return new ServingRegistration(false, "computed snapshot result unavailable");
+        }
+        byte[] manifestBytes = null;
+        byte[] qcBytes = null;
+        SnapshotServingCredentials credentials = this.servingCredentials;
+        if (credentials != null) {
+            SnapshotServingCredentials.Resolution resolution = credentials.resolve(result);
+            switch (resolution.status()) {
+                case ABSENT -> log.info("snapshot serving credentials not configured;"
+                        + " publishing source without manifest/QC: {}", resolution.reason());
+                case VALID -> {
+                    manifestBytes = resolution.manifestBytes();
+                    qcBytes = resolution.qcBytes();
+                }
+                case REFUSED -> {
+                    log.warn("snapshot serving registration refused: serving credentials"
+                            + " rejected ({})", resolution.reason());
+                    return new ServingRegistration(false,
+                            "snapshot serving credentials refused: " + resolution.reason());
+                }
+                default -> throw new IllegalStateException("unexpected credential status");
+            }
         }
         SnapshotServingSource source;
         try {
-            source = SnapshotServingSource.fromComputation(result, null, null);
+            source = SnapshotServingSource.fromComputation(result, manifestBytes, qcBytes);
         } catch (RuntimeException e) {
             log.warn("snapshot serving source build failed after local floor advance: {}",
                     e.toString());
-            return false;
+            return new ServingRegistration(false,
+                    "snapshot serving source build failed: " + e.toString());
         }
         ServingRegistrar registrar = effectiveServingRegistrar();
         if (registrar == null) {
             log.debug("snapshot serving registrar unavailable; local floor remains committed");
-            return false;
+            return new ServingRegistration(false, "snapshot serving registrar unavailable");
         }
         try {
             SnapshotVoteCollector effectiveVotes = votes != null ? votes : voteCollector;
@@ -252,16 +299,19 @@ public class LocalFloorAdvanceHook {
             if (!registered) {
                 log.warn("snapshot serving registration refused (readiness/store mismatch);"
                         + " local floor remains committed");
+                return new ServingRegistration(false,
+                        "snapshot serving registration refused (readiness/store mismatch)");
             } else {
                 log.info("snapshot serving source registered for checkpoint {} (cl {})",
                         Sha256Hash.wrap(source.body().checkpointHash()),
                         source.body().checkpointChainlength());
             }
-            return registered;
+            return new ServingRegistration(true, null);
         } catch (Exception e) {
             log.warn("snapshot serving registration failed (local floor remains committed): {}",
                     e.toString());
-            return false;
+            return new ServingRegistration(false,
+                    "snapshot serving registration failed: " + e.toString());
         }
     }
 
