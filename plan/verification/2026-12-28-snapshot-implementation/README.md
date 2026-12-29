@@ -707,6 +707,55 @@ performed.
   classes, all 8 modules SUCCESS; log
   `/goal-home/.jcode/scratch/mvn-verify-final15.log`).
 
+### Follow-up: floor-baseline `pos_state` services and vault release (commit `63109763a`)
+
+- **Floor-baseline `pos_state` service references (High):**
+  `ServiceDecision` now distinguishes `FLOOR` (verified floor baseline) and
+  `POST_FLOOR` (proven transition from a reference on retained ancestry above
+  the floor). `serviceDecisionFromOwner` maps `FLOOR_BASELINE` to `FLOOR`
+  instead of `DEFER`; `combine` yields `POST_FLOOR` when one owner is
+  floor-baseline and another is above the floor; `toRowDecision` routes
+  `FLOOR` through `processPosState`/`floorCheck` and `POST_FLOOR` to
+  `INCLUDE`. `brfact`, `postx`, `slotmap`, `bridge_confirm`, `refout`,
+  `stakeact`/`stakeconf`, `ownerHashRow`/`ordersettle`/`pospreimg`,
+  `posvalidators`, `pos` and the leak/withdraw paths preserve the canonical
+  key/value bytes and keep `DEFER` only for genuinely unknown ancestry.
+  `brfact`, `slotmap`, `bondrel_` and block-keyed leak rows use
+  `chainlengthForBlock` so an in-window floor baseline reaches floor
+  membership instead of requiring a retained header; `posvalidators` returns
+  `FLOOR` before deriving the epoch boundary; explicit boundary/freeze leak
+  references resolve floor membership before canonical leak derivation; and
+  withdraw release epochs distinguish on-ancestry, floor-baseline and
+  deferred `relb_` markers so `rel_` rows resolve through floor membership or
+  an above-floor release transition.
+- **Post-floor vault release (High):** `VaultReleaseIndex` records releases
+  proven on retained ancestry above the verified floor
+  (`releasedAboveFloorRefs`). `vaultPredicate` now includes a floor-baseline
+  vault row with an above-floor `VaultReleaseInfo` as a `spent=true`
+  post-floor transition (`INCLUDE`) instead of routing it through
+  `floorCheck` against the stale at-floor `spent=false` image; pre-floor
+  releases still preserve the stored baseline flag and pass through
+  `floorCheck`.
+- **Tests:** `SnapshotStateCollectorTest` gains a combined floor test covering
+  `brfact`, `postx` (floor baseline, above-floor marker and mixed
+  floor+above transition), `slotmap`, `bridge_confirm`, leak boundary rows and
+  every withdraw prefix for floor-baseline, above-floor and absent floor
+  leaves. `SnapshotStateCollectorCanonicalTest` gains a floor-baseline vault
+  leaf `spent=false` plus an above-floor `VaultReleaseInfo` block test.
+- Targeted evidence: `SnapshotStateCollectorTest` (15 tests, 0 failures),
+  `SnapshotStateCollectorCanonicalTest` (28 tests, 0 failures), `mvn -q
+  -DskipTests package` (exit 0), `helper/check-layer-deps.sh` (OK). Full
+  `mvn -B verify` on committed tree `63109763a` ran twice: both runs passed
+  `bigt-ai`, `bigt-ai-core`, `bigt-ai-servercore`, `bigt-ai-bridge`,
+  `layer0-server`, `l1-order-server` and `l1-payment-server`, and both failed
+  only on the pre-existing `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey`
+  NPE under full-build load (`contactInfo1` null before the async userdata
+  save settles). The isolated test and the standalone
+  `mvn -B verify -rf :l1-social-server` after `mvn -q -DskipTests install`
+  pass all 66 `l1-social-server` tests. Logs: `logs/mvn-verify-final16.log`,
+  `logs/mvn-verify-final17.log`,
+  `logs/mvn-verify-final17-social-resume.log`.
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -737,7 +786,14 @@ test classes) with the targeted PostgreSQL-backed sync/collector/codec checks
 also passing. The floor-baseline secondary-reference follow-up commit
 `2a576d0d3` ran cleanly in one full `mvn -B verify` (37:23 min, 795 unique
 test classes) with the collector, canonical, snapshot sync and PostgreSQL
-parity tests also passing.
+parity tests also passing. The floor-baseline `pos_state`/vault follow-up
+`63109763a` ran the full `mvn -B verify` twice (36:45 min and 36:54 min):
+all modules through `l1-payment-server` passed in both, and both stopped only
+at the pre-existing `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey`
+NPE under full-build load; the isolated test and standalone
+`l1-social-server` verify pass 66/66 (logs
+`logs/mvn-verify-final16.log`, `logs/mvn-verify-final17.log`,
+`logs/mvn-verify-final17-social-resume.log`).
 
 | Command | Result |
 |---|---|
@@ -791,6 +847,7 @@ parity tests also passing.
 | `helper/check-layer-deps.sh` (floor-baseline follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -q -DskipTests package` (floor-baseline follow-up) | exit 0 |
 | `mvn -B verify` (commit `2a576d0d3`, floor-baseline follow-up) | exit 0, `BUILD SUCCESS`, 37:23 min, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/goal-home/.jcode/scratch/mvn-verify-final15.log`) |
+| `mvn -B verify` (commit `63109763a`, floor-baseline `pos_state`/vault follow-up) | two full runs: all modules through `l1-payment-server` SUCCESS, both STOP at pre-existing `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey` NPE under full-build load; isolated test and `-rf :l1-social-server` standalone verify pass 66/66 (logs `logs/mvn-verify-final16.log`, `logs/mvn-verify-final17.log`, `logs/mvn-verify-final17-social-resume.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
