@@ -517,6 +517,46 @@ performed.
 | `mvn -B -pl l1-order-server -am test -Dtest='L1SharedSnapshotRuntimeStoreProviderTest,OrderOmittedReferenceSummaryTest,OrderMatchStoreFactoryTest'` | exit 0, 9 tests, 0 failures |
 | `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
 
+### Follow-up: generic A.8 table-domain snapshot import writers
+
+- `PostgreSQLSnapshotImportStore.swapStaged` previously handled only
+  `pos_state:<service>` domains and failed closed on every table domain, so a
+  real snapshot import could not apply table rows. New
+  `SnapshotTableDomainWriter` strictly decodes canonical A.8 table-domain
+  staged rows using `CoverageEntries`/`StateRows` metadata and applies
+  delete/replace/insert operations inside the same swap transaction. Supported
+  Include/Mixed table domains cover all 26 non-container entries (`anchor`,
+  `blocks`, `contractevent`, `contracteventcancel`, `contractresult`,
+  `evm_receipt`, `matching`, `multisign`, `multisignaddress`, `ordercancel`,
+  `orderresult`, `orders`, `outputs`, `outputsmulti`, `paymultisign`,
+  `paymultisignaddress`, `security_entitlement`, `security_snapshot`,
+  `spend_index`, `stake_bond_burns`, `stake_bonds`, `stake_deposits`, `tokens`,
+  `txreward`, `userdata`, `vault`).
+- Fail-closed decoding rejects unknown domains, absent live tables, unaccounted
+  physical columns, trailing bytes, malformed/non-canonical UTF-8 text,
+  non-canonical decimal/BigInteger encodings, bad nullable presence tags,
+  malformed keys, malformed `ROW_HASH` key/value pairs and duplicate decoded
+  keys; the whole swap pre-validates every domain before any live mutation and
+  writes the apply marker only after all replacements succeed. `ROW_HASH`
+  tables (`matching`, `multisignaddress`, `paymultisignaddress`, `userdata`)
+  are handled explicitly; serial `id` columns are omitted only when the DB has
+  a default/identity; `stake_deposits.pubkey_md5` is derived canonically.
+- Excluded-column rules are explicit and justified (no consensus state
+  invented): `confirmed = true` for the confirmed-flag tables, `blocks.block =
+  empty` (pruned-body marker)/`solid = 2`/`chainlengthlastupdate = 0`/
+  `inserttime = 0`, `outputs.spendpending = false` with null pending fields,
+  `evm_receipt.inserttime`/`orderresult.inserttime`/`security_snapshot.createdtime`
+  = 0, and serial ids omitted. Any NOT NULL excluded column with no justified
+  rule fails closed. `snapshot_staging`/`snapshot_apply_state` and
+  `pos_state:` behavior are unchanged.
+- Tests: `SnapshotImportTableSwapDbTest` 6/6 passed (real PostgreSQL swap of
+  `blocks`, `outputs`, `orders`, `contractevent`, `userdata`, `stake_deposits`
+  and `pos_state:demo`; idempotent rerun; unknown domain, trailing bytes,
+  non-canonical BIGINT, bad ROW_HASH key and extra NOT NULL column fail with
+  sentinels and marker unchanged). Targeted import/collector suite: 60 tests,
+  0 failures. `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore`
+  passed; `helper/check-layer-deps.sh` OK.
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -531,7 +571,9 @@ hash-lottery flake (its 64-candidate search can miss a very low marker; it
 passed 6/6 on immediate rerun), and the resumed
 `mvn -B verify -rf :layer0-server` passed all remaining modules. The latest
 full verify (signed serving credentials, persisted root cache and L1 store
-provider) ran cleanly in one run on code commit `76a781181`.
+provider) ran cleanly in one run on code commit `76a781181`; the generic
+table-domain import-writer follow-up ran cleanly in one run on code commit
+`103365fc8`.
 
 | Command | Result |
 |---|---|
@@ -571,6 +613,7 @@ provider) ran cleanly in one run on code commit `76a781181`.
 | `mvn -B verify` (commit `2a19f0759`, first full run) | exit 1 at `layer0-server`: core/servercore/bridge modules SUCCESS, 1 failure in pre-existing `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` (64-candidate hash-lottery flake: 64 siblings built, no lower hash found; unrelated to snapshot changes); immediate targeted rerun `-pl layer0-server -Dtest=ParallelBranchReconcileTest` passed 6/6 |
 | `mvn -B verify -rf :layer0-server` (commit `2a19f0759`, resumed) | exit 0, `BUILD SUCCESS`, 20:18 min, `layer0-server`/`l1-order-server`/`l1-payment-server`/`l1-social-server` all SUCCESS; combined with the first run all 8 modules passed on the same code commit, 786 unique test classes (see `mvn-verify.exit`; logs: `/tmp/jcui/mvn-verify-final7.log`, `/tmp/jcui/mvn-verify-final7b.log`) |
 | `mvn -B verify` (commit `76a781181`) | exit 0, `BUILD SUCCESS`, 41:17 min, 790 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final8.log`) |
+| `mvn -B verify` (commit `103365fc8`) | exit 0, `BUILD SUCCESS`, 35:08 min, 791 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final9.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -627,10 +670,10 @@ verified by this evidence:
    `LocalFloorAdvanceHook`, and startup serving-source rebuild via
    `SnapshotServingSourceRebuilder`; L1 has a single-store
    `L1SharedSnapshotRuntimeStoreProvider` (correct for the current
-   single-database topology) and operator-signed serving credentials can be
-   attached, but multi-DB module splitting, L1 table-domain
-   `LiveDomainWriter` registrations and live end-to-end PostgreSQL/P2P
-   serving/import wiring remain incomplete.
+   single-database topology), generic A.8 table-domain swap writers and
+   operator-signed serving credentials can be attached, but multi-DB module
+   splitting, live end-to-end PostgreSQL/P2P serving/import drills and an
+   actual fresh-genesis snapshot sync run remain incomplete.
 3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
    node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
    startup bootstrap reset/refusal, and handler/retry observation are

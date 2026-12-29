@@ -1,16 +1,17 @@
 command: mvn -B verify
-commit: 76a781181 (working tree: evidence README/operator-handover/mvn-verify.exit only)
-started: 2026-12-29T11:27:00Z
-finished: 2026-12-29T12:08:17Z
-duration: 41:17 min
+commit: 103365fc8 (working tree: evidence README/mvn-verify.exit only)
+started: 2026-12-29T12:25:43Z
+finished: 2026-12-29T13:00:51Z
+duration: 35:08 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
   l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
-test classes run: 790
-log: /tmp/jcui/mvn-verify-final8.log
+test classes run: 791
+log: /tmp/jcui/mvn-verify-final9.log
 
 prior full runs:
+- 76a781181: exit 0, BUILD SUCCESS, 41:17 min, 790 test classes (log /tmp/jcui/mvn-verify-final8.log)
 - 2a19f0759: two-part exit 0 (first run exit 1 on pre-existing ParallelBranchReconcileTest 64-candidate hash-lottery flake; immediate rerun 6/6 passed; resumed -rf :layer0-server exit 0), 20:18 resumed, 786 unique test classes (logs /tmp/jcui/mvn-verify-final7.log, /tmp/jcui/mvn-verify-final7b.log)
 - f9885c130: exit 0, BUILD SUCCESS, 34:17 min, 783 test classes (log /tmp/jcui/mvn-verify-final6.log)
 - dfe91d5f9: exit 0, BUILD SUCCESS, 33:55 min, 781 test classes (log /tmp/mvn-verify-final5.log)
