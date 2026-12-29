@@ -161,21 +161,45 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
         byte[] checkpoint = requireHash32(checkpointHash, "checkpointHash");
         inTransaction(connection -> {
             List<StagedRow> staged = readStagedInTransaction(connection, sid);
-            Map<String, List<StagedRow>> byDomain = new LinkedHashMap<>();
+            Map<String, List<StagedRow>> byDomain = new TreeMap<>(
+                    PostgreSQLSnapshotImportStore::compareUtf8);
             for (StagedRow row : staged) {
                 byDomain.computeIfAbsent(row.domain, k -> new ArrayList<>()).add(row);
             }
+            // Phase 1: validate/decode every domain before touching a live table.
+            // Unknown domains, malformed rows and unsupported schemas fail closed
+            // here, so a refused swap performs no partial live mutation.
+            List<SqlWork> applications = new ArrayList<>();
             for (Map.Entry<String, List<StagedRow>> e : byDomain.entrySet()) {
                 String domain = e.getKey();
+                List<StagedRow> rows = List.copyOf(e.getValue());
                 LiveDomainWriter writer = domainWriters.get(domain);
-                if (writer == null && domain.startsWith(POS_STATE_PREFIX)) {
-                    writer = PostgreSQLSnapshotImportStore::replacePosStateService;
+                if (writer != null) {
+                    applications.add(connection1 -> writer.replace(connection1, domain, rows));
+                    continue;
                 }
-                if (writer == null) {
-                    throw new BlockStoreException("no live-domain writer for staged domain "
-                            + domain + " in store " + storeName);
+                if (domain.startsWith(POS_STATE_PREFIX)) {
+                    Map<String, byte[]> decoded = decodePosStateRows(domain, rows);
+                    applications.add(connection1 -> applyPosStateService(
+                            connection1, domain, decoded));
+                    continue;
                 }
-                writer.replace(connection, domain, e.getValue());
+                if (SnapshotTableDomainWriter.supports(domain)) {
+                    SnapshotTableDomainWriter.TablePlan plan =
+                            SnapshotTableDomainWriter.plan(connection, domain, rows);
+                    applications.add(plan::apply);
+                    continue;
+                }
+                if (domain.equals("pos_state")) {
+                    throw new BlockStoreException("table domain pos_state is a container;"
+                            + " staged service rows use pos_state:<service>");
+                }
+                throw new BlockStoreException("no live-domain writer for staged domain "
+                        + domain + " in store " + storeName);
+            }
+            // Phase 2: replace the live domains deterministically in one transaction.
+            for (SqlWork application : applications) {
+                application.run(connection);
             }
             writeMarkerInTransaction(connection, sid, checkpoint, checkpointChainlength);
         });
@@ -364,8 +388,8 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
         }
     }
 
-    private static void replacePosStateService(Connection connection, String domain,
-            List<StagedRow> rows) throws SQLException, BlockStoreException {
+    private static Map<String, byte[]> decodePosStateRows(String domain, List<StagedRow> rows)
+            throws BlockStoreException {
         String service = domain.substring(POS_STATE_PREFIX.length());
         if (service.isEmpty()) {
             throw new BlockStoreException("empty pos_state service in domain " + domain);
@@ -382,6 +406,15 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
                         + ": " + e.getMessage(), e);
             }
             values.put(key, row.leafValue);
+        }
+        return values;
+    }
+
+    private static void applyPosStateService(Connection connection, String domain,
+            Map<String, byte[]> values) throws SQLException, BlockStoreException {
+        String service = domain.substring(POS_STATE_PREFIX.length());
+        if (service.isEmpty()) {
+            throw new BlockStoreException("empty pos_state service in domain " + domain);
         }
         try (PreparedStatement delete = connection.prepareStatement(
                 "DELETE FROM pos_state WHERE service = ?")) {
