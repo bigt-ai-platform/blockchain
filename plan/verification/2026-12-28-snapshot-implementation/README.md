@@ -676,6 +676,37 @@ performed.
   classes, all 8 modules SUCCESS; log
   `/tmp/jcui/mvn-verify-final14.log`).
 
+### Follow-up: floor-baseline secondary reference closure (commit `2a576d0d3`)
+
+- **Secondary owner references (High):** `normalizeSpent`,
+  `spendIndexPredicate`, `stakeBondBurnsPredicate`, `stakeBondsPredicate` and
+  `securityEntitlementPredicate` no longer turn a verified floor-baseline
+  (`FLOOR_BASELINE`) spender/burner/claim reference into `DEFER` before
+  `floorCheck`. They preserve the canonical stored `spent`/`spenderblockhash`,
+  `burned_at`/`burned_by`, `claimed`/`claimblockhash`/`claimtxhash` fields and
+  return `FLOOR` so the verified floor membership image validates the leaf
+  (matching leaf included, absent leaf excluded, mismatching value deferred).
+  A reference on retained ancestry above the floor is a proven post-floor
+  transition and is included directly (`INCLUDE`), so a pre-floor row whose
+  mutable field changed above the floor does not defer against the at-F value.
+- **`txreward` prev position (Medium):** `txrewardPredicate` now returns
+  `EXCLUDE` when `chainlengthOfOnAncestry(prev)` is known but is not
+  `cl - 1`, and keeps `DEFER` only when the position is genuinely unknown
+  (`prevCl == null`).
+- **Tests:** `SnapshotStateCollectorTest` gains four tests: floor membership
+  handling for spent outputs and `spend_index` (including an absent floor leaf
+  and a post-floor spend), burned `stake_bonds`/`stake_bond_burns` rows (floor
+  membership, post-floor burn, absent leaf), claimed `security_entitlement`
+  rows (floor membership, post-floor claim, absent leaf), and `txreward` known
+  non-matching (`EXCLUDE`), unknown (`DEFER`) and valid previous-member rows.
+- Targeted evidence: `SnapshotStateCollectorTest` (14 tests),
+  `SnapshotStateCollectorCanonicalTest` (27 tests) plus the snapshot
+  computation/sync/import/DB-parity set (135 tests at 0 failures), `mvn -q
+  -DskipTests package`, `helper/check-layer-deps.sh` and full
+  `mvn -B verify` (exit 0, `BUILD SUCCESS`, 37:23 min, 795 unique test
+  classes, all 8 modules SUCCESS; log
+  `/goal-home/.jcode/scratch/mvn-verify-final15.log`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -703,7 +734,10 @@ canonical confirmed action beacon in `ef233a353`, and a full `mvn -B verify`
 on `ef233a353` ran cleanly in one run. The review-fix closure commit
 `be27e87ec` ran cleanly in one full `mvn -B verify` (35:22 min, 795 unique
 test classes) with the targeted PostgreSQL-backed sync/collector/codec checks
-also passing.
+also passing. The floor-baseline secondary-reference follow-up commit
+`2a576d0d3` ran cleanly in one full `mvn -B verify` (37:23 min, 795 unique
+test classes) with the collector, canonical, snapshot sync and PostgreSQL
+parity tests also passing.
 
 | Command | Result |
 |---|---|
@@ -753,6 +787,10 @@ also passing.
 | `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -q -DskipTests package` | exit 0 |
 | `mvn -B verify` (commit `be27e87ec`, review-fix closure) | exit 0, `BUILD SUCCESS`, 35:22 min, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final14.log`) |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotFloorTerminatorDerivationTest,SnapshotImportCoordinatorTest,SnapshotRootCacheTest,SnapshotRootCachePersistenceTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotServingSourceRebuilderTest,SnapshotStateRootParityDbTest,LocalFloorAdvanceHookTest' -Dsurefire.failIfNoSpecifiedTests=false` (floor-baseline follow-up) | exit 0, 135 tests, 0 failures (14 collector, 27 canonical, 3 real-PostgreSQL sync runs, snapshot computation/import/root-cache/parity/floor-hook) |
+| `helper/check-layer-deps.sh` (floor-baseline follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -q -DskipTests package` (floor-baseline follow-up) | exit 0 |
+| `mvn -B verify` (commit `2a576d0d3`, floor-baseline follow-up) | exit 0, `BUILD SUCCESS`, 37:23 min, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/goal-home/.jcode/scratch/mvn-verify-final15.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
