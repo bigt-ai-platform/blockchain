@@ -601,6 +601,30 @@ performed.
 | `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotSyncDbTest,SnapshotImportTableSwapDbTest,SnapshotImportStoreDbTest,SnapshotSyncServiceTest,SnapshotServingCredentialsTest,SnapshotServingCredentialToolTest,SnapshotRootCachePersistenceTest,SnapshotRuntimeBootstrapRootCacheTest,SnapshotServingSourceRebuilderTest,LocalFloorAdvanceHookTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest'` | exit 0, 90 tests, 0 failures (2 e2e DB, 6 table swap, 1 import store DB, 18 sync service, 8 credentials, 3 credential tool, 12 persistence, 3 bootstrap cache, 4 rebuilder, 11 floor hook, 10 bootstrap, 12 coordinator) |
 | `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
 
+### Follow-up: canonical floor-aware security reads and action visibility
+
+- Gap 4's remaining local `blocks.confirmed` security reads are replaced by a
+  shared `CanonicalSecurityRowFilter` used by `SecurityQueryService`
+  (`actions`/`action`/`claims`) and `SecurityActionSupport`
+  (`confirmedAction`/`latestConfirmedAction`/`isNullifierUsed`). A security
+  `userdata` row is included when its owning block is canonically confirmed on
+  the current branch, when it is queued for confirmation in the current
+  confirm pass (preserving same-pass duplicate sequence/nullifier prevention),
+  or when its owning block is pruned/absent at or below a verified snapshot
+  floor and its canonical `userdata` ROW_HASH leaf matches the verified floor
+  membership image (floor/terminator/membership/image agreement is checked;
+  mismatches or unreadable state defer/fail closed with the canonical
+  pruned/deferred errors). Unconfirmed, side-branch and orphan rows are
+  excluded; rows below a retained prune floor without a verified floor proof
+  raise `PrunedHistoryException` instead of silently disappearing.
+- Tests: new/updated `SecurityQueryServiceTest` (7), `SecurityActionSupportTest`
+  (8), `SecurityHandlerTest` (9), `SecuritySnapshotStoreDbTest` (1) and
+  `OrderMatchDispatcherPredictionTest` (7): 32 tests, 0 failures; package
+  compile for core/servercore/order and the layer guard pass. Full verify
+  `SecurityClaimPayChainlengthZeroDbTest` required its fixture to seed a
+  canonical confirmed action beacon (not only `blocks.confirmed`); the updated
+  fixture passes, and the full clean verify is recorded above.
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -619,7 +643,13 @@ provider) ran cleanly in one run on code commit `76a781181`; the generic
 table-domain import-writer follow-up ran cleanly in one run on code commit
 `103365fc8`; the credential-tooling/trust-anchor/real-DB-e2e and pos_state/
 lookback import-fix follow-up ran cleanly in one run on code commit
-`bb20d9435`.
+`bb20d9435`. The canonical floor-aware security visibility follow-up first ran
+`mvn -B verify` on `c9827ea46`: all modules through `layer0-server` passed and
+the only failure was `SecurityClaimPayChainlengthZeroDbTest`, whose fixture
+made an action visible only through the node-local `blocks.confirmed` flag
+that the follow-up intentionally stops trusting; the fixture now seeds a
+canonical confirmed action beacon in `ef233a353`, and a full `mvn -B verify`
+on `ef233a353` ran cleanly in one run.
 
 | Command | Result |
 |---|---|
@@ -661,6 +691,9 @@ lookback import-fix follow-up ran cleanly in one run on code commit
 | `mvn -B verify` (commit `76a781181`) | exit 0, `BUILD SUCCESS`, 41:17 min, 790 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final8.log`) |
 | `mvn -B verify` (commit `103365fc8`) | exit 0, `BUILD SUCCESS`, 35:08 min, 791 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final9.log`) |
 | `mvn -B verify` (commit `bb20d9435`) | exit 0, `BUILD SUCCESS`, 36:41 min, 793 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final10.log`) |
+| `mvn -B verify` (commit `c9827ea46`, security visibility follow-up) | exit 1 at `l1-order-server`: `bigt-ai-core`/`bigt-ai-servercore`/`bigt-ai-bridge`/`layer0-server` SUCCESS; 1 failure `SecurityClaimPayChainlengthZeroDbTest` because the fixture seeded only node-local `blocks.confirmed` for the action (log: `/tmp/jcui/mvn-verify-final11.log`) |
+| `mvn -q -pl l1-order-server -Dtest=SecurityClaimPayChainlengthZeroDbTest test` (after fixture fix `ef233a353`) | exit 0, 1 test, 0 failures |
+| `mvn -B verify` (commit `ef233a353`, full clean run) | exit 0, `BUILD SUCCESS`, 36:20 min, 795 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final12.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -735,9 +768,11 @@ verified by this evidence:
 4. **Pruned-history RPC/API and archive artifact: implemented with minor
    gaps.** Error codes 121/122 and the canonical archive artifact are
    implemented and tested across the named routes; legacy non-canonical
-   archive report text is still accepted with a warning for compatibility,
-   and full-state security reads still use local `blocks.confirmed` pending
-   the R20/B23 below-floor review.
+   archive report text is still accepted with a warning for compatibility.
+   Full-state security reads/actions now use the canonical confirmation plus
+   verified-floor membership/terminator predicate (no local `blocks.confirmed`
+   gate remains in L1 security code); a broader audit of any remaining
+   `blocks.confirmed` consumers outside security/RPC routes is still prudent.
 5. **R20/B16 cleanup: implemented with explicit local-floor caller.** The
    cleanup runs after spent-output/order cleanup and requires the durable
    anchor or covering fold/floor; `LocalFloorService` can persist the local

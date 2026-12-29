@@ -1,16 +1,18 @@
 command: mvn -B verify
-commit: bb20d9435 (working tree: evidence README/mvn-verify.exit only)
-started: 2026-12-29T13:45:39Z
-finished: 2026-12-29T14:22:20Z
-duration: 36:41 min
+commit: ef233a353 (fixture content present at verify start; working tree: evidence README/mvn-verify.exit only)
+started: 2026-12-29T15:41:15Z
+finished: 2026-12-29T16:17:36Z
+duration: 36:20 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server,
   l1-order-server, l1-payment-server, l1-social-server (all SUCCESS)
-test classes run: 793
-log: /tmp/jcui/mvn-verify-final10.log
+test classes run: 795
+log: /tmp/jcui/mvn-verify-final12.log
 
 prior full runs:
+- c9827ea46: exit 1 at l1-order-server, SecurityClaimPayChainlengthZeroDbTest fixture seeded only node-local blocks.confirmed for the action; all earlier modules SUCCESS (log /tmp/jcui/mvn-verify-final11.log)
+- bb20d9435: exit 0, BUILD SUCCESS, 36:41 min, 793 test classes (log /tmp/jcui/mvn-verify-final10.log)
 - 103365fc8: exit 0, BUILD SUCCESS, 35:08 min, 791 test classes (log /tmp/jcui/mvn-verify-final9.log)
 - 76a781181: exit 0, BUILD SUCCESS, 41:17 min, 790 test classes (log /tmp/jcui/mvn-verify-final8.log)
 - 2a19f0759: two-part exit 0 (first run exit 1 on pre-existing ParallelBranchReconcileTest 64-candidate hash-lottery flake; immediate rerun 6/6 passed; resumed -rf :layer0-server exit 0), 20:18 resumed, 786 unique test classes (logs /tmp/jcui/mvn-verify-final7.log, /tmp/jcui/mvn-verify-final7b.log)
