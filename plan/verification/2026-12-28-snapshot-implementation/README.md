@@ -391,13 +391,76 @@ performed.
 | `mvn -B -pl bigt-ai-servercore -am test -Dtest=SnapshotCommitmentDbTest,SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest` | exit 0, 20 tests (1 real-PostgreSQL `SnapshotCommitmentDbTest` + 9 + 4 + 6), 0 failures. The new DB test was added after the detached full verify and touches test code only; it was run targeted and the layer guard was re-run. |
 | `SnapshotCommitmentDbTest` real-PostgreSQL parity | builds two independent scratch PostgreSQL stores with a 24-beacon chain, verifies the default provider equals independent `SnapshotComputation` on both stores, checks stored/candidate selector and proposal assignment parity, checks a different checkpoint changes the commitment, checks missing state defers with `TransientCheckException`, and runs `LocalFloorService.computeAndAdvance` |
 
+### Follow-up: live serving scheduling, bounded root cache and populated module DB coverage
+
+- Serving registration/scheduling: `LocalFloorService` now returns the single
+  computed `SnapshotComputation.Result` alongside the committed local floor
+  (`computeAndAdvanceWithResult`). `LocalFloorAdvanceHook` builds
+  `SnapshotServingSource.fromComputation(result)` from that same result and
+  registers it through `SnapshotRuntimeService.onFloorIndexed` (or an explicit
+  registrar seam) after the floor commit; registration/build failures are
+  logged and never roll back or lose the committed floor. A production
+  startup rebuild path (`SnapshotServingSourceRebuilder`) is wired through
+  `SnapshotRuntimeBootstrap`/`SnapshotRuntimeCoordinator` to rebuild serving
+  state from a persisted verified floor. Defaults stay opt-in/safe:
+  `snapshot.enabled=false`, local floor compute requires
+  `snapshot.localFloorAdvanceEnabled=true`, and serving registration/rebuild
+  additionally requires `snapshot.enabled=true` (startup rebuild also requires
+  `recoverOnStartup=true`). Locally computed serving sources currently carry
+  an empty manifest and null QC (no signing authority path); the rebuild/live
+  serving path has not been exercised against real PostgreSQL + P2P peers.
+- Bounded root cache / practical incremental reuse: new `SnapshotRootCache`
+  provides configurable bounded LRU entries/bytes with single-flight
+  computation, fail-closed dirty/invalidation boundaries
+  (`invalidateAll`/`invalidateCheckpoint`/`invalidateAtOrBelowChainlength`/
+  `invalidateFromChainlength`/`invalidateOnUnconfirmFrom`) and
+  content-addressed per-module SMT root/chunk/manifest reuse keyed by module
+  name/version/canonical sorted-leaf digest. `SnapshotComputation` gained an
+  optional `BodyBuilder` seam whose default path is byte-identical.
+  `SnapshotCommitmentService`'s default provider now uses the shared cache,
+  and live post-commit unconfirm/reorg invalidation is wired through
+  `ServiceVerifyReward.deferredMempoolAction` (earliest unwind chainlength,
+  conservative `invalidateAll` when position is unavailable) plus the legacy
+  `BlockStoreService.unconfirmDo` path. Reuse granularity is the full immutable
+  `SnapshotComputation.Result` per finalized checkpoint and per-module SMT
+  artifacts for unchanged module leaf sets; leaf collection, lookback,
+  validator, finality and floor derivation still run per checkpoint. There is
+  still no persisted/patchable mutation-incremental authenticated tree across
+  confirm/unconfirm state mutations.
+- Populated real-PostgreSQL fixture: `SnapshotCommitmentDbTest` now creates
+  the 7 module tables a bare core store does not (`contractevent`,
+  `contracteventcancel`, `contractresult`, `evm_receipt`, `orderresult`,
+  `security_snapshot`, `security_entitlement`) and populates representative
+  Include rows in those plus `orders`, `matching`, `userdata`, `stake_bonds`,
+  `stake_bond_burns` and canonical mutable `pos_state:ordersettle`. Controls
+  cover node-local `transactionstatus`, node-local `pos_state:duty`, excluded
+  `confirmed` columns and unconfirmed side-branch Include rows. The test
+  verifies provider parity with independent `SnapshotComputation` on two
+  scratch stores, determinism, Include-row mutation sensitivity, node-local/
+  excluded/side-branch invariance, stored selector parity and cleanup-residue
+  independence.
+
+#### Targeted test evidence (remaining gaps)
+
+| Command | Result |
+|---|---|
+| `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore` | exit 0 |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotRootCacheTest,SnapshotServingSourceRebuilderTest,LocalFloorAdvanceHookTest,SnapshotRuntimeBootstrapTest,SnapshotRuntimeCoordinatorTest,SnapshotCommitmentDbTest,SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,SnapshotComputationTest,SnapshotStateRootParityDbTest,LocalFloorServiceTest,ServiceVerifyRewardRetryableTest'` | exit 0, 88 tests, 0 failures (includes 11 `SnapshotRootCacheTest`, 4 `SnapshotServingSourceRebuilderTest`, 11 `LocalFloorAdvanceHookTest`, 10 `SnapshotRuntimeBootstrapTest`, 12 `SnapshotRuntimeCoordinatorTest`, 2 `SnapshotCommitmentDbTest`) |
+| `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
 follow-up commits listed in this file; each row states the scope it covered.
-The final full verify ran on code commit `dfe91d5f9`; the latest full verify
-(including the approved consensus commitment and exact A.7 follow-up) ran on
-code commit `f9885c130`.
+The final full verify ran on code commit `dfe91d5f9`; the approved consensus
+commitment and exact A.7 follow-up ran on code commit `f9885c130`; the
+remaining-gap follow-up (serving scheduling/root cache/populated module
+fixture) ran on code commit `2a19f0759` with a two-part verification: the first
+full run stopped at `layer0-server` on the pre-existing
+`ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused`
+hash-lottery flake (its 64-candidate search can miss a very low marker; it
+passed 6/6 on immediate rerun), and the resumed
+`mvn -B verify -rf :layer0-server` passed all remaining modules.
 
 | Command | Result |
 |---|---|
@@ -434,6 +497,8 @@ code commit `f9885c130`.
 | `helper/check-layer-deps.sh` | exit 0 after third follow-up |
 | `mvn -B verify` (final integrated run on `dfe91d5f9`) | exit 0, `BUILD SUCCESS`, 33:55 min, 781 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final5.log`) |
 | `mvn -B verify` (final integrated run on `f9885c130`) | exit 0, `BUILD SUCCESS`, 34:17 min, 783 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final6.log`) |
+| `mvn -B verify` (commit `2a19f0759`, first full run) | exit 1 at `layer0-server`: core/servercore/bridge modules SUCCESS, 1 failure in pre-existing `ParallelBranchReconcileTest.lowerHashSameChainlengthSiblingIsRefused` (64-candidate hash-lottery flake: 64 siblings built, no lower hash found; unrelated to snapshot changes); immediate targeted rerun `-pl layer0-server -Dtest=ParallelBranchReconcileTest` passed 6/6 |
+| `mvn -B verify -rf :layer0-server` (commit `2a19f0759`, resumed) | exit 0, `BUILD SUCCESS`, 20:18 min, `layer0-server`/`l1-order-server`/`l1-payment-server`/`l1-social-server` all SUCCESS; combined with the first run all 8 modules passed on the same code commit, 786 unique test classes (see `mvn-verify.exit`; logs: `/tmp/jcui/mvn-verify-final7.log`, `/tmp/jcui/mvn-verify-final7b.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -454,18 +519,18 @@ verified by this evidence:
    `slashprogress`; basis/revert markers are deterministically excluded.
    Remaining gaps: `SnapshotCommitmentDbTest` now exercises the default
    PostgreSQL provider, stored/candidate selector, proposal assignment and
-   `LocalFloorService` against two real scratch PostgreSQL stores, but its
-   fixture creates empty column-compatible L1 Include tables because a bare
-   `PostgreSQLFullBlockStore` does not create module tables; a production-like
-   populated multi-module schema and a fresh-genesis mesh remain unverified.
-   There is still no
-   automatic scheduling of snapshot-body persistence/serving or
-   `LocalFloorService` after computation; no incremental authenticated tree
-   or bounded confirm/unconfirm root cache exists (each new checkpoint computes
-   state-at-C from scratch, cached only per checkpoint); there is no benchmark
-   evidence for the plan's root-time targets; and genuinely unavailable
-   ancestry/stake/fee-baseline inputs still fail closed with explicit
-   `deferred` diagnostics. The candidate selector's conservative exact-boundary
+   `LocalFloorService` against two real scratch PostgreSQL stores with 7
+   populated module tables and representative Include/control rows; there is
+   no on-ancestry included `stake_deposits` row in that fixture and a
+   production-like multi-DB/fresh-genesis mesh remains unverified. Opt-in
+   local-floor serving registration/startup rebuild and the bounded
+   `SnapshotRootCache` with post-commit unconfirm invalidation now exist;
+   however locally computed serving sources have an empty manifest/null QC,
+   there is no persisted mutation-incremental authenticated tree across
+   confirm/unconfirm (leaf collection and module hashing still run per new
+   checkpoint/leaf set), and there is no benchmark evidence for the plan's
+   root-time targets; genuinely unavailable ancestry/stake/fee-baseline inputs
+   still fail closed with explicit `deferred` diagnostics. The candidate selector's conservative exact-boundary
    `e-2` choice is documented above. A configured genesis-pinned
    `moduleSetAuthorityPubkey` is required for nonzero commitments; an
    all-zero/unconfigured key retains the pre-protocol ZERO behavior, so an
@@ -481,9 +546,12 @@ verified by this evidence:
    calls `attach`/`recoverAndBind`/`onImportCompleted` yet; only in-memory
    cache resets are supplied as post-import hooks, and there is no live
    network sync test beyond fake senders. `SnapshotRuntimeBootstrap` now
-   provides opt-in startup/import wiring (`snapshot.enabled=false` default)
-   and explicit hooks; module-specific store-provider beans for multi-DB L1
-   nodes and live end-to-end serving/import wiring remain incomplete.
+   provides opt-in startup/import wiring (`snapshot.enabled=false` default),
+   explicit hooks, local-floor serving registration via
+   `LocalFloorAdvanceHook`, and startup serving-source rebuild via
+   `SnapshotServingSourceRebuilder`; module-specific store-provider beans for
+   multi-DB L1 nodes, signed manifest/QC on locally computed serving sources
+   and live end-to-end PostgreSQL/P2P serving/import wiring remain incomplete.
 3. **Kafka offset bootstrap: implemented with live-wiring caveat.** The
    node-local `KafkaFloorOffsetMarker` v2 per-partition map, tracker,
    startup bootstrap reset/refusal, and handler/retry observation are
