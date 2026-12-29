@@ -310,6 +310,24 @@ public class SecurityClaimPayChainlengthZeroDbTest {
         store.insertReward(parentBeacon.getHash(), genesis.getHash(), 1L);
         BranchFactTestSupport.recordConfirmed(parentBeacon,
                 List.of(actionBlock, tokenBlock), store);
+        // Canonical security visibility is a chain fact: an action row is
+        // visible only when its owning block is canonically confirmed, i.e. its
+        // durable confirming-beacon provenance names a beacon whose reward row
+        // is the unique confirmed row at its chainlength. A node-local
+        // blocks.confirmed flag alone is not sufficient. Use a dedicated
+        // confirmed beacon that does not collide with the chainlength 1 and 2
+        // claim-confirmation paths exercised below.
+        Block actionBeacon = beaconBlock(genesis, 3L,
+                Set.of(actionBlock.getHash(), tokenBlock.getHash()));
+        store.put(actionBeacon);
+        store.updateBlockEvaluationChainlength(actionBeacon.getHash(), 3L);
+        store.updateBlockEvaluationSolid(actionBeacon.getHash(), 1L);
+        store.insertReward(actionBeacon.getHash(), genesis.getHash(), 3L);
+        store.updateRewardConfirmed(actionBeacon.getHash(), true);
+        store.updateBlockEvaluationConfirmedBatch(
+                List.of(actionBlock.getHash(), tokenBlock.getHash()),
+                List.of(3L, 3L),
+                List.of(actionBeacon.getHash(), actionBeacon.getHash()));
 
         SecurityClaimInfo claim = new SecurityClaimInfo();
         claim.setActionId(action.computeActionId());
