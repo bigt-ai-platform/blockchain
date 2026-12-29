@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
@@ -89,6 +90,13 @@ public final class SnapshotFloorAssembler {
         }
         boolean snapshotSource = in.floorSource() == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
         long anchorChainlength = expectedAnchor(in.checkpointChainlength(), in.slotsPerEpoch());
+        List<FloorTerminator.BeaconRow> beacons = new ArrayList<>(in.beacons());
+        beacons.sort(FloorTerminator.BEACON_ORDER);
+        List<FloorTerminator.ConfirmedRow> confirmed = new ArrayList<>(in.confirmed());
+        confirmed.sort(FloorTerminator.CONFIRMED_ORDER);
+        List<FloorTerminator.EventRow> events = new ArrayList<>(in.events());
+        events.sort(FloorTerminator.EVENT_ORDER);
+        requireCanonicalFloorRows(in.moduleLeaves(), beacons, confirmed, events);
 
         net.bigtai.state.SnapshotBody.Body body = in.built().body();
         Map<String, List<StateTree.Leaf>> moduleLeaves = new TreeMap<>(in.moduleLeaves());
@@ -156,7 +164,7 @@ public final class SnapshotFloorAssembler {
                 new FloorTerminator.Header(in.checkpointHash(), in.checkpointChainlength(),
                         in.checkpointEpoch(), in.checkpointSlot(), in.highestFinalizedEpoch(),
                         in.finalityComplete()),
-                in.beacons(), in.confirmed(), in.events(),
+                beacons, confirmed, events,
                 new FloorTerminator.DigestRow(stateRoot, snapshotId, snapshotCommitment,
                         coverageDigest));
         SnapshotFloorVerifier.ChainIdentity identity = new SnapshotFloorVerifier.ChainIdentity(
@@ -214,6 +222,56 @@ public final class SnapshotFloorAssembler {
         }
         return SnapshotConstants.expectedHeaderAnchorChainlength(checkpointChainlength,
                 slotsPerEpoch);
+    }
+
+    /**
+     * The authenticated lookback module must carry the exact canonical
+     * {@code lookback:floorterm} rows; the supplied rows may only restate them
+     * (and are normalized to the same canonical order here).
+     */
+    private static void requireCanonicalFloorRows(
+            Map<String, List<StateTree.Leaf>> moduleLeaves,
+            List<FloorTerminator.BeaconRow> beacons,
+            List<FloorTerminator.ConfirmedRow> confirmed,
+            List<FloorTerminator.EventRow> events) throws BlockStoreException {
+        List<StateTree.Leaf> lookbackLeaves = moduleLeaves.get("lookback");
+        if (lookbackLeaves == null) {
+            throw new BlockStoreException("floor assembly requires a lookback module leaf set");
+        }
+        LookbackCodec.FloorTermEntry found = null;
+        for (StateTree.Leaf leaf : lookbackLeaves) {
+            if (leaf == null) {
+                continue;
+            }
+            StateCodec.Reader reader = new StateCodec.Reader(leaf.keyMaterial());
+            int tagLen = reader.u16();
+            if (tagLen <= 0 || tagLen > reader.remaining()) {
+                throw new BlockStoreException("malformed lookback leaf keyMaterial");
+            }
+            String domainTag = new String(reader.raw(tagLen), java.nio.charset.StandardCharsets.UTF_8);
+            if (!LookbackCodec.DOMAIN_FLOORTERM.equals(domainTag)) {
+                continue;
+            }
+            if (found != null) {
+                throw new BlockStoreException("duplicate lookback:floorterm leaf");
+            }
+            byte[] keyBytes = reader.raw(reader.remaining());
+            try {
+                found = LookbackCodec.FloorTermEntry.decode(keyBytes, leaf.valueBytes());
+            } catch (RuntimeException e) {
+                throw new BlockStoreException("malformed lookback:floorterm leaf: "
+                        + e.getMessage(), e);
+            }
+        }
+        if (found == null) {
+            throw new BlockStoreException("floor assembly requires a lookback:floorterm leaf");
+        }
+        byte[] expected = new LookbackCodec.FloorTermEntry(beacons, confirmed, events)
+                .valueBytes();
+        if (!Arrays.equals(expected, found.valueBytes())) {
+            throw new BlockStoreException("floor terminator rows disagree with the authenticated "
+                    + "lookback:floorterm leaf");
+        }
     }
 
     private static boolean allZero(byte[] bytes) {

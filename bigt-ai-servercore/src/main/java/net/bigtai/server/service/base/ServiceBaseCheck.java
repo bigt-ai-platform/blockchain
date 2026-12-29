@@ -2176,7 +2176,10 @@ public class ServiceBaseCheck extends ServiceBaseConnect {
 			BlockStoreInterface store) {
 		if (networkParameters == null
 				|| !networkParameters.isModuleSetAuthorityPubkeyConfigured()) {
-			return true;
+			// R12: an unconfigured chain retains the pre-protocol zero rule.
+			// A beacon carrying arbitrary non-zero commitment bytes must be
+			// Invalid, never accepted because no authority is configured.
+			return sd != null && !sd.hasNonZeroSnapshotCommitment();
 		}
 		if (block == null || sd == null) {
 			return false;

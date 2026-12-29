@@ -142,18 +142,45 @@ class SnapshotSyncServiceTest {
         final byte[] qcBytes;
         final SnapshotServingSource source;
         final TrustAnchorCodec.TrustAnchor anchor;
+        final long slotsPerEpoch;
+        final long epoch;
+        final Map<String, Integer> moduleVersions;
+        final CoverageManifest coverage;
 
         Fixture() {
+            this(SLOTS_PER_EPOCH, null);
+        }
+
+        Fixture(long slotsPerEpoch) {
+            this(slotsPerEpoch, null);
+        }
+
+        Fixture(long slotsPerEpoch, String extraEmptyModule) {
+            this.slotsPerEpoch = slotsPerEpoch;
+            this.epoch = CL / slotsPerEpoch;
+            long headerAnchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(CL,
+                    slotsPerEpoch);
+            Map<String, Integer> versions = new TreeMap<>(MODULE_VERSIONS);
+            if (extraEmptyModule != null) {
+                versions.put(extraEmptyModule, 1);
+            }
+            this.moduleVersions = Map.copyOf(versions);
+            this.coverage = CoverageManifest.baseline(this.moduleVersions);
             Map<String, List<StateTree.Leaf>> moduleLeaves = new LinkedHashMap<>();
             moduleLeaves.put("core", List.of(outputLeaf(0), outputLeaf(1), outputLeaf(2)));
-            LookbackCodec.FinalityEntry fin = new LookbackCodec.FinalityEntry(EPOCH - 1,
+            LookbackCodec.FinalityEntry fin = new LookbackCodec.FinalityEntry(epoch - 1,
                     HIGHEST_FINALIZED, true);
-            LookbackCodec.HdrchainEntry hdr = new LookbackCodec.HdrchainEntry(HEADER_ANCHOR_CL,
+            LookbackCodec.HdrchainEntry hdr = new LookbackCodec.HdrchainEntry(headerAnchorCl,
                     HEADER_DIGEST);
-            LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(EPOCH - 1,
-                    HIGHEST_FINALIZED, CL - SLOTS_PER_EPOCH, true, true);
+            LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch - 1,
+                    HIGHEST_FINALIZED, CL - slotsPerEpoch, true, true);
+            LookbackCodec.FloorTermEntry floorTerm = new LookbackCodec.FloorTermEntry(
+                    List.of(new SnapshotRecords.FloorTerminator.BeaconRow(CHECKPOINT, CL, epoch,
+                            true)),
+                    List.of(), List.of());
             moduleLeaves.put("lookback",
-                    List.of(lookbackLeaf(fin), lookbackLeaf(hdr), lookbackLeaf(ckpt)));
+                    List.of(lookbackLeaf(fin), lookbackLeaf(hdr), lookbackLeaf(ckpt),
+                            floorTerm.toLeaf()));
             List<StateTree.Leaf> validatorLeaves = new ArrayList<>();
             for (int i = 0; i < VALIDATORS.size(); i++) {
                 ValidatorModule.Entry e = VALIDATORS.get(i);
@@ -161,38 +188,42 @@ class SnapshotSyncServiceTest {
                         ValidatorModule.encodeValue(e.weight(), i)));
             }
             moduleLeaves.put("validator", validatorLeaves);
+            if (extraEmptyModule != null) {
+                moduleLeaves.put(extraEmptyModule, List.of());
+            }
 
             StateSnapshotBuilder builder = new StateSnapshotBuilder(CHAIN, ERA, GENESIS,
-                    CHECKPOINT, CL, SLOT, EPOCH, PARAMS, RULE, COVERAGE);
+                    CHECKPOINT, CL, SLOT, epoch, PARAMS, RULE, coverage);
             for (Map.Entry<String, List<StateTree.Leaf>> e : moduleLeaves.entrySet()) {
                 builder.addModule(e.getKey(), 1, e.getValue());
             }
             this.built = builder.build();
             this.leaves = Map.copyOf(moduleLeaves);
             this.manifestBytes = ModuleSelectionManifest.sign(PROVIDER, AUTHORITY.privateKey(),
-                    CHAIN, ERA, GENESIS, 1, MODULE_VERSIONS, PARAMS).encode();
+                    CHAIN, ERA, GENESIS, 1, moduleVersions, PARAMS).encode();
             byte[] commitment = built.body().snapshotCommitment();
             List<SnapshotVoteCodec.Vote> votes = new ArrayList<>();
             for (int i = 0; i < 3; i++) {
                 PQSignatureProvider.KeyPair pair = SORTED_PAIRS.get(i);
                 votes.add(SnapshotVoteCodec.sign(PROVIDER, pair.privateKey(), commitment,
-                        CHECKPOINT, CL, EPOCH, pair.publicKey()));
+                        CHECKPOINT, CL, epoch, pair.publicKey()));
             }
             SnapshotVoteCodec.Qc qc = SnapshotVoteCodec.assemble(PROVIDER, VALIDATORS, votes,
-                    commitment, CHECKPOINT, CL, EPOCH);
+                    commitment, CHECKPOINT, CL, epoch);
             this.qcBytes = qc.encode();
-            this.anchor = new TrustAnchorCodec.TrustAnchor(1, SCHEMA, RULE, CHAIN, ERA, GENESIS,
-                    PARAMS, CHECKPOINT, CL, SLOT, EPOCH, VALIDATOR_ROOT, anchorValidators());
+            this.anchor = new TrustAnchorCodec.TrustAnchor(1, coverage.schemaVersion(), RULE,
+                    CHAIN, ERA, GENESIS, PARAMS, CHECKPOINT, CL, SLOT, epoch, VALIDATOR_ROOT,
+                    anchorValidators());
             this.source = SnapshotServingSource.fromBuilt(built, leaves, manifestBytes, qcBytes);
         }
 
         SnapshotSyncService.Config.Builder configBuilder() {
             return SnapshotSyncService.Config.builder(CHAIN, ERA, GENESIS, PARAMS, PROVIDER)
                     .ruleVersion(RULE)
-                    .slotsPerEpoch(SLOTS_PER_EPOCH)
+                    .slotsPerEpoch(slotsPerEpoch)
                     .moduleSetAuthorityPubkey(AUTHORITY.publicKey())
-                    .compiledModuleVersions(MODULE_VERSIONS)
-                    .localCoverage(COVERAGE)
+                    .compiledModuleVersions(moduleVersions)
+                    .localCoverage(coverage)
                     .pinnedAnchor(anchor);
         }
 
@@ -512,6 +543,67 @@ class SnapshotSyncServiceTest {
         assertTrue(brush.wire.counts.getOrDefault(Command.SNAPCHNK, 0) >= 1);
         assertTrue(brush.wire.counts.getOrDefault(Command.SNAPPRF, 0) >= 1);
         assertTrue(brush.wire.counts.getOrDefault(Command.SNAPABS, 0) >= 1);
+    }
+
+    @Test
+    void importHonoursConfiguredSlotsPerEpochBeyondTheBaseline() {
+        for (long slotsPerEpoch : new long[] {8L, 32L, 6L}) {
+            Fixture fx = new Fixture(slotsPerEpoch);
+            Brush brush = newBrush(fx);
+            SnapshotSyncService.Result result =
+                    brush.service(fx.defaultConfig()).sync(CURRENT_SLOT);
+            assertEquals(SnapshotSyncService.Outcome.IMPORTED, result.outcome(),
+                    "slotsPerEpoch=" + slotsPerEpoch + ": " + result.reason());
+            assertNotNull(result.floor());
+            assertEquals(fx.epoch, result.floor().checkpointEpoch,
+                    "epoch must derive from configured slotsPerEpoch");
+        }
+    }
+
+    @Test
+    void zeroLeafSelectedModuleSyncsAndImportsCanonically() {
+        for (long slotsPerEpoch : new long[] {8L, 32L}) {
+            Fixture fx = new Fixture(slotsPerEpoch, "bridge");
+            Brush brush = newBrush(fx);
+            SnapshotSyncService.Result result =
+                    brush.service(fx.defaultConfig()).sync(CURRENT_SLOT);
+            assertEquals(SnapshotSyncService.Outcome.IMPORTED, result.outcome(),
+                    "slotsPerEpoch=" + slotsPerEpoch + ": " + result.reason());
+            SnapshotBody.Module empty = fx.built.body().modules().get("bridge");
+            assertNotNull(empty, "empty selected module must be in the snapshot body");
+            assertEquals(0L, empty.leafCount());
+            assertEquals(0L, empty.chunkCount());
+            assertArrayEquals(StateTree.EMPTY_ROOT, empty.root());
+            assertArrayEquals(StateTree.chunkManifestRoot("bridge", List.of()),
+                    empty.chunkManifestRoot());
+            SnapshotRecords.SnapshotFloor floor = result.floor();
+            assertNotNull(floor);
+            SnapshotRecords.SnapshotFloor.ModuleEntry floorBridge = null;
+            for (SnapshotRecords.SnapshotFloor.ModuleEntry e : floor.modules) {
+                if (e.name.equals("bridge")) {
+                    floorBridge = e;
+                }
+            }
+            assertNotNull(floorBridge, "empty selected module must be in the floor");
+            assertEquals(0L, floorBridge.leafCount);
+            assertEquals(0L, floorBridge.chunkCount);
+            assertArrayEquals(StateTree.EMPTY_ROOT, floorBridge.root);
+            assertArrayEquals(StateTree.chunkManifestRoot("bridge", List.of()),
+                    floorBridge.chunkManifestRoot);
+            assertNotNull(brush.core.floor);
+            assertFalse(brush.store.hasStaging());
+            assertNotNull(brush.store.marker);
+        }
+    }
+
+    @Test
+    void mismatchedSlotsPerEpochIsRefused() {
+        Fixture fx = new Fixture(32L);
+        Brush brush = newBrush(fx);
+        SnapshotSyncService.Config wrongSlots = fx.configBuilder().slotsPerEpoch(8L).build();
+        SnapshotSyncService.Result result = brush.service(wrongSlots).sync(CURRENT_SLOT);
+        assertEquals(SnapshotSyncService.Outcome.REFUSED_FULL_SYNC, result.outcome());
+        assertNoImport(brush);
     }
 
     // ------------------------------------------------------------------

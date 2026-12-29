@@ -121,34 +121,58 @@ public final class SnapshotImportCoordinator {
     private final List<SnapshotImportStore> stores;
     private final boolean writeActiveCompletionMarker;
     private final CompletionResolver completionResolver;
+    private volatile long slotsPerEpoch;
     private volatile Completion pendingCompletion;
 
     public SnapshotImportCoordinator(BlockStoreInterface coreStore,
             List<SnapshotImportStore> stores) {
-        this(coreStore, stores, false);
+        this(coreStore, stores, false, SnapshotConstants.SLOTS_PER_EPOCH);
     }
 
     public SnapshotImportCoordinator(BlockStoreInterface coreStore,
             List<SnapshotImportStore> stores, boolean writeActiveCompletionMarker) {
-        this(new SnapfloorCoreJournal(coreStore), stores, writeActiveCompletionMarker, null);
+        this(coreStore, stores, writeActiveCompletionMarker, SnapshotConstants.SLOTS_PER_EPOCH);
+    }
+
+    public SnapshotImportCoordinator(BlockStoreInterface coreStore,
+            List<SnapshotImportStore> stores, boolean writeActiveCompletionMarker,
+            long slotsPerEpoch) {
+        this(new SnapfloorCoreJournal(coreStore), stores, writeActiveCompletionMarker, null,
+                slotsPerEpoch);
     }
 
     public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores) {
-        this(coreJournal, stores, false, null);
+        this(coreJournal, stores, false, null, SnapshotConstants.SLOTS_PER_EPOCH);
     }
 
     public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
             boolean writeActiveCompletionMarker) {
-        this(coreJournal, stores, writeActiveCompletionMarker, null);
+        this(coreJournal, stores, writeActiveCompletionMarker, null,
+                SnapshotConstants.SLOTS_PER_EPOCH);
+    }
+
+    public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
+            boolean writeActiveCompletionMarker, long slotsPerEpoch) {
+        this(coreJournal, stores, writeActiveCompletionMarker, null, slotsPerEpoch);
     }
 
     public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
             boolean writeActiveCompletionMarker, CompletionResolver completionResolver) {
+        this(coreJournal, stores, writeActiveCompletionMarker, completionResolver,
+                SnapshotConstants.SLOTS_PER_EPOCH);
+    }
+
+    public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
+            boolean writeActiveCompletionMarker, CompletionResolver completionResolver,
+            long slotsPerEpoch) {
         if (coreJournal == null) {
             throw new IllegalArgumentException("coreJournal is required");
         }
         if (stores == null || stores.isEmpty()) {
             throw new IllegalArgumentException("at least one import store is required");
+        }
+        if (slotsPerEpoch <= 0) {
+            throw new IllegalArgumentException("slotsPerEpoch must be positive");
         }
         List<SnapshotImportStore> copy = new ArrayList<>(stores);
         copy.sort((a, b) -> compareUtf8(requireStore(a).storeName(), requireStore(b).storeName()));
@@ -162,6 +186,12 @@ public final class SnapshotImportCoordinator {
         this.stores = List.copyOf(copy);
         this.writeActiveCompletionMarker = writeActiveCompletionMarker;
         this.completionResolver = completionResolver;
+        this.slotsPerEpoch = slotsPerEpoch;
+    }
+
+    /** The chain slots-per-epoch this coordinator verifies floor bundles with. */
+    public long slotsPerEpoch() {
+        return slotsPerEpoch;
     }
 
     /** Stores in deterministic name order (immutable). */
@@ -202,11 +232,29 @@ public final class SnapshotImportCoordinator {
      * the journal in place for {@link #recover()} (reads stay refused).
      */
     public void importSnapshot(ImportRequest request) throws BlockStoreException {
+        importSnapshot(request, slotsPerEpoch);
+    }
+
+    /**
+     * Two-phase import verified with an explicit expected chain
+     * {@code slotsPerEpoch}. Callers that own the chain parameters pass them
+     * here so a sync configured for a 32-slot chain is never checked against
+     * the protocol baseline.
+     */
+    public void importSnapshot(ImportRequest request, long expectedSlotsPerEpoch)
+            throws BlockStoreException {
+        if (expectedSlotsPerEpoch <= 0) {
+            throw new BlockStoreException("expected slotsPerEpoch must be positive");
+        }
         validateRequest(request);
         SnapshotFloor floor = request.floor();
         validateCompletionBundle(new Completion(floor, request.membership(),
                 request.membershipImages(), request.headerChainAnchor(),
-                request.floorTerminator(), null));
+                request.floorTerminator(), null), expectedSlotsPerEpoch);
+        // Recovery on this coordinator (crash between PREPARED/COMMITTED and
+        // completion) must validate the same chain parameters the import was
+        // accepted under, even when the coordinator was built with defaults.
+        this.slotsPerEpoch = expectedSlotsPerEpoch;
 
         ImportJournal existing = coreJournal.loadJournal();
         if (existing != null) {
@@ -315,7 +363,7 @@ public final class SnapshotImportCoordinator {
                         ? explicitCompletion
                         : resolveCompletion(journal);
                 validateCompletionMatchesJournal(completion, journal);
-                validateCompletionBundle(completion);
+                validateCompletionBundle(completion, slotsPerEpoch);
                 for (SnapshotImportStore store : stores) {
                     store.discardOrphanStaging(journal.snapshotId);
                 }
@@ -500,7 +548,8 @@ public final class SnapshotImportCoordinator {
         }
     }
 
-    private static void validateCompletionBundle(Completion completion) throws BlockStoreException {
+    private static void validateCompletionBundle(Completion completion, long slotsPerEpoch)
+            throws BlockStoreException {
         if (completion == null || completion.floor() == null
                 || completion.membership() == null || completion.membershipImages() == null
                 || completion.headerChainAnchor() == null
@@ -517,7 +566,7 @@ public final class SnapshotImportCoordinator {
                     completion.floorTerminator(),
                     new SnapshotFloorVerifier.ChainIdentity((int) floor.schemaVersion,
                             (int) floor.ruleVersion, floor.parametersDigest, floor.chainId,
-                            floor.eraId, floor.genesisHash, SnapshotConstants.SLOTS_PER_EPOCH),
+                            floor.eraId, floor.genesisHash, slotsPerEpoch),
                     null, null);
         } catch (RuntimeException e) {
             throw new BlockStoreException("invalid snapshot floor completion bundle: "

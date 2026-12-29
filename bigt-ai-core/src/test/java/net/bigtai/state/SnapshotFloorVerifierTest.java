@@ -38,6 +38,12 @@ public class SnapshotFloorVerifierTest {
     }
 
     private static Bundle bundle(boolean snapshotSource) {
+        return bundle(snapshotSource, SLOTS);
+    }
+
+    private static Bundle bundle(boolean snapshotSource, long slotsPerEpoch) {
+        long epoch = CL / slotsPerEpoch;
+        long anchorCl = CL - SnapshotConstants.wConfirmed(slotsPerEpoch) - 1;
         List<StateTree.Leaf> leaves = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             leaves.add(new StateTree.Leaf(
@@ -71,8 +77,8 @@ public class SnapshotFloorVerifierTest {
         byte[] headerDigest = bytes(12);
         SnapshotRecords.SnapshotFloor floor = new SnapshotRecords.SnapshotFloor(
                 CoverageManifest.SCHEMA_VERSION, 2, bytes(1), 0L, "ordermatch", bytes(2), bytes(3),
-                CL, SLOT, EPOCH, stateRoot, snapshotId, commitment, coverageDigest, floorModules,
-                ANCHOR_CL, headerDigest,
+                CL, SLOT, epoch, stateRoot, snapshotId, commitment, coverageDigest, floorModules,
+                anchorCl, headerDigest,
                 snapshotSource ? SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT
                         : SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_LOCAL,
                 SnapshotRecords.SnapshotFloor.FLAG_VERIFIED);
@@ -80,14 +86,56 @@ public class SnapshotFloorVerifierTest {
                 coverageDigest, CL, List.of(new SnapshotRecords.FloorMembership.MembershipModule(
                         "core", moduleRoot, imageLeaves.size(), imageBytes, keySetDigest)));
         SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(CL,
-                bytes(3), ANCHOR_CL, headerDigest);
+                bytes(3), anchorCl, headerDigest);
         SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
-                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, EPOCH, SLOT, EPOCH - 1,
+                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, epoch, SLOT, epoch - 1,
                         true),
                 List.of(), List.of(), List.of(),
                 new SnapshotRecords.FloorTerminator.DigestRow(stateRoot, snapshotId, commitment,
                         coverageDigest));
 
+        Bundle b = new Bundle();
+        b.floor = floor;
+        b.membership = membership;
+        b.images.put("core", image);
+        b.anchor = anchor;
+        b.terminator = terminator;
+        b.identity = new SnapshotFloorVerifier.ChainIdentity(CoverageManifest.SCHEMA_VERSION, 2,
+                bytes(1), "ordermatch", 0L, bytes(2), slotsPerEpoch);
+        return b;
+    }
+
+    private static Bundle emptyModuleBundle() {
+        byte[] moduleRoot = StateTree.EMPTY_ROOT;
+        byte[] manifestRoot = StateTree.chunkManifestRoot("core", List.of());
+        long leafCount = 0L;
+        long chunkCount = 0L;
+        SnapshotRecords.FloorMembershipImage image =
+                new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of());
+        long imageBytes = SnapshotRecords.FloorMembershipImage.encodedSize(List.of());
+        byte[] keySetDigest = SnapshotRecords.keySetDigest("core", 0L, List.of());
+        List<SnapshotRecords.SnapshotFloor.ModuleEntry> floorModules = List.of(
+                new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1, moduleRoot, manifestRoot,
+                        leafCount, chunkCount));
+        byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
+        byte[] coverageDigest = bytes(11);
+        SnapshotRecords.SnapshotFloor floor = new SnapshotRecords.SnapshotFloor(
+                CoverageManifest.SCHEMA_VERSION, 2, bytes(1), 0L, "ordermatch", bytes(2), bytes(3),
+                CL, SLOT, EPOCH, stateRoot, bytes(7), bytes(8), coverageDigest, floorModules,
+                ANCHOR_CL, bytes(12),
+                SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+                SnapshotRecords.SnapshotFloor.FLAG_VERIFIED);
+        SnapshotRecords.FloorMembership membership = new SnapshotRecords.FloorMembership(stateRoot,
+                coverageDigest, CL, List.of(new SnapshotRecords.FloorMembership.MembershipModule(
+                        "core", moduleRoot, 0L, imageBytes, keySetDigest)));
+        SnapshotRecords.HeaderChainAnchor anchor = new SnapshotRecords.HeaderChainAnchor(CL,
+                bytes(3), ANCHOR_CL, bytes(12));
+        SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
+                new SnapshotRecords.FloorTerminator.Header(bytes(3), CL, EPOCH, SLOT, EPOCH - 1,
+                        true),
+                List.of(), List.of(), List.of(),
+                new SnapshotRecords.FloorTerminator.DigestRow(stateRoot, bytes(7), bytes(8),
+                        coverageDigest));
         Bundle b = new Bundle();
         b.floor = floor;
         b.membership = membership;
@@ -111,6 +159,74 @@ public class SnapshotFloorVerifierTest {
         Bundle b = bundle(false);
         assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
                 b.anchor, b.terminator, b.identity, EPOCH - 1, true));
+    }
+
+    @Test
+    void floorVerificationUsesVerifiedSlotsPerEpoch() {
+        Bundle b = bundle(true, 32L);
+        long epoch = CL / 32L;
+        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
+                b.anchor, b.terminator, b.identity, epoch - 1, true));
+        // The same bundle is rejected under the protocol baseline slots.
+        Bundle wrongSlots = new Bundle();
+        wrongSlots.floor = b.floor;
+        wrongSlots.membership = b.membership;
+        wrongSlots.images = b.images;
+        wrongSlots.anchor = b.anchor;
+        wrongSlots.terminator = b.terminator;
+        wrongSlots.identity = bundle(true, SLOTS).identity;
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(wrongSlots.floor, wrongSlots.membership,
+                        wrongSlots.images, wrongSlots.anchor, wrongSlots.terminator,
+                        wrongSlots.identity, epoch - 1, true));
+    }
+
+    @Test
+    void canonicalZeroLeafSnapshotModuleVerifies() {
+        Bundle b = emptyModuleBundle();
+        assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
+                b.anchor, b.terminator, b.identity, EPOCH - 1, true));
+    }
+
+    @Test
+    void nonCanonicalOrChunkedZeroLeafSnapshotModuleIsRejected() {
+        // Zero leaves with the wrong root.
+        Bundle wrongRoot = emptyModuleBundle();
+        wrongRoot.floor = new SnapshotRecords.SnapshotFloor(
+                wrongRoot.floor.schemaVersion, wrongRoot.floor.ruleVersion,
+                wrongRoot.floor.parametersDigest, wrongRoot.floor.eraId, wrongRoot.floor.chainId,
+                wrongRoot.floor.genesisHash, wrongRoot.floor.checkpointHash,
+                wrongRoot.floor.checkpointChainlength, wrongRoot.floor.checkpointSlot,
+                wrongRoot.floor.checkpointEpoch, wrongRoot.floor.stateRoot,
+                wrongRoot.floor.snapshotId, wrongRoot.floor.snapshotCommitment,
+                wrongRoot.floor.stateCoverageDigest,
+                List.of(new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L, bytes(20),
+                        StateTree.chunkManifestRoot("core", List.of()), 0L, 0L)),
+                wrongRoot.floor.headerAnchorChainlength, wrongRoot.floor.headerChainDigest,
+                wrongRoot.floor.floorSource, wrongRoot.floor.flags);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(wrongRoot.floor, wrongRoot.membership,
+                        wrongRoot.images, wrongRoot.anchor, wrongRoot.terminator,
+                        wrongRoot.identity, EPOCH - 1, true));
+        // Zero leaves that claim one chunk.
+        Bundle chunked = emptyModuleBundle();
+        chunked.floor = new SnapshotRecords.SnapshotFloor(
+                chunked.floor.schemaVersion, chunked.floor.ruleVersion,
+                chunked.floor.parametersDigest, chunked.floor.eraId, chunked.floor.chainId,
+                chunked.floor.genesisHash, chunked.floor.checkpointHash,
+                chunked.floor.checkpointChainlength, chunked.floor.checkpointSlot,
+                chunked.floor.checkpointEpoch, chunked.floor.stateRoot,
+                chunked.floor.snapshotId, chunked.floor.snapshotCommitment,
+                chunked.floor.stateCoverageDigest,
+                List.of(new SnapshotRecords.SnapshotFloor.ModuleEntry("core", 1L,
+                        StateTree.EMPTY_ROOT, StateTree.chunkManifestRoot("core", List.of()), 0L,
+                        1L)),
+                chunked.floor.headerAnchorChainlength, chunked.floor.headerChainDigest,
+                chunked.floor.floorSource, chunked.floor.flags);
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(chunked.floor, chunked.membership,
+                        chunked.images, chunked.anchor, chunked.terminator, chunked.identity,
+                        EPOCH - 1, true));
     }
 
     @Test

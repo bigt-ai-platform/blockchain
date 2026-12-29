@@ -229,6 +229,7 @@ class SnapshotServingCredentialToolTest {
                 "--parameters-digest", HexFormat.of().formatHex(fx.params.consensusDigest()),
                 "--module-set-version", "1",
                 "--module", "core=1",
+                "--module", "lookback=1",
                 "--module", "validator=1",
                 "--out", manifestOut.toString() });
         assertEquals(0, manifestExit);
@@ -268,6 +269,7 @@ class SnapshotServingCredentialToolTest {
                 "--parameters-digest", HexFormat.of().formatHex(fx.params.consensusDigest()),
                 "--module-set-version", "1",
                 "--module", "core=1",
+                "--module", "lookback=1",
                 "--module", "validator=1",
                 "--out", manifestViaSeed.toString() }));
         assertArrayEquals(expectedSeedManifest, Files.readAllBytes(manifestViaSeed));

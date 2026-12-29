@@ -934,6 +934,16 @@ class SnapshotCommitmentDbTest {
                 text += confirmedRow;
                 changed = true;
             }
+            String beaconRow = "B|" + confirmingBeacon + "|" + confirmPosition + "|"
+                    + (confirmPosition / SLOTS) + "|"
+                    + (confirmPosition % SLOTS == 0L ? '1' : '0') + "\n";
+            if (!text.contains(beaconRow)) {
+                if (!text.endsWith("\n")) {
+                    text += "\n";
+                }
+                text += beaconRow;
+                changed = true;
+            }
             if (!text.contains(eventRow)) {
                 if (!text.endsWith("\n")) {
                     text += "\n";

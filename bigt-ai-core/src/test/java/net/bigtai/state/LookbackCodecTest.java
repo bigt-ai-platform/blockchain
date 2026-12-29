@@ -189,6 +189,76 @@ class LookbackCodecTest {
     }
 
     @Test
+    void floorTermEntryRoundTripsNullableFixedHashFields() {
+        SnapshotRecords.FloorTerminator.BeaconRow beacon =
+                new SnapshotRecords.FloorTerminator.BeaconRow(hash(4), 20_000L, 2500L, true);
+        SnapshotRecords.FloorTerminator.ConfirmedRow confirmed =
+                new SnapshotRecords.FloorTerminator.ConfirmedRow(hash(9), 20_000L, hash(4));
+        SnapshotRecords.FloorTerminator.EventRow event =
+                new SnapshotRecords.FloorTerminator.EventRow(19_998L, hash(8), 'S', hash(10),
+                        java.math.BigInteger.TEN, hash(11), hash(12), 0L, 2500L, hash(4), 3L,
+                        true);
+        LookbackCodec.FloorTermEntry entry = new LookbackCodec.FloorTermEntry(
+                List.of(beacon), List.of(confirmed), List.of(event));
+        assertEquals(0, entry.keyBytes().length);
+        byte[] value = entry.valueBytes();
+        LookbackCodec.FloorTermEntry decoded =
+                LookbackCodec.FloorTermEntry.decode(new byte[0], value);
+        assertArrayEquals(value, decoded.valueBytes());
+        assertEquals(1, decoded.beacons.size());
+        assertEquals(1, decoded.confirmed.size());
+        assertEquals(1, decoded.events.size());
+        assertArrayEquals(hash(12), decoded.events.get(0).txHash);
+        assertArrayEquals(hash(4), decoded.events.get(0).confirmingBeacon);
+        assertArrayEquals(hash(4), decoded.confirmed.get(0).confirmingBeacon);
+        assertTrue(entry.toLeaf().keyMaterial().length > 0);
+        assertThrows(MalformedEncodingException.class,
+                () -> LookbackCodec.FloorTermEntry.decode(new byte[] { 1 }, value));
+        assertThrows(MalformedEncodingException.class,
+                () -> LookbackCodec.FloorTermEntry.decode(new byte[0], append(value, 0)));
+        assertThrows(MalformedEncodingException.class,
+                () -> new LookbackCodec.FloorTermEntry(List.of(
+                        new SnapshotRecords.FloorTerminator.BeaconRow(hash(5), 20_001L, 2500L,
+                                true),
+                        beacon), List.of(), List.of()));
+
+        // Null event amounts canonicalize to zero so the floorterm leaf and
+        // the persisted V|2 floor terminator carry the same value.
+        SnapshotRecords.FloorTerminator.EventRow nullAmount =
+                new SnapshotRecords.FloorTerminator.EventRow(19_998L, hash(8), 'X', hash(10),
+                        null, hash(11), null, 0L, 2500L, hash(4), -1L, true);
+        assertEquals(java.math.BigInteger.ZERO, nullAmount.amount);
+        LookbackCodec.FloorTermEntry canonicalZero = new LookbackCodec.FloorTermEntry(
+                List.of(beacon), List.of(confirmed), List.of(nullAmount));
+        LookbackCodec.FloorTermEntry explicitZero = new LookbackCodec.FloorTermEntry(
+                List.of(beacon), List.of(confirmed), List.of(
+                        new SnapshotRecords.FloorTerminator.EventRow(19_998L, hash(8), 'X',
+                                hash(10), java.math.BigInteger.ZERO, hash(11), null, 0L, 2500L,
+                                hash(4), -1L, true)));
+        assertArrayEquals(explicitZero.valueBytes(), canonicalZero.valueBytes());
+        assertArrayEquals(canonicalZero.valueBytes(),
+                LookbackCodec.FloorTermEntry.decode(new byte[0],
+                        canonicalZero.valueBytes()).valueBytes());
+        // A non-canonical encoded null amount (nullable tag 0) is rejected.
+        byte[] nonCanonical = new StateCodec.Writer()
+                .u16(LookbackCodec.VALUE_VERSION)
+                .u32(0)
+                .u32(0)
+                .u32(1)
+                .i64(1L).raw(hash(8)).u8('X')
+                .nullableBytes(null)
+                .nullableBigInt(null)
+                .nullableBytes(null)
+                .u8(0)
+                .i64(0L).i64(0L)
+                .u8(0)
+                .i64(0L).bool(false)
+                .toBytes();
+        assertThrows(MalformedEncodingException.class,
+                () -> LookbackCodec.FloorTermEntry.decode(new byte[0], nonCanonical));
+    }
+
+    @Test
     void headerChainDigestEmptyAndChainVectors() {
         byte[] expectedEmpty = sha256("BIGT-HDR-CHAIN-EMPTY-V1".getBytes(StandardCharsets.UTF_8));
         assertArrayEquals(expectedEmpty, LookbackCodec.emptyHeaderChainDigest());

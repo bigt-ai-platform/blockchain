@@ -538,10 +538,13 @@ public final class SnapshotStateCollector {
                 // prevblockhash is not the previous member of ancestry(C).
                 return RowDecision.EXCLUDE;
             }
-            if (prevDecision == OwnerDecision.DEFER
-                    || prevDecision == OwnerDecision.FLOOR_BASELINE) {
+            if (prevDecision == OwnerDecision.DEFER) {
                 return RowDecision.DEFER;
             }
+            // A prev at/below a verified floor is FLOOR_BASELINE, but its
+            // position is known from the verified floor fold/headers. Accept
+            // it when it is the previous ancestry member; defer only when the
+            // ancestry position is genuinely unknown.
             Long prevCl = ctx.ancestry.chainlengthOfOnAncestry(prev);
             if (prevCl == null || prevCl != cl - 1) {
                 return RowDecision.DEFER;
@@ -3298,13 +3301,21 @@ public final class SnapshotStateCollector {
                 return OwnerDecision.NOT_ON_ANCESTRY;
             }
             // No retained header for this hash.
+            if (floor != null) {
+                // A verified floor exists: an owner without a retained header is
+                // not classified as a side branch/orphan. The floor membership
+                // image decides include (present with matching value), exclude
+                // (absent) or defer (present with a mismatching value). Only a
+                // complete non-floor ancestry may conclude NOT_ON_ANCESTRY here.
+                return OwnerDecision.FLOOR_BASELINE;
+            }
             if (complete) {
                 return OwnerDecision.NOT_ON_ANCESTRY;
             }
             if (bodiesIncomplete) {
                 return OwnerDecision.DEFER;
             }
-            return floor != null ? OwnerDecision.FLOOR_BASELINE : OwnerDecision.DEFER;
+            return OwnerDecision.DEFER;
         }
 
         RowDecision ownerDecisionForRow(Sha256Hash hash) {

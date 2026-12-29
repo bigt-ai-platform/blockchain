@@ -823,6 +823,182 @@ class SnapshotStateCollectorTest {
     }
 
     @Test
+    void completeAncestryWithFloorNeverClassifiesAnUnretainedOwnerAsOffAncestry()
+            throws Exception {
+        Sha256Hash c = h(110);
+        Sha256Hash floorHash = h(111);
+        Sha256Hash matchingOwner = h(112);
+        Sha256Hash mismatchingOwner = h(113);
+        Sha256Hash absentOwner = h(114);
+        long floorCl = C_CL - 10;
+        long epoch = C_CL / SLOTS;
+        StoreFixture sf = new StoreFixture();
+        sf.link(c, C_CL, floorHash).slot(c, C_SLOT);
+        sf.link(floorHash, floorCl, h(115));
+        // Seed a verified floor terminator at C so AncestryIndex sees a
+        // complete fold without retaining per-owner headers.
+        SnapshotRecords.FloorTerminator terminator = new SnapshotRecords.FloorTerminator(
+                new SnapshotRecords.FloorTerminator.Header(c.getBytes(), C_CL, epoch, C_SLOT,
+                        epoch - 1, true),
+                List.of(new SnapshotRecords.FloorTerminator.BeaconRow(c.getBytes(), C_CL, epoch,
+                        true)),
+                List.of(), List.of(),
+                new SnapshotRecords.FloorTerminator.DigestRow(h(120).getBytes(), h(121).getBytes(),
+                        h(122).getBytes(), h(123).getBytes()));
+        sf.posState("ancckpt", SnapshotRecords.FloorTerminator.floorKey(c.getBytes()),
+                terminator.toBytes());
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT)))));
+
+        StateTree.Leaf matchingLeaf = expectedAnchorLeaf(matchingOwner);
+        StateTree.Leaf floorMismatchLeaf = expectedAnchorLeaf(mismatchingOwner);
+        Row mismatchingRow = new Row(List.of(mismatchingOwner.toString()),
+                vals("chain", "ev2", "head", 1L, null, null, null, null, null));
+        StateTree.Leaf mismatchingLeaf = StateRows.rowLeaf("anchor",
+                columns(List.of("blockHash"), ANCHOR_KINDS), List.of(mismatchingOwner.toString()),
+                columns(includeEntry("anchor").includedColumns(), ANCHOR_KINDS),
+                mismatchingRow.includedValues);
+        byte[] moduleRoot = StateTree.root("bridge", List.of(matchingLeaf, floorMismatchLeaf));
+        var image = new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of(
+                new SnapshotRecords.FloorMembershipImage.ImageLeaf(matchingLeaf.keyMaterial(),
+                        StateTree.valueHash(matchingLeaf.valueBytes())),
+                new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                        floorMismatchLeaf.keyMaterial(),
+                        StateTree.valueHash(floorMismatchLeaf.valueBytes()))));
+        List<byte[]> keyHashes = new ArrayList<>(List.of(
+                StateTree.keyHash("bridge", matchingLeaf.keyMaterial()),
+                StateTree.keyHash("bridge", mismatchingLeaf.keyMaterial())));
+        keyHashes.sort(net.bigtai.state.StateCodec::compareUnsigned);
+        byte[] keySetDigest = SnapshotRecords.keySetDigest("bridge", 2L, keyHashes);
+        var membershipModule = new FloorMembership.MembershipModule("bridge", moduleRoot, 2L,
+                SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
+        var floorModule = new SnapshotFloor.ModuleEntry("bridge", 1L, moduleRoot, new byte[32],
+                2L, 0L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
+        byte[] coverageDigest = hb(125);
+        var floor = new SnapshotFloor(net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
+                1L, hb(126), 0L, "test", hb(127), floorHash.getBytes(), floorCl, 39_900L,
+                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
+                List.of(floorModule),
+                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
+                        SLOTS),
+                hb(128), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+        var membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
+                List.of(membershipModule));
+        sf.posState("snapfloor", "floor", floor.encode());
+        sf.posState("snapfloor", "membership", membership.encode());
+        sf.posState("snapfloor", "mtree_bridge", image.encode());
+
+        src.set(table("anchor", ANCHOR_KINDS, List.of(
+                anchorRow(matchingOwner), mismatchingRow, anchorRow(absentOwner))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(1L, result.rowCounts().get("anchor"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertTrue(hasLeaf(result.moduleLeaves().get("bridge"), matchingLeaf),
+                "a complete ancestry plus floor must include a matching unretained owner");
+        assertFalse(hasLeaf(result.moduleLeaves().get("bridge"), mismatchingLeaf));
+        assertTrue(result.deferred().stream().anyMatch(d -> d.contains("floor-value-mismatch")),
+                "mismatching floor owner must defer: " + result.deferred());
+        assertFalse(result.deferred().stream().anyMatch(d -> d.contains(absentOwner.toString())),
+                "absent floor owner must be excluded, not deferred: " + result.deferred());
+    }
+
+    @Test
+    void floorTxrewardPrevAtOrBelowFloorIsAcceptedWhenPositionKnown() throws Exception {
+        Sha256Hash c = h(140);
+        Sha256Hash floorHash = h(141);
+        Sha256Hash prevBelow = h(142);
+        Sha256Hash ownerAtFloorPlusOne = h(143);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        // c(5000) -> ownerAtFloorPlusOne(4991) -> floorHash(4990)
+        sf.link(c, C_CL, ownerAtFloorPlusOne).slot(c, C_SLOT);
+        sf.link(ownerAtFloorPlusOne, floorCl + 1, floorHash);
+        sf.link(floorHash, floorCl, prevBelow);
+        sf.link(prevBelow, floorCl - 1, null);
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(
+                        block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT),
+                        // Retained header below the floor proves the prev position
+                        // even though the block is not in onAncestry.
+                        block(prevBelow, floorCl - 1, "BLOCKTYPE_BLOCK", -1)))));
+
+        Map<String, StateRows.Kind> txKinds = kinds(
+                "blockhash", StateRows.Kind.BYTES, "spent", StateRows.Kind.BOOL,
+                "spenderblockhash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES, "chainlength", StateRows.Kind.I64);
+        StateTree.Leaf floorTxLeaf = StateRows.rowLeaf("txreward",
+                columns(List.of("blockhash"), txKinds), List.of(floorHash.getBytes()),
+                columns(includeEntry("txreward").includedColumns(), txKinds),
+                vals(false, null, prevBelow.getBytes(), floorCl));
+        byte[] moduleRoot = StateTree.root("core", List.of(floorTxLeaf));
+        var image = new SnapshotRecords.FloorMembershipImage(moduleRoot, List.of(
+                new SnapshotRecords.FloorMembershipImage.ImageLeaf(floorTxLeaf.keyMaterial(),
+                        StateTree.valueHash(floorTxLeaf.valueBytes()))));
+        var membershipModule = new FloorMembership.MembershipModule("core", moduleRoot, 1L,
+                SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves),
+                SnapshotRecords.keySetDigest("core", 1L,
+                        List.of(StateTree.keyHash("core", floorTxLeaf.keyMaterial()))));
+        var floorModule = new SnapshotFloor.ModuleEntry("core", 1L, moduleRoot, new byte[32],
+                1L, 0L);
+        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
+        byte[] coverageDigest = hb(144);
+        var floor = new SnapshotFloor(net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
+                1L, hb(145), 0L, "test", hb(146), floorHash.getBytes(), floorCl, 39_900L,
+                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
+                List.of(floorModule),
+                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
+                        SLOTS),
+                hb(147), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+        var membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
+                List.of(membershipModule));
+        sf.posState("snapfloor", "floor", floor.encode());
+        sf.posState("snapfloor", "membership", membership.encode());
+        sf.posState("snapfloor", "mtree_core", image.encode());
+
+        src.set(table("txreward", txKinds, List.of(
+                // prev is the floor checkpoint itself (at the floor).
+                new Row(List.of(ownerAtFloorPlusOne.getBytes()),
+                        vals(false, null, floorHash.getBytes(), floorCl + 1)),
+                // prev is one below the floor, proven by a retained header.
+                new Row(List.of(floorHash.getBytes()),
+                        vals(false, null, prevBelow.getBytes(), floorCl)))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(2L, result.rowCounts().get("txreward"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        StateTree.Leaf rowLeaf = StateRows.rowLeaf("txreward",
+                columns(List.of("blockhash"), txKinds),
+                List.of(ownerAtFloorPlusOne.getBytes()),
+                columns(includeEntry("txreward").includedColumns(), txKinds),
+                vals(false, null, floorHash.getBytes(), floorCl + 1));
+        assertTrue(hasLeaf(result.moduleLeaves().get("core"), rowLeaf),
+                "prev at floor must not defer the in-window txreward row");
+        assertTrue(hasLeaf(result.moduleLeaves().get("core"), floorTxLeaf),
+                "prev below floor with a retained header must not defer");
+        assertTrue(result.deferred().stream().noneMatch(d -> d.contains("txreward")),
+                "no txreward row should defer when the prev position is known: "
+                        + result.deferred());
+    }
+
+    @Test
     void buildBodyWiresCollectorModulesIntoSnapshotBuilder() throws Exception {
         Sha256Hash c = h(80);
         Sha256Hash genesis = h(81);

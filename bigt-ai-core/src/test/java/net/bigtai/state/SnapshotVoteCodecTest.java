@@ -118,6 +118,29 @@ public class SnapshotVoteCodecTest {
         assertTrue(SnapshotVoteCodec.verify(PROVIDER, qc, bodyHash, sortedSet, checkpointHash, 100, 3));
         SnapshotVoteCodec.Qc decodedQc = SnapshotVoteCodec.Qc.decode(qc.encode());
         assertArrayEquals(qc.encode(), decodedQc.encode());
+        decodedQc.requireCanonicalEncoding();
+        decodedQc.requireCanonicalEncoding(sortedSet.size());
+        // Non-canonical alternate bitmap (extra trailing zero byte) is rejected
+        // once the validator count is known, and verify fails closed.
+        byte[] paddedBitmap = new byte[qc.signerBitmap().length + 1];
+        System.arraycopy(qc.signerBitmap(), 0, paddedBitmap, 0, qc.signerBitmap().length);
+        SnapshotVoteCodec.Qc paddedQc = new SnapshotVoteCodec.Qc(qc.version(),
+                qc.snapshotCommitment(), qc.checkpointHash(), qc.checkpointChainlength(),
+                qc.checkpointEpoch(), qc.validatorSetRoot(), qc.signatureCount(), paddedBitmap,
+                qc.signatures());
+        assertThrows(StateCodec.MalformedEncodingException.class,
+                () -> paddedQc.requireCanonicalEncoding(sortedSet.size()));
+        assertFalse(SnapshotVoteCodec.verify(PROVIDER, paddedQc, bodyHash, sortedSet,
+                checkpointHash, 100, 3));
+        // Non-zero padding bits above N are also non-canonical.
+        byte[] dirtyPadding = qc.signerBitmap().clone();
+        dirtyPadding[dirtyPadding.length - 1] |= (byte) 0x80;
+        SnapshotVoteCodec.Qc dirtyQc = new SnapshotVoteCodec.Qc(qc.version(),
+                qc.snapshotCommitment(), qc.checkpointHash(), qc.checkpointChainlength(),
+                qc.checkpointEpoch(), qc.validatorSetRoot(), qc.signatureCount(), dirtyPadding,
+                qc.signatures());
+        assertThrows(StateCodec.MalformedEncodingException.class,
+                () -> dirtyQc.requireCanonicalEncoding(sortedSet.size()));
         assertTrue(SnapshotVoteCodec.verify(PROVIDER, decodedQc, bodyHash, sortedSet, checkpointHash,
                 100, 3));
 

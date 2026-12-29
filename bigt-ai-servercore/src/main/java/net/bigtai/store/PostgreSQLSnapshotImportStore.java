@@ -8,13 +8,17 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 
 import net.bigtai.exception.BlockStoreException;
+import net.bigtai.state.CoverageEntries;
+import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.StagedRow;
 import net.bigtai.state.StateCodec;
@@ -170,6 +174,7 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
             // Unknown domains, malformed rows and unsupported schemas fail closed
             // here, so a refused swap performs no partial live mutation.
             List<SqlWork> applications = new ArrayList<>();
+            Set<String> handledDomains = new HashSet<>(byDomain.keySet());
             for (Map.Entry<String, List<StagedRow>> e : byDomain.entrySet()) {
                 String domain = e.getKey();
                 List<StagedRow> rows = List.copyOf(e.getValue());
@@ -196,6 +201,61 @@ public class PostgreSQLSnapshotImportStore implements SnapshotImportStore {
                 }
                 throw new BlockStoreException("no live-domain writer for staged domain "
                         + domain + " in store " + storeName);
+            }
+            // A source-empty table/service still replaces the live domain:
+            // otherwise stale local rows survive an import whose snapshot has
+            // zero leaves for that Include domain. Enumerate every A.8
+            // Include/Mixed table and pos_state service deterministically.
+            TreeMap<String, String> emptyDomains = new TreeMap<>(
+                    PostgreSQLSnapshotImportStore::compareUtf8);
+            for (String domain : domainWriters.keySet()) {
+                if (!handledDomains.contains(domain)) {
+                    emptyDomains.put(domain, "writer");
+                }
+            }
+            for (CoverageEntry entry : CoverageEntries.allEntries()) {
+                if (entry.kind() == CoverageEntry.KIND_TABLE
+                        && !"pos_state".equals(entry.name())
+                        && (entry.classCode() == CoverageEntry.CLASS_INCLUDE
+                                || entry.classCode() == CoverageEntry.CLASS_MIXED)
+                        && !handledDomains.contains(entry.domainTag())
+                        && !emptyDomains.containsKey(entry.domainTag())) {
+                    emptyDomains.put(entry.domainTag(), "table");
+                } else if (entry.kind() == CoverageEntry.KIND_SERVICE
+                        && entry.domainTag().startsWith(POS_STATE_PREFIX)
+                        && (entry.classCode() == CoverageEntry.CLASS_INCLUDE
+                                || entry.classCode() == CoverageEntry.CLASS_MIXED)
+                        && !handledDomains.contains(entry.domainTag())
+                        && !emptyDomains.containsKey(entry.domainTag())) {
+                    emptyDomains.put(entry.domainTag(), "pos_state");
+                }
+            }
+            for (Map.Entry<String, String> e : emptyDomains.entrySet()) {
+                String domain = e.getKey();
+                switch (e.getValue()) {
+                    case "table" -> {
+                        if (!SnapshotTableDomainWriter.tableExists(connection, domain)) {
+                            continue;
+                        }
+                        SnapshotTableDomainWriter.TablePlan plan =
+                                SnapshotTableDomainWriter.plan(connection, domain, List.of());
+                        applications.add(plan::apply);
+                    }
+                    case "pos_state" -> {
+                        Map<String, byte[]> empty = Map.of();
+                        applications.add(connection1 -> applyPosStateService(
+                                connection1, domain, empty));
+                    }
+                    case "writer" -> {
+                        LiveDomainWriter writer = domainWriters.get(domain);
+                        if (writer != null) {
+                            applications.add(connection1 -> writer.replace(connection1, domain,
+                                    List.of()));
+                        }
+                    }
+                    default -> throw new BlockStoreException("unknown empty domain kind "
+                            + e.getValue() + " for " + domain);
+                }
             }
             // Phase 2: replace the live domains deterministically in one transaction.
             for (SqlWork application : applications) {

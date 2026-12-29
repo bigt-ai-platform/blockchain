@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.StateCodec;
@@ -64,6 +65,10 @@ public class SnapshotFloorAssemblerTest {
         for (int i = 0; i < 3; i++) {
             lookback.add(leaf("lookback:ckpt", i));
         }
+        lookback.add(new LookbackCodec.FloorTermEntry(
+                List.of(new SnapshotRecords.FloorTerminator.BeaconRow(h(4), CL, EPOCH, true)),
+                List.of(new SnapshotRecords.FloorTerminator.ConfirmedRow(h(9), CL, h(4))),
+                List.of()).toLeaf());
         modules.put("lookback", lookback);
         modules.put("orders", List.of(leaf("orders", 1)));
         return modules;
@@ -141,6 +146,30 @@ public class SnapshotFloorAssemblerTest {
     }
 
     @Test
+    void snapshotFloorAssemblyAcceptsCanonicalZeroLeafModule() throws Exception {
+        Map<String, List<StateTree.Leaf>> modules = moduleLeaves();
+        modules.put("orders", List.of());
+        StateSnapshotBuilder.Result built = build(modules);
+        SnapshotFloorAssembler.Bundle bundle = SnapshotFloorAssembler.assemble(
+                inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, modules, built));
+        SnapshotRecords.SnapshotFloor.ModuleEntry empty = null;
+        for (SnapshotRecords.SnapshotFloor.ModuleEntry module : bundle.floor().modules) {
+            if (module.name.equals("orders")) {
+                empty = module;
+            }
+        }
+        assertNotNull(empty);
+        assertEquals(0L, empty.leafCount);
+        assertEquals(0L, empty.chunkCount);
+        assertArrayEquals(StateTree.EMPTY_ROOT, empty.root);
+        assertArrayEquals(StateTree.chunkManifestRoot("orders", List.of()),
+                empty.chunkManifestRoot);
+        assertEquals(0, bundle.membershipImages().get("orders").leaves.size());
+        SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(), bundle.membershipImages(),
+                bundle.anchor(), bundle.terminator(), bundle.identity(), EPOCH - 1, true);
+    }
+
+    @Test
     void leafRootMismatchOrMissingModuleFailsClosed() throws Exception {
         Map<String, List<StateTree.Leaf>> modules = moduleLeaves();
         StateSnapshotBuilder.Result built = build(modules);
@@ -155,6 +184,31 @@ public class SnapshotFloorAssemblerTest {
         missing.remove("orders");
         assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
                 inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, missing, built)));
+    }
+
+    @Test
+    void floorAssemblyRequiresAndMatchesTheAuthenticatedFloorTerminatorLeaf() throws Exception {
+        Map<String, List<StateTree.Leaf>> modules = moduleLeaves();
+        StateSnapshotBuilder.Result built = build(modules);
+        // Supplied rows that disagree with the authenticated leaf are refused.
+        SnapshotFloorAssembler.Inputs mismatched = new SnapshotFloorAssembler.Inputs(
+                CoverageManifest.SCHEMA_VERSION, 2, h(5), 0L, "ordermatch", h(3), h(4), CL, SLOT,
+                EPOCH, SLOTS, SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, h(6), modules,
+                built, EPOCH - 1, true, List.of(), List.of(), List.of());
+        assertThrows(BlockStoreException.class,
+                () -> SnapshotFloorAssembler.assemble(mismatched));
+
+        // Removing the lookback:floorterm leaf altogether fails closed even
+        // when the supplied rows are otherwise well formed.
+        Map<String, List<StateTree.Leaf>> withoutFloorTerm = new LinkedHashMap<>(modules);
+        List<StateTree.Leaf> lookback = new ArrayList<>(modules.get("lookback"));
+        lookback.removeIf(l -> new String(l.keyMaterial(), StandardCharsets.UTF_8)
+                .contains(LookbackCodec.DOMAIN_FLOORTERM));
+        withoutFloorTerm.put("lookback", lookback);
+        StateSnapshotBuilder.Result rebuilt = build(withoutFloorTerm);
+        assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
+                inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, withoutFloorTerm,
+                        rebuilt)));
     }
 
     private static boolean allZero(byte[] b) {

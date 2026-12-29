@@ -169,6 +169,16 @@ class BeaconSnapshotCommitmentValidationTest {
         Block block = beacon(unconfiguredParams(), SLOTS, 2 * SLOTS, Sha256Hash.ZERO_HASH);
         assertTrue(check.verifySnapshotCommitment(block,
                 slotData(SLOTS, Sha256Hash.ZERO_HASH), mock(BlockStoreInterface.class)));
+
+        // A non-zero commitment on an unconfigured chain is Invalid on every
+        // beacon, including an epoch-start boundary beacon.
+        Block nonZeroBlock = beacon(unconfiguredParams(), SLOTS, 2 * SLOTS,
+                Sha256Hash.wrap(fill(9)));
+        assertFalse(check.verifySnapshotCommitment(nonZeroBlock,
+                slotData(SLOTS, Sha256Hash.wrap(fill(9))), mock(BlockStoreInterface.class)),
+                "unconfigured chain must reject a non-zero commitment");
+        assertFalse(check.verifyBeaconSlotData(nonZeroBlock, mock(BlockStoreInterface.class)),
+                "verifyBeaconSlotData must reject non-zero commitment without an authority");
     }
 
     @Test

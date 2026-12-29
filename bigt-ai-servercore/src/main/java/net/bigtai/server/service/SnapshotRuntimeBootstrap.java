@@ -183,8 +183,10 @@ public class SnapshotRuntimeBootstrap {
 
             KafkaFloorOffsetMarker.OffsetResolver resolver = activeOffsetResolver();
             SnapfloorCoreJournal journalWriter = new SnapfloorCoreJournal(coreStore, resolver);
+            long slotsPerEpoch = snapshotSlotsPerEpoch(coreStore);
             SnapshotImportCoordinator coordinator =
-                    new SnapshotImportCoordinator(journalWriter, stores);
+                    new SnapshotImportCoordinator(journalWriter, stores, false, null,
+                            slotsPerEpoch);
             // Attach before recovery so the runtime service constructs its
             // coordinator with this import coordinator and shared readiness.
             runtimeService.attach(coordinator, null, null, null);
@@ -257,6 +259,15 @@ public class SnapshotRuntimeBootstrap {
             return List.of(store);
         }
         return List.of();
+    }
+
+    /** Chain slots-per-epoch from the store parameters, defaulting only when absent. */
+    private static long snapshotSlotsPerEpoch(BlockStoreInterface coreStore) {
+        NetworkParameters params = coreStore.getParams();
+        if (params != null && params.getSlotsPerEpoch() > 0) {
+            return params.getSlotsPerEpoch();
+        }
+        return net.bigtai.state.SnapshotConstants.SLOTS_PER_EPOCH;
     }
 
     private KafkaFloorOffsetMarker.OffsetResolver activeOffsetResolver() {

@@ -126,6 +126,7 @@ public final class CoverageEntries {
             b(3, "lookback:ckpt", 1, "lookback", "lookback", "lookback:ckpt", 1, "A.9", "A.9", "A.9", List.of(), List.of(), List.of(), List.of()),
             b(3, "lookback:eq", 1, "lookback", "lookback", "lookback:eq", 1, "A.9", "A.9", "A.9", List.of(), List.of(), List.of(), List.of()),
             b(3, "lookback:finality", 1, "lookback", "lookback", "lookback:finality", 0, "A.9", "A.9", "A.9", List.of(), List.of(), List.of(), List.of()),
+            b(3, "lookback:floorterm", 1, "lookback", "lookback", "lookback:floorterm", 1, "R17/A.10", "R17/A.10", "R17/A.10", List.of(), List.of(), List.of(), List.of()),
             b(3, "lookback:hdrchain", 1, "lookback", "lookback", "lookback:hdrchain", 0, "A.9", "A.9", "A.9", List.of(), List.of(), List.of(), List.of()),
             b(3, "lookback:just", 1, "lookback", "lookback", "lookback:just", 1, "A.9", "A.9", "A.9", List.of(), List.of(), List.of(), List.of()),
             b(3, "manifest:<module>", 1, "manifest:<module>", "<module>", "manifest:<module>", 4, "A.11", "A.11", "A.11", List.of(), List.of(), List.of(), List.of()),

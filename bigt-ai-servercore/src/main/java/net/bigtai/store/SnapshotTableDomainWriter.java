@@ -78,6 +78,19 @@ final class SnapshotTableDomainWriter {
         return entry != null && isImportableTable(entry);
     }
 
+    /** True when the live table exists in the current schema. */
+    static boolean tableExists(Connection connection, String table) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT 1 FROM information_schema.tables"
+                        + " WHERE table_schema = current_schema()"
+                        + " AND lower(table_name) = lower(?) LIMIT 1")) {
+            ps.setString(1, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     private static boolean isImportableTable(CoverageEntry entry) {
         // `pos_state` is the container entry; its leaves use pos_state:<service>.
         if ("pos_state".equals(entry.name())) {

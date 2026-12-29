@@ -2,8 +2,10 @@ package net.bigtai.state;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 import net.bigtai.state.SnapshotRecords.FloorMembership;
@@ -149,6 +151,9 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException("floor terminator finalityComplete disagrees "
                     + "with lookback:finality");
         }
+        if (h.highestFinalizedEpoch < -1L || h.highestFinalizedEpoch > floor.checkpointEpoch - 1L) {
+            throw new CorruptFloorException("floor terminator highestFinalizedEpoch out of range");
+        }
         SnapshotRecords.FloorTerminator.DigestRow d = terminator.digest;
         if (!Arrays.equals(d.stateRoot, floor.stateRoot)
                 || !Arrays.equals(d.snapshotId, floor.snapshotId)
@@ -156,6 +161,7 @@ public final class SnapshotFloorVerifier {
                 || !Arrays.equals(d.coverageDigest, floor.stateCoverageDigest)) {
             throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
         }
+        verifyTerminatorRows(terminator, floor, identity.slotsPerEpoch());
     }
 
     private static void verifyFloorSource(SnapshotFloor floor) {
@@ -178,11 +184,217 @@ public final class SnapshotFloorVerifier {
                 throw new CorruptFloorException("local floor module " + m.name
                         + " must carry ZERO chunkManifestRoot and chunkCount=0");
             }
-            if (snapshot && (manifestZero || m.chunkCount < 1)) {
-                throw new CorruptFloorException("snapshot floor module " + m.name
-                        + " must carry non-zero chunkManifestRoot and chunkCount");
+            if (snapshot) {
+                if (manifestZero) {
+                    throw new CorruptFloorException("snapshot floor module " + m.name
+                            + " must carry a non-zero chunkManifestRoot");
+                }
+                if (m.chunkCount < 0) {
+                    throw new CorruptFloorException("snapshot floor module " + m.name
+                            + " has a negative chunkCount");
+                }
+                if (m.chunkCount == 0) {
+                    // Canonical zero-leaf module: no chunks, EMPTY_ROOT and the
+                    // canonical empty chunk-manifest root.
+                    if (m.leafCount != 0
+                            || !Arrays.equals(m.root, StateTree.EMPTY_ROOT)
+                            || !Arrays.equals(m.chunkManifestRoot,
+                                    StateTree.chunkManifestRoot(m.name, List.of()))) {
+                        throw new CorruptFloorException("snapshot floor empty module " + m.name
+                                + " is not canonical");
+                    }
+                } else if (m.leafCount == 0) {
+                    throw new CorruptFloorException("snapshot floor module " + m.name
+                            + " has chunks but zero leaves");
+                }
             }
         }
+    }
+
+    /**
+     * Validates the R17 windowed B|/C|/E| rows: exact R15 window bounds
+     * relative to the floor checkpoint and verified slotsPerEpoch, canonical
+     * strict ordering, and no duplicate beacon/confirmed identities.
+     */
+    private static void verifyTerminatorRows(SnapshotRecords.FloorTerminator terminator,
+            SnapshotFloor floor, long slotsPerEpoch) {
+        byte[] encoded;
+        try {
+            encoded = terminator.toBytes();
+        } catch (RuntimeException e) {
+            throw new CorruptFloorException("invalid floor terminator encoding: "
+                    + e.getMessage());
+        }
+        SnapshotRecords.FloorTerminator reparsed;
+        try {
+            reparsed = SnapshotRecords.FloorTerminator.fromBytes(encoded);
+        } catch (RuntimeException e) {
+            throw new CorruptFloorException("floor terminator does not parse back: "
+                    + e.getMessage());
+        }
+        if (!Arrays.equals(encoded, reparsed.toBytes())
+                || !sameTerminator(terminator, reparsed)) {
+            throw new CorruptFloorException("floor terminator does not round-trip canonically");
+        }
+        if (slotsPerEpoch <= 0) {
+            throw new CorruptFloorException("floor verification requires positive slotsPerEpoch");
+        }
+        long checkpointCl = floor.checkpointChainlength;
+        long windowStart = Math.max(0L,
+                checkpointCl - SnapshotConstants.wConfirmed(slotsPerEpoch));
+        Set<String> beaconHashes = new HashSet<>();
+        Map<String, Long> beaconPositions = new TreeMap<>();
+        SnapshotRecords.FloorTerminator.BeaconRow previousBeacon = null;
+        for (SnapshotRecords.FloorTerminator.BeaconRow row : terminator.beacons) {
+            if (row == null) {
+                throw new CorruptFloorException("null floor terminator B| row");
+            }
+            if (row.chainlength < windowStart || row.chainlength > checkpointCl) {
+                throw new CorruptFloorException("floor terminator B| row chainlength "
+                        + row.chainlength + " outside window [" + windowStart + ", "
+                        + checkpointCl + "]");
+            }
+            if (row.epoch != row.chainlength / slotsPerEpoch) {
+                throw new CorruptFloorException("floor terminator B| row epoch " + row.epoch
+                        + " != chainlength/slotsPerEpoch at " + row.chainlength);
+            }
+            if (previousBeacon != null
+                    && SnapshotRecords.FloorTerminator.BEACON_ORDER.compare(previousBeacon, row)
+                            >= 0) {
+                throw new CorruptFloorException("floor terminator B| rows are not strictly "
+                        + "canonically ordered");
+            }
+            String beaconHex = java.util.HexFormat.of().formatHex(row.beaconHash);
+            if (!beaconHashes.add(beaconHex)) {
+                throw new CorruptFloorException("duplicate floor terminator B| beacon "
+                        + beaconHex);
+            }
+            beaconPositions.put(beaconHex, row.chainlength);
+            previousBeacon = row;
+        }
+        Set<String> confirmedBlocks = new HashSet<>();
+        SnapshotRecords.FloorTerminator.ConfirmedRow previousConfirmed = null;
+        for (SnapshotRecords.FloorTerminator.ConfirmedRow row : terminator.confirmed) {
+            if (row == null) {
+                throw new CorruptFloorException("null floor terminator C| row");
+            }
+            if (row.confirmingChainlength < windowStart || row.confirmingChainlength > checkpointCl) {
+                throw new CorruptFloorException("floor terminator C| row confirmingChainlength "
+                        + row.confirmingChainlength + " outside window [" + windowStart + ", "
+                        + checkpointCl + "]");
+            }
+            if (previousConfirmed != null
+                    && SnapshotRecords.FloorTerminator.CONFIRMED_ORDER.compare(previousConfirmed,
+                            row) >= 0) {
+                throw new CorruptFloorException("floor terminator C| rows are not strictly "
+                        + "canonically ordered");
+            }
+            String blockHex = java.util.HexFormat.of().formatHex(row.blockHash);
+            if (!confirmedBlocks.add(blockHex)) {
+                throw new CorruptFloorException("duplicate floor terminator C| block "
+                        + blockHex);
+            }
+            if (row.confirmingBeacon == null) {
+                throw new CorruptFloorException("floor terminator C| row lacks a confirming "
+                        + "beacon");
+            }
+            String beaconHex = java.util.HexFormat.of().formatHex(row.confirmingBeacon);
+            Long beaconCl = beaconPositions.get(beaconHex);
+            if (beaconCl == null || beaconCl != row.confirmingChainlength) {
+                throw new CorruptFloorException("floor terminator C| confirming beacon "
+                        + beaconHex + " is not a matching B| row");
+            }
+            previousConfirmed = row;
+        }
+        SnapshotRecords.FloorTerminator.EventRow previousEvent = null;
+        for (SnapshotRecords.FloorTerminator.EventRow row : terminator.events) {
+            if (row == null) {
+                throw new CorruptFloorException("null floor terminator E| row");
+            }
+            if (row.position < windowStart || row.position > checkpointCl) {
+                throw new CorruptFloorException("floor terminator E| row position "
+                        + row.position + " outside window [" + windowStart + ", "
+                        + checkpointCl + "]");
+            }
+            if (row.kind == '|' || row.kind == '\n' || row.kind == '\r') {
+                throw new CorruptFloorException("invalid floor terminator E| kind");
+            }
+            if (previousEvent != null
+                    && SnapshotRecords.FloorTerminator.EVENT_ORDER.compare(previousEvent, row)
+                            >= 0) {
+                throw new CorruptFloorException("floor terminator E| rows are not strictly "
+                        + "canonically ordered or contain a duplicate");
+            }
+            previousEvent = row;
+        }
+    }
+
+    private static boolean sameTerminator(SnapshotRecords.FloorTerminator a,
+            SnapshotRecords.FloorTerminator b) {
+        if (a == null || b == null || a.header == null || b.header == null
+                || a.digest == null || b.digest == null) {
+            return false;
+        }
+        if (!Arrays.equals(a.header.checkpointHash, b.header.checkpointHash)
+                || a.header.chainlength != b.header.chainlength
+                || a.header.epoch != b.header.epoch
+                || a.header.slot != b.header.slot
+                || a.header.highestFinalizedEpoch != b.header.highestFinalizedEpoch
+                || a.header.finalityComplete != b.header.finalityComplete) {
+            return false;
+        }
+        if (!Arrays.equals(a.digest.stateRoot, b.digest.stateRoot)
+                || !Arrays.equals(a.digest.snapshotId, b.digest.snapshotId)
+                || !Arrays.equals(a.digest.snapshotCommitment, b.digest.snapshotCommitment)
+                || !Arrays.equals(a.digest.coverageDigest, b.digest.coverageDigest)) {
+            return false;
+        }
+        if (a.beacons.size() != b.beacons.size()
+                || a.confirmed.size() != b.confirmed.size()
+                || a.events.size() != b.events.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.beacons.size(); i++) {
+            SnapshotRecords.FloorTerminator.BeaconRow x = a.beacons.get(i);
+            SnapshotRecords.FloorTerminator.BeaconRow y = b.beacons.get(i);
+            if (x == null || y == null
+                    || !Arrays.equals(x.beaconHash, y.beaconHash)
+                    || x.chainlength != y.chainlength || x.epoch != y.epoch
+                    || x.epochStart != y.epochStart) {
+                return false;
+            }
+        }
+        for (int i = 0; i < a.confirmed.size(); i++) {
+            SnapshotRecords.FloorTerminator.ConfirmedRow x = a.confirmed.get(i);
+            SnapshotRecords.FloorTerminator.ConfirmedRow y = b.confirmed.get(i);
+            if (x == null || y == null
+                    || !Arrays.equals(x.blockHash, y.blockHash)
+                    || x.confirmingChainlength != y.confirmingChainlength
+                    || !Arrays.equals(x.confirmingBeacon, y.confirmingBeacon)) {
+                return false;
+            }
+        }
+        for (int i = 0; i < a.events.size(); i++) {
+            SnapshotRecords.FloorTerminator.EventRow x = a.events.get(i);
+            SnapshotRecords.FloorTerminator.EventRow y = b.events.get(i);
+            if (x == null || y == null
+                    || x.position != y.position
+                    || !Arrays.equals(x.blockHash, y.blockHash)
+                    || x.kind != y.kind
+                    || !Arrays.equals(x.pubkey, y.pubkey)
+                    || x.amount == null || y.amount == null
+                    || !x.amount.equals(y.amount)
+                    || !Arrays.equals(x.withdrawalCredentials, y.withdrawalCredentials)
+                    || !Arrays.equals(x.txHash, y.txHash)
+                    || x.activation != y.activation
+                    || x.evaluationEpoch != y.evaluationEpoch
+                    || !Arrays.equals(x.confirmingBeacon, y.confirmingBeacon)
+                    || x.bondOutputIndex != y.bondOutputIndex
+                    || x.applied != y.applied) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void verifyImage(String moduleName, FloorMembership.MembershipModule mem,

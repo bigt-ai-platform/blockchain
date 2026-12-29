@@ -113,8 +113,9 @@ class SnapshotSyncDbTest {
     private static final String PASSWORD = System.getenv().getOrDefault("DB_PASSWORD", "test1234");
 
     private static final BcPQSignatureProvider PROVIDER = new BcPQSignatureProvider();
-    private static final long SLOTS = 8L;
-    private static final int CHAIN_BEACONS = 24;
+    private static final long DEFAULT_SLOTS = 8L;
+    private long SLOTS = DEFAULT_SLOTS;
+    private static final int CHAIN_BEACONS = 80;
     private static final long ERA = 0L;
 
     private static final PQSignatureProvider.KeyPair AUTHORITY = key(90);
@@ -173,6 +174,14 @@ class SnapshotSyncDbTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        setUpWithSlots(DEFAULT_SLOTS);
+    }
+
+    private void setUpWithSlots(long slotsPerEpoch) throws Exception {
+        this.SLOTS = slotsPerEpoch;
+        syntheticWriters.clear();
+        syntheticExpected.clear();
+        tableDomains.clear();
         String base = "jdbc:postgresql://" + HOST + ":" + PORT + "/";
         Connection maintenance = openOrSkip(base);
         try (Statement s = maintenance.createStatement()) {
@@ -201,7 +210,7 @@ class SnapshotSyncDbTest {
 
         chainBlocks = buildBlocks();
         persistChain(sourceStore);
-        checkpoint = beads.get(16L);
+        checkpoint = beads.get(checkpointChainlength());
         populateModuleRows(connSrc, checkpoint.getHash());
         insertSourceOutput(connSrc, checkpoint.getHash());
 
@@ -252,7 +261,8 @@ class SnapshotSyncDbTest {
 
         targetImport = new PostgreSQLSnapshotImportStore(targetStore);
         registerSyntheticDomainWriters();
-        coordinator = new SnapshotImportCoordinator(targetStore, List.of(targetImport));
+        coordinator = new SnapshotImportCoordinator(targetStore, List.of(targetImport), false,
+                SLOTS);
     }
 
     @AfterEach
@@ -425,6 +435,11 @@ class SnapshotSyncDbTest {
         }
         assertArrayEquals(sourceResult.floorBundle().anchor().encode(),
                 outcome.anchor().encode(), "header-chain anchor must equal the source bundle");
+        assertArrayEquals(sourceResult.floorBundle().terminator().toBytes(),
+                outcome.terminator().toBytes(),
+                "floor terminator rows must equal the source bundle (never empty)");
+        assertFalse(outcome.terminator().beacons.isEmpty(),
+                "imported floor terminator must carry windowed B rows");
         assertArrayEquals(sourceBody.encode(), outcome.body().encode());
 
         // Persisted target floor, membership, images, anchor and terminator.
@@ -457,6 +472,35 @@ class SnapshotSyncDbTest {
             assertArrayEquals(outcome.membershipImages().get(module).encode(),
                     storedImages.get(module).encode());
         }
+        // At least one selected module carries zero leaves; it must survive
+        // computation, serving, sync and PostgreSQL import canonically.
+        List<String> zeroLeafModules = new ArrayList<>();
+        for (Map.Entry<String, SnapshotBody.Module> e : sourceBody.modules().entrySet()) {
+            if (e.getValue().leafCount() == 0) {
+                zeroLeafModules.add(e.getKey());
+            }
+        }
+        assertFalse(zeroLeafModules.isEmpty(),
+                "fixture must select at least one zero-leaf module: "
+                        + sourceBody.modules().keySet());
+        for (String module : zeroLeafModules) {
+            SnapshotBody.Module m = sourceBody.modules().get(module);
+            assertEquals(0L, m.chunkCount(), "zero-leaf module " + module + " chunkCount");
+            assertArrayEquals(StateTree.EMPTY_ROOT, m.root(),
+                    "zero-leaf module " + module + " root");
+            assertArrayEquals(StateTree.chunkManifestRoot(module, List.of()),
+                    m.chunkManifestRoot(), "zero-leaf module " + module + " manifest root");
+            SnapshotFloor.ModuleEntry fm = floorModules.get(module);
+            assertNotNull(fm, "stored floor missing zero-leaf module " + module);
+            assertEquals(0L, fm.leafCount);
+            assertEquals(0L, fm.chunkCount);
+            assertArrayEquals(StateTree.EMPTY_ROOT, fm.root);
+            FloorMembershipImage image = storedImages.get(module);
+            assertNotNull(image, "stored membership missing zero-leaf module " + module);
+            assertEquals(0, image.leafCount);
+            assertTrue(image.leaves.isEmpty());
+            assertArrayEquals(StateTree.EMPTY_ROOT, image.moduleRoot);
+        }
         HeaderChainAnchor storedAnchor = snapfloor.loadHeaderChainAnchor(
                 storedFloor.headerAnchorChainlength);
         assertNotNull(storedAnchor);
@@ -465,6 +509,19 @@ class SnapshotSyncDbTest {
                 FloorTerminator.floorKey(storedFloor.checkpointHash));
         assertNotNull(storedTerminator);
         assertArrayEquals(outcome.terminator().toBytes(), storedTerminator);
+        AncestryCheckpointIndex.FloorTerminator persistedTerminator =
+                AncestryCheckpointIndex.loadFloor(targetStore, checkpoint.getHash());
+        assertNotNull(persistedTerminator, "persisted floor terminator must load");
+        assertEquals(outcome.terminator().beacons.size(),
+                persistedTerminator.beacons().size());
+        AncestryFold importedFold =
+                AncestryFold.walk(checkpoint.getHash(), -1L, targetStore, params);
+        assertTrue(importedFold.isComplete(),
+                "post-import ancestry fold must terminate at the persisted terminator");
+        assertTrue(importedFold.beacons().stream().anyMatch(b ->
+                        b.hash().equals(checkpoint.getHash())
+                                && b.chainlength() == outcome.floor().checkpointChainlength),
+                "post-import fold beacons must include the checkpoint position");
         assertNull(snapfloor.loadJournal(), "journal must be cleared after completion");
         SnapshotImportStore.AppliedMarker marker = targetImport.readAppliedMarker();
         assertNotNull(marker);
@@ -496,6 +553,17 @@ class SnapshotSyncDbTest {
         assertFalse(exists(connTgt, "contractevent", "blockhash", fill32(0xE6)));
         assertFalse(exists(connTgt, "userdata", "blockhash", fill32(0xE8)));
         assertNull(targetStore.getPosState("ordersettle", "stale-key"));
+        // Source-empty Include domains are replaced with zero rows too: stale
+        // target rows must not survive an import just because the snapshot
+        // carried no leaf for that domain.
+        try (Statement st = connTgt.createStatement();
+                ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM anchor")) {
+            rs.next();
+            assertEquals(0, rs.getInt(1),
+                    "source-empty Include table anchor must be cleared");
+        }
+        assertNull(targetStore.getPosState("pos", "stale-pos"),
+                "source-empty Include pos_state service must be cleared");
 
         // pos_state rows imported from real A.1 snapshot leaves are the decoded
         // canonical values, and match the source state for populated services.
@@ -585,6 +653,56 @@ class SnapshotSyncDbTest {
         assertTrue(targetImport.listStagedSnapshotIds().isEmpty());
         assertArrayEquals(outcome.floor().encode(), snapfloor.loadFloor().encode());
         assertNull(targetStore.getPosState("orphan", "orphan"));
+
+        // Post-import fold parity at a later checkpoint: extend the imported
+        // target with the source blocks above C, then compare the
+        // floor-prefixed target fold with the full-node fold at the same
+        // later checkpoint.
+        long floorCl = outcome.floor().checkpointChainlength;
+        persistLaterBlocksOnTarget(floorCl + 1, CHAIN_BEACONS);
+        // The fixture checkpoint folds at 17/24 carry only their own B row;
+        // remove them so the full-node comparison walks the complete ancestry.
+        long checkpointCl = outcome.floor().checkpointChainlength;
+        for (long cl : new long[] {checkpointCl + 1, (long) CHAIN_BEACONS}) {
+            sourceStore.deletePosState("ancckpt",
+                    "fold_" + Utils.HEX.encode(beads.get(cl).getHash().getBytes()));
+        }
+        Sha256Hash later = beads.get((long) CHAIN_BEACONS).getHash();
+        AncestryFold fullNodeFold =
+                AncestryFold.walk(later, CHAIN_BEACONS, sourceStore, params);
+        AncestryFold importedNodeFold =
+                AncestryFold.walk(later, CHAIN_BEACONS, targetStore, params);
+        assertTrue(fullNodeFold.isComplete(), "full-node fold at later checkpoint incomplete");
+        assertTrue(importedNodeFold.isComplete(),
+                "post-import fold at later checkpoint must terminate at the floor");
+        assertEquals(fullNodeFold.beacons(), importedNodeFold.beacons(),
+                "post-import later fold beacons must equal the full-node fold");
+        assertEquals(fullNodeFold.confirmedBlocks(), importedNodeFold.confirmedBlocks(),
+                "post-import later fold confirmed rows must equal the full-node fold");
+        assertEquals(fullNodeFold.confirmingBeacons(), importedNodeFold.confirmingBeacons(),
+                "post-import later fold confirming beacons must equal the full-node fold");
+        assertEquals(fullNodeFold.factEventsOrEmpty(), importedNodeFold.factEventsOrEmpty(),
+                "post-import later fold events must equal the full-node fold");
+    }
+
+    private void persistLaterBlocksOnTarget(long fromCl, long toCl) throws Exception {
+        for (long cl = fromCl; cl <= toCl; cl++) {
+            Block block = chainBlocks.get((int) cl);
+            Block prev = chainBlocks.get((int) cl - 1);
+            targetStore.put(block);
+            targetStore.updateBlockEvaluationChainlength(block.getHash(), cl);
+            targetStore.updateBlockEvaluationConfirmed(block.getHash(), true);
+            targetStore.insertReward(block.getHash(), prev.getHash(), cl);
+            targetStore.updateRewardConfirmed(block.getHash(), true);
+        }
+    }
+
+    @Test
+    void realPostgresSnapshotSyncAt32SlotsPerEpochMatchesFullSyncAndLaterFold() throws Exception {
+        tearDown();
+        setUpWithSlots(32L);
+        assertTrue(SLOTS == 32L);
+        realPostgresSnapshotSyncImportsTablesPosStateFloorAndIsIdempotent();
     }
 
     // ------------------------------------------------------------------
@@ -750,11 +868,16 @@ class SnapshotSyncDbTest {
     // Fixture builders
     // ------------------------------------------------------------------
 
-    private static TestParams configuredParams() {
+    private TestParams configuredParams() {
         TestParams p = new TestParams();
         p.setSlotsPerEpoch(SLOTS);
         p.setModuleSetAuthorityPubkey(AUTHORITY.publicKey());
         return p;
+    }
+
+    /** Checkpoint chainlength with enough epochs for complete finality at this slots value. */
+    private long checkpointChainlength() {
+        return SLOTS <= 8L ? 16L : Math.max(16L, 2L * SLOTS);
     }
 
     private List<Block> buildBlocks() throws Exception {
@@ -789,11 +912,12 @@ class SnapshotSyncDbTest {
             store.updateBlockEvaluationConfirmed(beacon.getHash(), true);
             store.insertReward(beacon.getHash(), prev.getHash(), cl);
             store.updateRewardConfirmed(beacon.getHash(), true);
-            if (cl == 16L) {
+            long checkpointCl = checkpointChainlength();
+            if (cl == checkpointCl) {
                 saveFullFold(store, chainBlocks, cl, 0L, 0L);
-            } else if (cl == 17L) {
+            } else if (cl == checkpointCl + 1) {
                 saveFold(store, beacon, cl, 0L, 0L);
-            } else if (cl == 24L) {
+            } else if (cl == CHAIN_BEACONS) {
                 saveFold(store, beacon, cl, 2L, 2L);
             }
             beads.put(cl, beacon);
@@ -816,7 +940,7 @@ class SnapshotSyncDbTest {
         return block;
     }
 
-    private static void saveFold(PostgreSQLFullBlockStore store, Block beacon, long chainlength,
+    private void saveFold(PostgreSQLFullBlockStore store, Block beacon, long chainlength,
             long finalizedEpoch, long highestFinalizedEpoch) throws Exception {
         StringBuilder sb = new StringBuilder();
         sb.append("V|1\n");
@@ -831,7 +955,7 @@ class SnapshotSyncDbTest {
                 sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void saveFullFold(PostgreSQLFullBlockStore store, List<Block> chainBlocks,
+    private void saveFullFold(PostgreSQLFullBlockStore store, List<Block> chainBlocks,
             long chainlength, long finalizedEpoch, long highestFinalizedEpoch) throws Exception {
         Block beacon = chainBlocks.get((int) chainlength);
         StringBuilder sb = new StringBuilder();
@@ -1025,8 +1149,9 @@ class SnapshotSyncDbTest {
         }
         insertPosState(conn, "ordersettle", owner.toString(),
                 "settled-1".getBytes(StandardCharsets.UTF_8));
-        insertPosState(conn, "bridge_confirm", "c|" + owner,
-                new byte[] {1});
+        // The bridge module is intentionally left with zero Include leaves
+        // (anchor/vault empty, no bridge_confirm rows) so computation/serving/
+        // sync/import exercise the canonical zero-leaf module rule.
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO tokens (blockhash, confirmed, tokenid, tokenindex, amount,"
                         + " tokenname, description, domainname, signnumber, tokentype,"
@@ -1199,6 +1324,17 @@ class SnapshotSyncDbTest {
             ps.executeUpdate();
         }
         insertPosState(connTgt, "ordersettle", "stale-key", new byte[] {9});
+        insertPosState(connTgt, "pos", "stale-pos", new byte[] {10});
+        try (PreparedStatement ps = connTgt.prepareStatement(
+                "INSERT INTO anchor (blockhash, chainid, eventid, l1rewardheadhash, l1height)"
+                        + " VALUES (?, ?, ?, ?, ?)")) {
+            ps.setString(1, "stale-anchor");
+            ps.setString(2, "stale-chain");
+            ps.setString(3, "stale-event");
+            ps.setString(4, "stale-head");
+            ps.setLong(5, 1L);
+            ps.executeUpdate();
+        }
     }
 
     private static boolean exists(Connection conn, String table, String column, byte[] value)

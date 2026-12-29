@@ -36,6 +36,7 @@ import net.bigtai.params.TestParams;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.HistoryWindowPruner;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -93,6 +94,7 @@ class LocalFloorServiceTest {
                 StateTree.keyMaterial("lookback:finality",
                         new StateCodec.Writer().u64(0).toBytes()),
                 ("lookback-" + chainlength).getBytes(StandardCharsets.UTF_8)));
+        lookback.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
         modules.put("lookback", lookback);
 
         StateSnapshotBuilder builder = new StateSnapshotBuilder("bigt-test", 0L, h(3),

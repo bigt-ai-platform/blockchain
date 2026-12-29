@@ -151,13 +151,6 @@ public final class SnapshotComputation {
                 ValidatorModuleBuilder.MODULE_NAME, k -> new ArrayList<>());
         validatorBucket.addAll(validator.validatorLeaves());
 
-        SnapshotStateCollector.Result mergedResult = new SnapshotStateCollector.Result(cp,
-                merged, collected.rowCounts(), collected.deferred(), collected.missing());
-        byte[] parametersDigest = params.consensusDigest();
-        StateSnapshotBuilder.Result body = bodyBuilder.build(collector, mergedResult, coverage,
-                params.getChainId(), eraId, genesisHash, parametersDigest,
-                params.getSnapshotRuleVersion());
-
         byte[] headerChainDigest = null;
         for (LookbackCodec.Entry entry : lookback.entries()) {
             if (entry instanceof LookbackCodec.HdrchainEntry hdr) {
@@ -214,6 +207,22 @@ public final class SnapshotComputation {
         }
         events = windowFloorEvents(events, windowStart, cp.chainlength());
 
+        // The canonical R17 windowed terminator rows are carried in the
+        // authenticated lookback module so a snapshot-imported node rebuilds
+        // the same pre-floor fold prefix as a full node. The body/root is
+        // built after adding this leaf.
+        LookbackCodec.FloorTermEntry floorEntry =
+                new LookbackCodec.FloorTermEntry(beacons, confirmed, events);
+        merged.computeIfAbsent(LookbackStateBuilder.MODULE_NAME, k -> new ArrayList<>())
+                .add(floorEntry.toLeaf());
+
+        SnapshotStateCollector.Result mergedResult = new SnapshotStateCollector.Result(cp,
+                merged, collected.rowCounts(), collected.deferred(), collected.missing());
+        byte[] parametersDigest = params.consensusDigest();
+        StateSnapshotBuilder.Result body = bodyBuilder.build(collector, mergedResult, coverage,
+                params.getChainId(), eraId, genesisHash, parametersDigest,
+                params.getSnapshotRuleVersion());
+
         SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
                 coverage.schemaVersion(), params.getSnapshotRuleVersion(), parametersDigest,
                 eraId, params.getChainId(), genesisHash, checkpoint.getBytes(), cp.chainlength(),
@@ -261,8 +270,7 @@ public final class SnapshotComputation {
                 }
             }
         }
-        out.sort(Comparator.comparingLong((FloorTerminator.BeaconRow r) -> r.chainlength)
-                .thenComparing(r -> r.beaconHash, StateCodec::compareUnsigned));
+        out.sort(FloorTerminator.BEACON_ORDER);
         return out;
     }
 
@@ -282,9 +290,7 @@ public final class SnapshotComputation {
                 }
             }
         }
-        out.sort(Comparator.comparingLong((FloorTerminator.ConfirmedRow r) -> r.confirmingChainlength)
-                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
-                .thenComparing(r -> r.confirmingBeacon, SnapshotComputation::compareNullableUnsigned));
+        out.sort(FloorTerminator.CONFIRMED_ORDER);
         return out;
     }
 
@@ -303,24 +309,7 @@ public final class SnapshotComputation {
                 }
             }
         }
-        out.sort(Comparator.comparingLong((FloorTerminator.EventRow r) -> r.position)
-                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
-                .thenComparingInt(r -> r.kind)
-                .thenComparing(r -> r.pubkey, SnapshotComputation::compareNullableUnsigned)
-                .thenComparing(r -> r.txHash, SnapshotComputation::compareNullableUnsigned)
-                .thenComparing(r -> r.confirmingBeacon, SnapshotComputation::compareNullableUnsigned)
-                .thenComparingLong(r -> r.bondOutputIndex)
-                .thenComparingInt(r -> r.applied ? 1 : 0));
+        out.sort(FloorTerminator.EVENT_ORDER);
         return out;
-    }
-
-    private static int compareNullableUnsigned(byte[] a, byte[] b) {
-        if (a == null) {
-            return b == null ? 0 : -1;
-        }
-        if (b == null) {
-            return 1;
-        }
-        return StateCodec.compareUnsigned(a, b);
     }
 }

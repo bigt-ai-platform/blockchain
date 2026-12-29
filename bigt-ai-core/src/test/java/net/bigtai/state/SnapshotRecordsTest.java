@@ -195,12 +195,14 @@ class SnapshotRecordsTest {
                 hash(7), List.of(localModule("core")), 311L, hash(8), 0, 0);
         assertThrows(MalformedEncodingException.class, clearVerified::encode);
 
-        // Wrong header anchor chainlength fails closed.
-        SnapshotFloor badAnchor = new SnapshotFloor(
+        // The exact header anchor chainlength is chain-parameter dependent
+        // (slotsPerEpoch) and is enforced by SnapshotFloorVerifier against the
+        // verified ChainIdentity rather than by this structural record.
+        SnapshotFloor otherSlots = new SnapshotFloor(
                 SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L, hash(1), 7L, "bigt-test",
                 hash(2), hash(3), 5000L, 4000L, 625L, hash(4), new byte[32], new byte[32],
                 hash(7), List.of(localModule("core")), 310L, hash(8), 0, 1);
-        assertThrows(MalformedEncodingException.class, badAnchor::encode);
+        assertArrayEquals(hash(8), SnapshotFloor.decode(otherSlots.encode()).headerChainDigest);
     }
 
     @Test
@@ -236,6 +238,19 @@ class SnapshotRecordsTest {
         SnapshotFloor zeroChunkCount = floor(1, List.of(
                 new ModuleEntry("core", 1L, hash(20), hash(21), 5L, 0L)));
         assertThrows(MalformedEncodingException.class, zeroChunkCount::encode);
+
+        // A canonical zero-leaf snapshot module carries chunkCount=0 and is
+        // allowed, but zero leaves with claimed chunks is not.
+        SnapshotFloor emptyModule = floor(1, List.of(new ModuleEntry("core", 1L,
+                StateTree.EMPTY_ROOT, StateTree.chunkManifestRoot("core", List.of()), 0L, 0L)));
+        byte[] emptyBytes = emptyModule.encode();
+        SnapshotFloor emptyDecoded = SnapshotFloor.decode(emptyBytes);
+        assertEquals(0L, emptyDecoded.modules.get(0).leafCount);
+        assertEquals(0L, emptyDecoded.modules.get(0).chunkCount);
+        assertArrayEquals(StateTree.EMPTY_ROOT, emptyDecoded.modules.get(0).root);
+        SnapshotFloor emptyWithChunks = floor(1, List.of(new ModuleEntry("core", 1L,
+                StateTree.EMPTY_ROOT, StateTree.chunkManifestRoot("core", List.of()), 0L, 1L)));
+        assertThrows(MalformedEncodingException.class, emptyWithChunks::encode);
 
         // Invalid floorSource fails closed.
         SnapshotFloor badSource = new SnapshotFloor(
@@ -341,8 +356,11 @@ class SnapshotRecordsTest {
                 () -> HeaderChainAnchor.decode(bytes, "310"));
         assertThrows(MalformedEncodingException.class,
                 () -> HeaderChainAnchor.decode(append(bytes, 0)));
-        assertThrows(MalformedEncodingException.class,
-                () -> new HeaderChainAnchor(5000L, hash(80), 310L, hash(81)).encode());
+        // Anchor chainlength is chain-parameter dependent; structural encode
+        // accepts it and the verifier checks it against slotsPerEpoch.
+        assertArrayEquals(hash(81),
+                HeaderChainAnchor.decode(new HeaderChainAnchor(5000L, hash(80), 310L, hash(81))
+                        .encode()).headerChainDigest);
     }
 
     @Test
@@ -463,6 +481,16 @@ class SnapshotRecordsTest {
         String nullableLine = nullable.toLine();
         assertTrue(nullableLine.contains("C|" + new String(hex(block)) + "|10|-\n"));
         assertTrue(nullableLine.contains("|S|-|0|-|-|0|0|-|0|0\n"));
+        // Null amounts canonicalize to zero in memory and in the V|2 line.
+        FloorTerminator nullAmountTerminator = new FloorTerminator(
+                new Header(hash(130), 10L, 1L, 0L, 0L, true),
+                List.of(),
+                List.of(new ConfirmedRow(block, 10L, null)),
+                List.of(new EventRow(1L, eventBlock, 'S', null, null, null, null,
+                        0L, 0L, null, 0L, false)),
+                new DigestRow(new byte[32], new byte[32], new byte[32], hash(131)));
+        assertEquals(BigInteger.ZERO, nullAmountTerminator.events.get(0).amount);
+        assertArrayEquals(nullable.toBytes(), nullAmountTerminator.toBytes());
         FloorTerminator parsedNullable = FloorTerminator.fromLine(nullableLine);
         assertNull(parsedNullable.confirmed.get(0).confirmingBeacon);
         assertNull(parsedNullable.events.get(0).pubkey);

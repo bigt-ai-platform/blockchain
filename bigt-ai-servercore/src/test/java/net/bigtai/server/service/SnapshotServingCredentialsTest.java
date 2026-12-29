@@ -37,6 +37,7 @@ import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.params.TestParams;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.ModuleSelectionManifest;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
@@ -82,7 +83,7 @@ class SnapshotServingCredentialsTest {
         final byte[] genesis = filled(3, 32);
         final byte[] checkpoint = filled(4, 32);
         final TreeMap<String, Integer> moduleVersions = new TreeMap<>(
-                Map.of("core", 1, "validator", 1));
+                Map.of("core", 1, "lookback", 1, "validator", 1));
         final CoverageManifest coverage = CoverageManifest.baseline(moduleVersions);
         final ValidatorModuleBuilder.Result validatorResult;
         final StateSnapshotBuilder.Result built;
@@ -115,6 +116,8 @@ class SnapshotServingCredentialsTest {
             leaves.put("core", List.of(new StateTree.Leaf(
                     StateTree.keyMaterial("outputs", new StateCodec.Writer().u64(0).toBytes()),
                     "serving-value".getBytes(StandardCharsets.UTF_8))));
+            leaves.put("lookback", List.of(
+                    new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf()));
             leaves.put("validator", validatorResult.validatorLeaves());
             moduleLeaves = Map.copyOf(leaves);
 
@@ -123,6 +126,7 @@ class SnapshotServingCredentialsTest {
                     checkpoint, CL, SLOT, EPOCH, parametersDigest,
                     params.getSnapshotRuleVersion(), coverage);
             builder.addModule("core", 1, leaves.get("core"));
+            builder.addModule("lookback", 1, leaves.get("lookback"));
             builder.addModule("validator", 1, leaves.get("validator"));
             built = builder.build();
 

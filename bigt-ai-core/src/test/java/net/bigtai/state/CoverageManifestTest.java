@@ -117,7 +117,7 @@ public class CoverageManifestTest {
         long prefixes = m.entries().stream().filter(e -> e.kind() == 4).count();
         assertEquals(49, tables, "49 tables (47 baseline + 2 snapshot staging tables)");
         assertEquals(36, services, "36 services (35 baseline + snapfloor)");
-        assertEquals(7, synthetics);
+        assertEquals(8, synthetics, "8 synthetic entries (including R17 lookback:floorterm)");
         assertEquals(86, prefixes);
         for (CoverageEntry e : m.entries()) {
             assertFalse(e.namespace().isBlank(), e.name());

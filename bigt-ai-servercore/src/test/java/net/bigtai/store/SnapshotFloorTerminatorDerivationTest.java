@@ -15,6 +15,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
@@ -57,6 +58,12 @@ class SnapshotFloorTerminatorDerivationTest {
         modules.put("core", core);
         List<StateTree.Leaf> lookback = new ArrayList<>();
         lookback.add(leaf("lookback:finality", 0));
+        List<FloorTerminator.BeaconRow> beaconRows =
+                List.of(new FloorTerminator.BeaconRow(h(4), chainlength, epoch, true));
+        List<FloorTerminator.EventRow> eventRows = List.of(new FloorTerminator.EventRow(
+                chainlength, h(9), 'A', h(10), BigInteger.ONE, h(11), null, 0L, epoch, h(4),
+                0L, true));
+        lookback.add(new LookbackCodec.FloorTermEntry(beaconRows, List.of(), eventRows).toLeaf());
         modules.put("lookback", lookback);
 
         StateSnapshotBuilder builder = new StateSnapshotBuilder("ordermatch", 0L, h(3), h(4),
@@ -70,10 +77,9 @@ class SnapshotFloorTerminatorDerivationTest {
                 CoverageManifest.SCHEMA_VERSION, 2, h(5), 0L, "ordermatch", h(3), h(4),
                 chainlength, slot, epoch, SLOTS, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, h(6),
                 modules, built, highestFinalizedEpoch, true,
-                List.of(new FloorTerminator.BeaconRow(h(4), chainlength, epoch, true)),
+                beaconRows,
                 List.of(),
-                List.of(new FloorTerminator.EventRow(chainlength, h(9), 'A', h(10),
-                        BigInteger.ONE, h(11), null, 0L, epoch, h(4), 0L, true)));
+                eventRows);
         return SnapshotFloorAssembler.assemble(inputs);
     }
 

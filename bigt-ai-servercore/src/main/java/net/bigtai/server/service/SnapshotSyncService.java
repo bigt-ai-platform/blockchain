@@ -176,7 +176,7 @@ public final class SnapshotSyncService {
             private final byte[] parametersDigest;
             private final PQSignatureProvider provider;
             private int ruleVersion = 2;
-            private long slotsPerEpoch = SnapshotConstants.SLOTS_PER_EPOCH;
+            private long slotsPerEpoch;
             private int schemaVersion = -1;
             private byte[] moduleSetAuthorityPubkey;
             private Map<String, Integer> compiledModuleVersions = Map.of();
@@ -489,7 +489,7 @@ public final class SnapshotSyncService {
                         fetched.body().stateRoot(), fetched.body().stateCoverageDigest(),
                         bundle.floor(), bundle.membership(), bundle.membershipImages(),
                         bundle.anchor(), bundle.terminator(), staged);
-        coordinator.importSnapshot(request);
+        coordinator.importSnapshot(request, config.slotsPerEpoch);
 
         // Post-import: no PREPARED/COMMITTED journal may remain and the floor
         // terminator/binding must still verify against the verified bundle.
@@ -655,6 +655,13 @@ public final class SnapshotSyncService {
             qc = SnapshotVoteCodec.Qc.decode(qcResponse.qcBytes());
         } catch (RuntimeException e) {
             throw new Refusal("malformed snapshot QC: " + e.getMessage());
+        }
+        check(Arrays.equals(qc.encode(), qcResponse.qcBytes()),
+                "snapshot QC bytes are not canonical");
+        try {
+            qc.requireCanonicalEncoding();
+        } catch (RuntimeException e) {
+            throw new Refusal("non-canonical snapshot QC: " + e.getMessage());
         }
         check(Arrays.equals(qc.snapshotCommitment(), fetched.snapshotCommitment())
                 && Arrays.equals(qc.checkpointHash(), fetched.body().checkpointHash())
@@ -1035,6 +1042,7 @@ public final class SnapshotSyncService {
         byte[] headerChainDigest = null;
         Long highestFinalizedEpoch = null;
         Boolean finalityComplete = null;
+        LookbackCodec.FloorTermEntry floorTerm = null;
         try {
             for (StateTree.Leaf leaf : lookbackLeaves) {
                 SnapshotServingSource.KeyMaterialParts parts =
@@ -1062,6 +1070,11 @@ public final class SnapshotSyncService {
                         highestFinalizedEpoch = fin.highestFinalizedEpoch;
                         finalityComplete = fin.finalityComplete;
                     }
+                    case LookbackCodec.DOMAIN_FLOORTERM -> {
+                        check(floorTerm == null, "duplicate lookback:floorterm entry");
+                        floorTerm = LookbackCodec.FloorTermEntry.decode(parts.keyBytes(),
+                                leaf.valueBytes());
+                    }
                     case LookbackCodec.DOMAIN_CKPT -> LookbackCodec.CkptEntry.decode(
                             parts.keyBytes(), leaf.valueBytes());
                     case LookbackCodec.DOMAIN_JUST -> LookbackCodec.JustEntry.decode(
@@ -1084,6 +1097,8 @@ public final class SnapshotSyncService {
         check(headerChainDigest != null, "snapshot lookback module has no hdrchain entry");
         check(highestFinalizedEpoch != null && finalityComplete != null
                 && finalityComplete, "snapshot lookback module has no complete finality entry");
+        check(floorTerm != null,
+                "snapshot lookback module has no verified floorterm row entry");
         StateSnapshotBuilder.Result built = new StateSnapshotBuilder.Result(body,
                 chunksByModule, manifestsByModule);
         SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
@@ -1092,7 +1107,7 @@ public final class SnapshotSyncService {
                 body.checkpointChainlength(), body.checkpointSlot(), body.checkpointEpoch(),
                 config.slotsPerEpoch, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, headerChainDigest,
                 moduleLeaves, built, highestFinalizedEpoch, finalityComplete,
-                List.of(), List.of(), List.of());
+                floorTerm.beacons, floorTerm.confirmed, floorTerm.events);
         try {
             return SnapshotFloorAssembler.assemble(inputs);
         } catch (BlockStoreException e) {

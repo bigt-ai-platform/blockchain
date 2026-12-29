@@ -173,9 +173,65 @@ public final class SnapshotVoteCodec {
                     (int) signatureCount, bitmap, signatures);
         }
 
+        /**
+         * Structural canonical encoding check (no validator count known).
+         * With a pinned validator set use {@link #requireCanonicalEncoding(int)}
+         * so the exact bitmap length and padding bits are also enforced.
+         */
         public void requireCanonicalEncoding() {
-            if (!Arrays.equals(encode(), encode())) {
-                throw new StateCodec.MalformedEncodingException("non-canonical QC encoding");
+            requireCanonicalEncoding(-1);
+        }
+
+        /**
+         * Rejects non-canonical QC field shapes and, when {@code validatorCount}
+         * is positive, a bitmap whose length is not exactly {@code ceil(N/8)}
+         * or whose unused padding bits are non-zero. Also verifies that a
+         * decode/encode round trip reproduces the canonical bytes.
+         */
+        public void requireCanonicalEncoding(int validatorCount) {
+            if (version != QC_VERSION) {
+                throw new StateCodec.MalformedEncodingException(
+                        "unsupported QC version " + version);
+            }
+            if (snapshotCommitment == null || snapshotCommitment.length != 32
+                    || checkpointHash == null || checkpointHash.length != 32
+                    || validatorSetRoot == null || validatorSetRoot.length != 32) {
+                throw new StateCodec.MalformedEncodingException("non-canonical QC fixed hashes");
+            }
+            if (signerBitmap == null) {
+                throw new StateCodec.MalformedEncodingException("missing QC signerBitmap");
+            }
+            if (signatureCount != signatures.size()
+                    || popcount(signerBitmap) != signatureCount) {
+                throw new StateCodec.MalformedEncodingException(
+                        "non-canonical QC signatureCount/bitmap/signatures mismatch");
+            }
+            for (byte[] signature : signatures) {
+                if (signature == null || signature.length != SIGNATURE_BYTES) {
+                    throw new StateCodec.MalformedEncodingException(
+                            "non-canonical QC signature length");
+                }
+            }
+            if (validatorCount > 0) {
+                int bitmapBytes = (validatorCount + 7) / 8;
+                if (signerBitmap.length != bitmapBytes) {
+                    throw new StateCodec.MalformedEncodingException(
+                            "non-canonical QC signerBitmap length " + signerBitmap.length
+                                    + " != ceil(" + validatorCount + "/8)=" + bitmapBytes);
+                }
+                if (validatorCount % 8 != 0) {
+                    int paddingMask = 0xFF << (validatorCount % 8);
+                    if ((signerBitmap[bitmapBytes - 1] & paddingMask) != 0) {
+                        throw new StateCodec.MalformedEncodingException(
+                                "non-canonical QC signerBitmap padding bits");
+                    }
+                }
+            }
+            byte[] encoded = encode();
+            Qc roundTrip = decode(encoded);
+            if (!Arrays.equals(roundTrip.encode(), encoded)) {
+                throw new StateCodec.MalformedEncodingException(
+                        "non-canonical QC round-trip encoding");
             }
         }
     }
@@ -279,6 +335,9 @@ public final class SnapshotVoteCodec {
             if (qc.version() != QC_VERSION) {
                 return false;
             }
+            // Canonical encoding is relative to the pinned validator count, so
+            // the guard runs here where N is known.
+            qc.requireCanonicalEncoding(sortedSet.size());
             byte[] commitment = snapshotCommitment(bodyHash);
             if (!Arrays.equals(qc.snapshotCommitment(), commitment)
                     || !Arrays.equals(qc.checkpointHash(), expectedCheckpointHash)

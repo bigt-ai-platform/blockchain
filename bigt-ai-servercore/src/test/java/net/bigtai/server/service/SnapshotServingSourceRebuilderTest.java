@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.TestParams;
 import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.StateCodec;
@@ -60,12 +61,16 @@ class SnapshotServingSourceRebuilderTest {
                         StateTree.keyMaterial("outputs",
                                 new StateCodec.Writer().u64(0).toBytes()),
                         ("value-" + fill).getBytes(StandardCharsets.UTF_8)));
+        List<StateTree.Leaf> lookback = List.of(
+                new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
         StateSnapshotBuilder builder = new StateSnapshotBuilder("rebuild-test", 0L,
                 genesis, checkpoint, CL, SLOT, EPOCH, parametersDigest, 2, coverage);
         builder.addModule("core", 1, leaves);
+        builder.addModule("lookback", 1, lookback);
         StateSnapshotBuilder.Result built = builder.build();
         Map<String, List<StateTree.Leaf>> modules = new LinkedHashMap<>();
         modules.put("core", leaves);
+        modules.put("lookback", lookback);
         SnapshotFloorAssembler.Inputs inputs = new SnapshotFloorAssembler.Inputs(
                 coverage.schemaVersion(), 2, parametersDigest, 0L, "rebuild-test", genesis,
                 checkpoint, CL, SLOT, EPOCH, SnapshotConstants.SLOTS_PER_EPOCH, floorSource,

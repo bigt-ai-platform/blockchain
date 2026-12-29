@@ -197,6 +197,19 @@ Then prepare:
 
 - [ ] Record L0's `GENESIS_VALIDATORS` value. It is part of the genesis hash
       and is needed again in step 5 and on every later L0 deploy.
+- [ ] **Snapshot runtime and credentials are bound to the old chain.** Before
+      the cut, disable snapshot runtime on every node (`snapshot.enabled=false`
+      and `snapshot.localFloorAdvanceEnabled=false`) or record the exact
+      operator-provided files/bind-addresses for later regeneration. After a
+      fresh genesis, every old signed `ModuleSelectionManifest`, snapshot QC
+      and `TrustAnchorCodec.TrustAnchor` names the old chain/genesis and must
+      never be reused. Move the old host files aside and clear
+      `snapshot.serving.manifestPath`, `snapshot.serving.qcPath`,
+      `snapshot.serving.trustAnchorPath`,
+      `snapshot.serving.trustAnchorBase64`,
+      `snapshot.serving.manifestBase64` and `snapshot.serving.qcBase64` on
+      every node; the dropped databases remove the old `snapfloor` and
+      `snapshot_staging` rows, but do **not** remove these host-level files.
 - [ ] If ORDER tokens must survive, take the token snapshot now (§5).
 - [ ] Prepare the payout CSV (§6), and move any old `genesis-payout.progress` out
       of the key directory.
@@ -315,6 +328,15 @@ may change it.
 Complete the checklist in §7, including the automated unit gates, the opt-in
 `RemoteBridgeDrillIT` drill and the explicitly labeled manual read-only checks,
 before reopening the bridge.
+
+Snapshot runtime remains **off** until new-chain serving credentials exist. If
+snapshot serving is required, generate a new `ModuleSelectionManifest`, a new
+snapshot QC over the new genesis/checkpoint, and a new trust anchor for the
+new chain, then re-enable `snapshot.enabled` and (optionally)
+`snapshot.localFloorAdvanceEnabled` one node at a time. Confirm the new
+`snapshot.serving.*` values and files match the new genesis and that no old
+`snapfloor/floor`, `snapfloor/membership`, `ancckpt/floor_*` or host credential
+file survives.
 
 ### Required configuration for the coordinated cut (captured or exported)
 
@@ -655,6 +677,12 @@ Never run the payout against a chain whose genesis you have not verified.
 - [ ] `prod.sh status`: every node running, API, readiness, chain and HTTPS up.
 - [ ] Every node reports the same genesis hash, and it is not the old one.
 - [ ] Finalized length (`getChainNumber`) keeps growing.
+- [ ] Snapshot runtime is either disabled (`snapshot.enabled=false`,
+      `snapshot.localFloorAdvanceEnabled=false`) or re-enabled only with new
+      `snapshot.serving.*` manifest/QC/trust-anchor artifacts regenerated for
+      the new genesis; no old credential file or old `snapfloor`/`floor_*`
+      state is reused. Verify the effective config and that snapshot serving
+      readiness reports healthy only after the new floor is committed.
 - [ ] Payout complete: `verify` exits 0, and leftover supply is accounted for
       before any seed is destroyed (§6).
 - [ ] Every seed validator has a real confirmed bond and is attesting.

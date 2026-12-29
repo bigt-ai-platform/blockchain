@@ -372,11 +372,15 @@ public final class SnapshotRecords {
             if (floorSource != FLOOR_SOURCE_LOCAL && floorSource != FLOOR_SOURCE_SNAPSHOT) {
                 throw new MalformedEncodingException("invalid floorSource " + floorSource);
             }
-            long expectedAnchor =
-                    SnapshotConstants.expectedHeaderAnchorChainlength(checkpointChainlength);
-            if (headerAnchorChainlength != expectedAnchor) {
+            // The exact pre-window header anchor depends on the chain's
+            // slotsPerEpoch, which is not part of this structural record;
+            // SnapshotFloorVerifier enforces it against the verified chain
+            // identity.
+            if (headerAnchorChainlength < -1L
+                    || headerAnchorChainlength > checkpointChainlength) {
                 throw new MalformedEncodingException("headerAnchorChainlength "
-                        + headerAnchorChainlength + " != expected " + expectedAnchor);
+                        + headerAnchorChainlength + " out of range for checkpointChainlength "
+                        + checkpointChainlength);
             }
             List<ModuleEntry> sorted = sortedModules();
             for (ModuleEntry m : sorted) {
@@ -408,9 +412,15 @@ public final class SnapshotRecords {
                         throw new MalformedEncodingException(
                                 "floorSource=1 requires non-zero chunkManifestRoot for " + m.name);
                     }
-                    if (m.chunkCount == 0) {
+                    if (m.chunkCount == 0 && m.leafCount != 0) {
                         throw new MalformedEncodingException(
-                                "floorSource=1 requires non-zero chunkCount for " + m.name);
+                                "floorSource=1 allows chunkCount=0 only for an empty module: "
+                                        + m.name);
+                    }
+                    if (m.leafCount == 0 && m.chunkCount != 0) {
+                        throw new MalformedEncodingException(
+                                "floorSource=1 module " + m.name
+                                        + " has chunks but zero leaves");
                     }
                 }
             }
@@ -853,11 +863,11 @@ public final class SnapshotRecords {
                 throw new MalformedEncodingException(
                         "negative checkpointChainlength " + checkpointChainlength);
             }
-            long expected =
-                    SnapshotConstants.expectedHeaderAnchorChainlength(checkpointChainlength);
-            if (anchorChainlength != expected) {
+            // Chain-dependent anchor derivation is enforced by
+            // SnapshotFloorVerifier using the verified slotsPerEpoch identity.
+            if (anchorChainlength < -1L || anchorChainlength > checkpointChainlength) {
                 throw new MalformedEncodingException("anchorChainlength " + anchorChainlength
-                        + " != expected " + expected);
+                        + " out of range for checkpointChainlength " + checkpointChainlength);
             }
         }
     }
@@ -1006,6 +1016,46 @@ public final class SnapshotRecords {
     /** The R17 V|2 {@code ancckpt/floor_<checkpointHashHex>} terminator record. */
     public static final class FloorTerminator {
         public static final String VERSION_LINE = "V|2";
+
+        /** Canonical B| row order: chainlength then unsigned beaconHash. */
+        public static final Comparator<BeaconRow> BEACON_ORDER = Comparator
+                .comparingLong((BeaconRow r) -> r.chainlength)
+                .thenComparing(r -> r.beaconHash, StateCodec::compareUnsigned);
+
+        /** Canonical C| row order: confirming chainlength, blockHash, then beacon. */
+        public static final Comparator<ConfirmedRow> CONFIRMED_ORDER = Comparator
+                .comparingLong((ConfirmedRow r) -> r.confirmingChainlength)
+                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
+                .thenComparing(r -> r.confirmingBeacon,
+                        FloorTerminator::compareNullableUnsigned);
+
+        /** Canonical E| row order matching the deterministic window derivation. */
+        public static final Comparator<EventRow> EVENT_ORDER = Comparator
+                .comparingLong((EventRow r) -> r.position)
+                .thenComparing(r -> r.blockHash, StateCodec::compareUnsigned)
+                .thenComparingInt(r -> r.kind)
+                .thenComparing(r -> r.pubkey, FloorTerminator::compareNullableUnsigned)
+                .thenComparing(r -> r.amount,
+                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(r -> r.withdrawalCredentials,
+                        FloorTerminator::compareNullableUnsigned)
+                .thenComparing(r -> r.txHash, FloorTerminator::compareNullableUnsigned)
+                .thenComparingLong(r -> r.activation)
+                .thenComparingLong(r -> r.evaluationEpoch)
+                .thenComparing(r -> r.confirmingBeacon,
+                        FloorTerminator::compareNullableUnsigned)
+                .thenComparingLong(r -> r.bondOutputIndex)
+                .thenComparing(r -> r.applied);
+
+        private static int compareNullableUnsigned(byte[] a, byte[] b) {
+            if (a == null) {
+                return b == null ? 0 : -1;
+            }
+            if (b == null) {
+                return 1;
+            }
+            return StateCodec.compareUnsigned(a, b);
+        }
 
         public final Header header;
         public final List<BeaconRow> beacons;
@@ -1319,7 +1369,10 @@ public final class SnapshotRecords {
                 this.blockHash = copy(blockHash);
                 this.kind = kind;
                 this.pubkey = copy(pubkey);
-                this.amount = amount;
+                // The V|2 line format has no null amount; canonicalize null to
+                // zero here so in-memory rows, the floorterm leaf and the
+                // persisted terminator agree on one representation.
+                this.amount = amount == null ? BigInteger.ZERO : amount;
                 this.withdrawalCredentials = copy(withdrawalCredentials);
                 this.txHash = copy(txHash);
                 this.activation = activation;

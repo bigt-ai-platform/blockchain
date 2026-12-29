@@ -4,13 +4,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import java.math.BigInteger;
+
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.StateCodec.MalformedEncodingException;
 import net.bigtai.state.StateCodec.Reader;
 import net.bigtai.state.StateCodec.Writer;
 
 /**
  * Canonical codecs for the A.9 {@code lookback} module leaves: {@code ckpt},
- * {@code just}, {@code eq}, {@code finality} and {@code hdrchain}. Every value
+ * {@code just}, {@code eq}, {@code finality}, {@code hdrchain} and the R17
+ * windowed floor-terminator rows ({@code floorterm}). Every value
  * starts with {@code u16 version = 1}; fixed 32-byte hashes are raw bytes (no
  * length prefix); every parser rejects trailing bytes and non-canonical
  * booleans.
@@ -25,6 +29,7 @@ public final class LookbackCodec {
     public static final String DOMAIN_EQ = "lookback:eq";
     public static final String DOMAIN_FINALITY = "lookback:finality";
     public static final String DOMAIN_HDRCHAIN = "lookback:hdrchain";
+    public static final String DOMAIN_FLOORTERM = "lookback:floorterm";
 
     public static final int VALUE_VERSION = 1;
 
@@ -313,6 +318,204 @@ public final class LookbackCodec {
             byte[] headerChainDigest = value.raw(32);
             value.requireFinished();
             return new HdrchainEntry(anchorChainlength, headerChainDigest);
+        }
+    }
+
+    /**
+     * {@code lookback:floorterm}: the canonical R17 windowed B|/C|/E|
+     * terminator rows at checkpoint C. This single authenticated entry is the
+     * shared representation used by both local floor computation (which
+     * derives it from the ancestry fold) and snapshot import (which copies the
+     * verified rows into the floor terminator), so an imported node's
+     * pre-window fold prefix is byte-identical to a full node's.
+     */
+    public static final class FloorTermEntry implements Entry {
+        public final List<FloorTerminator.BeaconRow> beacons;
+        public final List<FloorTerminator.ConfirmedRow> confirmed;
+        public final List<FloorTerminator.EventRow> events;
+
+        public FloorTermEntry(List<FloorTerminator.BeaconRow> beacons,
+                List<FloorTerminator.ConfirmedRow> confirmed,
+                List<FloorTerminator.EventRow> events) {
+            this.beacons = beacons == null ? List.of() : List.copyOf(beacons);
+            this.confirmed = confirmed == null ? List.of() : List.copyOf(confirmed);
+            this.events = events == null ? List.of() : List.copyOf(events);
+            validateRows();
+        }
+
+        private void validateRows() {
+            FloorTerminator.BeaconRow previousBeacon = null;
+            for (FloorTerminator.BeaconRow b : beacons) {
+                if (b == null) {
+                    throw new MalformedEncodingException("null floorterm beacon row");
+                }
+                requireHash(b.beaconHash, "beaconHash");
+                if (previousBeacon != null
+                        && FloorTerminator.BEACON_ORDER.compare(previousBeacon, b) >= 0) {
+                    throw new MalformedEncodingException(
+                            "floorterm beacon rows are not strictly canonically ordered");
+                }
+                previousBeacon = b;
+            }
+            FloorTerminator.ConfirmedRow previousConfirmed = null;
+            for (FloorTerminator.ConfirmedRow c : confirmed) {
+                if (c == null) {
+                    throw new MalformedEncodingException("null floorterm confirmed row");
+                }
+                requireHash(c.blockHash, "blockHash");
+                requireOptionalHash(c.confirmingBeacon, "confirmingBeacon");
+                if (previousConfirmed != null
+                        && FloorTerminator.CONFIRMED_ORDER.compare(previousConfirmed, c) >= 0) {
+                    throw new MalformedEncodingException(
+                            "floorterm confirmed rows are not strictly canonically ordered");
+                }
+                previousConfirmed = c;
+            }
+            FloorTerminator.EventRow previousEvent = null;
+            for (FloorTerminator.EventRow e : events) {
+                if (e == null) {
+                    throw new MalformedEncodingException("null floorterm event row");
+                }
+                requireHash(e.blockHash, "blockHash");
+                if (e.kind == '|' || e.kind == '\n' || e.kind == '\r') {
+                    throw new MalformedEncodingException("invalid floorterm event kind");
+                }
+                if (e.amount == null) {
+                    throw new MalformedEncodingException("floorterm event amount is null");
+                }
+                requireOptionalHash(e.txHash, "txHash");
+                requireOptionalHash(e.confirmingBeacon, "confirmingBeacon");
+                if (previousEvent != null
+                        && FloorTerminator.EVENT_ORDER.compare(previousEvent, e) >= 0) {
+                    throw new MalformedEncodingException(
+                            "floorterm event rows are not strictly canonically ordered");
+                }
+                previousEvent = e;
+            }
+        }
+
+        @Override
+        public String domainTag() {
+            return DOMAIN_FLOORTERM;
+        }
+
+        @Override
+        public byte[] keyBytes() {
+            return new byte[0];
+        }
+
+        @Override
+        public byte[] valueBytes() {
+            Writer w = new Writer().u16(VALUE_VERSION).u32(beacons.size());
+            for (FloorTerminator.BeaconRow b : beacons) {
+                w.raw(b.beaconHash).i64(b.chainlength).i64(b.epoch).bool(b.epochStart);
+            }
+            w.u32(confirmed.size());
+            for (FloorTerminator.ConfirmedRow c : confirmed) {
+                w.raw(c.blockHash).i64(c.confirmingChainlength)
+                        .u8(c.confirmingBeacon == null ? 0 : 1);
+                if (c.confirmingBeacon != null) {
+                    w.raw(c.confirmingBeacon);
+                }
+            }
+            w.u32(events.size());
+            for (FloorTerminator.EventRow e : events) {
+                w.i64(e.position).raw(e.blockHash).u8(e.kind & 0xFF)
+                        .nullableBytes(e.pubkey).nullableBigInt(e.amount)
+                        .nullableBytes(e.withdrawalCredentials);
+                writeNullableFixed32(w, e.txHash);
+                w.i64(e.activation).i64(e.evaluationEpoch);
+                writeNullableFixed32(w, e.confirmingBeacon);
+                w.i64(e.bondOutputIndex).bool(e.applied);
+            }
+            return w.toBytes();
+        }
+
+        public StateTree.Leaf toLeaf() {
+            return new StateTree.Leaf(
+                    StateTree.keyMaterial(DOMAIN_FLOORTERM, new byte[0]), valueBytes());
+        }
+
+        public static FloorTermEntry decode(byte[] keyBytes, byte[] valueBytes) {
+            Reader key = new Reader(keyBytes);
+            key.requireFinished();
+            Reader value = new Reader(valueBytes);
+            readVersion(value);
+
+            long beaconCount = value.u32();
+            if (beaconCount > value.remaining() / 49L) {
+                throw new MalformedEncodingException("floorterm beacon count " + beaconCount
+                        + " exceeds payload");
+            }
+            List<FloorTerminator.BeaconRow> beacons = new ArrayList<>((int) beaconCount);
+            for (long i = 0; i < beaconCount; i++) {
+                beacons.add(new FloorTerminator.BeaconRow(value.raw(32), value.i64(),
+                        value.i64(), value.bool()));
+            }
+            long confirmedCount = value.u32();
+            if (confirmedCount > value.remaining() / 41L) {
+                throw new MalformedEncodingException("floorterm confirmed count "
+                        + confirmedCount + " exceeds payload");
+            }
+            List<FloorTerminator.ConfirmedRow> confirmed =
+                    new ArrayList<>((int) confirmedCount);
+            for (long i = 0; i < confirmedCount; i++) {
+                confirmed.add(new FloorTerminator.ConfirmedRow(value.raw(32), value.i64(),
+                        nullableFixed32(value)));
+            }
+            long eventCount = value.u32();
+            if (eventCount > value.remaining() / 60L) {
+                throw new MalformedEncodingException("floorterm event count " + eventCount
+                        + " exceeds payload");
+            }
+            List<FloorTerminator.EventRow> events = new ArrayList<>((int) eventCount);
+            for (long i = 0; i < eventCount; i++) {
+                long position = value.i64();
+                byte[] blockHash = value.raw(32);
+                char kind = (char) value.u8();
+                byte[] pubkey = value.nullableBytes();
+                BigInteger amount = value.nullableBigInt();
+                if (amount == null) {
+                    throw new MalformedEncodingException("floorterm event amount is null");
+                }
+                byte[] creds = value.nullableBytes();
+                byte[] txHash = nullableFixed32(value);
+                long activation = value.i64();
+                long evaluationEpoch = value.i64();
+                byte[] confirmingBeacon = nullableFixed32(value);
+                long bondOutputIndex = value.i64();
+                boolean applied = value.bool();
+                events.add(new FloorTerminator.EventRow(position, blockHash, kind, pubkey,
+                        amount, creds, txHash, activation, evaluationEpoch, confirmingBeacon,
+                        bondOutputIndex, applied));
+            }
+            value.requireFinished();
+            return new FloorTermEntry(beacons, confirmed, events);
+        }
+
+        private static byte[] nullableFixed32(Reader reader) {
+            int tag = reader.u8();
+            if (tag == 0) {
+                return null;
+            }
+            if (tag != 1) {
+                throw new MalformedEncodingException("non-canonical null tag " + tag);
+            }
+            return reader.raw(32);
+        }
+
+        private static void writeNullableFixed32(Writer writer, byte[] value) {
+            if (value == null) {
+                writer.u8(0);
+                return;
+            }
+            writer.u8(1).raw(value);
+        }
+
+        private static void requireOptionalHash(byte[] value, String field) {
+            if (value != null) {
+                requireHash(value, field);
+            }
         }
     }
 
