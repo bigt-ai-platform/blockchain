@@ -682,9 +682,9 @@ verified by this evidence:
    Remaining gaps: `SnapshotCommitmentDbTest` now exercises the default
    PostgreSQL provider, stored/candidate selector, proposal assignment and
    `LocalFloorService` against two real scratch PostgreSQL stores with 7
-   populated module tables and representative Include/control rows; there is
-   no on-ancestry included `stake_deposits` row in that fixture and a
-   production-like multi-DB/fresh-genesis mesh remains unverified. Opt-in
+   populated module tables and representative Include/control rows, including
+   an on-ancestry included `stake_deposits` row with off-ancestry exclusion;
+   a production-like multi-DB/fresh-genesis mesh remains unverified. Opt-in
    local-floor serving registration/startup rebuild and the bounded
    `SnapshotRootCache` with post-commit unconfirm invalidation now exist;
    operator-supplied signed manifest/QC credentials, optional
@@ -709,11 +709,9 @@ verified by this evidence:
    command frames with A.11 caps, deterministic rejects and a per-peer
    fixed-window rate limit. The lifecycle/readiness/post-import/P2P-sync
    transport seams and `SnapshotRuntimeCoordinator`/`SnapshotRuntimeService`
-   now exist and are unit-tested, but no production startup/import service
-   calls `attach`/`recoverAndBind`/`onImportCompleted` yet; only in-memory
-   cache resets are supplied as post-import hooks, and there is no live
-   network sync test beyond fake senders. `SnapshotRuntimeBootstrap` now
-   provides opt-in startup/import wiring (`snapshot.enabled=false` default),
+   now exist and are unit-tested. `SnapshotRuntimeBootstrap` provides
+   opt-in startup/import wiring (`snapshot.enabled=false` default; it calls
+   `attach`/`recoverAndBind`/`refreshFromPersistedFloor` on the enabled path),
    explicit hooks, local-floor serving registration via
    `LocalFloorAdvanceHook`, and startup serving-source rebuild via
    `SnapshotServingSourceRebuilder`; L1 has a single-store
