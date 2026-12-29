@@ -220,8 +220,9 @@ public final class SnapshotStateCollector {
         HeaderIndex headers = HeaderIndex.from(ctx, blocksSnapshot);
         ctx.headers = headers;
         ctx.ancestry = AncestryIndex.build(store, params, cp, windowStart, headers, floor);
+        Long floorChainlength = floor == null ? null : floor.floor.checkpointChainlength;
         ctx.posRules = new SnapshotCanonicalPosRules(store, params, cp,
-                headers::type, headers::chainlength);
+                headers::type, headers::chainlength, floorChainlength);
 
         // Establish the module buckets for selected modules with Include entries.
         for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
@@ -859,6 +860,52 @@ public final class SnapshotStateCollector {
             setStakeLifecycle(rv, -1L, true, false, match.withdrawableEpoch(), true, null);
             return owner;
         }
+        if (owner == RowDecision.FLOOR) {
+            // The windowed floor fold no longer carries the pre-floor STAKE
+            // lifecycle needed to rebuild this generation. Preserve the stored
+            // canonical fields for unchanged baseline columns, derive any
+            // proven above-floor exit/slash transition, and let floorCheck
+            // authenticate a pure baseline leaf against the floor image.
+            List<AncestryFold.LifecycleEvent> aboveFloor =
+                    aboveFloorLifecycleEvents(ctx, derived, pubHex);
+            if (aboveFloor.isEmpty()) {
+                return RowDecision.FLOOR;
+            }
+            boolean storedSlashed = Boolean.TRUE.equals(rv.inc("slashed"));
+            boolean storedExiting = Boolean.TRUE.equals(rv.inc("exiting"));
+            Long storedWithdrawable = rv.hasInc("withdrawable_epoch")
+                    ? asLong(rv.inc("withdrawable_epoch")) : null;
+            boolean slashed = storedSlashed;
+            boolean exiting = storedExiting;
+            long earliestExit = Long.MAX_VALUE;
+            long earliestSlash = Long.MAX_VALUE;
+            for (AncestryFold.LifecycleEvent ev : aboveFloor) {
+                if (ev.kind() == 'L') {
+                    slashed = true;
+                    earliestSlash = Math.min(earliestSlash, ev.effectivePosition());
+                } else if (ev.kind() == 'X') {
+                    exiting = true;
+                    earliestExit = Math.min(earliestExit, ev.effectivePosition());
+                }
+            }
+            long withdrawable = storedWithdrawable == null ? -1L : storedWithdrawable;
+            if (withdrawable < 0) {
+                long effective = earliestExit != Long.MAX_VALUE ? earliestExit
+                        : (earliestSlash != Long.MAX_VALUE ? earliestSlash : -1L);
+                if (effective >= 0) {
+                    long slots = Math.max(1L, ctx.cp.slotsPerEpoch());
+                    try {
+                        withdrawable = Math.addExact(effective / slots,
+                                StakeService.withdrawalDelayEpochs(slots));
+                    } catch (ArithmeticException e) {
+                        ctx.noteDefer("stake-deposits-withdrawable-overflow");
+                        return RowDecision.DEFER;
+                    }
+                }
+            }
+            setStakeOffenceLifecycle(rv, slashed, exiting, withdrawable);
+            return RowDecision.INCLUDE;
+        }
         if (rawRefund) {
             if (!load.complete()) {
                 ctx.noteDefer("stake-deposits-refund-lock-unavailable:" + load.reason());
@@ -872,6 +919,39 @@ public final class SnapshotStateCollector {
         }
         ctx.noteDefer("stake-deposits-lifecycle-generation-unavailable");
         return RowDecision.DEFER;
+    }
+
+    private static List<AncestryFold.LifecycleEvent> aboveFloorLifecycleEvents(Context ctx,
+            AncestryFold.Derived derived, String pubHex) {
+        List<AncestryFold.LifecycleEvent> out = new ArrayList<>();
+        if (derived == null || derived.lifecycleEvents() == null) {
+            return out;
+        }
+        for (AncestryFold.LifecycleEvent ev : derived.lifecycleEvents()) {
+            if (ev == null || ev.pubkey() == null || !pubHex.equals(hex(ev.pubkey()))) {
+                continue;
+            }
+            if (ev.kind() != 'X' && ev.kind() != 'L') {
+                continue;
+            }
+            if (ctx.ancestry.ownerDecision(ev.blockHash()) == OwnerDecision.ON_ANCESTRY) {
+                out.add(ev);
+            }
+        }
+        return out;
+    }
+
+    private static void setStakeOffenceLifecycle(RowView rv, boolean slashed, boolean exiting,
+            long withdrawableEpoch) {
+        if (rv.hasInc("slashed")) {
+            rv.setInc("slashed", slashed);
+        }
+        if (rv.hasInc("exiting")) {
+            rv.setInc("exiting", exiting);
+        }
+        if (rv.hasInc("withdrawable_epoch")) {
+            rv.setInc("withdrawable_epoch", withdrawableEpoch);
+        }
     }
 
     private static void setStakeLifecycle(RowView rv, long activatedEpoch, boolean slashed,
@@ -1492,6 +1572,7 @@ public final class SnapshotStateCollector {
         return switch (result.decision()) {
             case INCLUDE -> RowDecision.INCLUDE;
             case EXCLUDE -> RowDecision.EXCLUDE;
+            case FLOOR -> RowDecision.FLOOR;
             case DEFER -> {
                 ctx.noteDefer(result.reason());
                 yield RowDecision.DEFER;

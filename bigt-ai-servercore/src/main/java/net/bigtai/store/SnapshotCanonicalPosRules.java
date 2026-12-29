@@ -44,7 +44,7 @@ import net.bigtai.state.SnapshotConstants;
 final class SnapshotCanonicalPosRules {
 
     enum Decision {
-        INCLUDE, EXCLUDE, DEFER
+        INCLUDE, EXCLUDE, FLOOR, DEFER
     }
 
     record Result(Decision decision, String reason) {
@@ -54,6 +54,16 @@ final class SnapshotCanonicalPosRules {
 
         static Result excluded() {
             return new Result(Decision.EXCLUDE, null);
+        }
+
+        /**
+         * The referenced pre-floor fact is outside the windowed ancestry fold
+         * of a verified floor. The canonical leaf is authenticated against the
+         * floor membership image by the caller (R21) instead of being dropped
+         * as off-ancestry.
+         */
+        static Result floorBaseline() {
+            return new Result(Decision.FLOOR, null);
         }
 
         static Result deferred(String reason) {
@@ -67,6 +77,10 @@ final class SnapshotCanonicalPosRules {
 
         boolean exclude() {
             return decision == Decision.EXCLUDE;
+        }
+
+        boolean floor() {
+            return decision == Decision.FLOOR;
         }
 
         boolean defer() {
@@ -114,6 +128,7 @@ final class SnapshotCanonicalPosRules {
     private final long slotsPerEpoch;
     private final Function<Sha256Hash, String> headerType;
     private final Function<Sha256Hash, Long> headerChainlength;
+    private final Long floorCheckpointChainlength;
 
     private boolean foldResolved;
     private AncestryFold foldC;
@@ -160,7 +175,7 @@ final class SnapshotCanonicalPosRules {
 
     SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
             SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
-            Function<Sha256Hash, Long> headerChainlength) {
+            Function<Sha256Hash, Long> headerChainlength, Long floorCheckpointChainlength) {
         this.store = store;
         this.params = params;
         this.checkpoint = cp.checkpoint();
@@ -168,6 +183,7 @@ final class SnapshotCanonicalPosRules {
         this.slotsPerEpoch = cp.slotsPerEpoch();
         this.headerType = headerType == null ? h -> null : headerType;
         this.headerChainlength = headerChainlength == null ? h -> null : headerChainlength;
+        this.floorCheckpointChainlength = floorCheckpointChainlength;
     }
 
     // ------------------------------------------------------------------
@@ -276,7 +292,8 @@ final class SnapshotCanonicalPosRules {
         if (hash == null) {
             return Result.deferred("missing-ancestry-hash");
         }
-        if (foldC() == null) {
+        AncestryFold fold = foldC();
+        if (fold == null) {
             return Result.deferred(foldDeferReason());
         }
         Long pos = positionOnC(hash);
@@ -292,7 +309,38 @@ final class SnapshotCanonicalPosRules {
         } catch (Exception ignore) {
             // fall through to not-on-ancestry
         }
+        if (floorCheckpointChainlength != null) {
+            // The fold starts at the verified floor terminator and only carries
+            // the R17 window below it. A block strictly above the floor that is
+            // absent from the complete post-floor fold is provably off
+            // ancestry; anything older/unretained may be a pre-floor ancestor
+            // and is resolved by the floor membership image instead.
+            Long headerCl = headerChainlength.apply(hash);
+            if (headerCl != null && headerCl > floorCheckpointChainlength) {
+                return Result.excluded();
+            }
+            return Result.floorBaseline();
+        }
         return Result.excluded();
+    }
+
+    /**
+     * True when a fold fact event is confirmed strictly above the verified
+     * floor checkpoint, so it is not part of the floor baseline image.
+     */
+    private boolean confirmedAboveFloor(Sha256Hash blockHash) {
+        if (blockHash == null) {
+            return false;
+        }
+        if (floorCheckpointChainlength == null) {
+            return true;
+        }
+        AncestryFold fold = foldC();
+        if (fold == null) {
+            return false;
+        }
+        Long confirming = fold.confirmedBlocks().get(blockHash);
+        return confirming != null && confirming > floorCheckpointChainlength;
     }
 
     /** On-ancestry decision for a branch key's confirming beacon. */
@@ -428,6 +476,9 @@ final class SnapshotCanonicalPosRules {
         }
         Sha256Hash blockHash = Sha256Hash.wrap(value);
         Result owner = onAncestry(blockHash);
+        if (owner.floor()) {
+            return owner;
+        }
         if (owner.exclude() || owner.defer()) {
             return owner.defer() ? Result.deferred("exitnonce-block-ancestry:" + owner.reason())
                     : Result.excluded();
@@ -495,6 +546,9 @@ final class SnapshotCanonicalPosRules {
                 throw new SnapshotStateCollector.FailClosedException("malformed genseed seed block in " + key);
             }
             Result owner = onAncestry(stakeBlock);
+            if (owner.floor()) {
+                return owner;
+            }
             if (owner.exclude() || owner.defer()) {
                 return owner.defer() ? Result.deferred("genseed-seed-block-ancestry:" + owner.reason())
                         : Result.excluded();
@@ -545,6 +599,9 @@ final class SnapshotCanonicalPosRules {
                 throw new SnapshotStateCollector.FailClosedException("malformed " + service + " branch beacon " + key);
             }
             Result beaconResult = onAncestry(beacon);
+            if (beaconResult.floor()) {
+                return beaconResult;
+            }
             if (beaconResult.exclude()) {
                 return Result.excluded();
             }
@@ -616,6 +673,9 @@ final class SnapshotCanonicalPosRules {
                     continue;
                 }
                 Result absent = onAncestry(ev.blockHash());
+                if (absent.floor()) {
+                    return absent;
+                }
                 if (absent.defer()) {
                     return Result.deferred(service + "-offence-block-ancestry:" + absent.reason());
                 }
@@ -666,6 +726,9 @@ final class SnapshotCanonicalPosRules {
                 continue;
             }
             Result absent = onAncestry(ev.blockHash());
+            if (absent.floor()) {
+                return absent;
+            }
             if (absent.defer()) {
                 return Result.deferred(service + "-legacy-offence-ancestry:" + absent.reason());
             }
@@ -677,12 +740,40 @@ final class SnapshotCanonicalPosRules {
             }
         }
         if (earliest < 0 || earliest != position) {
+            if (floorCheckpointChainlength != null) {
+                return Result.floorBaseline();
+            }
             return Result.excluded();
+        }
+        if (floorCheckpointChainlength != null && !earliestAboveFloor(derived, kind, pubHex,
+                earliest)) {
+            // A window-matched legacy row may still have an older pre-floor
+            // lifecycle event outside the terminator window; floor membership
+            // decides the exact leaf instead of trusting the partial view.
+            return Result.floorBaseline();
         }
         if (pub == null) {
             return Result.excluded();
         }
         return Result.included();
+    }
+
+    private boolean earliestAboveFloor(AncestryFold.Derived derived, char kind, String pubHex,
+            long earliest) {
+        if (derived == null || derived.lifecycleEvents() == null) {
+            return false;
+        }
+        for (AncestryFold.LifecycleEvent ev : derived.lifecycleEvents()) {
+            if (ev == null || ev.kind() != kind || ev.pubkey() == null
+                    || !pubHex.equals(hex(ev.pubkey()))
+                    || ev.effectivePosition() != earliest) {
+                continue;
+            }
+            if (confirmedAboveFloor(ev.blockHash())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     Result posSlashEv(String key, byte[] value) {
@@ -694,6 +785,9 @@ final class SnapshotCanonicalPosRules {
         }
         Sha256Hash container = Sha256Hash.wrap(value);
         Result containerAncestry = onAncestry(container);
+        if (containerAncestry.floor()) {
+            return containerAncestry;
+        }
         if (containerAncestry.exclude()) {
             return Result.excluded();
         }
@@ -721,6 +815,9 @@ final class SnapshotCanonicalPosRules {
                 throw new SnapshotStateCollector.FailClosedException("malformed posslash_ev evidence " + key);
             }
             Result br = onAncestry(beacon);
+            if (br.floor()) {
+                return br;
+            }
             if (br.exclude()) {
                 return Result.excluded();
             }
@@ -749,6 +846,9 @@ final class SnapshotCanonicalPosRules {
                 return Result.excluded();
             }
             Result kc = onAncestry(keyContainer);
+            if (kc.floor()) {
+                return kc;
+            }
             if (kc.exclude()) {
                 return Result.excluded();
             }
@@ -771,6 +871,9 @@ final class SnapshotCanonicalPosRules {
                 return Result.excluded();
             }
             Result kc = onAncestry(keyContainer);
+            if (kc.floor()) {
+                return kc;
+            }
             if (kc.exclude()) {
                 return Result.excluded();
             }
@@ -1102,6 +1205,9 @@ final class SnapshotCanonicalPosRules {
             return Result.included();
         }
         Result anc = onAncestry(generation);
+        if (anc.floor()) {
+            return anc;
+        }
         if (anc.exclude()) {
             return Result.excluded();
         }

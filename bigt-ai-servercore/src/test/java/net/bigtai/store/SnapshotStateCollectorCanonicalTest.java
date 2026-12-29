@@ -51,6 +51,7 @@ import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.StateRows;
 import net.bigtai.state.StateTree;
@@ -355,13 +356,84 @@ class SnapshotStateCollectorCanonicalTest {
 
     private static SnapshotStateCollector collector(Fixture f, List<Row> posRows,
             TableSnapshot... extra) {
+        return collector(f, f.blocksTable(), posRows, extra);
+    }
+
+    private static SnapshotStateCollector collector(Fixture f, TableSnapshot blocks,
+            List<Row> posRows, TableSnapshot... extra) {
         FakeRowSource src = new FakeRowSource();
-        src.set(f.blocksTable());
+        src.set(blocks);
         src.set(f.posTable(posRows == null ? List.of() : posRows));
         for (TableSnapshot snap : extra) {
             src.set(snap);
         }
         return new SnapshotStateCollector(f.store, src, f.params);
+    }
+
+    /**
+     * Installs the R17 windowed floor terminator at {@code floorBeacon} derived
+     * from the full fold at that beacon, so later folds stop at the floor and
+     * only carry the floor window plus post-floor facts (pre-floor history is
+     * no longer readable through the fold).
+     */
+    private static void installFloorTerminator(Fixture f, Block floorBeacon, long floorCl,
+            long slot) throws Exception {
+        long slots = f.params.getSlotsPerEpoch();
+        AncestryFold fold = AncestryFold.walk(floorBeacon.getHash(), floorCl, f.store, f.params);
+        long windowStart = Math.max(0L, floorCl - SnapshotConstants.wConfirmed(slots));
+        List<FloorTerminator.BeaconRow> beacons = new ArrayList<>();
+        for (AncestryFold.Beacon b : fold.beacons()) {
+            beacons.add(new FloorTerminator.BeaconRow(b.hash().getBytes(), b.chainlength(),
+                    b.epoch(), b.epochStart()));
+        }
+        beacons = SnapshotComputation.windowFloorBeacons(beacons, windowStart, floorCl);
+        List<FloorTerminator.ConfirmedRow> confirmed = new ArrayList<>();
+        Map<Sha256Hash, Sha256Hash> confirming = fold.confirmingBeacons();
+        for (Map.Entry<Sha256Hash, Long> e : fold.confirmedBlocks().entrySet()) {
+            Sha256Hash cb = confirming.get(e.getKey());
+            if (cb == null) {
+                continue;
+            }
+            confirmed.add(new FloorTerminator.ConfirmedRow(e.getKey().getBytes(), e.getValue(),
+                    cb.getBytes()));
+        }
+        confirmed = SnapshotComputation.windowFloorConfirmed(confirmed, windowStart, floorCl);
+        List<FloorTerminator.EventRow> events = new ArrayList<>();
+        for (net.bigtai.server.service.BranchFacts.LifecycleFact fe : fold.factEventsOrEmpty()) {
+            events.add(new FloorTerminator.EventRow(fe.position(), fe.blockHash().getBytes(),
+                    fe.kind(), fe.pubkey(), fe.amount(), fe.withdrawalCredentials(),
+                    fe.txHash() == null ? null : fe.txHash().getBytes(), fe.activation(),
+                    fe.evaluationEpoch(),
+                    fe.confirmingBeacon() == null ? null : fe.confirmingBeacon().getBytes(),
+                    fe.bondOutputIndex(), fe.applied()));
+        }
+        events = SnapshotComputation.windowFloorEvents(events, windowStart, floorCl);
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(floorBeacon.getHash().getBytes(), floorCl,
+                        floorCl / slots, slot, floorCl / slots - 1, true),
+                beacons, confirmed, events,
+                new FloorTerminator.DigestRow(h(400).getBytes(), h(401).getBytes(),
+                        new byte[32], h(402).getBytes()));
+        f.pos.put("ancckpt/" + FloorTerminator.floorKey(floorBeacon.getHash().getBytes()),
+                terminator.toBytes());
+    }
+
+    private static void assertSameLeaves(String what, List<StateTree.Leaf> a,
+            List<StateTree.Leaf> b) {
+        if (a == null || b == null) {
+            assertTrue(a == null && b == null, what + ": leaf lists differ in nullness");
+            return;
+        }
+        assertEquals(a.size(), b.size(), what + ": leaf count");
+        for (int i = 0; i < a.size(); i++) {
+            assertTrue(Arrays.equals(a.get(i).keyMaterial(), b.get(i).keyMaterial()),
+                    what + ": key material at " + i + " a=" + hex(a.get(i).keyMaterial())
+                            + " b=" + hex(b.get(i).keyMaterial()));
+            assertTrue(Arrays.equals(a.get(i).valueBytes(), b.get(i).valueBytes()),
+                    what + ": value bytes at " + i + " key=" + hex(a.get(i).keyMaterial())
+                            + " a=" + hex(a.get(i).valueBytes())
+                            + " b=" + hex(b.get(i).valueBytes()));
+        }
     }
 
     /** Installs a verified local floor + membership/image for one module's leaves. */
@@ -2252,5 +2324,419 @@ class SnapshotStateCollectorCanonicalTest {
                 "floor refund lock canonical leaf; deferred=" + r.deferred());
         assertTrue(r.deferred().stream().noneMatch(d -> d.contains("stake_deposits")),
                 r.deferred().toString());
+    }
+
+    @Test
+    void stakeDepositsFloorBaselineOldStakeUsesFloorMembershipNotDefer() throws Exception {
+        Fixture f = new Fixture();
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        byte[] creds = validator.getPubKeyHash();
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                StakeService.MIN_STAKE, 10L);
+        f.putBlock(stake, 50L, -1L, true);
+        Block oldBeacon = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of(stake.getHash()));
+        f.recordConfirmed(oldBeacon, List.of(stake));
+        Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 39_200L, List.of());
+        f.recordConfirmed(floorBeacon, List.of());
+        Block c = f.beacon(floorBeacon, floorBeacon, 5000L, 40_000L, List.of());
+        f.recordConfirmed(c, List.of());
+
+        AncestryFold.Derived fullDerived = AncestryFold
+                .walk(c.getHash(), 5000L, f.store, f.params).derive(f.store);
+        AncestryFold.BranchGeneration gen = null;
+        for (AncestryFold.BranchGeneration g : fullDerived.generations()) {
+            if (g != null && pubHex.equals(g.pubkeyHex())) {
+                gen = g;
+            }
+        }
+        assertNotNull(gen, "full fixture must derive a generation");
+        byte[] randao = StakeService.randaoCommitmentFromStakeBlock(stake);
+        byte[] txhash = stake.getTransactions().get(0).getHash().getBytes();
+        BigInteger amount = StakeService.MIN_STAKE;
+        StateTree.Leaf expected = stakeLeaf(pub, amount, creds, gen.activationEpoch(),
+                false, false, -1L, stake.getHash().getBytes(), txhash, false, randao);
+        Row raw = stakeRow(pub, amount, creds, gen.activationEpoch(), false, false, -1L,
+                stake.getHash().getBytes(), txhash, false, randao);
+        TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS, List.of(raw));
+
+        installFloor(f, "stake", 4900L, 39_200L, floorBeacon, List.of(expected));
+        installFloorTerminator(f, floorBeacon, 4900L, 39_200L);
+        Set<Sha256Hash> trimmed = new HashSet<>();
+        trimmed.add(stake.getHash());
+        trimmed.add(oldBeacon.getHash());
+        SnapshotStateCollector.Result r = collector(f, f.blocksTableExcluding(trimmed),
+                List.of(), stakeTable).collect(c.getHash());
+        assertTrue(hasLeaf(r.moduleLeaves().get("stake"), expected),
+                "floor-baseline old stake leaf; deferred=" + r.deferred());
+        assertTrue(r.deferred().stream().noneMatch(d -> d.contains("stake_deposits")),
+                "floor-baseline stake_deposits must not defer: " + r.deferred());
+
+        // A stored value that disagrees with the verified floor image cannot be
+        // proven and must defer rather than silently drop or include.
+        Row bad = stakeRow(pub, amount, creds, gen.activationEpoch(), false, false, -1L,
+                stake.getHash().getBytes(), txhash, false, h(88).getBytes());
+        SnapshotStateCollector.Result mismatch = collector(f, f.blocksTableExcluding(trimmed),
+                List.of(), table("stake_deposits", STAKE_KINDS, List.of(bad)))
+                .collect(c.getHash());
+        assertFalse(hasLeaf(mismatch.moduleLeaves().get("stake"), expected));
+        assertTrue(mismatch.deferred().stream().anyMatch(d ->
+                        d.contains("owner-below-floor-value-mismatch")),
+                mismatch.deferred().toString());
+    }
+
+    @Test
+    void stakeDepositsFloorBaselineAboveFloorExitMatchesFullNodeAtLaterCheckpoint()
+            throws Exception {
+        Fixture f = new Fixture();
+        PQKey validator = PQKey.createNew();
+        byte[] pub = validator.getPubKey();
+        String pubHex = hex(pub);
+        byte[] creds = validator.getPubKeyHash();
+        Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                StakeService.MIN_STAKE, 10L);
+        f.putBlock(stake, 50L, -1L, true);
+        Block oldBeacon = f.beacon(f.genesis, f.genesis, 100L, 800L, List.of(stake.getHash()));
+        f.recordConfirmed(oldBeacon, List.of(stake));
+        Block exitAbove = exitBlock(f.params, oldBeacon, pub, 11L, 11L);
+        setActionFact(f, exitAbove, actionFact('X', pub));
+        f.putBlock(exitAbove, 4951L, -1L, true);
+        Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 39_200L, List.of());
+        f.recordConfirmed(floorBeacon, List.of());
+        Block aboveBeacon = f.beacon(floorBeacon, floorBeacon, 4950L, 39_600L,
+                List.of(exitAbove.getHash()));
+        f.recordConfirmed(aboveBeacon, List.of(exitAbove));
+        Block c = f.beacon(aboveBeacon, aboveBeacon, 5000L, 40_000L, List.of());
+        f.recordConfirmed(c, List.of());
+        Block c2 = f.beacon(c, c, 5002L, 40_016L, List.of());
+        f.recordConfirmed(c2, List.of());
+
+        AncestryFold.Derived fullDerived = AncestryFold
+                .walk(c2.getHash(), 5002L, f.store, f.params).derive(f.store);
+        AncestryFold.BranchGeneration gen = null;
+        for (AncestryFold.BranchGeneration g : fullDerived.generations()) {
+            if (g != null && pubHex.equals(g.pubkeyHex())) {
+                gen = g;
+            }
+        }
+        assertNotNull(gen, "full fixture must derive a generation");
+        assertTrue(gen.exitPosition() >= 0, "exit must be derived above the floor");
+        byte[] randao = StakeService.randaoCommitmentFromStakeBlock(stake);
+        byte[] txhash = stake.getTransactions().get(0).getHash().getBytes();
+        BigInteger amount = StakeService.MIN_STAKE;
+        // Real state rows carry the canonical baseline columns; the collector
+        // still derives the above-floor offence transition on both stores.
+        Row raw = stakeRow(pub, amount, creds, gen.activationEpoch(), false, false, -1L,
+                stake.getHash().getBytes(), txhash, false, randao);
+        TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS, List.of(raw));
+        StateTree.Leaf expected = stakeLeaf(pub, amount, creds, gen.activationEpoch(),
+                gen.slashPosition() >= 0, gen.exitPosition() >= 0,
+                gen.withdrawableEpoch() >= 0 ? gen.withdrawableEpoch() : -1L,
+                stake.getHash().getBytes(), txhash, false, randao);
+
+        // Full store: full fold at C2.
+        SnapshotStateCollector.Result full = collector(f, List.of(), stakeTable)
+                .collect(c2.getHash());
+        assertTrue(hasLeaf(full.moduleLeaves().get("stake"), expected),
+                "full store canonical leaf; deferred=" + full.deferred());
+        assertTrue(full.deferred().stream().noneMatch(d -> d.contains("stake_deposits")),
+                full.deferred().toString());
+
+        // Floor-imported store: floor membership at F (validator still active),
+        // R17 terminator at F, and pre-window headers trimmed.
+        StateTree.Leaf floorLeaf = stakeLeaf(pub, amount, creds, gen.activationEpoch(),
+                false, false, -1L, stake.getHash().getBytes(), txhash, false, randao);
+        installFloor(f, "stake", 4900L, 39_200L, floorBeacon, List.of(floorLeaf));
+        installFloorTerminator(f, floorBeacon, 4900L, 39_200L);
+        Set<Sha256Hash> trimmed = new HashSet<>();
+        trimmed.add(stake.getHash());
+        trimmed.add(oldBeacon.getHash());
+        SnapshotStateCollector.Result floorNode = collector(f, f.blocksTableExcluding(trimmed),
+                List.of(), stakeTable).collect(c2.getHash());
+        assertTrue(floorNode.deferred().stream().noneMatch(d -> d.contains("stake_deposits")),
+                "floor-baseline above-floor transition must not defer: "
+                        + floorNode.deferred());
+        List<StateTree.Leaf> fullRowLeaf = full.moduleLeaves().get("stake").stream()
+                .filter(l -> Arrays.equals(l.keyMaterial(), expected.keyMaterial()))
+                .toList();
+        List<StateTree.Leaf> floorRowLeaf = floorNode.moduleLeaves().get("stake").stream()
+                .filter(l -> Arrays.equals(l.keyMaterial(), expected.keyMaterial()))
+                .toList();
+        assertEquals(1, fullRowLeaf.size(), "full node stake_deposits row leaf");
+        assertEquals(1, floorRowLeaf.size(), "floor node stake_deposits row leaf");
+        assertSameLeaves("stake_deposits at C2", fullRowLeaf, floorRowLeaf);
+        assertEquals(full.rowCounts().getOrDefault("stake_deposits", 0L),
+                floorNode.rowCounts().getOrDefault("stake_deposits", 0L),
+                "stake_deposits row counts");
+    }
+
+    @Test
+    void floorBaselineCanonicalPosServicesUseFloorMembershipAndKeepAboveFloorTransitions()
+            throws Exception {
+        long floorCl = 4900L;
+        long aboveCl = 4950L;
+        long cCl = 5000L;
+        long floorSlot = 39_200L;
+        Fixture f = new Fixture();
+        String prevSeeds = System.getProperty(GenesisValidatorSeeds.PROPERTY);
+        PQKey valOldS = PQKey.createNew();
+        PQKey valOldE = PQKey.createNew();
+        PQKey valOldLegacy = PQKey.createNew();
+        PQKey valOldX = PQKey.createNew();
+        PQKey valOldG = PQKey.createNew();
+        PQKey valAboveS = PQKey.createNew();
+        PQKey valAboveE = PQKey.createNew();
+        PQKey valAboveX = PQKey.createNew();
+        PQKey valAboveG = PQKey.createNew();
+        String seedsRaw = hex(valOldG.getPubKey()) + ":1000,"
+                + hex(valAboveG.getPubKey()) + ":1000";
+        System.setProperty(GenesisValidatorSeeds.PROPERTY, seedsRaw);
+        try {
+            List<Block> oldBlocks = new ArrayList<>();
+            long oldHeaderCl = 40L;
+            Block stakeOldS = BranchFactTestSupport.stakeBlock(f.params, f.genesis, valOldS,
+                    StakeService.MIN_STAKE, 10L);
+            Block slashOldS = slashingBlock(f.params, f.genesis, valOldS.getPubKey(), 12L,
+                    h(301).getBytes());
+            setActionFact(f, slashOldS, actionFact('L', valOldS.getPubKey()));
+            Block stakeOldE = BranchFactTestSupport.stakeBlock(f.params, f.genesis, valOldE,
+                    StakeService.MIN_STAKE, 10L);
+            Block exitOldE = exitBlock(f.params, f.genesis, valOldE.getPubKey(), 6L, 11L);
+            setActionFact(f, exitOldE, actionFact('X', valOldE.getPubKey()));
+            Block exitOldLegacy = exitBlock(f.params, f.genesis, valOldLegacy.getPubKey(),
+                    5L, 11L);
+            setActionFact(f, exitOldLegacy, actionFact('X', valOldLegacy.getPubKey()));
+            Block exitOldX = exitBlock(f.params, f.genesis, valOldX.getPubKey(), 7L, 11L);
+            setActionFact(f, exitOldX, actionFact('X', valOldX.getPubKey()));
+            Block stakeOldG = BranchFactTestSupport.stakeBlock(f.params, f.genesis, valOldG,
+                    StakeService.MIN_STAKE, 10L);
+            byte[] pubOldEv = h(302).getBytes();
+            Block slashOldEv = slashingBlock(f.params, f.genesis, pubOldEv, 15L,
+                    h(303).getBytes());
+            setActionFact(f, slashOldEv, actionFact('L', pubOldEv));
+            for (Block b : List.of(stakeOldS, slashOldS, stakeOldE, exitOldE,
+                    exitOldLegacy, exitOldX, stakeOldG, slashOldEv)) {
+                f.putBlock(b, oldHeaderCl++, -1L, true);
+                oldBlocks.add(b);
+            }
+            List<Sha256Hash> oldRefs = new ArrayList<>();
+            for (Block b : oldBlocks) {
+                oldRefs.add(b.getHash());
+            }
+            Block oldBeacon = f.beacon(f.genesis, f.genesis, 100L, 800L, oldRefs);
+            f.recordConfirmed(oldBeacon, oldBlocks);
+            Block floorBeacon = f.beacon(oldBeacon, oldBeacon, floorCl, floorSlot, List.of());
+            f.recordConfirmed(floorBeacon, List.of());
+
+            List<Block> aboveBlocks = new ArrayList<>();
+            long aboveHeaderCl = 4951L;
+            Block stakeAboveS = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, valAboveS,
+                    StakeService.MIN_STAKE, 20L);
+            Block slashAboveS = slashingBlock(f.params, floorBeacon, valAboveS.getPubKey(), 22L,
+                    h(311).getBytes());
+            setActionFact(f, slashAboveS, actionFact('L', valAboveS.getPubKey()));
+            Block stakeAboveE = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, valAboveE,
+                    StakeService.MIN_STAKE, 20L);
+            Block exitAboveE = exitBlock(f.params, floorBeacon, valAboveE.getPubKey(), 8L, 21L);
+            setActionFact(f, exitAboveE, actionFact('X', valAboveE.getPubKey()));
+            Block exitAboveX = exitBlock(f.params, floorBeacon, valAboveX.getPubKey(), 9L, 21L);
+            setActionFact(f, exitAboveX, actionFact('X', valAboveX.getPubKey()));
+            Block stakeAboveG = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, valAboveG,
+                    StakeService.MIN_STAKE, 20L);
+            byte[] pubAboveEv = h(312).getBytes();
+            Block slashAboveEv = slashingBlock(f.params, floorBeacon, pubAboveEv, 25L,
+                    h(313).getBytes());
+            setActionFact(f, slashAboveEv, actionFact('L', pubAboveEv));
+            for (Block b : List.of(stakeAboveS, slashAboveS, stakeAboveE, exitAboveE,
+                    exitAboveX, stakeAboveG, slashAboveEv)) {
+                f.putBlock(b, aboveHeaderCl++, -1L, true);
+                aboveBlocks.add(b);
+            }
+            List<Sha256Hash> aboveRefs = new ArrayList<>();
+            for (Block b : aboveBlocks) {
+                aboveRefs.add(b.getHash());
+            }
+            Block aboveBeacon = f.beacon(floorBeacon, floorBeacon, aboveCl, aboveCl * 8L,
+                    aboveRefs);
+            f.recordConfirmed(aboveBeacon, aboveBlocks);
+            Block c = f.beacon(aboveBeacon, aboveBeacon, cCl, cCl * 8L, List.of());
+            f.recordConfirmed(c, List.of());
+
+            Sha256Hash evOld = StakeService.evidenceHashOfBlock(slashOldEv, f.store);
+            Sha256Hash evAbove = StakeService.evidenceHashOfBlock(slashAboveEv, f.store);
+            assertNotNull(evOld);
+            assertNotNull(evAbove);
+
+            String oldSKey = hex(valOldS.getPubKey()) + ":" + oldBeacon.getHash();
+            byte[] oldSVal = ("99:" + stakeOldS.getHash()).getBytes(StandardCharsets.UTF_8);
+            String oldEKey = hex(valOldE.getPubKey()) + ":" + oldBeacon.getHash();
+            byte[] oldEVal = ("99:" + stakeOldE.getHash()).getBytes(StandardCharsets.UTF_8);
+            String oldLegacyKey = hex(valOldLegacy.getPubKey());
+            byte[] oldLegacyVal = "99".getBytes(StandardCharsets.UTF_8);
+            String oldXKey = hex(valOldX.getPubKey()) + ":7";
+            byte[] oldXVal = exitOldX.getHash().getBytes();
+            String oldGKey = "p_" + hex(valOldG.getPubKey());
+            byte[] oldGVal = ("1000|" + stakeOldG.getHash())
+                    .getBytes(StandardCharsets.UTF_8);
+            String oldEvKey = "a_" + evOld;
+            byte[] oldEvVal = slashOldEv.getHash().getBytes();
+
+            List<StateTree.Leaf> floorLeaves = List.of(
+                    posLeaf("posslash", oldSKey, oldSVal),
+                    posLeaf("posexit", oldEKey, oldEVal),
+                    posLeaf("posexit", oldLegacyKey, oldLegacyVal),
+                    posLeaf("exitnonce", oldXKey, oldXVal),
+                    posLeaf("genseed", oldGKey, oldGVal),
+                    posLeaf("posslash_ev", oldEvKey, oldEvVal));
+            installFloor(f, "stake", floorCl, floorSlot, floorBeacon, floorLeaves);
+            installFloorTerminator(f, floorBeacon, floorCl, floorSlot);
+
+            String aboveSKey = hex(valAboveS.getPubKey()) + ":" + aboveBeacon.getHash();
+            byte[] aboveSVal = ("4949:" + stakeAboveS.getHash())
+                    .getBytes(StandardCharsets.UTF_8);
+            String aboveEKey = hex(valAboveE.getPubKey()) + ":" + aboveBeacon.getHash();
+            byte[] aboveEVal = ("4949:" + stakeAboveE.getHash())
+                    .getBytes(StandardCharsets.UTF_8);
+            String aboveXKey = hex(valAboveX.getPubKey()) + ":9";
+            byte[] aboveXVal = exitAboveX.getHash().getBytes();
+            String aboveGKey = "p_" + hex(valAboveG.getPubKey());
+            byte[] aboveGVal = ("1000|" + stakeAboveG.getHash())
+                    .getBytes(StandardCharsets.UTF_8);
+            String aboveEvKey = "a_" + evAbove;
+            byte[] aboveEvVal = slashAboveEv.getHash().getBytes();
+
+            byte[] oldSMismatch = ("99:" + h(320)).getBytes(StandardCharsets.UTF_8);
+            byte[] oldEMismatch = ("99:" + h(321)).getBytes(StandardCharsets.UTF_8);
+            byte[] oldLegacyMismatch = "98".getBytes(StandardCharsets.UTF_8);
+            byte[] oldXMismatch = h(322).getBytes();
+            byte[] oldGMismatch = ("999|" + stakeOldG.getHash())
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] oldEvMismatch = h(323).getBytes();
+            String absentSKey = hex(valOldS.getPubKey()) + ":" + h(330);
+            String absentEKey = hex(valOldE.getPubKey()) + ":" + h(332);
+            String absentLegacyKey = hex(h(333).getBytes());
+            String absentXKey = hex(valOldX.getPubKey()) + ":8";
+            String absentGKey = "p_" + hex(h(334).getBytes());
+            String absentEvKey = "a_" + h(335);
+
+            List<Row> posRows = new ArrayList<>();
+            // Matching floor-baseline rows.
+            posRows.add(posRow("posslash", oldSKey, oldSVal));
+            posRows.add(posRow("posexit", oldEKey, oldEVal));
+            posRows.add(posRow("posexit", oldLegacyKey, oldLegacyVal));
+            posRows.add(posRow("exitnonce", oldXKey, oldXVal));
+            posRows.add(posRow("genseed", oldGKey, oldGVal));
+            posRows.add(posRow("posslash_ev", oldEvKey, oldEvVal));
+            // Same key with a non-matching value -> deferred by floorCheck.
+            posRows.add(posRow("posslash", oldSKey, oldSMismatch));
+            posRows.add(posRow("posexit", oldEKey, oldEMismatch));
+            posRows.add(posRow("posexit", oldLegacyKey, oldLegacyMismatch));
+            posRows.add(posRow("exitnonce", oldXKey, oldXMismatch));
+            posRows.add(posRow("genseed", oldGKey, oldGMismatch));
+            posRows.add(posRow("posslash_ev", oldEvKey, oldEvMismatch));
+            // Absent floor leaves -> excluded (not deferred).
+            posRows.add(posRow("posslash", absentSKey, oldSVal));
+            posRows.add(posRow("posexit", absentEKey, oldEVal));
+            posRows.add(posRow("posexit", absentLegacyKey, oldLegacyVal));
+            posRows.add(posRow("exitnonce", absentXKey, oldXVal));
+            posRows.add(posRow("genseed", absentGKey, oldGVal));
+            posRows.add(posRow("posslash_ev", absentEvKey, oldEvVal));
+            // Above-floor transitions -> included directly.
+            posRows.add(posRow("posslash", aboveSKey, aboveSVal));
+            posRows.add(posRow("posexit", aboveEKey, aboveEVal));
+            posRows.add(posRow("exitnonce", aboveXKey, aboveXVal));
+            posRows.add(posRow("genseed", aboveGKey, aboveGVal));
+            posRows.add(posRow("posslash_ev", aboveEvKey, aboveEvVal));
+
+            Set<Sha256Hash> trimmed = new HashSet<>();
+            trimmed.add(oldBeacon.getHash());
+            trimmed.addAll(oldBlocks.stream().map(Block::getHash).toList());
+            SnapshotStateCollector.Result r = collector(f,
+                    f.blocksTableExcluding(trimmed), posRows).collect(c.getHash());
+            List<StateTree.Leaf> stake = r.moduleLeaves().get("stake");
+            assertNotNull(stake, "stake module leaves; deferred=" + r.deferred());
+
+            assertTrue(hasLeaf(stake, posLeaf("posslash", oldSKey, oldSVal)),
+                    "floor posslash leaf; deferred=" + r.deferred());
+            assertTrue(hasLeaf(stake, posLeaf("posexit", oldEKey, oldEVal)),
+                    "floor posexit branch leaf");
+            assertTrue(hasLeaf(stake, posLeaf("posexit", oldLegacyKey, oldLegacyVal)),
+                    "floor posexit legacy leaf");
+            assertTrue(hasLeaf(stake, posLeaf("exitnonce", oldXKey, oldXVal)),
+                    "floor exitnonce leaf");
+            assertTrue(hasLeaf(stake, posLeaf("genseed", oldGKey, oldGVal)),
+                    "floor genseed leaf");
+            assertTrue(hasLeaf(stake, posLeaf("posslash_ev", oldEvKey, oldEvVal)),
+                    "floor posslash_ev leaf");
+
+            assertFalse(hasLeaf(stake, posLeaf("posslash", oldSKey, oldSMismatch)),
+                    "mismatched floor posslash value must not be included");
+            assertFalse(hasLeaf(stake, posLeaf("posexit", oldEKey, oldEMismatch)),
+                    "mismatched floor posexit value must not be included");
+            assertFalse(hasLeaf(stake, posLeaf("posexit", oldLegacyKey, oldLegacyMismatch)),
+                    "mismatched floor posexit legacy value must not be included");
+            assertFalse(hasLeaf(stake, posLeaf("exitnonce", oldXKey, oldXMismatch)),
+                    "mismatched floor exitnonce value must not be included");
+            assertFalse(hasLeaf(stake, posLeaf("genseed", oldGKey, oldGMismatch)),
+                    "mismatched floor genseed value must not be included");
+            assertFalse(hasLeaf(stake, posLeaf("posslash_ev", oldEvKey, oldEvMismatch)),
+                    "mismatched floor posslash_ev value must not be included");
+
+            assertFalse(hasLeaf(stake, posLeaf("posslash", absentSKey, oldSVal)),
+                    "absent floor posslash leaf must be excluded");
+            assertFalse(hasLeaf(stake, posLeaf("posexit", absentEKey, oldEVal)),
+                    "absent floor posexit leaf must be excluded");
+            assertFalse(hasLeaf(stake, posLeaf("posexit", absentLegacyKey, oldLegacyVal)),
+                    "absent floor posexit legacy leaf must be excluded");
+            assertFalse(hasLeaf(stake, posLeaf("exitnonce", absentXKey, oldXVal)),
+                    "absent floor exitnonce leaf must be excluded");
+            assertFalse(hasLeaf(stake, posLeaf("genseed", absentGKey, oldGVal)),
+                    "absent floor genseed leaf must be excluded");
+            assertFalse(hasLeaf(stake, posLeaf("posslash_ev", absentEvKey, oldEvVal)),
+                    "absent floor posslash_ev leaf must be excluded");
+
+            assertTrue(hasLeaf(stake, posLeaf("posslash", aboveSKey, aboveSVal)),
+                    "above-floor posslash transition; deferred=" + r.deferred());
+            assertTrue(hasLeaf(stake, posLeaf("posexit", aboveEKey, aboveEVal)),
+                    "above-floor posexit transition");
+            assertTrue(hasLeaf(stake, posLeaf("exitnonce", aboveXKey, aboveXVal)),
+                    "above-floor exitnonce transition");
+            assertTrue(hasLeaf(stake, posLeaf("genseed", aboveGKey, aboveGVal)),
+                    "above-floor genseed transition");
+            assertTrue(hasLeaf(stake, posLeaf("posslash_ev", aboveEvKey, aboveEvVal)),
+                    "above-floor posslash_ev transition");
+
+            assertTrue(r.deferred().contains(
+                            "deferred:pos_state:posslash:owner-below-floor-value-mismatch=1"),
+                    r.deferred().toString());
+            assertTrue(r.deferred().contains(
+                            "deferred:pos_state:posexit:owner-below-floor-value-mismatch=2"),
+                    "expected legacy+branch mismatch count; deferred=" + r.deferred());
+            assertTrue(r.deferred().contains(
+                            "deferred:pos_state:exitnonce:owner-below-floor-value-mismatch=1"),
+                    r.deferred().toString());
+            assertTrue(r.deferred().contains(
+                            "deferred:pos_state:genseed:owner-below-floor-value-mismatch=1"),
+                    r.deferred().toString());
+            assertTrue(r.deferred().contains(
+                            "deferred:pos_state:posslash_ev:owner-below-floor-value-mismatch=1"),
+                    r.deferred().toString());
+            for (String service : List.of("posslash", "posexit", "exitnonce", "genseed",
+                    "posslash_ev")) {
+                for (String d : r.deferred()) {
+                    if (d.contains("pos_state:" + service)) {
+                        assertTrue(d.contains("owner-below-floor-value-mismatch"),
+                                "unexpected deferral for " + service + ": " + d);
+                    }
+                }
+            }
+        } finally {
+            if (prevSeeds == null) {
+                System.clearProperty(GenesisValidatorSeeds.PROPERTY);
+            } else {
+                System.setProperty(GenesisValidatorSeeds.PROPERTY, prevSeeds);
+            }
+        }
     }
 }
