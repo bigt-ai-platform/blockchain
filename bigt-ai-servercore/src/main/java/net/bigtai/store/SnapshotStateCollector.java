@@ -19,6 +19,7 @@ import net.bigtai.core.Block;
 import net.bigtai.core.BlockType;
 import net.bigtai.core.RewardInfo;
 import net.bigtai.core.Sha256Hash;
+import net.bigtai.core.StakeRecord;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.data.TransientCheckException;
@@ -222,7 +223,8 @@ public final class SnapshotStateCollector {
         ctx.ancestry = AncestryIndex.build(store, params, cp, windowStart, headers, floor);
         Long floorChainlength = floor == null ? null : floor.floor.checkpointChainlength;
         ctx.posRules = new SnapshotCanonicalPosRules(store, params, cp,
-                headers::type, headers::chainlength, floorChainlength);
+                headers::type, headers::chainlength, floorChainlength,
+                ctx::resolveFloorBaselineStake);
 
         // Establish the module buckets for selected modules with Include entries.
         for (CoverageEntry e : INCLUDE_TABLE_ENTRIES.values()) {
@@ -830,6 +832,11 @@ public final class SnapshotStateCollector {
             ctx.noteDefer("stake-deposits-derived-unavailable:" + ctx.posRules.derivedDeferReason());
             return RowDecision.DEFER;
         }
+        boolean storedSlashed = Boolean.TRUE.equals(rv.inc("slashed"));
+        boolean storedExiting = Boolean.TRUE.equals(rv.inc("exiting"));
+        Long storedWithdrawableValue = rv.hasInc("withdrawable_epoch")
+                ? asLong(rv.inc("withdrawable_epoch")) : null;
+        long storedWithdrawable = storedWithdrawableValue == null ? -1L : storedWithdrawableValue;
         List<AncestryFold.BranchGeneration> gens = ctx.posRules.generationsFor(derived, pubHex);
         if (!gens.isEmpty()) {
             AncestryFold.BranchGeneration latest = gens.get(gens.size() - 1);
@@ -846,6 +853,10 @@ public final class SnapshotStateCollector {
             }
             if (rv.hasInc("randao_commitment")) {
                 rv.setInc("randao_commitment", ctx.randaoMap.commitments().get(pubHex));
+            }
+            if (owner == RowDecision.FLOOR) {
+                return authenticateFloorStakeDecision(ctx, rv, derived, pubHex,
+                        storedSlashed, storedExiting, storedWithdrawable);
             }
             return owner;
         }
@@ -864,17 +875,11 @@ public final class SnapshotStateCollector {
             // The windowed floor fold no longer carries the pre-floor STAKE
             // lifecycle needed to rebuild this generation. Preserve the stored
             // canonical fields for unchanged baseline columns, derive any
-            // proven above-floor exit/slash transition, and let floorCheck
-            // authenticate a pure baseline leaf against the floor image.
+            // proven above-floor exit/slash transition, and authenticate the
+            // baseline leaf against the floor membership image before emitting
+            // a changed leaf.
             List<AncestryFold.LifecycleEvent> aboveFloor =
                     aboveFloorLifecycleEvents(ctx, derived, pubHex);
-            if (aboveFloor.isEmpty()) {
-                return RowDecision.FLOOR;
-            }
-            boolean storedSlashed = Boolean.TRUE.equals(rv.inc("slashed"));
-            boolean storedExiting = Boolean.TRUE.equals(rv.inc("exiting"));
-            Long storedWithdrawable = rv.hasInc("withdrawable_epoch")
-                    ? asLong(rv.inc("withdrawable_epoch")) : null;
             boolean slashed = storedSlashed;
             boolean exiting = storedExiting;
             long earliestExit = Long.MAX_VALUE;
@@ -888,23 +893,21 @@ public final class SnapshotStateCollector {
                     earliestExit = Math.min(earliestExit, ev.effectivePosition());
                 }
             }
-            long withdrawable = storedWithdrawable == null ? -1L : storedWithdrawable;
+            long withdrawable = storedWithdrawable;
             if (withdrawable < 0) {
                 long effective = earliestExit != Long.MAX_VALUE ? earliestExit
                         : (earliestSlash != Long.MAX_VALUE ? earliestSlash : -1L);
                 if (effective >= 0) {
-                    long slots = Math.max(1L, ctx.cp.slotsPerEpoch());
-                    try {
-                        withdrawable = Math.addExact(effective / slots,
-                                StakeService.withdrawalDelayEpochs(slots));
-                    } catch (ArithmeticException e) {
+                    withdrawable = stakeWithdrawableEpoch(ctx, effective);
+                    if (withdrawable == Long.MIN_VALUE) {
                         ctx.noteDefer("stake-deposits-withdrawable-overflow");
                         return RowDecision.DEFER;
                     }
                 }
             }
             setStakeOffenceLifecycle(rv, slashed, exiting, withdrawable);
-            return RowDecision.INCLUDE;
+            return authenticateFloorStakeDecision(ctx, rv, derived, pubHex,
+                    storedSlashed, storedExiting, storedWithdrawable);
         }
         if (rawRefund) {
             if (!load.complete()) {
@@ -919,6 +922,157 @@ public final class SnapshotStateCollector {
         }
         ctx.noteDefer("stake-deposits-lifecycle-generation-unavailable");
         return RowDecision.DEFER;
+    }
+
+    /** Canonical stake lifecycle columns as of the verified floor checkpoint. */
+    private record StakeLifecycle(boolean slashed, boolean exiting, long withdrawableEpoch) {
+    }
+
+    private record StakeBaselineResult(FloorCheck check, StakeLifecycle lifecycle) {
+    }
+
+    private static long stakeWithdrawableEpoch(Context ctx, long effectivePosition) {
+        long slots = Math.max(1L, ctx.cp.slotsPerEpoch());
+        try {
+            return Math.addExact(effectivePosition / slots,
+                    StakeService.withdrawalDelayEpochs(slots));
+        } catch (ArithmeticException e) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    private static StateTree.Leaf stakeDepositsLeaf(RowView rv) {
+        CoverageEntry entry = INCLUDE_TABLE_ENTRIES.get("stake_deposits");
+        return StateRows.rowLeaf(entry.domainTag(), rv.keyColumns, rv.keys,
+                rv.incColumns, rv.incs);
+    }
+
+    /**
+     * Candidate floor-baseline lifecycle states for a floor-baseline stake row.
+     * The first candidate is derived from the retained windowed ancestry
+     * events at/below the floor (or the stored columns when no event exists);
+     * when an above-floor offence is present, a second candidate strips that
+     * offence from the stored columns to cover pre-window offences. Every
+     * candidate must still hash to the verified floor membership image.
+     */
+    private static List<StakeLifecycle> baselineStakeLifecycles(Context ctx,
+            AncestryFold.Derived derived, String pubHex, boolean storedSlashed,
+            boolean storedExiting, long storedWithdrawable) {
+        boolean preSlashed = false;
+        boolean preExiting = false;
+        long earliestPreExit = Long.MAX_VALUE;
+        long earliestPreSlash = Long.MAX_VALUE;
+        boolean aboveSlashed = false;
+        boolean aboveExiting = false;
+        if (derived != null && derived.lifecycleEvents() != null) {
+            for (AncestryFold.LifecycleEvent ev : derived.lifecycleEvents()) {
+                if (ev == null || ev.pubkey() == null
+                        || !pubHex.equals(hex(ev.pubkey()))) {
+                    continue;
+                }
+                if (ev.kind() != 'X' && ev.kind() != 'L') {
+                    continue;
+                }
+                boolean above = ctx.ancestry.ownerDecision(ev.blockHash())
+                        == OwnerDecision.ON_ANCESTRY;
+                if (above) {
+                    if (ev.kind() == 'L') {
+                        aboveSlashed = true;
+                    } else {
+                        aboveExiting = true;
+                    }
+                    continue;
+                }
+                if (ev.kind() == 'L') {
+                    preSlashed = true;
+                    earliestPreSlash = Math.min(earliestPreSlash, ev.effectivePosition());
+                } else {
+                    preExiting = true;
+                    earliestPreExit = Math.min(earliestPreExit, ev.effectivePosition());
+                }
+            }
+        }
+        boolean hasAbove = aboveSlashed || aboveExiting;
+        List<StakeLifecycle> candidates = new ArrayList<>();
+        if (preSlashed || preExiting) {
+            long withdrawable = preExiting
+                    ? stakeWithdrawableEpoch(ctx, earliestPreExit)
+                    : stakeWithdrawableEpoch(ctx, earliestPreSlash);
+            candidates.add(new StakeLifecycle(preSlashed, preExiting, withdrawable));
+        } else if (hasAbove) {
+            candidates.add(new StakeLifecycle(false, false, -1L));
+        } else {
+            candidates.add(new StakeLifecycle(storedSlashed, storedExiting, storedWithdrawable));
+        }
+        if (hasAbove) {
+            boolean bSlashed = storedSlashed && !aboveSlashed;
+            boolean bExiting = storedExiting && !aboveExiting;
+            long bWithdrawable = (bSlashed || bExiting) ? storedWithdrawable : -1L;
+            StakeLifecycle stripped = new StakeLifecycle(bSlashed, bExiting, bWithdrawable);
+            if (!candidates.contains(stripped)) {
+                candidates.add(stripped);
+            }
+        }
+        return candidates;
+    }
+
+    private static StakeBaselineResult checkStakeBaseline(Context ctx, RowView candidate,
+            List<StakeLifecycle> candidates) {
+        if (ctx.floor == null) {
+            return new StakeBaselineResult(FloorCheck.ALLOW,
+                    candidates.isEmpty() ? null : candidates.get(0));
+        }
+        boolean deferred = false;
+        for (StakeLifecycle lifecycle : candidates) {
+            if (lifecycle == null) {
+                continue;
+            }
+            if (lifecycle.withdrawableEpoch() == Long.MIN_VALUE) {
+                deferred = true;
+                continue;
+            }
+            RowView baseline = candidate.copy();
+            setStakeOffenceLifecycle(baseline, lifecycle.slashed(), lifecycle.exiting(),
+                    lifecycle.withdrawableEpoch());
+            FloorCheck fc = ctx.floorCheck("stake", stakeDepositsLeaf(baseline));
+            if (fc == FloorCheck.ALLOW) {
+                return new StakeBaselineResult(fc, lifecycle);
+            }
+            if (fc == FloorCheck.DEFER) {
+                deferred = true;
+            }
+        }
+        return new StakeBaselineResult(
+                deferred ? FloorCheck.DEFER : FloorCheck.EXCLUDE, null);
+    }
+
+    private static RowDecision authenticateFloorStakeDecision(Context ctx, RowView candidate,
+            AncestryFold.Derived derived, String pubHex, boolean storedSlashed,
+            boolean storedExiting, long storedWithdrawable) {
+        List<StakeLifecycle> candidates = baselineStakeLifecycles(ctx, derived, pubHex,
+                storedSlashed, storedExiting, storedWithdrawable);
+        StakeBaselineResult baseline = checkStakeBaseline(ctx, candidate, candidates);
+        if (baseline.check() == FloorCheck.DEFER) {
+            ctx.noteDefer("owner-below-floor-value-mismatch");
+            return RowDecision.DEFER;
+        }
+        if (baseline.check() != FloorCheck.ALLOW || baseline.lifecycle() == null) {
+            return RowDecision.EXCLUDE;
+        }
+        RowView baselineView = candidate.copy();
+        setStakeOffenceLifecycle(baselineView, baseline.lifecycle().slashed(),
+                baseline.lifecycle().exiting(), baseline.lifecycle().withdrawableEpoch());
+        StateTree.Leaf candidateLeaf = stakeDepositsLeaf(candidate);
+        StateTree.Leaf baselineLeaf = stakeDepositsLeaf(baselineView);
+        if (Arrays.equals(candidateLeaf.keyMaterial(), baselineLeaf.keyMaterial())
+                && Arrays.equals(candidateLeaf.valueBytes(), baselineLeaf.valueBytes())) {
+            // Unchanged floor baseline: let the normal floorCheck path include
+            // the leaf (or defer on a value mismatch).
+            return RowDecision.FLOOR;
+        }
+        // A proven above-floor lifecycle transition emitted from an
+        // authenticated baseline leaf.
+        return RowDecision.INCLUDE;
     }
 
     private static List<AncestryFold.LifecycleEvent> aboveFloorLifecycleEvents(Context ctx,
@@ -3262,6 +3416,85 @@ public final class SnapshotStateCollector {
             return floor == null ? FloorCheck.EXCLUDE : floor.check(module, leaf);
         }
 
+        /**
+         * Authenticates the validator's pre-floor {@code stake_deposits}
+         * baseline row against the verified floor membership image and returns
+         * a canonical {@link StakeRecord} for pre-floor value references
+         * (slashout generations and above-floor branch rows). Never fabricates
+         * a baseline: absent/unreadable/mismatched state fails closed.
+         */
+        SnapshotCanonicalPosRules.BaselineStake resolveFloorBaselineStake(String pubkeyHex) {
+            if (floor == null || pubkeyHex == null || pubkeyHex.isBlank()) {
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
+            }
+            String normalized = SnapshotCanonicalPosRules.normalizeHex(pubkeyHex);
+            TableSnapshot snap;
+            try {
+                snap = readTable(this, "stake_deposits", TableFilter.NONE);
+            } catch (BlockStoreException e) {
+                return SnapshotCanonicalPosRules.BaselineStake.deferred(
+                        "stake-deposits-unreadable:" + e.getMessage());
+            }
+            if (snap == null || !snap.present) {
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
+            }
+            RowView row = null;
+            for (Row candidate : snap.rows) {
+                RowView rv = new RowView(snap, candidate);
+                byte[] pub = asBytes(rv.key("pubkey"));
+                if (pub != null && hex(pub).equals(normalized)) {
+                    row = rv;
+                    break;
+                }
+            }
+            if (row == null) {
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
+            }
+            AncestryFold.Derived derived = posRules.derivedC();
+            if (derived == null) {
+                return SnapshotCanonicalPosRules.BaselineStake.deferred(
+                        "stake-derived-unavailable:" + posRules.derivedDeferReason());
+            }
+            boolean storedSlashed = Boolean.TRUE.equals(row.inc("slashed"));
+            boolean storedExiting = Boolean.TRUE.equals(row.inc("exiting"));
+            Long storedWithdrawableValue = row.hasInc("withdrawable_epoch")
+                    ? asLong(row.inc("withdrawable_epoch")) : null;
+            long storedWithdrawable = storedWithdrawableValue == null
+                    ? -1L : storedWithdrawableValue;
+            List<StakeLifecycle> candidates = baselineStakeLifecycles(this, derived, normalized,
+                    storedSlashed, storedExiting, storedWithdrawable);
+            StakeBaselineResult baseline = checkStakeBaseline(this, row, candidates);
+            if (baseline.check() == FloorCheck.DEFER) {
+                return SnapshotCanonicalPosRules.BaselineStake.deferred(
+                        "owner-below-floor-value-mismatch");
+            }
+            if (baseline.check() != FloorCheck.ALLOW || baseline.lifecycle() == null) {
+                return SnapshotCanonicalPosRules.BaselineStake.deferred(
+                        "floor-baseline-not-authenticated");
+            }
+            byte[] pub = asBytes(row.key("pubkey"));
+            Long amountValue = asLong(row.inc("amount"));
+            BigInteger amount = amountValue == null
+                    ? BigInteger.ZERO : BigInteger.valueOf(amountValue);
+            StakeRecord record = new StakeRecord(pub, amount,
+                    asBytes(row.inc("withdrawal_credentials")));
+            Sha256Hash blockHash = asHash(row.inc("blockhash"));
+            if (blockHash == null) {
+                return SnapshotCanonicalPosRules.BaselineStake.deferred(
+                        "stake-baseline-blockhash-missing");
+            }
+            record.setBlockHash(blockHash);
+            record.setTxHash(asHash(row.inc("txhash")));
+            Long activatedValue = asLong(row.inc("activated_epoch"));
+            record.setActivatedEpoch(activatedValue == null ? -1L : activatedValue);
+            record.setRandaoCommitment(asBytes(row.inc("randao_commitment")));
+            record.setSlashed(baseline.lifecycle().slashed());
+            record.setExiting(baseline.lifecycle().exiting());
+            record.setWithdrawableEpoch(baseline.lifecycle().withdrawableEpoch());
+            record.setRefundLock(Boolean.TRUE.equals(row.inc("refund_lock")));
+            return SnapshotCanonicalPosRules.BaselineStake.authenticated(record);
+        }
+
         Result finish() {
             Map<String, List<StateTree.Leaf>> sortedModules = new TreeMap<>();
             for (Map.Entry<String, List<StateTree.Leaf>> e : modules.entrySet()) {
@@ -3292,6 +3525,19 @@ public final class SnapshotStateCollector {
             this.incColumns = snap.includedColumns;
             this.keys = new ArrayList<>(row.keyValues);
             this.incs = new ArrayList<>(row.includedValues);
+        }
+
+        private RowView(List<StateRows.Column> keyColumns, List<Object> keys,
+                List<StateRows.Column> incColumns, List<Object> incs) {
+            this.keyColumns = keyColumns;
+            this.incColumns = incColumns;
+            this.keys = keys;
+            this.incs = incs;
+        }
+
+        RowView copy() {
+            return new RowView(keyColumns, new ArrayList<>(keys), incColumns,
+                    new ArrayList<>(incs));
         }
 
         Object key(String name) {

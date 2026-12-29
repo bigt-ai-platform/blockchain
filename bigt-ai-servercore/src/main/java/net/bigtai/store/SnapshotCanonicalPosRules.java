@@ -93,6 +93,44 @@ final class SnapshotCanonicalPosRules {
         NONE, ON_ANCESTRY, DEFER
     }
 
+    /** Availability of an authenticated pre-floor baseline stake row. */
+    enum BaselineAvailability {
+        AUTHENTICATED, ABSENT, DEFERRED
+    }
+
+    /**
+     * Result of resolving a validator's pre-floor {@code stake_deposits}
+     * baseline against the verified floor membership image. Only
+     * {@link BaselineAvailability#AUTHENTICATED} carries a usable
+     * {@link StakeRecord}; the other states fail closed.
+     */
+    record BaselineStake(BaselineAvailability availability, StakeRecord record, String reason) {
+        static BaselineStake absent() {
+            return new BaselineStake(BaselineAvailability.ABSENT, null, null);
+        }
+
+        static BaselineStake authenticated(StakeRecord record) {
+            return new BaselineStake(BaselineAvailability.AUTHENTICATED, record, null);
+        }
+
+        static BaselineStake deferred(String reason) {
+            return new BaselineStake(BaselineAvailability.DEFERRED, null,
+                    reason == null || reason.isBlank() ? "floor-baseline-unavailable" : reason);
+        }
+    }
+
+    /**
+     * Resolves a pre-floor stake generation from the verified floor baseline
+     * state. Implementations must authenticate the candidate baseline row
+     * against the floor membership image and never fabricate a record.
+     */
+    interface FloorBaselineStakeResolver {
+        BaselineStake resolve(String pubkeyHex);
+    }
+
+    private record GenerationResolution(Result result, StakeRecord preFloorStake) {
+    }
+
     record ActionFact(char kind, byte[] pubkey, BigInteger amount, byte[] withdrawalCredentials,
             Sha256Hash txHash, long activation, long evaluationEpoch, long bondOutputIndex,
             byte[] randaoCommitment) {
@@ -129,6 +167,7 @@ final class SnapshotCanonicalPosRules {
     private final Function<Sha256Hash, String> headerType;
     private final Function<Sha256Hash, Long> headerChainlength;
     private final Long floorCheckpointChainlength;
+    private final FloorBaselineStakeResolver floorStakeResolver;
 
     private boolean foldResolved;
     private AncestryFold foldC;
@@ -175,7 +214,8 @@ final class SnapshotCanonicalPosRules {
 
     SnapshotCanonicalPosRules(BlockStoreInterface store, NetworkParameters params,
             SnapshotStateCollector.CheckpointContext cp, Function<Sha256Hash, String> headerType,
-            Function<Sha256Hash, Long> headerChainlength, Long floorCheckpointChainlength) {
+            Function<Sha256Hash, Long> headerChainlength, Long floorCheckpointChainlength,
+            FloorBaselineStakeResolver floorStakeResolver) {
         this.store = store;
         this.params = params;
         this.checkpoint = cp.checkpoint();
@@ -184,6 +224,7 @@ final class SnapshotCanonicalPosRules {
         this.headerType = headerType == null ? h -> null : headerType;
         this.headerChainlength = headerChainlength == null ? h -> null : headerChainlength;
         this.floorCheckpointChainlength = floorCheckpointChainlength;
+        this.floorStakeResolver = floorStakeResolver;
     }
 
     // ------------------------------------------------------------------
@@ -651,15 +692,39 @@ final class SnapshotCanonicalPosRules {
                 return Result.deferred(service + "-branch-derive:" + e.getMessage());
             }
             // Canonical generation: latest accepted STAKE generation on the
-            // confirming beacon's branch, else the configured genesis-seed id.
+            // confirming beacon's branch, else the authenticated pre-floor
+            // baseline generation, else the configured genesis-seed id.
             Sha256Hash expectedGeneration = latestGeneration(branchDerived, pubHex);
             if (expectedGeneration == null) {
-                GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
-                if (seed != null) {
-                    expectedGeneration = Sha256Hash.of(pub);
+                BaselineStake baseline = floorBaselineStake(pubHex);
+                if (baseline != null) {
+                    if (baseline.availability() == BaselineAvailability.DEFERRED) {
+                        return Result.deferred(service + "-branch-floor-baseline:"
+                                + baseline.reason());
+                    }
+                    if (baseline.availability() == BaselineAvailability.AUTHENTICATED
+                            && baseline.record() != null
+                            && baseline.record().getBlockHash() != null) {
+                        expectedGeneration = baseline.record().getBlockHash();
+                    }
+                }
+                if (expectedGeneration == null) {
+                    GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
+                    if (seed != null) {
+                        expectedGeneration = Sha256Hash.of(pub);
+                    }
                 }
             }
-            if (expectedGeneration == null || !expectedGeneration.equals(generation)) {
+            if (expectedGeneration == null) {
+                // A verified floor exists but the pre-floor generation could
+                // not be authenticated (no retained windowed STAKE event and
+                // no authenticated baseline row): fail closed instead of
+                // classifying a genuine above-floor branch row off-ancestry.
+                return floorCheckpointChainlength != null
+                        ? Result.deferred(service + "-branch-generation-unavailable")
+                        : Result.excluded();
+            }
+            if (!expectedGeneration.equals(generation)) {
                 return Result.excluded();
             }
             for (AncestryFold.LifecycleEvent ev : branchDerived.lifecycleEvents()) {
@@ -1054,6 +1119,7 @@ final class SnapshotCanonicalPosRules {
         if (!binding.include()) {
             return binding;
         }
+        StakeRecord preFloorStake = null;
         Block body;
         try {
             body = readBlock(slashing);
@@ -1145,11 +1211,12 @@ final class SnapshotCanonicalPosRules {
                     || !normalizeHex(fields.pubkeyHex()).equals(expectedPubkey)) {
                 return Result.excluded(); // applied outcome names another validator
             }
-            Result generation = slashOutcomeGeneration(fields.generation(), fields.pubkeyHex(),
-                    fields.withdrawalCredentials(), fields.stakeTxHash());
-            if (!generation.include()) {
-                return generation;
+            GenerationResolution generation = slashOutcomeGenerationResolution(fields.generation(),
+                    fields.pubkeyHex(), fields.withdrawalCredentials(), fields.stakeTxHash());
+            if (!generation.result().include()) {
+                return generation.result();
             }
+            preFloorStake = generation.preFloorStake();
         } else if (fields != null && (fields.seized().signum() != 0
                 || fields.penalty().signum() != 0)) {
             return Result.excluded(); // a canonical noop records zero seized/penalty
@@ -1174,7 +1241,7 @@ final class SnapshotCanonicalPosRules {
             }
             StakeService.CanonicalSlashOutcome canonical =
                     StakeService.canonicalSlashOutcome(body, pubkeyBytes, fields.generation(),
-                            anchor, fields.burnPosition(), store, params);
+                            anchor, fields.burnPosition(), store, params, preFloorStake);
             if (canonical == null || !canonical.available()) {
                 return Result.deferred("slashout-outcome:"
                         + (canonical == null ? "slash-outcome-unavailable"
@@ -1198,79 +1265,150 @@ final class SnapshotCanonicalPosRules {
      */
     Result slashOutcomeGeneration(Sha256Hash generation, String pubkeyHex,
             byte[] withdrawalCredentials, Sha256Hash stakeTxHash) {
+        return slashOutcomeGenerationResolution(generation, pubkeyHex, withdrawalCredentials,
+                stakeTxHash).result();
+    }
+
+    private GenerationResolution slashOutcomeGenerationResolution(Sha256Hash generation,
+            String pubkeyHex, byte[] withdrawalCredentials, Sha256Hash stakeTxHash) {
         if (pubkeyHex == null || pubkeyHex.isBlank()) {
-            return Result.excluded();
+            return new GenerationResolution(Result.excluded(), null);
         }
         if (generation == null) {
-            return Result.included();
+            return new GenerationResolution(Result.included(), null);
         }
         Result anc = onAncestry(generation);
         if (anc.floor()) {
-            return anc;
+            return floorBaselineGeneration(generation, pubkeyHex, withdrawalCredentials,
+                    stakeTxHash);
         }
         if (anc.exclude()) {
-            return Result.excluded();
+            return new GenerationResolution(Result.excluded(), null);
         }
         if (anc.defer()) {
-            return Result.deferred("slashout-generation-ancestry:" + anc.reason());
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-ancestry:" + anc.reason()), null);
         }
         ActionFact af = readActionFact(generation);
         if (af != null) {
             if (af.kind() != 'S') {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (af.pubkey() == null
                     || !normalizeHex(pubkeyHex).equals(hex(af.pubkey()))) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (withdrawalCredentials != null && af.withdrawalCredentials() != null
                     && !java.util.Arrays.equals(withdrawalCredentials,
                             af.withdrawalCredentials())) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (stakeTxHash != null && af.txHash() != null
                     && !stakeTxHash.equals(af.txHash())) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
-            return Result.included();
+            return new GenerationResolution(Result.included(), null);
         }
         Block body;
         try {
             body = readBlock(generation);
         } catch (TransientCheckException e) {
-            return Result.deferred("slashout-generation-body:" + e.getMessage());
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-body:" + e.getMessage()), null);
         }
         if (body == null) {
-            return Result.deferred("slashout-generation-fact-unavailable");
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-fact-unavailable"), null);
         }
         if (body.getBlockType() != BlockType.BLOCKTYPE_STAKE
                 || body.getTransactions() == null || body.getTransactions().isEmpty()) {
-            return Result.excluded();
+            return new GenerationResolution(Result.excluded(), null);
         }
         try {
             Transaction tx = body.getTransactions().get(0);
             if (!StakeService.STAKE_DATA_CLASS.equals(tx.getDataClassName())
                     || tx.getData() == null) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             byte[][] parts = StakeService.parseStakeDepositData(tx.getData());
             if (parts == null || parts.length == 0 || parts[0] == null) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (!normalizeHex(pubkeyHex).equals(hex(parts[0]))) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (withdrawalCredentials != null && parts.length > 1 && parts[1] != null
                     && !java.util.Arrays.equals(withdrawalCredentials, parts[1])) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
             if (stakeTxHash != null && !stakeTxHash.equals(tx.getHash())) {
-                return Result.excluded();
+                return new GenerationResolution(Result.excluded(), null);
             }
-            return Result.included();
+            return new GenerationResolution(Result.included(), null);
         } catch (Exception e) {
-            return Result.deferred("slashout-generation-payload-unreadable:"
-                    + e.getMessage());
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-payload-unreadable:"
+                            + e.getMessage()), null);
+        }
+    }
+
+    /**
+     * Resolves an applied {@code slashout}'s pre-floor generation reference.
+     * The row's own ancestry membership is checked by the caller; here the
+     * generation must name the authenticated floor-baseline stake row for the
+     * same validator. Anything unauthenticated fails closed with a defer /
+     * exclude instead of returning a FLOOR row decision that would drop an
+     * above-floor outcome leaf.
+     */
+    private GenerationResolution floorBaselineGeneration(Sha256Hash generation,
+            String pubkeyHex, byte[] withdrawalCredentials, Sha256Hash stakeTxHash) {
+        BaselineStake baseline = floorBaselineStake(pubkeyHex);
+        if (baseline == null) {
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-floor-baseline-unavailable"), null);
+        }
+        if (baseline.availability() == BaselineAvailability.DEFERRED) {
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-floor-baseline:" + baseline.reason()),
+                    null);
+        }
+        if (baseline.availability() == BaselineAvailability.ABSENT
+                || baseline.record() == null
+                || baseline.record().getBlockHash() == null) {
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-floor-baseline-absent"), null);
+        }
+        StakeRecord record = baseline.record();
+        if (record.getPubkey() == null
+                || !normalizeHex(pubkeyHex).equals(hex(record.getPubkey()))) {
+            return new GenerationResolution(Result.excluded(), null);
+        }
+        if (!generation.equals(record.getBlockHash())) {
+            return new GenerationResolution(
+                    Result.deferred("slashout-generation-not-floor-baseline"), null);
+        }
+        if (withdrawalCredentials != null && record.getWithdrawalCredentials() != null
+                && !java.util.Arrays.equals(withdrawalCredentials,
+                        record.getWithdrawalCredentials())) {
+            return new GenerationResolution(Result.excluded(), null);
+        }
+        if (stakeTxHash != null && record.getTxHash() != null
+                && !stakeTxHash.equals(record.getTxHash())) {
+            return new GenerationResolution(Result.excluded(), null);
+        }
+        return new GenerationResolution(Result.included(), record);
+    }
+
+    private BaselineStake floorBaselineStake(String pubkeyHex) {
+        if (floorStakeResolver == null || pubkeyHex == null) {
+            return null;
+        }
+        try {
+            return floorStakeResolver.resolve(normalizeHex(pubkeyHex));
+        } catch (SnapshotStateCollector.FailClosedException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            return BaselineStake.deferred("floor-baseline-unreadable:" + e.getMessage());
         }
     }
 

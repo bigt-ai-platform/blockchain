@@ -6841,6 +6841,20 @@ public class StakeService {
     public static CanonicalSlashOutcome canonicalSlashOutcome(Block slashing, byte[] pubkey,
             Sha256Hash generation, Sha256Hash confirmingAnchor, long burnPosition,
             BlockStoreInterface store, NetworkParameters params) {
+        return canonicalSlashOutcome(slashing, pubkey, generation, confirmingAnchor, burnPosition,
+                store, params, null);
+    }
+
+    /**
+     * Same canonical slashout replay with an optional floor-baseline
+     * {@link StakeRecord} for a pre-floor generation whose block body/facts are
+     * no longer retained. The caller must have authenticated the record
+     * against the verified floor membership image.
+     */
+    public static CanonicalSlashOutcome canonicalSlashOutcome(Block slashing, byte[] pubkey,
+            Sha256Hash generation, Sha256Hash confirmingAnchor, long burnPosition,
+            BlockStoreInterface store, NetworkParameters params,
+            StakeRecord preFloorStake) {
         if (slashing == null || pubkey == null || store == null || params == null) {
             return CanonicalSlashOutcome.unavailable("slash-outcome-inputs-unavailable");
         }
@@ -6853,7 +6867,8 @@ public class StakeService {
             if (evidenceAnchor == null) {
                 return CanonicalSlashOutcome.unavailable("slash-evidence-anchor-unavailable");
             }
-            StakeRecord stake = canonicalSlashStake(pubkey, generation, evidenceAnchor, store, params);
+            StakeRecord stake = canonicalSlashStake(pubkey, generation, evidenceAnchor, store,
+                    params, preFloorStake);
             if (stake == null) {
                 return CanonicalSlashOutcome.unavailable("slash-stake-unavailable");
             }
@@ -6898,7 +6913,8 @@ public class StakeService {
     }
 
     private static StakeRecord canonicalSlashStake(byte[] pubkey, Sha256Hash generation,
-            Sha256Hash evidenceAnchor, BlockStoreInterface store, NetworkParameters params)
+            Sha256Hash evidenceAnchor, BlockStoreInterface store, NetworkParameters params,
+            StakeRecord preFloorStake)
             throws Exception {
         String pubHex = Utils.HEX.encode(pubkey);
         if (generation != null) {
@@ -6912,6 +6928,11 @@ public class StakeService {
                 }
             } catch (Exception ignore) {
                 // fall back to the generation block body below
+            }
+            if (preFloorStake != null && generation.equals(preFloorStake.getBlockHash())
+                    && preFloorStake.getPubkey() != null
+                    && pubHex.equals(Utils.HEX.encode(preFloorStake.getPubkey()))) {
+                return preFloorStake;
             }
             Block genBlock = store.get(generation);
             if (genBlock == null) {
