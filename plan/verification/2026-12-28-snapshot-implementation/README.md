@@ -327,11 +327,75 @@ pushed as an image, or applied to a running chain.
   pruned/deferred errors. Full-state security reads still use local
   `blocks.confirmed` pending the R20/B23 below-floor review.
 
+### Follow-up: epoch-boundary commitment production/validation and exact A.7 replay
+
+The user explicitly approved the remaining consensus/fresh-genesis code change
+on 2026-12-29 (AGENTS.md L0 gate). This follow-up is code and tests only: no
+fresh-genesis cut, production deployment, image push or L0 mesh change was
+performed.
+
+- `SnapshotCommitmentService` (servercore) implements the shared R4/R12/R13
+  selector and commitment path. `expectedCommitmentForCandidate` uses the
+  validated `SlotData` slot (or retained `blocks.slot`, falling back to a
+  verified `snapfloor/floor` with matching checkpoint hash) and the beacon's
+  reward ancestry; `expectedCommitmentForStored` reads a retained beacon hash;
+  `SnapshotSelector.select`/`CasperService.finalizedAnchorOnAncestryBelow`
+  enforce strict-below-epoch selection. Missing/unreadable ancestry, retained
+  slot/floor, or state raises `TransientCheckException` (defer), never a
+  fabricated value. Commitments are cached per checkpoint (bounded 64-entry
+  LRU). The default provider calls `SnapshotComputation.compute` against a
+  real PostgreSQL row source; tests inject a deterministic provider seam.
+- Proposal wiring: `SlotService` assigns the boundary commitment when
+  `moduleSetAuthorityPubkey` is configured (the genesis-pinned authority key);
+  an all-zero key is the documented unconfigured/pre-protocol default and
+  keeps `ZERO_HASH` so existing chains and test harnesses preserve their
+  behaviour. A production deferral skips that proposal rather than emitting a
+  value validation will reject. Non-boundary and pre-first-finality beacons
+  carry `ZERO_HASH`.
+- Validation wiring: `ServiceBaseCheck.verifySnapshotCommitment` recomputes
+  the expected commitment on configured-authority chains and compares it to
+  `SlotData.snapshotCommitment`; a mismatch (wrong value, or nonzero when
+  NONE is expected, or zero when nonzero is expected) is Invalid, while
+  missing/unreadable state defers. It never calls `isEpochStartBeacon` or
+  decodes a pruned body. Unconfigured chains keep the prior boundary-only
+  zero-commitment rule.
+- Exact A.7 replay: `CasperService.CanonicalLeakOutcome` now carries exact
+  per-validator `CanonicalLeakDelta` record bytes (`delta_`) and burned-bond
+  outpoints (`leakburn_`) replayed from the canonical leak boundary with the
+  same arithmetic as `applyInactivityLeak` (`InactivityLeakMath.delta`, clamp,
+  read-only bond-swap plan); `SnapshotStateCollector` compares exact bytes and
+  requires a canonical delta for `done_`, deterministically excludes basis and
+  revert markers, and validates `fstate_` against the canonical outcome.
+  `StakeService.canonicalSlashOutcome` derives exact `seized` from
+  ancestry-filtered bond burn/spend state and `penalty` from the canonical
+  slash-window/generation fold; `SnapshotCanonicalPosRules.slashProgress`
+  replays `seized|penalty|true` for `slashprogress` (superseded containers are
+  the deterministic `0|0|true` no-op). Missing boundary/ancestry/stake/bond
+  inputs still defer explicitly; no R15/R18 filtering was weakened.
+- Conservative selector note: on a candidate whose `chainlength` is exactly a
+  multiple of `slotsPerEpoch`, the not-yet-signed beacon's own epoch boundary
+  is unavailable on the parent reward ancestry, so the candidate path excludes
+  that epoch and selects at most `e - 2`; non-boundary chainlengths use the
+  latest provable finalized epoch below `e`. This is deterministic between
+  proposer and validator but is more conservative than the stored-beacon
+  selector at exact boundaries.
+
+#### Targeted test evidence (2026-12-29)
+
+| Command | Result |
+|---|---|
+| `mvn -q -DskipTests package -am -pl bigt-ai-core,bigt-ai-servercore` | exit 0 after the worker fixes to `StakeService`/test import |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest=SnapshotCommitmentServiceTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,SnapshotStateCollectorCanonicalTest` | exit 0, 46 tests (27 canonical + 9 commitment service + 6 validation + 4 slot proposal), 0 failures |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='Slot*Test,Casper*Test,Stake*Test,Beacon*Test,Snapshot*Test'` | exit 0, 257 tests, 0 failures |
+| `helper/check-layer-deps.sh` | exit 0 (`layer-dependency guard: OK`) |
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
 follow-up commits listed in this file; each row states the scope it covered.
-The final full verify ran on code commit `dfe91d5f9`.
+The final full verify ran on code commit `dfe91d5f9`; the latest full verify
+(including the approved consensus commitment and exact A.7 follow-up) ran on
+code commit `f9885c130`.
 
 | Command | Result |
 |---|---|
@@ -367,6 +431,7 @@ The final full verify ran on code commit `dfe91d5f9`.
 | `mvn -q -pl l1-order-server,l1-payment-server,l1-social-server test -Dtest='OrderTickerPrunedHistoryTest,BridgeProofPrunedHistoryTest,DispatcherControllerPrunedHistoryTest'` | exit 0 |
 | `helper/check-layer-deps.sh` | exit 0 after third follow-up |
 | `mvn -B verify` (final integrated run on `dfe91d5f9`) | exit 0, `BUILD SUCCESS`, 33:55 min, 781 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/mvn-verify-final5.log`) |
+| `mvn -B verify` (final integrated run on `f9885c130`) | exit 0, `BUILD SUCCESS`, 34:17 min, 783 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `/tmp/jcui/mvn-verify-final6.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
@@ -377,24 +442,29 @@ verified by this evidence:
 1. **Live state-at-C root/commitment production.** `SnapshotStateCollector`,
    `LookbackStateBuilder`, `ValidatorModuleBuilder`, `SnapshotComputation`
    and `SnapshotFloorAssembler` build the state-at-C leaves/body/floor bundle
-   and `LocalFloorService` can persist an explicit local floor. However some
-   A.7 `pos_state` canonical value rules still fail closed with `deferred`
-   diagnostics: exact leak `delta_`/`done_`/`base_`/`baseupto_`/
-   `applied_epoch_`/`cover_`/`revert_`/`brevert_` value replay and leakburn
-   actual-burn outcome, exact slashout `seized`/correlated `penalty` (need
-   CasperService leak finality/voter replay and canonical bond-set/slash-window
-   replay), and unreadable/missing ancestry facts or bodies. Read-only
-   canonical Casper/Stake helpers now exist and several exact leak/slash
-   checks are implemented, but unavailable rule inputs still defer explicitly.
-   A fee across a
-   verified floor is now verified against the floor membership leaf hash, but
-   still defers when no candidate baseline matches. There is **no production
-   epoch-boundary caller that computes/emits `SlotData.snapshotCommitment` or
-   schedules `SnapshotComputation`/`LocalFloorService`**; current validation
-   accepts a zero commitment, so a live chain does not yet emit nonzero
-   commitments/QC. No incremental root update on confirm/unconfirm exists and
-   full `SnapshotComputation` over a real chain has not been run end-to-end;
-   the two-store parity test uses synthetic PostgreSQL fixtures.
+   and `LocalFloorService` can persist an explicit local floor.
+   `SnapshotCommitmentService` now provides the production R4/R12/R13
+   selector + `SnapshotComputation`-based commitment, `SlotService` assigns it
+   to configured-authority epoch-boundary proposals, and `ServiceBaseCheck`
+   validates it (wrong/nonzero-when-NONE/zero-when-expected-nonzero is
+   Invalid; missing state defers). Exact canonical A.7 replay now covers leak
+   `delta_`/`done_`/`leakburn_`/`fstate_` and slashout `seized`/`penalty` plus
+   `slashprogress`; basis/revert markers are deterministically excluded.
+   Remaining gaps: the commitment provider is only integration-tested via an
+   injected provider seam, not end-to-end against a real produced chain
+   (the default PostgreSQL provider path is compiled and reviewed, and the
+   parity/collector tests use constructed fixtures); there is still no
+   automatic scheduling of snapshot-body persistence/serving or
+   `LocalFloorService` after computation; no incremental authenticated tree
+   or bounded confirm/unconfirm root cache exists (each new checkpoint computes
+   state-at-C from scratch, cached only per checkpoint); there is no benchmark
+   evidence for the plan's root-time targets; and genuinely unavailable
+   ancestry/stake/fee-baseline inputs still fail closed with explicit
+   `deferred` diagnostics. The candidate selector's conservative exact-boundary
+   `e-2` choice is documented above. A configured genesis-pinned
+   `moduleSetAuthorityPubkey` is required for nonzero commitments; an
+   all-zero/unconfigured key retains the pre-protocol ZERO behavior, so an
+   operator must supply the real key at a fresh genesis.
 2. **P2P snapshot sync/serving end-to-end.** `SnapshotServingSource`,
    `SnapshotSyncService` and `SnapshotVoteCollector` implement the
    transport-agnostic serving/verification/import/vote layer, and
@@ -431,8 +501,8 @@ verified by this evidence:
    floor/anchor; `LocalFloorAdvanceHook` wires an opt-in call from
    `SlotTickService.epochTick()` (`snapshot.localFloorAdvanceEnabled=false`
    default), so R20 header deletion remains deferred unless an operator
-   enables that flag or a snapshot import exists. There is still no
-   epoch-boundary `SlotData.snapshotCommitment` producer. `txreward` cleanup
+   enables that flag or a snapshot import exists. `SlotData.snapshotCommitment`
+   now has a configured-authority producer/validator path. `txreward` cleanup
    relies on the reward-ledger
    chainlength under the anchor guard; orphan-ledger rows are not separately
    re-checked against a header row.

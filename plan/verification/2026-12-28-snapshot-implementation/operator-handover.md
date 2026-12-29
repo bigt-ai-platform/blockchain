@@ -32,9 +32,15 @@ monotonic across the drill.
 
 1. Create a fresh genesis using the v6 slot codec parameters and the signed
    `ModuleSelectionManifest` with the genesis-pinned
-   `moduleSetAuthorityPubkey`.
+   `moduleSetAuthorityPubkey`. A nonzero authority key is required for the
+   epoch-boundary `SnapshotCommitmentService` producer/validator path; the
+   all-zero default is the unconfigured pre-protocol mode that keeps
+   `snapshotCommitment = ZERO_HASH`.
 2. Start two nodes with the same image/commit and the same genesis bundle.
-3. Let them pass an epoch boundary where `snapshotCommitment` is nonzero.
+3. Let them pass an epoch boundary where `snapshotCommitment` is nonzero
+   (this requires the configured-authority key above and retained state for
+   the selected checkpoint; a genuine state deferral skips the proposal
+   rather than emitting a wrong commitment).
 4. Confirm: identical `snapshotCommitment`, state root and floor membership;
    the two stores compute the same root after different cleanup stages; a
    fresh node synced from a verified snapshot plus tail reaches the same
