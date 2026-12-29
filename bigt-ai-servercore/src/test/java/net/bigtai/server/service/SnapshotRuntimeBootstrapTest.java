@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +21,10 @@ import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateSnapshotBuilder;
+import net.bigtai.state.StateTree;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.KafkaFloorOffsetTracker;
 import net.bigtai.store.SnapfloorState;
@@ -55,6 +61,7 @@ class SnapshotRuntimeBootstrapTest {
     private static final class FakeStore {
         final Map<String, Map<String, byte[]>> services = new LinkedHashMap<>();
         final AtomicInteger closes = new AtomicInteger();
+        final AtomicInteger writes = new AtomicInteger();
         final BlockStoreInterface proxy;
 
         FakeStore() {
@@ -68,11 +75,13 @@ class SnapshotRuntimeBootstrapTest {
                                 return v == null ? null : v.clone();
                             }
                             case "savePosState": {
+                                writes.incrementAndGet();
                                 services.computeIfAbsent((String) args[0], k -> new LinkedHashMap<>())
                                         .put((String) args[1], ((byte[]) args[2]).clone());
                                 return null;
                             }
                             case "deletePosState": {
+                                writes.incrementAndGet();
                                 Map<String, byte[]> s = services.get((String) args[0]);
                                 if (s != null) {
                                     s.remove((String) args[1]);
@@ -127,7 +136,11 @@ class SnapshotRuntimeBootstrapTest {
         int refreshCalls;
         int importStarted;
         int importFailed;
+        int floorIndexCalls;
         boolean indexed;
+        boolean acceptFloorIndex = true;
+        boolean throwOnFloorIndex;
+        SnapshotServingSource lastIndexedSource;
 
         @Override
         public synchronized void attach(SnapshotImportCoordinator importCoordinator,
@@ -154,7 +167,15 @@ class SnapshotRuntimeBootstrapTest {
         @Override
         public boolean onFloorIndexed(SnapshotServingSource source,
                 SnapshotVoteCollector votes) {
+            floorIndexCalls++;
+            if (throwOnFloorIndex) {
+                throw new IllegalStateException("runtime refused floor index");
+            }
+            if (!acceptFloorIndex) {
+                return false;
+            }
             indexed = true;
+            lastIndexedSource = source;
             return true;
         }
 
@@ -174,16 +195,19 @@ class SnapshotRuntimeBootstrapTest {
         FakeStore store = new FakeStore();
         FakeStoreService storeService = new FakeStoreService(store.proxy);
         RecordingRuntimeService runtime = new RecordingRuntimeService();
+        AtomicInteger rebuilds = new AtomicInteger();
         SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
         bootstrap.runtimeService = runtime;
         bootstrap.storeService = storeService;
         bootstrap.settings = new SnapshotRuntimeSettings();
+        bootstrap.setSourceRebuilder(rebulder(rebuilds, null));
 
         SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
 
         assertEquals(SnapshotRuntimeBootstrap.Status.DISABLED, result.status());
         assertEquals(0, storeService.opened.get());
         assertEquals(0, runtime.recoverCalls);
+        assertEquals(0, rebuilds.get());
         assertFalse(bootstrap.isWired());
     }
 
@@ -192,18 +216,21 @@ class SnapshotRuntimeBootstrapTest {
         FakeStore store = new FakeStore();
         FakeStoreService storeService = new FakeStoreService(store.proxy);
         RecordingRuntimeService runtime = new RecordingRuntimeService();
+        AtomicInteger rebuilds = new AtomicInteger();
         SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
         settings.setEnabled(true);
         SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
         bootstrap.runtimeService = runtime;
         bootstrap.storeService = storeService;
         bootstrap.settings = settings;
+        bootstrap.setSourceRebuilder(rebulder(rebuilds, null));
 
         SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
 
         assertEquals(SnapshotRuntimeBootstrap.Status.NO_FLOOR, result.status());
         assertEquals(1, store.closes.get());
         assertEquals(0, runtime.recoverCalls);
+        assertEquals(0, rebuilds.get());
         assertFalse(bootstrap.isWired());
     }
 
@@ -237,8 +264,113 @@ class SnapshotRuntimeBootstrapTest {
         assertEquals(1, runtime.refreshCalls);
         assertSame(tracker, bootstrap.activeOffsetResolverForTest());
         assertEquals(0, store.closes.get(), "store retained for later imports");
+        assertEquals(0, store.writes.get());
         bootstrap.shutdown();
         assertEquals(1, store.closes.get());
+    }
+
+    @Test
+    void startupRebuildsServingSourceFromVerifiedFloorAndIsIdempotent() throws Exception {
+        FakeStore store = new FakeStore();
+        store.put(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY, floor().encode());
+        FakeStoreService storeService = new FakeStoreService(store.proxy);
+        RecordingRuntimeService runtime = new RecordingRuntimeService();
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setEnabled(true);
+        AtomicInteger rebuilds = new AtomicInteger();
+        SnapshotServingSource expected = source();
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        bootstrap.runtimeService = runtime;
+        bootstrap.storeService = storeService;
+        bootstrap.settings = settings;
+        bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+        bootstrap.setSourceRebuilder(rebulder(rebuilds, expected));
+
+        SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED, result.status());
+        assertTrue(result.advertised());
+        assertTrue(runtime.indexed);
+        assertEquals(1, runtime.floorIndexCalls);
+        assertSame(expected, runtime.lastIndexedSource);
+        assertEquals(1, rebuilds.get());
+        assertEquals(0, store.writes.get(), "startup serving rebuild must not write");
+
+        // A repeat rebuild re-registers the rebuilt source from cache without
+        // recomputing or writing.
+        assertTrue(bootstrap.rebuildServingFromPersistedFloor());
+        assertEquals(1, rebuilds.get(), "cached floor/source must not be recomputed");
+        assertEquals(2, runtime.floorIndexCalls);
+        assertEquals(0, store.writes.get());
+        bootstrap.shutdown();
+    }
+
+    @Test
+    void startupRebuildFailureKeepsRecoveredStatusButServingCleared() throws Exception {
+        FakeStore store = new FakeStore();
+        store.put(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY, floor().encode());
+        FakeStoreService storeService = new FakeStoreService(store.proxy);
+        RecordingRuntimeService runtime = new RecordingRuntimeService();
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setEnabled(true);
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        bootstrap.runtimeService = runtime;
+        bootstrap.storeService = storeService;
+        bootstrap.settings = settings;
+        bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+        bootstrap.setSourceRebuilder(new SnapshotServingSourceRebuilder() {
+            @Override
+            public SnapshotServingSource rebuild(BlockStoreInterface store, SnapshotFloor f) {
+                throw new IllegalStateException("state unavailable");
+            }
+        });
+
+        SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED, result.status());
+        assertFalse(result.advertised());
+        assertFalse(runtime.indexed);
+        assertEquals(0, runtime.floorIndexCalls);
+        assertEquals(0, store.writes.get());
+        bootstrap.shutdown();
+    }
+
+    @Test
+    void startupRuntimeRefusalDeclinesAdvertisingWithoutWrites() throws Exception {
+        FakeStore store = new FakeStore();
+        store.put(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY, floor().encode());
+        FakeStoreService storeService = new FakeStoreService(store.proxy);
+        RecordingRuntimeService runtime = new RecordingRuntimeService();
+        runtime.acceptFloorIndex = false;
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setEnabled(true);
+        AtomicInteger rebuilds = new AtomicInteger();
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        bootstrap.runtimeService = runtime;
+        bootstrap.storeService = storeService;
+        bootstrap.settings = settings;
+        bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+        bootstrap.setSourceRebuilder(rebulder(rebuilds, source()));
+
+        SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED, result.status());
+        assertFalse(result.advertised());
+        assertFalse(runtime.indexed);
+        assertEquals(1, runtime.floorIndexCalls);
+        assertEquals(1, rebuilds.get());
+        assertEquals(0, store.writes.get());
+        bootstrap.shutdown();
+    }
+
+    @Test
+    void explicitRebuildWithMissingWiringIsNoOpAndDoesNotCrash() {
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        assertFalse(bootstrap.rebuildServingFromPersistedFloor());
+
+        SnapshotRuntimeBootstrap noStore = new SnapshotRuntimeBootstrap();
+        noStore.runtimeService = new RecordingRuntimeService();
+        assertFalse(noStore.rebuildServingFromPersistedFloor());
     }
 
     @Test
@@ -339,5 +471,34 @@ class SnapshotRuntimeBootstrapTest {
         @Override
         public void clearAppliedMarker() {
         }
+    }
+
+    private static SnapshotServingSourceRebuilder rebulder(AtomicInteger calls,
+            SnapshotServingSource result) {
+        return new SnapshotServingSourceRebuilder() {
+            @Override
+            public SnapshotServingSource rebuild(BlockStoreInterface store, SnapshotFloor floor) {
+                calls.incrementAndGet();
+                return result;
+            }
+        };
+    }
+
+    private static SnapshotServingSource source() throws Exception {
+        byte[] genesis = filled(3);
+        byte[] checkpoint = filled(4);
+        CoverageManifest coverage = CoverageManifest.baseline(Map.of("core", 1));
+        List<StateTree.Leaf> leaves = List.of(
+                new StateTree.Leaf(
+                        StateTree.keyMaterial("outputs",
+                                new StateCodec.Writer().u64(0).toBytes()),
+                        "bootstrap-value".getBytes(StandardCharsets.UTF_8)));
+        StateSnapshotBuilder builder = new StateSnapshotBuilder("bootstrap-test", 0L,
+                genesis, checkpoint, 5000L, 40_000L, 625L, filled(9), 2, coverage);
+        builder.addModule("core", 1, leaves);
+        StateSnapshotBuilder.Result built = builder.build();
+        Map<String, List<StateTree.Leaf>> byModule = new LinkedHashMap<>();
+        byModule.put("core", new ArrayList<>(leaves));
+        return SnapshotServingSource.fromBuilt(built, byModule, filled(0x7a), filled(0x7b));
     }
 }

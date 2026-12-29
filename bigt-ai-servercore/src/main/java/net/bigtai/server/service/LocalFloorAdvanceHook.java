@@ -18,6 +18,7 @@ import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.KafkaFloorOffsetTracker;
 import net.bigtai.store.LocalFloorService;
+import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotImportStore;
 import net.bigtai.store.SnapfloorCoreJournal;
@@ -54,17 +55,47 @@ public class LocalFloorAdvanceHook {
         FAILED
     }
 
-    public record Result(Outcome outcome, SnapshotFloor floor, String reason) {
+    public record Result(Outcome outcome, SnapshotFloor floor,
+            boolean servingRegistered, String reason) {
+        public Result(Outcome outcome, SnapshotFloor floor, String reason) {
+            this(outcome, floor, false, reason);
+        }
+
         public boolean advanced() {
             return outcome == Outcome.ADVANCED;
+        }
+    }
+
+    /**
+     * Single local-floor advance outcome: the committed floor plus the one
+     * {@link SnapshotComputation.Result} that produced it (when available).
+     * Keeping the result here lets the serving source be built without
+     * recomputing the snapshot.
+     */
+    public record AdvanceResult(SnapshotFloor floor, SnapshotComputation.Result computation) {
+        public AdvanceResult {
+            if (floor == null) {
+                throw new IllegalArgumentException("committed floor is required");
+            }
+        }
+
+        public static AdvanceResult floorOnly(SnapshotFloor floor) {
+            return new AdvanceResult(floor, null);
         }
     }
 
     /** Test/module seam: performs the actual local-floor advancement. */
     @FunctionalInterface
     public interface Advancer {
-        SnapshotFloor advance(BlockStoreInterface store, long finalizedEpoch,
+        AdvanceResult advance(BlockStoreInterface store, long finalizedEpoch,
                 Sha256Hash checkpoint) throws Exception;
+    }
+
+    /** Test/module seam: publishes a computed serving source to the runtime. */
+    @FunctionalInterface
+    public interface ServingRegistrar {
+        boolean register(SnapshotServingSource source, SnapshotVoteCollector votes)
+                throws Exception;
     }
 
     @Autowired(required = false)
@@ -76,23 +107,55 @@ public class LocalFloorAdvanceHook {
     @Autowired(required = false)
     private KafkaFloorOffsetTracker floorOffsetTracker;
 
+    @Autowired(required = false)
+    private SnapshotRuntimeService snapshotRuntimeService;
+
+    @Autowired(required = false)
+    private SnapshotVoteCollector voteCollector;
+
     /** Explicit advancer seam (tests/modules); null uses LocalFloorService. */
     volatile Advancer advancer;
+
+    /** Explicit serving registrar seam (tests/modules); null uses runtime service. */
+    volatile ServingRegistrar servingRegistrar;
 
     private byte[] lastAdvancedCheckpoint;
 
     /** Explicit wiring seam for tests and non-Spring callers. */
     void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
             KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer) {
+        configure(settings, networkParameters, floorOffsetTracker, advancer, null);
+    }
+
+    /** Explicit wiring seam including a serving registrar for tests/modules. */
+    void configure(SnapshotRuntimeSettings settings, NetworkParameters networkParameters,
+            KafkaFloorOffsetTracker floorOffsetTracker, Advancer advancer,
+            ServingRegistrar servingRegistrar) {
         this.settings = settings;
         this.networkParameters = networkParameters;
         this.floorOffsetTracker = floorOffsetTracker;
         this.advancer = advancer;
+        this.servingRegistrar = servingRegistrar;
+        this.snapshotRuntimeService = null;
+        this.voteCollector = null;
         this.lastAdvancedCheckpoint = null;
+    }
+
+    /** Test seam to wire the real runtime service and/or vote collector. */
+    void configureServing(SnapshotRuntimeService snapshotRuntimeService,
+            SnapshotVoteCollector voteCollector, ServingRegistrar servingRegistrar) {
+        this.snapshotRuntimeService = snapshotRuntimeService;
+        this.voteCollector = voteCollector;
+        this.servingRegistrar = servingRegistrar;
     }
 
     public boolean isEnabled() {
         return settings != null && settings.isLocalFloorAdvanceEnabled();
+    }
+
+    /** True when the snapshot runtime serving/master flag is enabled. */
+    public boolean isServingEnabled() {
+        return settings != null && settings.isEnabled();
     }
 
     /**
@@ -114,15 +177,28 @@ public class LocalFloorAdvanceHook {
                     "local floor already advanced for checkpoint " + checkpoint);
         }
         try {
-            SnapshotFloor floor = effectiveAdvancer().advance(store, finalizedEpoch, checkpoint);
-            if (floor == null) {
+            AdvanceResult advanced = effectiveAdvancer().advance(store, finalizedEpoch, checkpoint);
+            if (advanced == null || advanced.floor() == null) {
                 return new Result(Outcome.NOT_APPLICABLE, null,
                         "local floor advancer unavailable for this store");
             }
+            SnapshotFloor floor = advanced.floor();
             lastAdvancedCheckpoint = checkpointBytes.clone();
+            boolean servingRegistered = false;
+            String registrationNote = null;
+            if (advanced.computation() == null) {
+                registrationNote = "computed snapshot result unavailable for serving registration";
+            } else if (!isServingEnabled()) {
+                registrationNote = "snapshot runtime serving disabled (snapshot.enabled=false)";
+            } else {
+                servingRegistered = registerServingSource(advanced.computation(), null);
+                if (!servingRegistered) {
+                    registrationNote = "snapshot serving registration not active or refused";
+                }
+            }
             log.info("local floor advanced at finalized epoch {} checkpoint {} (cl {})",
                     finalizedEpoch, checkpoint, floor.checkpointChainlength);
-            return new Result(Outcome.ADVANCED, floor, null);
+            return new Result(Outcome.ADVANCED, floor, servingRegistered, registrationNote);
         } catch (TransientCheckException e) {
             log.info("local floor advance deferred at epoch {} checkpoint {}: {}",
                     finalizedEpoch, checkpoint, e.getMessage());
@@ -147,10 +223,65 @@ public class LocalFloorAdvanceHook {
     }
 
     /**
+     * Builds a {@link SnapshotServingSource} from an already computed result
+     * and registers it with the snapshot runtime (or an explicit registrar).
+     * Failures are logged and returned as false; the committed floor is never
+     * rolled back or lost by a registration failure.
+     */
+    public boolean registerServingSource(SnapshotComputation.Result result,
+            SnapshotVoteCollector votes) {
+        if (result == null) {
+            return false;
+        }
+        SnapshotServingSource source;
+        try {
+            source = SnapshotServingSource.fromComputation(result, null, null);
+        } catch (RuntimeException e) {
+            log.warn("snapshot serving source build failed after local floor advance: {}",
+                    e.toString());
+            return false;
+        }
+        ServingRegistrar registrar = effectiveServingRegistrar();
+        if (registrar == null) {
+            log.debug("snapshot serving registrar unavailable; local floor remains committed");
+            return false;
+        }
+        try {
+            SnapshotVoteCollector effectiveVotes = votes != null ? votes : voteCollector;
+            boolean registered = registrar.register(source, effectiveVotes);
+            if (!registered) {
+                log.warn("snapshot serving registration refused (readiness/store mismatch);"
+                        + " local floor remains committed");
+            } else {
+                log.info("snapshot serving source registered for checkpoint {} (cl {})",
+                        Sha256Hash.wrap(source.body().checkpointHash()),
+                        source.body().checkpointChainlength());
+            }
+            return registered;
+        } catch (Exception e) {
+            log.warn("snapshot serving registration failed (local floor remains committed): {}",
+                    e.toString());
+            return false;
+        }
+    }
+
+    private ServingRegistrar effectiveServingRegistrar() {
+        ServingRegistrar explicit = servingRegistrar;
+        if (explicit != null) {
+            return explicit;
+        }
+        SnapshotRuntimeService runtime = snapshotRuntimeService;
+        if (runtime == null) {
+            return null;
+        }
+        return runtime::onFloorIndexed;
+    }
+
+    /**
      * Production advancer: computes the local floor bundle at the finalized
      * checkpoint and commits it through {@link LocalFloorService}.
      */
-    private SnapshotFloor advanceWithLocalFloorService(BlockStoreInterface store,
+    private AdvanceResult advanceWithLocalFloorService(BlockStoreInterface store,
             long finalizedEpoch, Sha256Hash checkpoint) throws Exception {
         NetworkParameters params = networkParameters;
         if (!(store instanceof PostgreSQLFullBlockStore pg) || params == null) {
@@ -167,7 +298,9 @@ public class LocalFloorAdvanceHook {
                 ? floorOffsetTracker : KafkaFloorOffsetTracker.sharedResolver());
         LocalFloorService service =
                 new LocalFloorService(pg, journal, List.of(importStore));
-        return service.computeAndAdvance(pg, params, checkpoint, 0L, genesisHash);
+        LocalFloorService.ComputedAdvance advanced =
+                service.computeAndAdvanceWithResult(pg, params, checkpoint, 0L, genesisHash);
+        return new AdvanceResult(advanced.floor(), advanced.result());
     }
 
     private static byte[] resolveGenesisHash(BlockStoreInterface store,

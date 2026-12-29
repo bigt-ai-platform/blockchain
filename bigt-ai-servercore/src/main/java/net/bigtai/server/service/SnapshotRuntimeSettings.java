@@ -15,17 +15,27 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "snapshot")
 public class SnapshotRuntimeSettings {
 
-    /** Enable the startup bootstrap that attaches the snapshot coordinator. */
+    /**
+     * Enable the snapshot runtime: startup bootstrap/recovery, serving source
+     * rebuild from a persisted floor, and registration of a computed serving
+     * source after an opt-in local floor advance. Default false; nothing in
+     * this runtime advertises or serves a snapshot unless enabled.
+     */
     private boolean enabled = false;
 
     /**
-     * Run import-journal recovery and floor refresh during startup once the
-     * bootstrap is enabled. Kept separate so a node can wire serving without
-     * touching the store on boot if desired.
+     * Run import-journal recovery, floor refresh and the persisted-floor
+     * serving source rebuild during startup once the bootstrap is enabled.
+     * Kept separate so a node can wire serving without touching the store on
+     * boot if desired; when false the startup rebuild is also skipped.
      */
     private boolean recoverOnStartup = true;
 
-    /** Enable the opt-in local-floor advancement hook at epoch boundaries. */
+    /**
+     * Enable the opt-in local-floor advancement hook at epoch boundaries. This
+     * only commits the local floor; publishing/registering the computed serving
+     * source additionally requires {@link #isEnabled()} (default false).
+     */
     private boolean localFloorAdvanceEnabled = false;
 
     public boolean isEnabled() {

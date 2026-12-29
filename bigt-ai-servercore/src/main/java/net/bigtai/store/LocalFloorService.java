@@ -120,6 +120,23 @@ public final class LocalFloorService {
         return snapfloor.loadFloor();
     }
 
+    /**
+     * One compute-and-advance outcome: the single {@link SnapshotComputation.Result}
+     * computed for the checkpoint plus the committed {@link SnapshotFloor}. Callers
+     * that need to publish a serving source build it from the same result instead
+     * of recomputing the snapshot.
+     */
+    public record ComputedAdvance(SnapshotComputation.Result result, SnapshotFloor floor) {
+        public ComputedAdvance {
+            if (result == null) {
+                throw new IllegalArgumentException("computed snapshot result is required");
+            }
+            if (floor == null) {
+                throw new IllegalArgumentException("committed snapshot floor is required");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Explicit caller entry points
     // ------------------------------------------------------------------
@@ -164,6 +181,17 @@ public final class LocalFloorService {
     public SnapshotFloor computeAndAdvance(NetworkParameters params,
             SnapshotStateRowSource rowSource, Sha256Hash checkpoint, long eraId,
             byte[] genesisHash) throws BlockStoreException {
+        return computeAndAdvanceWithResult(params, rowSource, checkpoint, eraId, genesisHash)
+                .floor();
+    }
+
+    /**
+     * Computes the local snapshot once and advances the local floor to it,
+     * returning both the computed result and the committed floor.
+     */
+    public ComputedAdvance computeAndAdvanceWithResult(NetworkParameters params,
+            SnapshotStateRowSource rowSource, Sha256Hash checkpoint, long eraId,
+            byte[] genesisHash) throws BlockStoreException {
         if (params == null || rowSource == null) {
             throw new IllegalArgumentException("params and rowSource are required");
         }
@@ -173,7 +201,8 @@ public final class LocalFloorService {
         }
         SnapshotComputation.Result result = SnapshotComputation.compute(coreStore, rowSource,
                 params, checkpoint, eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
-        return advance(checkpoint, result);
+        SnapshotFloor floor = advance(checkpoint, result);
+        return new ComputedAdvance(result, floor);
     }
 
     /**
@@ -181,6 +210,16 @@ public final class LocalFloorService {
      * {@code checkpoint} and advances the local floor to it.
      */
     public SnapshotFloor computeAndAdvance(PostgreSQLFullBlockStore store,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash)
+            throws BlockStoreException {
+        return computeAndAdvanceWithResult(store, params, checkpoint, eraId, genesisHash).floor();
+    }
+
+    /**
+     * PostgreSQL convenience returning the single computed result alongside the
+     * committed local floor.
+     */
+    public ComputedAdvance computeAndAdvanceWithResult(PostgreSQLFullBlockStore store,
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash)
             throws BlockStoreException {
         if (store == null) {
@@ -196,7 +235,8 @@ public final class LocalFloorService {
         }
         SnapshotComputation.Result result = SnapshotComputation.compute(store, params, checkpoint,
                 eraId, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
-        return advance(checkpoint, result);
+        SnapshotFloor floor = advance(checkpoint, result);
+        return new ComputedAdvance(result, floor);
     }
 
     // ------------------------------------------------------------------

@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -233,6 +234,425 @@ class SnapshotCommitmentDbTest {
                 "a local floor carries the zero snapshot commitment");
     }
 
+    /**
+     * Provider parity, determinism, Include sensitivity and local/side-branch
+     * invariance against populated production-like module tables created with
+     * the exact L1 store DDL (contract/EVM/order/security/userdata/staking).
+     */
+    @Test
+    void realPostgresPopulatedModuleTablesProviderParityAndInvariance() throws Exception {
+        Block checkpoint = beads.get(16L);
+        long checkpointChainlength = 16L;
+        long checkpointSlot = 16L;
+        long checkpointEpoch = 2L;
+        Sha256Hash checkpointHash = checkpoint.getHash();
+        byte[] genesisHash = genesis.getHash().getBytes();
+        Sha256Hash sideBranchHash = Sha256Hash.of(
+                "snapshot-side-branch-row".getBytes(StandardCharsets.UTF_8));
+
+        // Representative populated real Include tables on both independent stores.
+        populateModuleRows(connA, checkpointHash);
+        populateModuleRows(connB, checkpointHash);
+
+        // Store A carries extra node-local, excluded-column and unconfirmed
+        // side-branch residue that must never enter the state-at-C commitment.
+        insertLocalAndSideBranchResidue(connA, checkpointHash, sideBranchHash);
+        setExcludedMutableColumns(connA, true);
+        setExcludedMutableColumns(connB, false);
+
+        byte[] providerA1 = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        byte[] providerA2 = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        byte[] providerB = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeB, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertNotNull(providerA1);
+        assertEquals(32, providerA1.length);
+        assertFalse(allZero(providerA1), "populated module state must commit nonzero");
+        assertArrayEquals(providerA1, providerA2, "provider must be deterministic");
+        assertArrayEquals(providerA1, providerB,
+                "node-local/excluded/side-branch residue must not change the commitment");
+
+        SnapshotComputation.Result independentA = SnapshotComputation.compute(storeA, params,
+                checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        SnapshotComputation.Result independentB = SnapshotComputation.compute(storeB, params,
+                checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        byte[] independentCommitment = independentA.body().body().snapshotCommitment();
+        assertArrayEquals(independentCommitment, providerA1,
+                "provider must equal independent SnapshotComputation on store A");
+        assertArrayEquals(independentA.body().body().stateRoot(),
+                independentB.body().body().stateRoot(),
+                "populated module state root must agree across independent stores");
+        assertArrayEquals(independentCommitment,
+                independentB.body().body().snapshotCommitment(),
+                "independent computations must agree across populated stores");
+
+        // Prove the populated representative Include tables were actually read
+        // and included, and that node-local tables were not.
+        Map<String, Long> countsA = independentA.collected().rowCounts();
+        Map<String, Long> countsB = independentB.collected().rowCounts();
+        assertEquals(countsA, countsB, "local residue must not change included row counts");
+        for (String table : List.of("contractevent", "contracteventcancel", "contractresult",
+                "evm_receipt", "orderresult", "orders", "matching", "userdata", "stake_bonds",
+                "stake_bond_burns", "security_snapshot", "security_entitlement")) {
+            assertTrue(countsA.getOrDefault(table, 0L) >= 1L,
+                    "populated Include table " + table + " row was not included: " + countsA);
+        }
+        assertTrue(countsA.getOrDefault("pos_state:ordersettle", 0L) >= 1L,
+                "canonical mutable pos_state Include row was not included: " + countsA);
+        assertFalse(countsA.containsKey("transactionstatus"),
+                "node-local transactionstatus must not be collected");
+        assertFalse(countsA.containsKey("pos_state:duty"),
+                "node-local duty pos_state row must not be collected");
+
+        // Default service selector/proposal path sees the same populated state.
+        SnapshotCommitmentService storedService = new SnapshotCommitmentService();
+        Sha256Hash stored = storedService.expectedCommitmentForStored(storeA, params,
+                beads.get(24L).getHash(), 24L, 24L);
+        assertEquals(Sha256Hash.wrap(providerA1), stored,
+                "stored selector path must match populated module commitment");
+
+        // Changing an Include row changes the commitment and keeps independent
+        // computation parity; the untouched store B keeps the baseline value.
+        byte[] originalTarget = new byte[] {1, 2, 3};
+        byte[] changedTarget = new byte[] {9, 8, 7, 6};
+        updateContractEventTarget(connA, checkpointHash, changedTarget);
+        byte[] changedProvider = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        SnapshotComputation.Result changedIndependent = SnapshotComputation.compute(storeA, params,
+                checkpointHash, 0L, genesisHash, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        assertFalse(Arrays.equals(providerA1, changedProvider),
+                "changing an Include row must change the commitment");
+        assertArrayEquals(changedIndependent.body().body().snapshotCommitment(), changedProvider,
+                "changed Include state must still match independent computation");
+        assertArrayEquals(providerA1, SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeB, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch), "store B must remain at the baseline commitment");
+        updateContractEventTarget(connA, checkpointHash, originalTarget);
+        assertArrayEquals(providerA1, SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch), "restoring the Include row must restore the commitment");
+
+        // Cleanup-stage independence: removing the local/side-branch residue
+        // from A leaves the canonical commitment unchanged.
+        deleteLocalAndSideBranchResidue(connA, checkpointHash, sideBranchHash);
+        byte[] afterCleanup = SnapshotCommitmentService.computePostgreSqlSnapshotCommitment(
+                storeA, params, checkpointHash, checkpointChainlength, checkpointSlot,
+                checkpointEpoch);
+        assertArrayEquals(providerA1, afterCleanup,
+                "cleanup of local/side residue must not change the canonical commitment");
+    }
+
+    // ------------------------------------------------------------------
+    // Populated module-table fixture (test-only copy of L1 store DDL)
+    // ------------------------------------------------------------------
+
+    private static byte[] fill32(int seed) {
+        byte[] out = new byte[32];
+        Arrays.fill(out, (byte) seed);
+        return out;
+    }
+
+    private static void populateModuleRows(Connection conn, Sha256Hash owner) throws SQLException {
+        byte[] ownerBytes = owner.getBytes();
+        byte[] zero32 = new byte[32];
+        byte[] txHash = fill32(0x31);
+        byte[] bondPubkey = fill32(0x32);
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO contractevent (blockhash, collectinghash, contracttokenid,"
+                        + " targetcoinvalue, targettokenid, beneficiaryaddress, confirmed,"
+                        + " spent, spenderblockhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, zero32);
+            ps.setString(3, "ctok1");
+            ps.setBytes(4, new byte[] {1, 2, 3});
+            ps.setString(5, "ttok1");
+            ps.setString(6, "beneficiary1");
+            ps.setBoolean(7, false);
+            ps.setBoolean(8, false);
+            ps.setBytes(9, null);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO contracteventcancel (blockhash, eventblockhash, confirmed, spent,"
+                        + " spenderblockhash, time) VALUES (?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, fill32(0x33));
+            ps.setBoolean(3, false);
+            ps.setBoolean(4, false);
+            ps.setBytes(5, null);
+            ps.setLong(6, 7L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO contractresult (blockhash, contracttokenid, contractresult,"
+                        + " prevblockhash, confirmed, spent, spenderblockhash, rewardchainlength,"
+                        + " chainlength, inserttime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setString(2, "ctok1");
+            ps.setBytes(3, fill32(0x34));
+            ps.setBytes(4, ownerBytes);
+            ps.setBoolean(5, false);
+            ps.setBoolean(6, false);
+            ps.setBytes(7, null);
+            ps.setLong(8, 16L);
+            ps.setLong(9, 16L);
+            ps.setLong(10, 7L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO evm_receipt (blockhash, contracttokenid, receipt, inserttime)"
+                        + " VALUES (?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setString(2, "evm-token");
+            ps.setBytes(3, fill32(0x35));
+            ps.setLong(4, 7L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO orderresult (blockhash, orderresult, prevblockhash, confirmed,"
+                        + " spent, spenderblockhash, rewardchainlength, chainlength, inserttime)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, fill32(0x36));
+            ps.setBytes(3, ownerBytes);
+            ps.setBoolean(4, false);
+            ps.setBoolean(5, false);
+            ps.setBytes(6, null);
+            ps.setLong(7, 16L);
+            ps.setLong(8, 16L);
+            ps.setLong(9, 7L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO security_snapshot (actionid, tokenid, recordchainlength, blockhash,"
+                        + " holdercount, totalamount, merkleroot, registrarsignature, createdtime)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, "sec-action-1");
+            ps.setString(2, "ttok1");
+            ps.setLong(3, 16L);
+            ps.setBytes(4, ownerBytes);
+            ps.setLong(5, 1L);
+            ps.setBytes(6, fill32(0x37));
+            ps.setString(7, "root1");
+            ps.setString(8, "sig1");
+            ps.setLong(9, 7L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO security_entitlement (actionid, addresshash, address, amount,"
+                        + " proof, claimed, claimblockhash, claimtxhash)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, "sec-action-1");
+            ps.setString(2, "addr-hash-1");
+            ps.setString(3, "addr1");
+            ps.setBytes(4, fill32(0x38));
+            ps.setString(5, "proof1");
+            ps.setBoolean(6, false);
+            ps.setBytes(7, null);
+            ps.setBytes(8, null);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO orders (blockhash, collectinghash, offercoinvalue, offertokenid,"
+                        + " targetcoinvalue, targettokenid, side, beneficiaryaddress,"
+                        + " beneficiarypubkey, validToTime, validFromTime, orderbasetoken,"
+                        + " tokendecimals, price, confirmed, spent, spenderblockhash)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, zero32);
+            ps.setLong(3, 1000L);
+            ps.setString(4, "ctok1");
+            ps.setLong(5, 2000L);
+            ps.setString(6, "ttok1");
+            ps.setString(7, "BUY");
+            ps.setString(8, "beneficiary1");
+            ps.setBytes(9, fill32(0x39));
+            ps.setLong(10, 2000L);
+            ps.setLong(11, 1L);
+            ps.setString(12, "ttok1");
+            ps.setInt(13, 8);
+            ps.setLong(14, 42L);
+            ps.setBoolean(15, false);
+            ps.setBoolean(16, false);
+            ps.setBytes(17, null);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO matching (txhash, tokenid, basetokenid, price, executedQuantity,"
+                        + " inserttime, blockhash, chainlength)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setString(1, "tx-match-1");
+            ps.setString(2, "ttok1");
+            ps.setString(3, "ctok1");
+            ps.setLong(4, 42L);
+            ps.setLong(5, 7L);
+            ps.setLong(6, 7L);
+            ps.setBytes(7, ownerBytes);
+            ps.setLong(8, 16L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO userdata (blockhash, dataclassname, data, pubKey, blocktype)"
+                        + " VALUES (?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setString(2, "UserData");
+            ps.setBytes(3, fill32(0x40));
+            ps.setString(4, "user-pubkey");
+            ps.setLong(5, 1L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO stake_bonds (blockhash, txhash, outputindex, pubkey, amount,"
+                        + " activated_epoch, burned_at, burned_by)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, txHash);
+            ps.setLong(3, 0L);
+            ps.setBytes(4, bondPubkey);
+            ps.setLong(5, 1000L);
+            ps.setLong(6, 0L);
+            ps.setObject(7, null);
+            ps.setBytes(8, null);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO stake_bond_burns (blockhash, txhash, outputindex, burned_by,"
+                        + " burned_at) VALUES (?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, ownerBytes);
+            ps.setBytes(2, txHash);
+            ps.setLong(3, 0L);
+            ps.setBytes(4, ownerBytes);
+            ps.setLong(5, 16L);
+            ps.executeUpdate();
+        }
+        insertPosState(conn, "ordersettle", owner.toString(),
+                "settled-1".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void insertLocalAndSideBranchResidue(Connection conn, Sha256Hash owner,
+            Sha256Hash side) throws SQLException {
+        // Node-local table row (transactionstatus is Class Node-local).
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO transactionstatus (txhash, status, blockhash, chainlength, address,"
+                        + " createdtime, updatedtime) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, fill32(0x41));
+            ps.setString(2, "PENDING");
+            ps.setBytes(3, owner.getBytes());
+            ps.setLong(4, 16L);
+            ps.setString(5, "addr-local");
+            ps.setLong(6, 7L);
+            ps.setLong(7, 8L);
+            ps.executeUpdate();
+        }
+        // Node-local pos_state service row (duty is Class Node-local).
+        insertPosState(conn, "duty", "attestation_guard_local",
+                "local-only".getBytes(StandardCharsets.UTF_8));
+        // Unconfirmed side-branch block header plus an Include-table row owned by it.
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO blocks (hash, height, block, prevblockhash, prevbranchblockhash,"
+                        + " blocktype, chainlength, chainlengthlastupdate, confirmed, solid,"
+                        + " inserttime, confirmingbeacon, slot)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, side.getBytes());
+            ps.setLong(2, 15L);
+            ps.setBytes(3, new byte[0]);
+            ps.setBytes(4, fill32(0x42));
+            ps.setBytes(5, fill32(0x43));
+            ps.setString(6, "BLOCKTYPE_BEACON");
+            ps.setLong(7, 15L);
+            ps.setLong(8, 15L);
+            ps.setBoolean(9, false);
+            ps.setLong(10, 0L);
+            ps.setLong(11, 7L);
+            ps.setBytes(12, null);
+            ps.setLong(13, 15L);
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO contractevent (blockhash, collectinghash, contracttokenid,"
+                        + " targetcoinvalue, targettokenid, beneficiaryaddress, confirmed,"
+                        + " spent, spenderblockhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            ps.setBytes(1, side.getBytes());
+            ps.setBytes(2, new byte[32]);
+            ps.setString(3, "ctok-side");
+            ps.setBytes(4, fill32(0x44));
+            ps.setString(5, "ttok-side");
+            ps.setString(6, "side-beneficiary");
+            ps.setBoolean(7, false);
+            ps.setBoolean(8, false);
+            ps.setBytes(9, null);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void deleteLocalAndSideBranchResidue(Connection conn, Sha256Hash owner,
+            Sha256Hash side) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "DELETE FROM transactionstatus WHERE txhash = ?")) {
+            ps.setBytes(1, fill32(0x41));
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "DELETE FROM pos_state WHERE service = ? AND key = ?")) {
+            ps.setString(1, "duty");
+            ps.setString(2, "attestation_guard_local");
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "DELETE FROM contractevent WHERE blockhash = ?")) {
+            ps.setBytes(1, side.getBytes());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(
+                "DELETE FROM blocks WHERE hash = ?")) {
+            ps.setBytes(1, side.getBytes());
+            ps.executeUpdate();
+        }
+    }
+
+    private static void setExcludedMutableColumns(Connection conn, boolean confirmed)
+            throws SQLException {
+        for (String table : List.of("contractevent", "contracteventcancel", "contractresult",
+                "orderresult", "orders")) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE " + table + " SET confirmed = ?")) {
+                ps.setBoolean(1, confirmed);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private static void updateContractEventTarget(Connection conn, Sha256Hash owner,
+            byte[] target) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE contractevent SET targetcoinvalue = ? WHERE blockhash = ?"
+                        + " AND collectinghash = ?")) {
+            ps.setBytes(1, target);
+            ps.setBytes(2, owner.getBytes());
+            ps.setBytes(3, new byte[32]);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void insertPosState(Connection conn, String service, String key,
+            byte[] value) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO pos_state (service, key, value, service_key_md5)"
+                        + " VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, service);
+            ps.setString(2, key);
+            ps.setBytes(3, value);
+            ps.setObject(4, java.util.UUID.nameUUIDFromBytes(
+                    (service + "\0" + key).getBytes(StandardCharsets.UTF_8)));
+            ps.executeUpdate();
+        }
+    }
+
     // ------------------------------------------------------------------
     // Fixture
     // ------------------------------------------------------------------
@@ -309,6 +729,9 @@ class SnapshotCommitmentDbTest {
         sb.append("H|").append(beacon.getHash()).append('|').append(chainlength).append('|')
                 .append(finalizedEpoch).append('|').append(highestFinalizedEpoch)
                 .append("|1\n");
+        sb.append("B|").append(beacon.getHash()).append('|').append(chainlength).append('|')
+                .append(chainlength / SLOTS).append('|')
+                .append(chainlength % SLOTS == 0L ? '1' : '0').append('\n');
         store.savePosState("ancckpt",
                 "fold_" + Utils.HEX.encode(beacon.getHash().getBytes()),
                 sb.toString().getBytes(StandardCharsets.UTF_8));
@@ -318,8 +741,10 @@ class SnapshotCommitmentDbTest {
      * The core store owns only core/order tables. SnapshotComputation reads
      * every A.8 Include/Mixed table through the row source, and a bare
      * PostgreSQLFullBlockStore does not create the L1 module tables. Create
-     * empty, column-compatible tables for any missing Include table so the
-     * production computation can run against a real core store database.
+     * missing module tables with their exact production DDL (copied from
+     * ContractStoreBase/OrderPostgreSQLFullBlockStore, test-only because the
+     * layer guard forbids servercore from importing L1 module classes) so the
+     * production computation runs against production-like SQL types.
      */
     private static void ensureIncludeTableSchemas(Connection conn) throws SQLException {
         try (Statement st = conn.createStatement()) {
@@ -330,6 +755,11 @@ class SnapshotCommitmentDbTest {
                     continue;
                 }
                 if (tableExists(conn, e.name())) {
+                    continue;
+                }
+                String ddl = missingIncludeTableDdl(e.name());
+                if (ddl != null) {
+                    st.execute(ddl);
                     continue;
                 }
                 Set<String> columns = new LinkedHashSet<>();
@@ -349,6 +779,81 @@ class SnapshotCommitmentDbTest {
                 st.execute(sql.toString());
             }
         }
+    }
+
+    /** Exact DDL for the module Include tables a bare core store does not create. */
+    private static String missingIncludeTableDdl(String table) {
+        return switch (table) {
+            case "contractevent" -> "CREATE TABLE contractevent ("
+                    + " blockhash BYTEA NOT NULL,"
+                    + " collectinghash BYTEA NOT NULL,"
+                    + " contracttokenid TEXT NOT NULL,"
+                    + " targetcoinvalue BYTEA,"
+                    + " targettokenid TEXT,"
+                    + " beneficiaryaddress varchar(255) NOT NULL,"
+                    + " confirmed boolean NOT NULL,"
+                    + " spent boolean NOT NULL,"
+                    + " spenderblockhash BYTEA,"
+                    + " CONSTRAINT contractevent_pk PRIMARY KEY (blockhash, collectinghash))";
+            case "contracteventcancel" -> "CREATE TABLE contracteventcancel ("
+                    + " blockhash BYTEA NOT NULL,"
+                    + " eventblockhash BYTEA NOT NULL,"
+                    + " confirmed boolean NOT NULL,"
+                    + " spent boolean NOT NULL,"
+                    + " spenderblockhash BYTEA,"
+                    + " time bigint NOT NULL,"
+                    + " PRIMARY KEY (blockhash))";
+            case "contractresult" -> "CREATE TABLE contractresult ("
+                    + " blockhash BYTEA NOT NULL,"
+                    + " contracttokenid TEXT NOT NULL,"
+                    + " contractresult BYTEA NOT NULL,"
+                    + " prevblockhash BYTEA NOT NULL,"
+                    + " confirmed boolean NOT NULL,"
+                    + " spent boolean NOT NULL,"
+                    + " spenderblockhash BYTEA,"
+                    + " rewardchainlength bigint NOT NULL,"
+                    + " chainlength bigint NOT NULL,"
+                    + " inserttime bigint NOT NULL,"
+                    + " PRIMARY KEY (blockhash))";
+            case "evm_receipt" -> "CREATE TABLE evm_receipt ("
+                    + " blockhash BYTEA NOT NULL,"
+                    + " contracttokenid TEXT NOT NULL,"
+                    + " receipt BYTEA NOT NULL,"
+                    + " inserttime bigint NOT NULL,"
+                    + " PRIMARY KEY (blockhash))";
+            case "orderresult" -> "CREATE TABLE orderresult ("
+                    + " blockhash BYTEA NOT NULL,"
+                    + " orderresult BYTEA NOT NULL,"
+                    + " prevblockhash BYTEA NOT NULL,"
+                    + " confirmed boolean NOT NULL,"
+                    + " spent boolean NOT NULL,"
+                    + " spenderblockhash BYTEA,"
+                    + " rewardchainlength bigint NOT NULL,"
+                    + " chainlength bigint NOT NULL,"
+                    + " inserttime bigint NOT NULL,"
+                    + " PRIMARY KEY (blockhash))";
+            case "security_snapshot" -> "CREATE TABLE security_snapshot ("
+                    + " actionid TEXT PRIMARY KEY,"
+                    + " tokenid TEXT NOT NULL,"
+                    + " recordchainlength BIGINT NOT NULL,"
+                    + " blockhash BYTEA,"
+                    + " holdercount BIGINT NOT NULL,"
+                    + " totalamount BYTEA NOT NULL,"
+                    + " merkleroot TEXT NOT NULL,"
+                    + " registrarsignature TEXT,"
+                    + " createdtime BIGINT NOT NULL)";
+            case "security_entitlement" -> "CREATE TABLE security_entitlement ("
+                    + " actionid TEXT NOT NULL,"
+                    + " addresshash TEXT NOT NULL,"
+                    + " address TEXT,"
+                    + " amount BYTEA NOT NULL,"
+                    + " proof TEXT,"
+                    + " claimed boolean NOT NULL DEFAULT false,"
+                    + " claimblockhash BYTEA,"
+                    + " claimtxhash BYTEA,"
+                    + " PRIMARY KEY (actionid, addresshash))";
+            default -> null;
+        };
     }
 
     private static boolean tableExists(Connection conn, String table) throws SQLException {

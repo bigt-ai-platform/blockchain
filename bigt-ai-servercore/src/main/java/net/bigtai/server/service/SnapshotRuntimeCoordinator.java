@@ -499,12 +499,23 @@ public final class SnapshotRuntimeCoordinator {
     /**
      * Exact identity check between the serving source body and the persisted
      * verified floor record. Any missing/differing field fails closed.
+     *
+     * <p>A snapshot floor ({@code floorSource=1}) must match the body's
+     * snapshot id/commitment and every module's chunk-manifest root/count as
+     * recorded in the floor. A local floor ({@code floorSource=0}) carries ZERO
+     * snapshot identity and ZERO chunk fields by construction, so only the
+     * common checkpoint/state/module-root fields (the fields a local floor
+     * actually records) are compared; the computed source body may still carry
+     * its own non-zero snapshot identity and chunk metadata for serving.</p>
      */
     private static boolean sourceMatchesFloor(SnapshotServingSource source,
             SnapshotFloor floor) {
         if (source == null || floor == null
-                || (floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0
-                || floor.floorSource != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
+                || (floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
+            return false;
+        }
+        boolean snapshotFloor = floor.floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
+        if (!snapshotFloor && floor.floorSource != SnapshotFloor.FLOOR_SOURCE_LOCAL) {
             return false;
         }
         SnapshotBody.Body body = source.body();
@@ -514,14 +525,17 @@ public final class SnapshotRuntimeCoordinator {
                 || body.checkpointEpoch() != floor.checkpointEpoch
                 || !Arrays.equals(body.stateRoot(), floor.stateRoot)
                 || !Arrays.equals(body.stateCoverageDigest(), floor.stateCoverageDigest)
-                || !Arrays.equals(body.snapshotId(), floor.snapshotId)
-                || !Arrays.equals(body.snapshotCommitment(), floor.snapshotCommitment)
                 || !body.chainId().equals(floor.chainId)
                 || body.eraId() != floor.eraId
                 || !Arrays.equals(body.genesisHash(), floor.genesisHash)
                 || !Arrays.equals(body.parametersDigest(), floor.parametersDigest)
                 || body.schemaVersion() != floor.schemaVersion
                 || body.ruleVersion() != floor.ruleVersion) {
+            return false;
+        }
+        if (snapshotFloor
+                && (!Arrays.equals(body.snapshotId(), floor.snapshotId)
+                        || !Arrays.equals(body.snapshotCommitment(), floor.snapshotCommitment))) {
             return false;
         }
         if (body.modules().size() != floor.modules.size()) {
@@ -542,9 +556,12 @@ public final class SnapshotRuntimeCoordinator {
             if (stored == null
                     || stored.version != module.version()
                     || !Arrays.equals(stored.root, module.root())
-                    || !Arrays.equals(stored.chunkManifestRoot, module.chunkManifestRoot())
-                    || stored.leafCount != module.leafCount()
-                    || stored.chunkCount != module.chunkCount()) {
+                    || stored.leafCount != module.leafCount()) {
+                return false;
+            }
+            if (snapshotFloor
+                    && (!Arrays.equals(stored.chunkManifestRoot, module.chunkManifestRoot())
+                            || stored.chunkCount != module.chunkCount())) {
                 return false;
             }
         }

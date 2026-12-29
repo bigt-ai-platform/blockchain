@@ -350,6 +350,9 @@ public class SlotTickService {
      * hook itself is disabled by default and idempotent per finalized
      * checkpoint, so calling it once per evaluated epoch is cheap and safe;
      * any deferral/failure is logged by the hook and never affects finality.
+     * When the snapshot runtime is also enabled, a successful advance registers
+     * the serving source built from the same computation; registration failure
+     * is logged and never rolls back the committed floor.
      */
     public net.bigtai.server.service.LocalFloorAdvanceHook.Result maybeAdvanceLocalFloor(
             net.bigtai.server.service.CasperService casper,

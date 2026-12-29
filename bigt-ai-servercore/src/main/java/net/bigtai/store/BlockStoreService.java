@@ -4247,6 +4247,10 @@ public void updateChain(boolean confirmTimebox) throws BlockStoreException {
 		}
 
 		blockStore.commitDatabaseBatchWrite();
+		// A reorg unwind invalidates every authenticated snapshot root computed
+		// above it. This legacy entry point is rarely used, so invalidate the
+		// shared root cache conservatively after the batch commits.
+		net.bigtai.store.SnapshotRootCache.shared().invalidateAll();
 		} catch (Exception e) {
 			blockStore.abortDatabaseBatchWrite();
 			throw e;

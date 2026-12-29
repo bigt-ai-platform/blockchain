@@ -58,6 +58,10 @@ class SnapshotRuntimeCoordinatorTest {
     }
 
     private static Fixture fixture(int fill, long chainlength) {
+        return fixture(fill, chainlength, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT);
+    }
+
+    private static Fixture fixture(int fill, long chainlength, int floorSource) {
         byte[] genesis = filled(fill, 32);
         byte[] checkpoint = filled(fill + 1, 32);
         Map<String, Integer> versions = Map.of("core", 1);
@@ -79,17 +83,22 @@ class SnapshotRuntimeCoordinatorTest {
         for (Map.Entry<String, net.bigtai.state.SnapshotBody.Module> e
                 : built.body().modules().entrySet()) {
             net.bigtai.state.SnapshotBody.Module m = e.getValue();
+            boolean snapshotFloor = floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
             modules.add(new ModuleEntry(e.getKey(), m.version(), m.root(),
-                    m.chunkManifestRoot(), m.leafCount(), m.chunkCount()));
+                    snapshotFloor ? m.chunkManifestRoot() : new byte[32],
+                    m.leafCount(), snapshotFloor ? m.chunkCount() : 0L));
         }
+        boolean snapshotFloor = floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
         SnapshotFloor floor = new SnapshotFloor(built.body().schemaVersion(),
                 built.body().ruleVersion(), built.body().parametersDigest(),
                 built.body().eraId(), built.body().chainId(), built.body().genesisHash(),
                 built.body().checkpointHash(), chainlength, SLOT, EPOCH,
-                built.body().stateRoot(), built.body().snapshotId(),
-                built.body().snapshotCommitment(), built.body().stateCoverageDigest(),
+                built.body().stateRoot(),
+                snapshotFloor ? built.body().snapshotId() : new byte[32],
+                snapshotFloor ? built.body().snapshotCommitment() : new byte[32],
+                built.body().stateCoverageDigest(),
                 modules, SnapshotConstants.expectedHeaderAnchorChainlength(chainlength),
-                filled(0x55, 32), SnapshotFloor.FLOOR_SOURCE_SNAPSHOT,
+                filled(0x55, 32), floorSource,
                 SnapshotFloor.FLAG_VERIFIED);
         return new Fixture(source, floor);
     }
@@ -180,6 +189,37 @@ class SnapshotRuntimeCoordinatorTest {
         assertFalse(coordinator.refreshFromPersistedFloor(stored.source, null));
         assertNull(binding.installedSource);
         assertFalse(binding.serving);
+        assertEquals(0, store.writes);
+    }
+
+    @Test
+    void localFloorIndexedBindsComputedServingSourceIdempotentlyWithoutWrites() throws Exception {
+        Fixture local = fixture(1, CL, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        Fixture other = fixture(2, CL, SnapshotFloor.FLOOR_SOURCE_LOCAL);
+        FakeStore store = new FakeStore();
+        store.snapfloor().saveFloor(local.floor);
+        store.resetWrites();
+        FakeBinding binding = new FakeBinding();
+        SnapshotRuntimeCoordinator coordinator =
+                new SnapshotRuntimeCoordinator(store.proxy, binding, null, null, null);
+
+        assertTrue(coordinator.onFloorIndexed(local.source, null));
+        assertSame(local.source, binding.installedSource);
+        assertTrue(binding.serving);
+        assertTrue(coordinator.isIndexed());
+        assertEquals(0, store.writes, "local floor serving bind must not write the store");
+
+        // Repeated registration of the same source is idempotent.
+        assertTrue(coordinator.onFloorIndexed(local.source, null));
+        assertSame(local.source, binding.installedSource);
+        assertTrue(binding.serving);
+        assertEquals(0, store.writes);
+
+        // A different checkpoint/state source against the same local floor fails closed.
+        assertFalse(coordinator.onFloorIndexed(other.source, null));
+        assertNull(binding.installedSource);
+        assertFalse(binding.serving);
+        assertFalse(coordinator.isIndexed());
         assertEquals(0, store.writes);
     }
 

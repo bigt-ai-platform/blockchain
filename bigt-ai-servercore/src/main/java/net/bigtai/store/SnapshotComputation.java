@@ -71,6 +71,21 @@ public final class SnapshotComputation {
         }
     }
 
+    /**
+     * Body/chunk builder seam. The default is
+     * {@link SnapshotStateCollector#buildBody(SnapshotStateCollector.Result,
+     * CoverageManifest, String, long, byte[], byte[], int)}; a cache may
+     * supply an equivalent builder that reuses deterministic per-module SMT
+     * roots and chunks for unchanged module leaf sets.
+     */
+    @FunctionalInterface
+    public interface BodyBuilder {
+        StateSnapshotBuilder.Result build(SnapshotStateCollector collector,
+                SnapshotStateCollector.Result mergedResult, CoverageManifest coverage,
+                String chainId, long eraId, byte[] genesisHash, byte[] parametersDigest,
+                int ruleVersion);
+    }
+
     /** Canonical coverage manifest with every A.8 module at version 1. */
     public static CoverageManifest defaultCoverage() {
         TreeMap<String, Integer> modules = new TreeMap<>();
@@ -93,10 +108,24 @@ public final class SnapshotComputation {
     public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
             NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
             int floorSource) throws BlockStoreException {
+        return compute(store, rowSource, params, checkpoint, eraId, genesisHash, floorSource,
+                (collector, merged, coverage, chainId, eId, gen, pd, rv) -> collector.buildBody(
+                        merged, coverage, chainId, eId, gen, pd, rv));
+    }
+
+    /**
+     * Same computation with a caller-supplied body builder. Only the
+     * deterministic body/chunk assembly is delegated: collection, lookback,
+     * validator modules, finality checks, floor assembly and all deferral
+     * rules are identical to the default path.
+     */
+    public static Result compute(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Sha256Hash checkpoint, long eraId, byte[] genesisHash,
+            int floorSource, BodyBuilder bodyBuilder) throws BlockStoreException {
         if (store == null || rowSource == null || params == null || checkpoint == null
-                || genesisHash == null) {
+                || genesisHash == null || bodyBuilder == null) {
             throw new IllegalArgumentException("store, row source, params, checkpoint and genesis"
-                    + " are required");
+                    + " and body builder are required");
         }
         CoverageManifest coverage = defaultCoverage();
         SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params);
@@ -125,7 +154,7 @@ public final class SnapshotComputation {
         SnapshotStateCollector.Result mergedResult = new SnapshotStateCollector.Result(cp,
                 merged, collected.rowCounts(), collected.deferred(), collected.missing());
         byte[] parametersDigest = params.consensusDigest();
-        StateSnapshotBuilder.Result body = collector.buildBody(mergedResult, coverage,
+        StateSnapshotBuilder.Result body = bodyBuilder.build(collector, mergedResult, coverage,
                 params.getChainId(), eraId, genesisHash, parametersDigest,
                 params.getSnapshotRuleVersion());
 
@@ -202,6 +231,14 @@ public final class SnapshotComputation {
             throws BlockStoreException {
         return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
                 eraId, genesisHash, floorSource);
+    }
+
+    /** Convenience with an explicit body/chunk builder seam. */
+    public static Result compute(PostgreSQLFullBlockStore store, NetworkParameters params,
+            Sha256Hash checkpoint, long eraId, byte[] genesisHash, int floorSource,
+            BodyBuilder bodyBuilder) throws BlockStoreException {
+        return compute(store, new PostgreSQLSnapshotStateRowSource(store), params, checkpoint,
+                eraId, genesisHash, floorSource, bodyBuilder);
     }
 
     /** Builds a snapshot source floor (floorSource=1) or local floor (0). */

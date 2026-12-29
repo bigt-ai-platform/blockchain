@@ -2,13 +2,18 @@ package net.bigtai.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -16,8 +21,13 @@ import org.mockito.Mockito;
 import net.bigtai.core.Sha256Hash;
 import net.bigtai.server.data.TransientCheckException;
 import net.bigtai.server.service.schedule.SlotTickService;
+import net.bigtai.state.CoverageManifest;
+import net.bigtai.state.StateCodec;
+import net.bigtai.state.StateSnapshotBuilder;
+import net.bigtai.state.StateTree;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.store.BlockStoreInterface;
+import net.bigtai.store.SnapshotComputation;
 
 /** Opt-in local-floor advancement hook invocation/idempotence tests. */
 class LocalFloorAdvanceHookTest {
@@ -45,7 +55,8 @@ class LocalFloorAdvanceHookTest {
         hook.configure(settings, null, null, (store, epoch, cp) -> {
             calls.incrementAndGet();
             epochs.add(epoch);
-            return null == floor ? SnapshotFloorFixture.floor() : floor;
+            return LocalFloorAdvanceHook.AdvanceResult.floorOnly(
+                    null == floor ? SnapshotFloorFixture.floor() : floor);
         });
 
         Sha256Hash cp1 = Sha256Hash.of(new byte[] { 1, 2, 3 });
@@ -78,7 +89,7 @@ class LocalFloorAdvanceHookTest {
             if (calls.incrementAndGet() == 1) {
                 throw new TransientCheckException("state not ready");
             }
-            return SnapshotFloorFixture.floor();
+            return LocalFloorAdvanceHook.AdvanceResult.floorOnly(SnapshotFloorFixture.floor());
         });
 
         Sha256Hash cp = Sha256Hash.of(new byte[] { 7, 8, 9 });
@@ -99,7 +110,7 @@ class LocalFloorAdvanceHookTest {
         LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
         hook.configure(settings, null, null, (store, epoch, cp) -> {
             calls.incrementAndGet();
-            return SnapshotFloorFixture.floor();
+            return LocalFloorAdvanceHook.AdvanceResult.floorOnly(SnapshotFloorFixture.floor());
         });
         SlotTickService tick = new SlotTickService();
         Field field = SlotTickService.class.getDeclaredField("localFloorAdvanceHook");
@@ -121,8 +132,167 @@ class LocalFloorAdvanceHookTest {
         assertEquals(null, tick.maybeAdvanceLocalFloor(casperService(), mockStore()));
     }
 
+    @Test
+    void registersServingSourceAfterLocalFloorAdvanceWithoutRecomputing() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setLocalFloorAdvanceEnabled(true);
+        settings.setEnabled(true);
+        SnapshotComputation.Result computed = computationResult();
+        AtomicInteger advanceCalls = new AtomicInteger();
+        AtomicInteger registerCalls = new AtomicInteger();
+        AtomicReference<SnapshotServingSource> registered = new AtomicReference<>();
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null, (store, epoch, cp) -> {
+            advanceCalls.incrementAndGet();
+            return new LocalFloorAdvanceHook.AdvanceResult(SnapshotFloorFixture.floor(), computed);
+        }, (source, votes) -> {
+            registerCalls.incrementAndGet();
+            registered.set(source);
+            return true;
+        });
+
+        Sha256Hash cp = Sha256Hash.of(new byte[] { 1, 2, 3 });
+        LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(5L, cp, mockStore());
+
+        assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome());
+        assertTrue(result.servingRegistered());
+        assertEquals(1, advanceCalls.get(), "snapshot must be computed/advanced once");
+        assertEquals(1, registerCalls.get());
+        assertNotNull(registered.get());
+        assertSame(computed.body().body(), registered.get().body(),
+                "serving source must be built from the single computed result");
+
+        LocalFloorAdvanceHook.Result duplicate = hook.onFinalizedCheckpoint(5L, cp, mockStore());
+        assertEquals(LocalFloorAdvanceHook.Outcome.ALREADY_ATTEMPTED, duplicate.outcome());
+        assertEquals(1, advanceCalls.get());
+        assertEquals(1, registerCalls.get(), "duplicate checkpoint must not re-register");
+    }
+
+    @Test
+    void registrationFailureLeavesCommittedFloorIntactAndNonFatal() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setLocalFloorAdvanceEnabled(true);
+        settings.setEnabled(true);
+        SnapshotFloor floor = SnapshotFloorFixture.floor();
+        AtomicInteger advanceCalls = new AtomicInteger();
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null, (store, epoch, cp) -> {
+            advanceCalls.incrementAndGet();
+            return new LocalFloorAdvanceHook.AdvanceResult(floor, computationResult());
+        }, (source, votes) -> {
+            throw new IllegalStateException("runtime refused registration");
+        });
+
+        Sha256Hash cp = Sha256Hash.of(new byte[] { 4, 5, 6 });
+        LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(6L, cp, mockStore());
+
+        assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome());
+        assertSame(floor, result.floor(), "committed floor must survive registration failure");
+        assertFalse(result.servingRegistered());
+        assertEquals(1, advanceCalls.get());
+
+        // The floor was committed, so the same checkpoint is not recomputed.
+        LocalFloorAdvanceHook.Result retry = hook.onFinalizedCheckpoint(6L, cp, mockStore());
+        assertEquals(LocalFloorAdvanceHook.Outcome.ALREADY_ATTEMPTED, retry.outcome());
+        assertEquals(1, advanceCalls.get());
+    }
+
+    @Test
+    void runtimeRefusalIsReportedNonFatalAndFloorRemains() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setLocalFloorAdvanceEnabled(true);
+        settings.setEnabled(true);
+        SnapshotFloor floor = SnapshotFloorFixture.floor();
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null,
+                (store, epoch, cp) -> new LocalFloorAdvanceHook.AdvanceResult(floor,
+                        computationResult()),
+                (source, votes) -> false);
+
+        LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(7L,
+                Sha256Hash.of(new byte[] { 7 }), mockStore());
+
+        assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome());
+        assertSame(floor, result.floor());
+        assertFalse(result.servingRegistered());
+    }
+
+    @Test
+    void servingRegistrationSkippedWhenServingDisabled() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setLocalFloorAdvanceEnabled(true);
+        // snapshot.enabled stays false: floor advance is allowed, serving is not.
+        AtomicInteger registerCalls = new AtomicInteger();
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null,
+                (store, epoch, cp) -> new LocalFloorAdvanceHook.AdvanceResult(
+                        SnapshotFloorFixture.floor(), computationResult()),
+                (source, votes) -> {
+                    registerCalls.incrementAndGet();
+                    return true;
+                });
+
+        LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(8L,
+                Sha256Hash.of(new byte[] { 8 }), mockStore());
+
+        assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome());
+        assertFalse(result.servingRegistered());
+        assertEquals(0, registerCalls.get());
+        assertTrue(result.reason().contains("snapshot.enabled=false"), result.reason());
+    }
+
+    @Test
+    void explicitRegistrationHookPublishesWithoutDefaultOptIn() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        AtomicReference<SnapshotServingSource> registered = new AtomicReference<>();
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null, null, (source, votes) -> {
+            registered.set(source);
+            return true;
+        });
+
+        assertTrue(hook.registerServingSource(computationResult(), null));
+        assertNotNull(registered.get());
+        assertFalse(hook.registerServingSource(null, null));
+    }
+
+    @Test
+    void sourceBuildFailureIsLoggedNonFatal() throws Exception {
+        SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+        settings.setEnabled(true);
+        SnapshotComputation.Result malformed = new SnapshotComputation.Result(null, null, null,
+                Map.of(), null, CoverageManifest.baseline(Map.of()), null, new byte[32], 0L, true);
+        LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+        hook.configure(settings, null, null, null, (source, votes) -> true);
+
+        assertFalse(hook.registerServingSource(malformed, null));
+    }
+
     private static BlockStoreInterface mockStore() {
         return Mockito.mock(BlockStoreInterface.class);
+    }
+
+    private static SnapshotComputation.Result computationResult() throws Exception {
+        byte[] genesis = filled(3, 32);
+        byte[] checkpoint = filled(4, 32);
+        CoverageManifest coverage = CoverageManifest.baseline(Map.of("core", 1));
+        List<StateTree.Leaf> leaves = List.of(
+                new StateTree.Leaf(
+                        StateTree.keyMaterial("outputs",
+                                new StateCodec.Writer().u64(0).toBytes()),
+                        "serving-value".getBytes(StandardCharsets.UTF_8)));
+        StateSnapshotBuilder builder = new StateSnapshotBuilder("bigt-test", 0L,
+                genesis, checkpoint, 5000L, 40_000L, 625L, filled(9, 32), 2, coverage);
+        builder.addModule("core", 1, leaves);
+        StateSnapshotBuilder.Result built = builder.build();
+        return new SnapshotComputation.Result(null, null, null,
+                Map.of("core", leaves), built, coverage, null, new byte[32], 0L, true);
+    }
+
+    private static byte[] filled(int value, int length) {
+        byte[] out = new byte[length];
+        Arrays.fill(out, (byte) value);
+        return out;
     }
 
     private static CasperService casperService() {

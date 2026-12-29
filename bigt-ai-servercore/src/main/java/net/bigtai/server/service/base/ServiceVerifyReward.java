@@ -77,7 +77,10 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		deferredMempool.clear();
 		java.util.Set<Long> epochs = new java.util.TreeSet<>(deferredCheckpointEpochs);
 		deferredCheckpointEpochs.clear();
-		if (blocks.isEmpty() && epochs.isEmpty()) {
+		java.util.List<Long> rootInvalidations =
+				new java.util.ArrayList<>(deferredRootInvalidations);
+		deferredRootInvalidations.clear();
+		if (blocks.isEmpty() && epochs.isEmpty() && rootInvalidations.isEmpty()) {
 			return null;
 		}
 		net.bigtai.server.service.CasperService casper =
@@ -98,6 +101,23 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 					}
 				}
 			}
+			if (!rootInvalidations.isEmpty()) {
+				synchronized (net.bigtai.server.service.ChainStateLock.get()) {
+					for (long boundary : rootInvalidations) {
+						try {
+							if (boundary < 0) {
+								net.bigtai.store.SnapshotRootCache.shared().invalidateAll();
+							} else {
+								net.bigtai.store.SnapshotRootCache.shared()
+										.invalidateOnUnconfirmFrom(boundary);
+							}
+						} catch (Exception e) {
+							logger.warn("Failed to invalidate snapshot root cache at chainlength {}: {}",
+									boundary, e.getMessage());
+						}
+					}
+				}
+			}
 		};
 	}
 
@@ -112,6 +132,15 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 	 * {@link #deferredMempoolAction}.
 	 */
 	private final java.util.Set<Long> deferredCheckpointEpochs = new java.util.HashSet<>();
+
+	/**
+	 * Post-commit authenticated-root invalidation boundaries for unconfirmed
+	 * blocks. Empty means no pending invalidation; a {@code -1} entry means the
+	 * unwind position was unavailable and the root cache must be cleared
+	 * conservatively.
+	 */
+	private final java.util.List<Long> deferredRootInvalidations =
+			new java.util.ArrayList<>();
 
 	/**
 	 * Lazily-resolved CasperService for the monotone-finality guard; optional
@@ -1847,6 +1876,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 			throws BlockStoreException, VerificationException {
 		deferredMempool.clear();
 		deferredCheckpointEpochs.clear();
+		deferredRootInvalidations.clear();
 		// C-8: reorg adoption no longer relaxes the elected-proposer check. The
 		// winning branch's beacons must be signed by the proposer elected under
 		// THAT branch's ancestry; an authentic-but-unelected signer is deferred,
@@ -2303,6 +2333,7 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		if (reconnectFailed) {
 			deferredMempool.clear();
 			deferredCheckpointEpochs.clear();
+			deferredRootInvalidations.clear();
 			afterCommit = null;
 		} else {
 			afterCommit = deferredMempoolAction(store);
@@ -2374,9 +2405,19 @@ public class ServiceVerifyReward extends ServiceBaseConnect {
 		// before the PoS transitions are reverted. Record the real positions
 		// first so the one-stream unwind (LK-N5) keeps its chainlength order.
 		java.util.Map<Block, Long> unwindPositions = new java.util.HashMap<>();
+		long minRootInvalidationPosition = Long.MAX_VALUE;
 		for (BlockWrap bw : blocksToRemoveBlocks) {
-			unwindPositions.put(bw.getBlock(), unwindPosition(bw.getBlock(), store));
+			long position = unwindPosition(bw.getBlock(), store);
+			unwindPositions.put(bw.getBlock(), position);
+			if (position >= 0 && position < minRootInvalidationPosition) {
+				minRootInvalidationPosition = position;
+			}
 		}
+		// Any unconfirmed Include row can invalidate state-at-C for C at or
+		// above its chain position. Record the earliest position; defer the
+		// in-memory cache invalidation to the post-commit action below.
+		deferredRootInvalidations.add(minRootInvalidationPosition == Long.MAX_VALUE
+				? -1L : minRootInvalidationPosition);
 		unconfirmBlocksSorted(store, blocksToRemoveBlocks, new HashSet<>());
 		// C-10 (2026-12-05 review): invalidation is IN-MEMORY and survives a
 		// rolled-back batch, so it runs only after commit, through

@@ -1,6 +1,7 @@
 package net.bigtai.server.service;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +42,11 @@ import net.bigtai.store.SnapshotImportStore;
  * no-op instead of failing startup; when recovery is needed it constructs the
  * import coordinator using the shared {@link KafkaFloorOffsetTracker}
  * resolver, attaches it to {@link SnapshotRuntimeService}, then runs
- * {@code recoverAndBind()} and {@code refreshFromPersistedFloor()}.</p>
+ * {@code recoverAndBind()}, rebuilds a serving source from the persisted
+ * verified floor through {@link SnapshotServingSourceRebuilder} and
+ * registers it via {@code onFloorIndexed}, then runs
+ * {@code refreshFromPersistedFloor()}. Rebuild/registration failures are
+ * logged and leave serving cleared without touching the committed floor.</p>
  *
  * <p>The listener runs at {@link Ordered#HIGHEST_PRECEDENCE} on
  * {@link ApplicationReadyEvent}, i.e. after every bean's {@code @PostConstruct}
@@ -93,9 +98,19 @@ public class SnapshotRuntimeBootstrap {
     @Autowired(required = false)
     List<SnapshotRuntimeStoreProvider> storeProviders;
 
+    /**
+     * Rebuilds a serving source from a persisted verified floor. Optional so
+     * minimal test contexts can skip rebuilding; production injects the real
+     * component using the live store/row source.
+     */
+    @Autowired(required = false)
+    SnapshotServingSourceRebuilder sourceRebuilder;
+
     private volatile SnapshotImportCoordinator importCoordinator;
     private volatile BlockStoreInterface ownedCoreStore;
     private volatile boolean wired;
+    private volatile byte[] cachedFloorEncoding;
+    private volatile SnapshotServingSource cachedServingSource;
 
     /**
      * Startup entry point. Runs before stream consumers are started so an
@@ -181,7 +196,15 @@ public class SnapshotRuntimeBootstrap {
                 RecoveryBinding binding = runtimeService.recoverAndBind();
                 recovered = true;
                 advertised = binding != null && binding.advertised();
-                runtimeService.refreshFromPersistedFloor();
+                // Recovery may have completed/cleared the journal or changed
+                // the persisted floor; rebuild serving from the current record.
+                SnapshotFloor effectiveFloor = reloadFloor(coreStore);
+                if (rebuildServingFromFloor(coreStore, effectiveFloor)) {
+                    advertised = true;
+                }
+                if (runtimeService.refreshFromPersistedFloor()) {
+                    advertised = true;
+                }
             }
             log.info("snapshot runtime bootstrap attached: floorPresent={} journalPresent={} "
                             + "resolver={} recovered={} advertised={}",
@@ -248,6 +271,75 @@ public class SnapshotRuntimeBootstrap {
             } catch (Exception ignore) {
                 // best effort
             }
+        }
+    }
+
+    private static SnapshotFloor reloadFloor(BlockStoreInterface coreStore) {
+        try {
+            return new SnapfloorState(coreStore).loadFloor();
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime bootstrap could not reload persisted floor: {}",
+                    e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * Rebuilds and registers a serving source from a persisted verified floor.
+     * Failures (missing state, missing wiring, mismatch, readiness refusal)
+     * are logged and leave serving cleared; no store write is performed and
+     * the committed floor is untouched.
+     */
+    private synchronized boolean rebuildServingFromFloor(BlockStoreInterface coreStore,
+            SnapshotFloor floor) {
+        if (floor == null) {
+            return false;
+        }
+        if ((floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
+            log.debug("snapshot runtime bootstrap: persisted floor is not verified; not serving");
+            return false;
+        }
+        SnapshotRuntimeService service = runtimeService;
+        SnapshotServingSourceRebuilder rebuilder = sourceRebuilder;
+        if (service == null || rebuilder == null) {
+            log.debug("snapshot runtime bootstrap: serving source rebuild unavailable"
+                    + " (service={}, rebuilder={})", service != null, rebuilder != null);
+            return false;
+        }
+        byte[] floorEncoding;
+        try {
+            floorEncoding = floor.encode();
+        } catch (RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: persisted floor not encodable: {}", e.toString());
+            return false;
+        }
+        SnapshotServingSource source = cachedServingSource;
+        byte[] cached = cachedFloorEncoding;
+        if (source == null || cached == null || !Arrays.equals(cached, floorEncoding)) {
+            try {
+                source = rebuilder.rebuild(coreStore, floor);
+            } catch (Exception e) {
+                log.warn("snapshot runtime bootstrap: serving source rebuild failed (serving"
+                        + " stays cleared): {}", e.toString());
+                return false;
+            }
+            if (source == null) {
+                return false;
+            }
+            cachedFloorEncoding = floorEncoding;
+            cachedServingSource = source;
+        }
+        try {
+            boolean accepted = service.onFloorIndexed(source, null);
+            if (!accepted) {
+                log.warn("snapshot runtime bootstrap: rebuilt serving source was refused by"
+                        + " the runtime (serving stays cleared)");
+            }
+            return accepted;
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: serving source registration failed (serving"
+                    + " stays cleared): {}", e.toString());
+            return false;
         }
     }
 
@@ -326,6 +418,49 @@ public class SnapshotRuntimeBootstrap {
             log.warn("snapshot runtime floor refresh failed: {}", e.toString());
             return false;
         }
+    }
+
+    /**
+     * Explicit production/test hook: rebuild and register a serving source
+     * from the currently persisted verified floor. Returns false when disabled
+     * wiring is absent, no floor exists, or the state cannot be reproduced.
+     */
+    public synchronized boolean rebuildServingFromPersistedFloor() {
+        SnapshotRuntimeService service = runtimeService;
+        if (service == null) {
+            return false;
+        }
+        BlockStoreInterface store = ownedCoreStore;
+        boolean closeStore = false;
+        try {
+            if (store == null) {
+                if (storeService == null) {
+                    return false;
+                }
+                store = storeService.getStore();
+                closeStore = true;
+            }
+            if (store == null) {
+                return false;
+            }
+            return rebuildServingFromFloor(store, new SnapfloorState(store).loadFloor());
+        } catch (BlockStoreException | RuntimeException e) {
+            log.warn("snapshot runtime persisted-floor serving rebuild failed: {}", e.toString());
+            return false;
+        } finally {
+            if (closeStore && store != null) {
+                try {
+                    store.close();
+                } catch (Exception ignore) {
+                    // best effort
+                }
+            }
+        }
+    }
+
+    /** Explicit test seam for the serving source rebuild collaborator. */
+    void setSourceRebuilder(SnapshotServingSourceRebuilder rebuilder) {
+        this.sourceRebuilder = rebuilder;
     }
 
     /** Whether this bootstrap attached a live coordinator. */

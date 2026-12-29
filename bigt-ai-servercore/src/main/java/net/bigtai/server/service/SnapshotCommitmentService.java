@@ -19,6 +19,7 @@ import net.bigtai.state.SnapshotSelector;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.SnapshotComputation;
+import net.bigtai.store.SnapshotRootCache;
 import net.bigtai.store.SnapshotStateRowSource;
 import net.bigtai.store.SnapfloorState;
 
@@ -96,7 +97,7 @@ public class SnapshotCommitmentService {
     };
 
     public SnapshotCommitmentService() {
-        this(SnapshotCommitmentService::computePostgreSqlSnapshotCommitment,
+        this(SnapshotRootCache.shared()::snapshotCommitment,
                 defaultSelector(defaultAncestryProvider()));
     }
 
