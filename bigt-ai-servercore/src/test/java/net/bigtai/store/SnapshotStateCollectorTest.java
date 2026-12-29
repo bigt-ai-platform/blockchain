@@ -275,6 +275,207 @@ class SnapshotStateCollectorTest {
                         null, 0L, null, spent, spender == null ? null : spender.getBytes()));
     }
 
+    private static final Map<String, StateRows.Kind> SPEND_INDEX_KINDS = kinds(
+            "hash", StateRows.Kind.BYTES, "outputindex", StateRows.Kind.I64,
+            "blockhash", StateRows.Kind.BYTES, "confirmingbeacon", StateRows.Kind.BYTES,
+            "spenderblockhash", StateRows.Kind.BYTES,
+            "confirmedchainlength", StateRows.Kind.I64);
+
+    private static Row spendIndexRow(Sha256Hash tx, long index, Sha256Hash outputBlock,
+            Sha256Hash confirmingBeacon, Sha256Hash spender, long confirmedCl) {
+        return new Row(
+                List.of(tx.getBytes(), index, outputBlock.getBytes(),
+                        confirmingBeacon.getBytes()),
+                vals(spender.getBytes(), confirmedCl));
+    }
+
+    private static StateTree.Leaf spendIndexLeaf(Sha256Hash tx, long index,
+            Sha256Hash outputBlock, Sha256Hash confirmingBeacon, Sha256Hash spender,
+            long confirmedCl) {
+        return StateRows.rowLeaf("spend_index",
+                columns(List.of("hash", "outputindex", "blockhash", "confirmingbeacon"),
+                        SPEND_INDEX_KINDS),
+                List.of(tx.getBytes(), index, outputBlock.getBytes(),
+                        confirmingBeacon.getBytes()),
+                columns(includeEntry("spend_index").includedColumns(), SPEND_INDEX_KINDS),
+                vals(spender.getBytes(), confirmedCl));
+    }
+
+    private static final Map<String, StateRows.Kind> TXREWARD_KINDS = kinds(
+            "blockhash", StateRows.Kind.BYTES, "spent", StateRows.Kind.BOOL,
+            "spenderblockhash", StateRows.Kind.BYTES,
+            "prevblockhash", StateRows.Kind.BYTES, "chainlength", StateRows.Kind.I64);
+
+    private static Row txrewardRow(Sha256Hash block, boolean spent, Sha256Hash spender,
+            Sha256Hash prev, long cl) {
+        return new Row(List.of(block.getBytes()),
+                vals(spent, spender == null ? null : spender.getBytes(), prev.getBytes(), cl));
+    }
+
+    private static StateTree.Leaf txrewardLeaf(Sha256Hash block, boolean spent,
+            Sha256Hash spender, Sha256Hash prev, long cl) {
+        return StateRows.rowLeaf("txreward",
+                columns(List.of("blockhash"), TXREWARD_KINDS),
+                List.of(block.getBytes()),
+                columns(includeEntry("txreward").includedColumns(), TXREWARD_KINDS),
+                vals(spent, spender == null ? null : spender.getBytes(),
+                        prev.getBytes(), cl));
+    }
+
+    private static final Map<String, StateRows.Kind> STAKE_BONDS_KINDS = kinds(
+            "blockhash", StateRows.Kind.BYTES, "txhash", StateRows.Kind.BYTES,
+            "outputindex", StateRows.Kind.I64, "pubkey", StateRows.Kind.BYTES,
+            "amount", StateRows.Kind.I64, "activated_epoch", StateRows.Kind.I64,
+            "burned_at", StateRows.Kind.I64, "burned_by", StateRows.Kind.BYTES);
+
+    private static Row stakeBondsRow(Sha256Hash bondBlock, Sha256Hash tx, long index,
+            boolean burned, long burnedAt, Sha256Hash burnedBy) {
+        return new Row(List.of(bondBlock.getBytes(), tx.getBytes(), index),
+                vals(new byte[] {1}, 100L, 1L,
+                        burned ? Long.valueOf(burnedAt) : null,
+                        burned ? burnedBy.getBytes() : null));
+    }
+
+    private static StateTree.Leaf stakeBondsLeaf(Sha256Hash bondBlock, Sha256Hash tx,
+            long index, boolean burned, long burnedAt, Sha256Hash burnedBy) {
+        return StateRows.rowLeaf("stake_bonds",
+                columns(List.of("blockhash", "txhash", "outputindex"), STAKE_BONDS_KINDS),
+                List.of(bondBlock.getBytes(), tx.getBytes(), index),
+                columns(includeEntry("stake_bonds").includedColumns(), STAKE_BONDS_KINDS),
+                vals(new byte[] {1}, 100L, 1L,
+                        burned ? Long.valueOf(burnedAt) : null,
+                        burned ? burnedBy.getBytes() : null));
+    }
+
+    private static final Map<String, StateRows.Kind> STAKE_BOND_BURNS_KINDS = kinds(
+            "blockhash", StateRows.Kind.BYTES, "txhash", StateRows.Kind.BYTES,
+            "outputindex", StateRows.Kind.I64, "burned_by", StateRows.Kind.BYTES,
+            "burned_at", StateRows.Kind.I64);
+
+    private static Row stakeBondBurnRow(Sha256Hash bondBlock, Sha256Hash tx, long index,
+            Sha256Hash burnedBy, long burnedAt) {
+        return new Row(
+                List.of(bondBlock.getBytes(), tx.getBytes(), index, burnedBy.getBytes()),
+                vals(burnedAt));
+    }
+
+    private static StateTree.Leaf stakeBondBurnLeaf(Sha256Hash bondBlock, Sha256Hash tx,
+            long index, Sha256Hash burnedBy, long burnedAt) {
+        return StateRows.rowLeaf("stake_bond_burns",
+                columns(List.of("blockhash", "txhash", "outputindex", "burned_by"),
+                        STAKE_BOND_BURNS_KINDS),
+                List.of(bondBlock.getBytes(), tx.getBytes(), index, burnedBy.getBytes()),
+                columns(includeEntry("stake_bond_burns").includedColumns(),
+                        STAKE_BOND_BURNS_KINDS),
+                vals(burnedAt));
+    }
+
+    private static final Map<String, StateRows.Kind> SECURITY_SNAPSHOT_KINDS = kinds(
+            "actionid", StateRows.Kind.TEXT, "tokenid", StateRows.Kind.TEXT,
+            "recordchainlength", StateRows.Kind.I64, "blockhash", StateRows.Kind.BYTES,
+            "holdercount", StateRows.Kind.I64, "totalamount", StateRows.Kind.BYTES,
+            "merkleroot", StateRows.Kind.TEXT, "registrarsignature", StateRows.Kind.TEXT);
+
+    private static Row securitySnapshotRow(String actionId, Sha256Hash owner) {
+        return new Row(List.of(actionId), vals("tok", 100L, owner.getBytes(), 1L,
+                new byte[] {5}, "root", null));
+    }
+
+    private static StateTree.Leaf securitySnapshotLeaf(String actionId, Sha256Hash owner) {
+        return StateRows.rowLeaf("security_snapshot",
+                columns(List.of("actionid"), SECURITY_SNAPSHOT_KINDS),
+                List.of(actionId),
+                columns(includeEntry("security_snapshot").includedColumns(),
+                        SECURITY_SNAPSHOT_KINDS),
+                vals("tok", 100L, owner.getBytes(), 1L, new byte[] {5}, "root", null));
+    }
+
+    private static final Map<String, StateRows.Kind> SECURITY_ENTITLEMENT_KINDS = kinds(
+            "actionid", StateRows.Kind.TEXT, "addresshash", StateRows.Kind.TEXT,
+            "address", StateRows.Kind.TEXT, "amount", StateRows.Kind.BYTES,
+            "proof", StateRows.Kind.TEXT, "claimed", StateRows.Kind.BOOL,
+            "claimblockhash", StateRows.Kind.BYTES, "claimtxhash", StateRows.Kind.BYTES);
+
+    private static Row entitlementRow(String actionId, String addrHash, boolean claimed,
+            Sha256Hash claimBlock) {
+        return new Row(List.of(actionId, addrHash),
+                vals(addrHash, new byte[] {1}, null, claimed,
+                        claimBlock == null ? null : claimBlock.getBytes(),
+                        claimed ? h(2).getBytes() : null));
+    }
+
+    private static StateTree.Leaf entitlementLeaf(String actionId, String addrHash,
+            boolean claimed, Sha256Hash claimBlock) {
+        return StateRows.rowLeaf("security_entitlement",
+                columns(List.of("actionid", "addresshash"), SECURITY_ENTITLEMENT_KINDS),
+                List.of(actionId, addrHash),
+                columns(includeEntry("security_entitlement").includedColumns(),
+                        SECURITY_ENTITLEMENT_KINDS),
+                vals(addrHash, new byte[] {1}, null, claimed,
+                        claimBlock == null ? null : claimBlock.getBytes(),
+                        claimed ? h(2).getBytes() : null));
+    }
+
+    /**
+     * Installs one verified local floor/membership/image set over the given
+     * per-module leaves, so floor-baseline collector decisions can be tested
+     * without a real store.
+     */
+    private static void installFloor(StoreFixture sf, long floorCl, Sha256Hash floorHash,
+            Map<String, List<StateTree.Leaf>> leavesByModule) throws Exception {
+        List<SnapshotFloor.ModuleEntry> floorModules = new ArrayList<>();
+        List<FloorMembership.MembershipModule> membershipModules = new ArrayList<>();
+        Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>();
+        List<Map.Entry<String, List<StateTree.Leaf>>> ordered =
+                new ArrayList<>(leavesByModule.entrySet());
+        ordered.sort(Map.Entry.comparingByKey());
+        for (Map.Entry<String, List<StateTree.Leaf>> e : ordered) {
+            String module = e.getKey();
+            String namespace = StateSnapshotBuilder.namespaceForModule(module);
+            List<StateTree.Leaf> sorted = new ArrayList<>(e.getValue());
+            sorted.sort((a, b) -> Arrays.compareUnsigned(
+                    StateTree.keyHash(namespace, a.keyMaterial()),
+                    StateTree.keyHash(namespace, b.keyMaterial())));
+            byte[] root = StateTree.root(namespace, sorted);
+            List<SnapshotRecords.FloorMembershipImage.ImageLeaf> imageLeaves =
+                    new ArrayList<>();
+            List<byte[]> keyHashes = new ArrayList<>();
+            for (StateTree.Leaf leaf : sorted) {
+                imageLeaves.add(new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                        leaf.keyMaterial(), StateTree.valueHash(leaf.valueBytes())));
+                keyHashes.add(StateTree.keyHash(namespace, leaf.keyMaterial()));
+            }
+            SnapshotRecords.FloorMembershipImage image =
+                    new SnapshotRecords.FloorMembershipImage(root, imageLeaves);
+            byte[] keySetDigest = SnapshotRecords.keySetDigest(module, imageLeaves.size(),
+                    keyHashes);
+            floorModules.add(new SnapshotFloor.ModuleEntry(module, 1L, root, new byte[32],
+                    imageLeaves.size(), 0L));
+            membershipModules.add(new FloorMembership.MembershipModule(module, root,
+                    imageLeaves.size(),
+                    SnapshotRecords.FloorMembershipImage.encodedSize(image.leaves),
+                    keySetDigest));
+            images.put(module, image);
+        }
+        byte[] stateRoot = SnapshotRecords.stateRoot(floorModules);
+        byte[] coverageDigest = hb(250);
+        SnapshotFloor floor = new SnapshotFloor(
+                net.bigtai.state.SnapshotConstants.SCHEMA_VERSION_BASELINE,
+                1L, hb(251), 0L, "test", hb(252), floorHash.getBytes(), floorCl, C_SLOT,
+                floorCl / SLOTS, stateRoot, new byte[32], new byte[32], coverageDigest,
+                floorModules,
+                net.bigtai.state.SnapshotConstants.expectedHeaderAnchorChainlength(floorCl,
+                        SLOTS),
+                hb(253), SnapshotFloor.FLOOR_SOURCE_LOCAL, SnapshotFloor.FLAG_VERIFIED);
+        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, floorCl,
+                membershipModules);
+        sf.posState("snapfloor", "floor", floor.encode());
+        sf.posState("snapfloor", "membership", membership.encode());
+        for (Map.Entry<String, SnapshotRecords.FloorMembershipImage> e : images.entrySet()) {
+            sf.posState("snapfloor", "mtree_" + e.getKey(), e.getValue().encode());
+        }
+    }
+
     private static final Map<String, StateRows.Kind> ANCHOR_KINDS = kinds(
             "blockHash", StateRows.Kind.TEXT, "chainId", StateRows.Kind.TEXT,
             "l1RewardHeadHash", StateRows.Kind.TEXT, "l1Height", StateRows.Kind.I64,
@@ -996,6 +1197,227 @@ class SnapshotStateCollectorTest {
         assertTrue(result.deferred().stream().noneMatch(d -> d.contains("txreward")),
                 "no txreward row should defer when the prev position is known: "
                         + result.deferred());
+    }
+
+    @Test
+    void floorSpentRowsAndSpendIndexAtOrBelowFloorUseMembershipNotDefer()
+            throws Exception {
+        Sha256Hash c = h(160);
+        Sha256Hash floorHash = h(161);
+        Sha256Hash belowFloor = h(162);
+        Sha256Hash unknownSpender = h(166);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        sf.link(c, C_CL, floorHash).slot(c, C_SLOT);
+        sf.link(floorHash, floorCl, null);
+
+        Sha256Hash tx1 = h(163);
+        Sha256Hash tx2 = h(164);
+        Sha256Hash tx3 = h(165);
+
+        StateTree.Leaf floorOut = expectedOutputLeaf(tx1, 0, floorHash, true, belowFloor);
+        StateTree.Leaf postFloorOut = expectedOutputLeaf(tx3, 0, floorHash, true, c);
+        StateTree.Leaf floorSpend = spendIndexLeaf(tx1, 0, floorHash, c, belowFloor, C_CL);
+        StateTree.Leaf postFloorSpend = spendIndexLeaf(tx3, 0, floorHash, c, c, C_CL);
+        installFloor(sf, floorCl, floorHash,
+                Map.of("core", List.of(floorOut, floorSpend)));
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT)))));
+        src.set(table("outputs", OUTPUTS_KINDS, List.of(
+                // owner and spender at/below the floor: validated by membership
+                outputRow(tx1, 0, floorHash, true, belowFloor),
+                // unretained below-floor spender absent from floor membership
+                outputRow(tx2, 0, floorHash, true, unknownSpender),
+                // owner at the floor but spent on ancestry above it
+                outputRow(tx3, 0, floorHash, true, c))));
+        src.set(table("spend_index", SPEND_INDEX_KINDS, List.of(
+                spendIndexRow(tx1, 0, floorHash, c, belowFloor, C_CL),
+                spendIndexRow(tx2, 0, floorHash, c, unknownSpender, C_CL),
+                spendIndexRow(tx3, 0, floorHash, c, c, C_CL))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(2L, result.rowCounts().get("outputs"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertEquals(2L, result.rowCounts().get("spend_index"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertTrue(result.deferred().stream()
+                        .noneMatch(d -> d.contains("outputs") || d.contains("spend_index")),
+                "floor-baseline spent rows must not defer: " + result.deferred());
+        List<StateTree.Leaf> core = result.moduleLeaves().get("core");
+        assertTrue(hasLeaf(core, floorOut), "floor membership spent output");
+        assertTrue(hasLeaf(core, postFloorOut), "post-floor spent output");
+        assertFalse(hasLeaf(core, expectedOutputLeaf(tx2, 0, floorHash, true,
+                unknownSpender)), "absent floor owner must be excluded");
+        assertTrue(hasLeaf(core, floorSpend), "floor membership spend_index");
+        assertTrue(hasLeaf(core, postFloorSpend), "post-floor spend_index");
+    }
+
+    @Test
+    void floorBurnedRowsAtOrBelowFloorUseMembershipNotDefer() throws Exception {
+        Sha256Hash c = h(170);
+        Sha256Hash floorHash = h(171);
+        Sha256Hash belowFloor = h(172);
+        Sha256Hash unknownBurner = h(173);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        sf.link(c, C_CL, floorHash).slot(c, C_SLOT);
+        sf.link(floorHash, floorCl, null);
+
+        Sha256Hash tx1 = h(174);
+        Sha256Hash tx2 = h(175);
+        Sha256Hash tx3 = h(176);
+        Sha256Hash tx4 = h(177);
+
+        StateTree.Leaf floorBond = stakeBondsLeaf(floorHash, tx1, 0L, true, 40L, belowFloor);
+        StateTree.Leaf floorBurn = stakeBondBurnLeaf(floorHash, tx1, 0L, belowFloor, 40L);
+        StateTree.Leaf postFloorBond = stakeBondsLeaf(floorHash, tx2, 0L, true, 41L, c);
+        StateTree.Leaf postFloorBurn = stakeBondBurnLeaf(floorHash, tx2, 0L, c, 42L);
+        installFloor(sf, floorCl, floorHash, Map.of("stake", List.of(floorBond, floorBurn)));
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT)))));
+        src.set(table("stake_bonds", STAKE_BONDS_KINDS, List.of(
+                stakeBondsRow(floorHash, tx1, 0L, true, 40L, belowFloor),
+                stakeBondsRow(floorHash, tx2, 0L, true, 41L, c),
+                stakeBondsRow(floorHash, tx3, 0L, true, 43L, unknownBurner))));
+        src.set(table("stake_bond_burns", STAKE_BOND_BURNS_KINDS, List.of(
+                stakeBondBurnRow(floorHash, tx1, 0L, belowFloor, 40L),
+                stakeBondBurnRow(floorHash, tx2, 0L, c, 42L),
+                stakeBondBurnRow(floorHash, tx4, 0L, unknownBurner, 44L))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(2L, result.rowCounts().get("stake_bonds"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertEquals(2L, result.rowCounts().get("stake_bond_burns"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertTrue(result.deferred().stream()
+                        .noneMatch(d -> d.contains("stake_bonds")
+                                || d.contains("stake_bond_burns")),
+                "floor-baseline burned rows must not defer: " + result.deferred());
+        List<StateTree.Leaf> stake = result.moduleLeaves().get("stake");
+        assertTrue(hasLeaf(stake, floorBond), "floor membership burned bond");
+        assertTrue(hasLeaf(stake, postFloorBond), "post-floor burned bond");
+        assertTrue(hasLeaf(stake, floorBurn), "floor membership burn row");
+        assertTrue(hasLeaf(stake, postFloorBurn), "post-floor burn row");
+        assertFalse(hasLeaf(stake, stakeBondsLeaf(floorHash, tx3, 0L, true, 43L,
+                unknownBurner)), "absent floor owner burn must be excluded");
+        assertFalse(hasLeaf(stake, stakeBondBurnLeaf(floorHash, tx4, 0L, unknownBurner,
+                44L)), "absent floor burner row must be excluded");
+    }
+
+    @Test
+    void floorClaimedEntitlementsAtOrBelowFloorUseMembershipNotDefer()
+            throws Exception {
+        Sha256Hash c = h(178);
+        Sha256Hash floorHash = h(179);
+        Sha256Hash belowFloor = h(180);
+        Sha256Hash unknownClaim = h(181);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        sf.link(c, C_CL, floorHash).slot(c, C_SLOT);
+        sf.link(floorHash, floorCl, null);
+
+        StateTree.Leaf floorSnapshot = securitySnapshotLeaf("act1", floorHash);
+        StateTree.Leaf floorClaim = entitlementLeaf("act1", "addr1", true, belowFloor);
+        StateTree.Leaf postFloorClaim = entitlementLeaf("act1", "addr2", true, c);
+        installFloor(sf, floorCl, floorHash,
+                Map.of("security", List.of(floorSnapshot, floorClaim)));
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT)))));
+        src.set(table("security_snapshot", SECURITY_SNAPSHOT_KINDS, List.of(
+                securitySnapshotRow("act1", floorHash))));
+        src.set(table("security_entitlement", SECURITY_ENTITLEMENT_KINDS, List.of(
+                entitlementRow("act1", "addr1", true, belowFloor),
+                entitlementRow("act1", "addr2", true, c),
+                entitlementRow("act1", "addr3", true, unknownClaim))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(1L, result.rowCounts().get("security_snapshot"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertEquals(2L, result.rowCounts().get("security_entitlement"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertTrue(result.deferred().stream()
+                        .noneMatch(d -> d.contains("security_snapshot")
+                                || d.contains("security_entitlement")),
+                "floor-baseline claimed rows must not defer: " + result.deferred());
+        List<StateTree.Leaf> security = result.moduleLeaves().get("security");
+        assertTrue(hasLeaf(security, floorSnapshot), "floor membership security snapshot");
+        assertTrue(hasLeaf(security, floorClaim), "floor membership claim");
+        assertTrue(hasLeaf(security, postFloorClaim), "post-floor claim");
+        assertFalse(hasLeaf(security, entitlementLeaf("act1", "addr3", true, unknownClaim)),
+                "absent floor claim must be excluded");
+    }
+
+    @Test
+    void txrewardKnownNonMatchingPrevExcludedAndUnknownPrevDeferred() throws Exception {
+        Sha256Hash c = h(182);
+        Sha256Hash a1 = h(183);
+        Sha256Hash a2 = h(184);
+        Sha256Hash floorHash = h(185);
+        Sha256Hash unknownPrev = h(186);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        // c(5000) -> a1(4999) -> a2(4998) -> floorHash(4990)
+        sf.link(c, C_CL, a1).slot(c, C_SLOT);
+        sf.link(a1, C_CL - 1, a2);
+        sf.link(a2, C_CL - 2, floorHash);
+        sf.link(floorHash, floorCl, null);
+        installFloor(sf, floorCl, floorHash,
+                Map.of("core", List.of(txrewardLeaf(h(187), false, null, h(188), 4900L))));
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds("hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64, "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64, "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT)))));
+        src.set(table("txreward", TXREWARD_KINDS, List.of(
+                // valid previous member on retained ancestry
+                txrewardRow(c, false, null, a1, C_CL),
+                // known on ancestry, but not the previous member -> exclude
+                txrewardRow(a1, false, null, floorHash, C_CL - 1),
+                // unknown ancestry position -> defer
+                txrewardRow(a2, false, null, unknownPrev, C_CL - 2))));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertEquals(1L, result.rowCounts().get("txreward"),
+                "counts=" + result.rowCounts() + " deferred=" + result.deferred());
+        assertTrue(hasLeaf(result.moduleLeaves().get("core"),
+                txrewardLeaf(c, false, null, a1, C_CL)));
+        assertFalse(hasLeaf(result.moduleLeaves().get("core"),
+                txrewardLeaf(a1, false, null, floorHash, C_CL - 1)));
+        assertFalse(hasLeaf(result.moduleLeaves().get("core"),
+                txrewardLeaf(a2, false, null, unknownPrev, C_CL - 2)));
+        assertTrue(result.deferred().stream().anyMatch(d -> d.contains("txreward")),
+                "unknown prev position must defer: " + result.deferred());
+        assertEquals(List.of("deferred:txreward:state-at-c-deferred=1"),
+                result.deferred().stream().filter(d -> d.contains("txreward")).toList());
     }
 
     @Test

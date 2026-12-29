@@ -546,15 +546,27 @@ public final class SnapshotStateCollector {
             // it when it is the previous ancestry member; defer only when the
             // ancestry position is genuinely unknown.
             Long prevCl = ctx.ancestry.chainlengthOfOnAncestry(prev);
-            if (prevCl == null || prevCl != cl - 1) {
+            if (prevCl == null) {
                 return RowDecision.DEFER;
             }
+            if (prevCl != cl - 1) {
+                // The block is known on ancestry, but it is not the previous
+                // member: exclude deterministically instead of deferring.
+                return RowDecision.EXCLUDE;
+            }
         }
-        RowDecision spent = normalizeSpent(ctx, rv, false);
-        if (spent == RowDecision.DEFER || spent == RowDecision.EXCLUDE) {
-            return spent;
+        SpentDecision spent = normalizeSpent(ctx, rv, false);
+        if (spent.decision() == RowDecision.DEFER
+                || spent.decision() == RowDecision.EXCLUDE) {
+            return spent.decision();
         }
-        return owner;
+        if (spent.postFloorTransition()) {
+            return RowDecision.INCLUDE;
+        }
+        if (spent.decision() == RowDecision.FLOOR || owner == RowDecision.FLOOR) {
+            return RowDecision.FLOOR;
+        }
+        return RowDecision.INCLUDE;
     }
 
     private static RowDecision ownerPredicate(Context ctx, Object ownerValue) {
@@ -571,11 +583,21 @@ public final class SnapshotStateCollector {
         if (owner == RowDecision.EXCLUDE || owner == RowDecision.DEFER) {
             return owner;
         }
-        RowDecision spent = normalizeSpent(ctx, rv, partialWindow);
-        if (spent == RowDecision.EXCLUDE || spent == RowDecision.DEFER) {
-            return spent;
+        SpentDecision spent = normalizeSpent(ctx, rv, partialWindow);
+        if (spent.decision() == RowDecision.EXCLUDE
+                || spent.decision() == RowDecision.DEFER) {
+            return spent.decision();
         }
-        return owner;
+        if (spent.postFloorTransition()) {
+            // Spender on retained ancestry above the floor: a proven
+            // post-floor transition, authoritative at C even when the owner is
+            // a floor-baseline block.
+            return RowDecision.INCLUDE;
+        }
+        if (spent.decision() == RowDecision.FLOOR || owner == RowDecision.FLOOR) {
+            return RowDecision.FLOOR;
+        }
+        return RowDecision.INCLUDE;
     }
 
     private static RowDecision contractresultPredicate(Context ctx, RowView rv) {
@@ -657,9 +679,16 @@ public final class SnapshotStateCollector {
             rv.setInc("claimtxhash", null);
             return RowDecision.INCLUDE;
         }
-        if (d == OwnerDecision.DEFER || d == OwnerDecision.FLOOR_BASELINE) {
+        if (d == OwnerDecision.DEFER) {
             return RowDecision.DEFER;
         }
+        if (d == OwnerDecision.FLOOR_BASELINE) {
+            // Claim block at/below the verified floor (or unretained): keep the
+            // canonical claimed fields and let floorCheck validate the leaf.
+            return RowDecision.FLOOR;
+        }
+        // Claim block on retained ancestry above the floor: a proven
+        // post-floor claim transition.
         return RowDecision.INCLUDE;
     }
 
@@ -670,16 +699,17 @@ public final class SnapshotStateCollector {
             return RowDecision.EXCLUDE;
         }
         OwnerDecision outDecision = ctx.ancestry.ownerDecision(outputBlock);
-        if (outDecision == OwnerDecision.NOT_ON_ANCESTRY
-                || outDecision == OwnerDecision.DEFER) {
-            return outDecision == OwnerDecision.NOT_ON_ANCESTRY
-                    ? RowDecision.EXCLUDE : RowDecision.DEFER;
+        if (outDecision == OwnerDecision.NOT_ON_ANCESTRY) {
+            return RowDecision.EXCLUDE;
+        }
+        if (outDecision == OwnerDecision.DEFER) {
+            return RowDecision.DEFER;
         }
         OwnerDecision spDecision = ctx.ancestry.ownerDecision(spender);
         if (spDecision == OwnerDecision.NOT_ON_ANCESTRY) {
             return RowDecision.EXCLUDE;
         }
-        if (spDecision == OwnerDecision.DEFER || spDecision == OwnerDecision.FLOOR_BASELINE) {
+        if (spDecision == OwnerDecision.DEFER) {
             return RowDecision.DEFER;
         }
         Long confirmedCl = asLong(rv.inc("confirmedchainlength"));
@@ -691,13 +721,27 @@ public final class SnapshotStateCollector {
         }
         Long spenderCl = ctx.ancestry.chainlengthForBlock(spender);
         if (spenderCl == null) {
+            if (spDecision == OwnerDecision.FLOOR_BASELINE) {
+                // Unretained below-floor spender: floor membership validates
+                // the canonical leaf.
+                return RowDecision.FLOOR;
+            }
             return RowDecision.DEFER;
         }
         if (spenderCl < ctx.windowStart || spenderCl > ctx.cp.chainlength()) {
             return RowDecision.EXCLUDE;
         }
-        return outDecision == OwnerDecision.FLOOR_BASELINE
-                ? RowDecision.FLOOR : RowDecision.INCLUDE;
+        if (outDecision == OwnerDecision.FLOOR_BASELINE
+                && spDecision == OwnerDecision.ON_ANCESTRY) {
+            // Output at/below the floor but spent on retained ancestry above
+            // it: a proven post-floor spend transition.
+            return RowDecision.INCLUDE;
+        }
+        if (outDecision == OwnerDecision.FLOOR_BASELINE
+                || spDecision == OwnerDecision.FLOOR_BASELINE) {
+            return RowDecision.FLOOR;
+        }
+        return RowDecision.INCLUDE;
     }
 
     private static RowDecision stakeBondBurnsPredicate(Context ctx, RowView rv) {
@@ -714,10 +758,17 @@ public final class SnapshotStateCollector {
         if (burner == OwnerDecision.NOT_ON_ANCESTRY) {
             return RowDecision.EXCLUDE;
         }
-        if (burner == OwnerDecision.DEFER || burner == OwnerDecision.FLOOR_BASELINE) {
+        if (burner == OwnerDecision.DEFER) {
             return RowDecision.DEFER;
         }
-        return owner;
+        if (burner == OwnerDecision.ON_ANCESTRY) {
+            // Burn on retained ancestry above the floor: a proven post-floor
+            // burn transition.
+            return RowDecision.INCLUDE;
+        }
+        // Burner at/below the verified floor (or unretained): preserve the
+        // canonical fields and let floorCheck validate the leaf.
+        return RowDecision.FLOOR;
     }
 
     private static RowDecision stakeBondsPredicate(Context ctx, RowView rv) {
@@ -744,10 +795,18 @@ public final class SnapshotStateCollector {
             rv.setInc("burned_by", null);
             return owner;
         }
-        if (d == OwnerDecision.DEFER || d == OwnerDecision.FLOOR_BASELINE) {
+        if (d == OwnerDecision.DEFER) {
             return RowDecision.DEFER;
         }
-        return owner;
+        if (d == OwnerDecision.FLOOR_BASELINE) {
+            // Burner at/below the verified floor (or unretained): preserve the
+            // canonical burned fields and let floorCheck validate the leaf.
+            return RowDecision.FLOOR;
+        }
+        // Burner on retained ancestry above the floor: a proven post-floor
+        // burn transition, authoritative at C even when the bond is a
+        // floor-baseline row.
+        return RowDecision.INCLUDE;
     }
 
     private static RowDecision stakeDepositsPredicate(Context ctx, RowView rv) {
@@ -1136,43 +1195,76 @@ public final class SnapshotStateCollector {
     }
 
     /**
-     * Canonicalizes spent/spenderblockhash after the owner filter. Returns
-     * INCLUDE (possibly normalized to unspent), EXCLUDE (spent outside the
-     * partial window), or DEFER (spender ancestry/link cannot be proven).
+     * Result of canonicalizing {@code spent}/{@code spenderblockhash}. A
+     * {@code FLOOR} decision preserves the canonical stored fields and must be
+     * validated against the verified floor membership; a
+     * {@code postFloorTransition} is a spend proven by retained ancestry above
+     * the floor and is authoritative at C regardless of the owner's floor
+     * baseline.
      */
-    private static RowDecision normalizeSpent(Context ctx, RowView rv, boolean partialWindow) {
+    private record SpentDecision(RowDecision decision, boolean postFloorTransition) {
+        static SpentDecision plain(RowDecision decision) {
+            return new SpentDecision(decision, false);
+        }
+    }
+
+    /**
+     * Canonicalizes spent/spenderblockhash after the owner filter. Returns
+     * INCLUDE (possibly normalized to unspent, or a post-floor transition),
+     * FLOOR (floor-baseline reference to be validated by floorCheck), EXCLUDE
+     * (spent outside the partial window), or DEFER (spender ancestry/link
+     * cannot be proven).
+     */
+    private static SpentDecision normalizeSpent(Context ctx, RowView rv, boolean partialWindow) {
         if (!rv.hasInc("spent") || !rv.hasInc("spenderblockhash")) {
-            return RowDecision.INCLUDE;
+            return SpentDecision.plain(RowDecision.INCLUDE);
         }
         boolean spent = Boolean.TRUE.equals(rv.inc("spent"));
         byte[] spenderRaw = asBytes(rv.inc("spenderblockhash"));
         if (!spent) {
             rv.setInc("spenderblockhash", null);
-            return RowDecision.INCLUDE;
+            return SpentDecision.plain(RowDecision.INCLUDE);
         }
         Sha256Hash spender = asHash(spenderRaw);
         if (spender == null) {
             rv.setInc("spent", false);
             rv.setInc("spenderblockhash", null);
-            return RowDecision.INCLUDE;
+            return SpentDecision.plain(RowDecision.INCLUDE);
         }
         OwnerDecision d = ctx.ancestry.ownerDecision(spender);
         if (d == OwnerDecision.NOT_ON_ANCESTRY) {
             rv.setInc("spent", false);
             rv.setInc("spenderblockhash", null);
-            return RowDecision.INCLUDE;
+            return SpentDecision.plain(RowDecision.INCLUDE);
         }
-        if (d == OwnerDecision.DEFER || d == OwnerDecision.FLOOR_BASELINE) {
-            return RowDecision.DEFER;
+        if (d == OwnerDecision.DEFER) {
+            return SpentDecision.plain(RowDecision.DEFER);
+        }
+        if (d == OwnerDecision.FLOOR_BASELINE) {
+            Long cl = ctx.ancestry.chainlengthForBlock(spender);
+            if (cl != null) {
+                if (cl > ctx.cp.chainlength()) {
+                    return SpentDecision.plain(RowDecision.DEFER);
+                }
+                if (partialWindow && cl < ctx.windowStart) {
+                    return SpentDecision.plain(RowDecision.EXCLUDE);
+                }
+            }
+            // Spender at/below the verified floor (or unretained). Preserve the
+            // canonical stored spent/spenderblockhash fields; floorCheck
+            // validates the leaf against the verified floor membership.
+            return SpentDecision.plain(RowDecision.FLOOR);
         }
         Long cl = ctx.ancestry.chainlengthForBlock(spender);
         if (cl == null || cl > ctx.cp.chainlength()) {
-            return RowDecision.DEFER;
+            return SpentDecision.plain(RowDecision.DEFER);
         }
         if (partialWindow && cl < ctx.windowStart) {
-            return RowDecision.EXCLUDE;
+            return SpentDecision.plain(RowDecision.EXCLUDE);
         }
-        return RowDecision.INCLUDE;
+        // ON_ANCESTRY: when a floor exists the spender is above the floor, so
+        // the stored spent fields are a proven post-floor transition.
+        return new SpentDecision(RowDecision.INCLUDE, ctx.floor != null);
     }
 
     private static void trackIncluded(Context ctx, String table, RowView rv) {
