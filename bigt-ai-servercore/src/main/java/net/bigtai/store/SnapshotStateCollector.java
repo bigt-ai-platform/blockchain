@@ -1046,11 +1046,14 @@ public final class SnapshotStateCollector {
         final boolean complete;
         final String reason;
         final Set<String> releasedRefs;
+        final Set<String> releasedAboveFloorRefs;
 
-        VaultReleaseIndex(boolean complete, String reason, Set<String> releasedRefs) {
+        VaultReleaseIndex(boolean complete, String reason, Set<String> releasedRefs,
+                Set<String> releasedAboveFloorRefs) {
             this.complete = complete;
             this.reason = reason;
             this.releasedRefs = releasedRefs;
+            this.releasedAboveFloorRefs = releasedAboveFloorRefs;
         }
 
         boolean complete() {
@@ -1067,6 +1070,9 @@ public final class SnapshotStateCollector {
             return ctx.vaultReleaseIndex;
         }
         Set<String> released = new HashSet<>();
+        Set<String> releasedAboveFloor = new HashSet<>();
+        long floorChainlength = ctx.floor == null ? Long.MIN_VALUE
+                : ctx.floor.floor.checkpointChainlength;
         boolean complete = true;
         String reason = null;
         for (Map.Entry<String, Long> e : ctx.ancestry.onAncestry.entrySet()) {
@@ -1131,14 +1137,19 @@ public final class SnapshotStateCollector {
                     if (chainId == null || vaultRef == null) {
                         continue;
                     }
-                    released.add(chainId + "|" + normalizeHashRef(vaultRef.toString()));
+                    String refKey = chainId + "|" + normalizeHashRef(vaultRef.toString());
+                    released.add(refKey);
+                    if (ctx.floor != null && e.getValue() > floorChainlength) {
+                        releasedAboveFloor.add(refKey);
+                    }
                 } catch (Exception malformed) {
                     complete = false;
                     reason = "vault-release-tx-malformed:" + hash;
                 }
             }
         }
-        ctx.vaultReleaseIndex = new VaultReleaseIndex(complete, reason, released);
+        ctx.vaultReleaseIndex = new VaultReleaseIndex(complete, reason, released,
+                releasedAboveFloor);
         return ctx.vaultReleaseIndex;
     }
 
@@ -1173,15 +1184,25 @@ public final class SnapshotStateCollector {
         String releaseKey = chainId + "|" + normalizeHashRef(ref);
         VaultReleaseIndex index = vaultReleaseIndex(ctx);
         boolean released = index.releasedRefs.contains(releaseKey);
+        boolean releasedAboveFloor = index.releasedAboveFloorRefs.contains(releaseKey);
         if (!index.complete()) {
             ctx.noteDefer("vault-spent-canonicalization-unavailable:" + index.reason());
             return RowDecision.DEFER;
         }
         if (owner == RowDecision.FLOOR) {
-            // The floor membership image proves the baseline row; the release
-            // index proves post-floor transitions. With no post-floor release,
-            // preserve the stored baseline spent flag so the floor value-hash
-            // check (not this predicate) verifies it.
+            if (releasedAboveFloor) {
+                // A release proven on retained ancestry above the floor is a
+                // post-floor transition: the canonical C state is spent even
+                // though the floor baseline image still holds spent=false.
+                if (rv.hasInc("spent")) {
+                    rv.setInc("spent", true);
+                }
+                return RowDecision.INCLUDE;
+            }
+            // The floor membership image proves the baseline row; pre-floor
+            // releases belong to that baseline. Preserve the canonical stored
+            // spent flag so the floor value-hash check (not this predicate)
+            // verifies it.
             boolean baselineSpent = released || Boolean.TRUE.equals(rv.inc("spent"));
             if (rv.hasInc("spent")) {
                 rv.setInc("spent", baselineSpent);
@@ -1337,15 +1358,16 @@ public final class SnapshotStateCollector {
                 }
             }
             boolean withdraw = serviceName.equals("withdraw");
-            Set<Long> onAncestryRelbEpochs = withdraw
-                    ? collectWithdrawReleaseEpochs(ctx, service, rows) : Set.of();
+            WithdrawReleaseEpochs withdrawEpochs = withdraw
+                    ? collectWithdrawReleaseEpochs(ctx, service, rows)
+                    : WithdrawReleaseEpochs.empty();
             Map<String, SnapshotCanonicalPosRules.LegacyBranchState> legacyBranchStates =
                     (serviceName.equals("posslash") || serviceName.equals("posexit"))
                             ? legacyBranchStates(ctx, rows) : Map.of();
             for (PosRow row : rows) {
                 ctx.pendingDeferReason = null;
                 RowDecision decision = withdraw
-                        ? withdrawRowDecision(ctx, row.key, onAncestryRelbEpochs)
+                        ? withdrawRowDecision(ctx, row.key, withdrawEpochs)
                         : serviceRowDecision(ctx, service, row.key, row.value, legacyBranchStates);
                 if (decision != RowDecision.INCLUDE && decision != RowDecision.FLOOR) {
                     if (decision == RowDecision.DEFER) {
@@ -1389,22 +1411,23 @@ public final class SnapshotStateCollector {
     }
 
     private enum ServiceDecision {
-        INCLUDE, EXCLUDE, DEFER
+        INCLUDE, EXCLUDE, FLOOR, POST_FLOOR, DEFER
     }
 
     private static ServiceDecision serviceDecisionFromOwner(OwnerDecision d) {
         return switch (d) {
             case ON_ANCESTRY -> ServiceDecision.INCLUDE;
             case NOT_ON_ANCESTRY -> ServiceDecision.EXCLUDE;
-            case FLOOR_BASELINE -> ServiceDecision.DEFER;
+            case FLOOR_BASELINE -> ServiceDecision.FLOOR;
             case DEFER -> ServiceDecision.DEFER;
         };
     }
 
     private static RowDecision toRowDecision(ServiceDecision d) {
         return switch (d) {
-            case INCLUDE -> RowDecision.INCLUDE;
+            case INCLUDE, POST_FLOOR -> RowDecision.INCLUDE;
             case EXCLUDE -> RowDecision.EXCLUDE;
+            case FLOOR -> RowDecision.FLOOR;
             case DEFER -> RowDecision.DEFER;
         };
     }
@@ -1416,7 +1439,17 @@ public final class SnapshotStateCollector {
         if (a == ServiceDecision.DEFER || b == ServiceDecision.DEFER) {
             return ServiceDecision.DEFER;
         }
-        return ServiceDecision.INCLUDE;
+        if (a == ServiceDecision.POST_FLOOR || b == ServiceDecision.POST_FLOOR) {
+            return ServiceDecision.POST_FLOOR;
+        }
+        if (a == ServiceDecision.INCLUDE || b == ServiceDecision.INCLUDE) {
+            // One reference on retained ancestry above the floor makes the row
+            // a proven post-floor transition even when the other reference is
+            // a floor-baseline block.
+            return a == ServiceDecision.FLOOR || b == ServiceDecision.FLOOR
+                    ? ServiceDecision.POST_FLOOR : ServiceDecision.INCLUDE;
+        }
+        return ServiceDecision.FLOOR;
     }
 
     private static ServiceDecision checkAncestry(Context ctx, Sha256Hash hash) {
@@ -1449,7 +1482,7 @@ public final class SnapshotStateCollector {
             case "fee" -> RowDecision.EXCLUDE;
             case "pos" -> toRowDecision(posBridgeRow(ctx, key, value));
             case "leak" -> toRowDecision(leakRow(ctx, key, value));
-            case "withdraw" -> withdrawRowDecision(ctx, key, Set.of());
+            case "withdraw" -> withdrawRowDecision(ctx, key, WithdrawReleaseEpochs.empty());
             default -> throw new FailClosedException("no A.7 predicate for Include service " + name);
         };
     }
@@ -1546,17 +1579,22 @@ public final class SnapshotStateCollector {
             throw new FailClosedException("malformed brfact key " + key);
         }
         ServiceDecision owner = checkAncestry(ctx, block);
-        if (owner != ServiceDecision.INCLUDE) {
+        if (owner == ServiceDecision.EXCLUDE || owner == ServiceDecision.DEFER) {
             return owner;
         }
-        Long cl = ctx.ancestry.headerChainlength(block);
-        if (cl == null) {
-            return ServiceDecision.DEFER;
+        Long cl = ctx.ancestry.chainlengthForBlock(block);
+        if (cl != null) {
+            if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
+                return ServiceDecision.EXCLUDE;
+            }
+            return owner;
         }
-        if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
-            return ServiceDecision.EXCLUDE;
+        if (owner == ServiceDecision.FLOOR) {
+            // An unretained at/below-floor block: the floor membership image
+            // validates the exact canonical leaf.
+            return ServiceDecision.FLOOR;
         }
-        return ServiceDecision.INCLUDE;
+        return ServiceDecision.DEFER;
     }
 
     private static ServiceDecision postxRow(Context ctx, String key) {
@@ -1889,14 +1927,14 @@ public final class SnapshotStateCollector {
         }
         Sha256Hash beacon = hashFromBytes(value);
         ServiceDecision d = checkAncestry(ctx, beacon);
-        if (d != ServiceDecision.INCLUDE) {
+        if (d == ServiceDecision.EXCLUDE || d == ServiceDecision.DEFER) {
             return d;
         }
         Long headerSlot = ctx.headers.slot(beacon);
         if (headerSlot != null && headerSlot != slot) {
             return ServiceDecision.EXCLUDE;
         }
-        return ServiceDecision.INCLUDE;
+        return d;
     }
 
     private static ServiceDecision stakeLedgerRow(Context ctx, String key) {
@@ -1992,8 +2030,14 @@ public final class SnapshotStateCollector {
             return ServiceDecision.EXCLUDE;
         }
         ServiceDecision owner = checkAncestry(ctx, boundary);
-        if (owner != ServiceDecision.INCLUDE) {
+        if (owner == ServiceDecision.EXCLUDE || owner == ServiceDecision.DEFER) {
             return owner;
+        }
+        if (owner == ServiceDecision.FLOOR) {
+            // The floor membership image authenticates the canonical
+            // boundary-keyed leaf; the epoch-boundary derivation below needs
+            // pre-floor headers that need not be retained.
+            return ServiceDecision.FLOOR;
         }
         Sha256Hash canonical = ctx.ancestry.canonicalEpochBoundary(epoch,
                 ctx.cp.slotsPerEpoch());
@@ -2030,16 +2074,24 @@ public final class SnapshotStateCollector {
                 throw new FailClosedException("malformed leak owner_ key " + key);
             }
             ServiceDecision d = checkAncestry(ctx, boundary);
-            if (d != ServiceDecision.INCLUDE) {
-                return d;
+            if (d == ServiceDecision.EXCLUDE) {
+                return ServiceDecision.EXCLUDE;
             }
-            Long cl = ctx.ancestry.headerChainlength(boundary);
+            if (d == ServiceDecision.DEFER) {
+                return ServiceDecision.DEFER;
+            }
+            Long cl = ctx.ancestry.chainlengthForBlock(boundary);
+            if (cl != null && (cl < ctx.windowStart || cl > ctx.cp.chainlength())) {
+                return ServiceDecision.EXCLUDE;
+            }
+            if (d == ServiceDecision.FLOOR) {
+                // At/below-floor boundary: floor membership validates the exact
+                // canonical owner_ leaf; no pre-floor ancestry walk is used.
+                return ServiceDecision.FLOOR;
+            }
             if (cl == null) {
                 ctx.noteDefer("leak-owner-header-missing");
                 return ServiceDecision.DEFER;
-            }
-            if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
-                return ServiceDecision.EXCLUDE;
             }
             long epoch = parseLeakEpochValue(value, "leak-owner", ctx);
             if (epoch == Long.MIN_VALUE) {
@@ -2085,16 +2137,21 @@ public final class SnapshotStateCollector {
                 throw new FailClosedException("negative leakburn_ index " + key);
             }
             ServiceDecision d = checkAncestry(ctx, block);
-            if (d != ServiceDecision.INCLUDE) {
+            if (d == ServiceDecision.EXCLUDE || d == ServiceDecision.DEFER) {
                 return d;
             }
-            Long cl = ctx.ancestry.headerChainlength(block);
+            Long cl = ctx.ancestry.chainlengthForBlock(block);
+            if (cl != null && (cl < ctx.windowStart || cl > ctx.cp.chainlength())) {
+                return ServiceDecision.EXCLUDE;
+            }
+            if (d == ServiceDecision.FLOOR) {
+                // At/below-floor burn block: floor membership validates the
+                // exact canonical leakburn_ leaf.
+                return ServiceDecision.FLOOR;
+            }
             if (cl == null) {
                 ctx.noteDefer("leakburn-header-missing");
                 return ServiceDecision.DEFER;
-            }
-            if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
-                return ServiceDecision.EXCLUDE;
             }
             ParsedLeakBurn leakBurn = parseLeakBurnValue(value);
             if (leakBurn == null) {
@@ -2181,6 +2238,33 @@ public final class SnapshotStateCollector {
         if (!SnapshotSelector.inEpochWindow(epoch, ctx.cp.epoch())) {
             return ServiceDecision.EXCLUDE;
         }
+        // Resolve an explicit boundary/freeze owner before canonical leak
+        // derivation: a verified-floor baseline reference is authenticated by
+        // the floor membership image (R21) instead of deferring on a pre-floor
+        // ancestry walk.
+        Sha256Hash floorReference = null;
+        if (epochPrefix.equals("leakb_")) {
+            if (value == null || value.length != 32) {
+                throw new FailClosedException("malformed leakb_ boundary value for " + key);
+            }
+            floorReference = hashFromBytes(value);
+        } else if (epochPrefix.equals("base_") || epochPrefix.equals("baseupto_")) {
+            floorReference = parseHashHex(suffix);
+        } else if (epochPrefix.equals("fstate_") && !"-".equals(suffix)) {
+            floorReference = parseHashHex(suffix);
+        }
+        if (floorReference != null) {
+            ServiceDecision referenceDecision = checkAncestry(ctx, floorReference);
+            if (referenceDecision == ServiceDecision.EXCLUDE) {
+                return ServiceDecision.EXCLUDE;
+            }
+            if (referenceDecision == ServiceDecision.DEFER) {
+                return ServiceDecision.DEFER;
+            }
+            if (referenceDecision == ServiceDecision.FLOOR) {
+                return ServiceDecision.FLOOR;
+            }
+        }
         // Membership refinement: an epoch-keyed leak row can only exist at C
         // after that epoch's canonical leak boundary has been crossed on
         // ancestry(C). A future/uncrossed epoch is deterministically absent.
@@ -2210,6 +2294,9 @@ public final class SnapshotStateCollector {
             if (d == ServiceDecision.DEFER) {
                 return ServiceDecision.DEFER;
             }
+            if (d == ServiceDecision.FLOOR) {
+                return ServiceDecision.FLOOR;
+            }
             ServiceDecision boundaryResult = leakBoundaryCheck(ctx, epoch, boundary, "leakb");
             if (boundaryResult != null) {
                 return boundaryResult;
@@ -2236,6 +2323,9 @@ public final class SnapshotStateCollector {
             if (d == ServiceDecision.DEFER) {
                 return ServiceDecision.DEFER;
             }
+            if (d == ServiceDecision.FLOOR) {
+                return ServiceDecision.FLOOR;
+            }
         }
         if (epochPrefix.equals("fstate_")) {
             if (!"-".equals(suffix)) {
@@ -2246,6 +2336,9 @@ public final class SnapshotStateCollector {
                 }
                 if (d == ServiceDecision.DEFER) {
                     return ServiceDecision.DEFER;
+                }
+                if (d == ServiceDecision.FLOOR) {
+                    return ServiceDecision.FLOOR;
                 }
             }
         }
@@ -2670,9 +2763,18 @@ public final class SnapshotStateCollector {
         return true;
     }
 
-    private static Set<Long> collectWithdrawReleaseEpochs(Context ctx, CoverageEntry service,
-            List<PosRow> rows) {
-        Set<Long> epochs = new HashSet<>();
+    private record WithdrawReleaseEpochs(Set<Long> onAncestry, Set<Long> floorBaseline,
+            Set<Long> deferred) {
+        static WithdrawReleaseEpochs empty() {
+            return new WithdrawReleaseEpochs(Set.of(), Set.of(), Set.of());
+        }
+    }
+
+    private static WithdrawReleaseEpochs collectWithdrawReleaseEpochs(Context ctx,
+            CoverageEntry service, List<PosRow> rows) {
+        Set<Long> onAncestry = new HashSet<>();
+        Set<Long> floorBaseline = new HashSet<>();
+        Set<Long> deferred = new HashSet<>();
         for (PosRow row : rows) {
             String key = row.key;
             if (!key.startsWith("relb_")) {
@@ -2696,14 +2798,20 @@ public final class SnapshotStateCollector {
             if (!SnapshotSelector.inEpochWindow(epoch, ctx.cp.epoch())) {
                 continue;
             }
-            if (ctx.ancestry.ownerDecision(beacon) == OwnerDecision.ON_ANCESTRY) {
-                epochs.add(epoch);
+            switch (ctx.ancestry.ownerDecision(beacon)) {
+                case ON_ANCESTRY -> onAncestry.add(epoch);
+                case FLOOR_BASELINE -> floorBaseline.add(epoch);
+                case DEFER -> deferred.add(epoch);
+                case NOT_ON_ANCESTRY -> {
+                    // A release marker for an off-ancestry beacon is not canonical.
+                }
             }
         }
-        return epochs;
+        return new WithdrawReleaseEpochs(onAncestry, floorBaseline, deferred);
     }
 
-    private static RowDecision withdrawRowDecision(Context ctx, String key, Set<Long> relbEpochs) {
+    private static RowDecision withdrawRowDecision(Context ctx, String key,
+            WithdrawReleaseEpochs releaseEpochs) {
         if (key.equals("cursor")) {
             return RowDecision.EXCLUDE; // Node-local legacy cursor
         }
@@ -2717,7 +2825,18 @@ public final class SnapshotStateCollector {
             if (!SnapshotSelector.inEpochWindow(epoch, ctx.cp.epoch())) {
                 return RowDecision.EXCLUDE;
             }
-            return relbEpochs.contains(epoch) ? RowDecision.INCLUDE : RowDecision.EXCLUDE;
+            if (releaseEpochs.onAncestry().contains(epoch)) {
+                // Release marker on retained ancestry above the floor: proven
+                // post-floor transition.
+                return RowDecision.INCLUDE;
+            }
+            if (releaseEpochs.floorBaseline().contains(epoch)) {
+                return RowDecision.FLOOR;
+            }
+            if (releaseEpochs.deferred().contains(epoch)) {
+                return RowDecision.DEFER;
+            }
+            return RowDecision.EXCLUDE;
         }
         if (key.startsWith("relb_") || key.startsWith("wep_")) {
             String prefix = key.startsWith("relb_") ? "relb_" : "wep_";
@@ -2775,17 +2894,20 @@ public final class SnapshotStateCollector {
                 throw new FailClosedException("malformed withdraw bondrel_ key " + key);
             }
             ServiceDecision d = checkAncestry(ctx, block);
-            if (d != ServiceDecision.INCLUDE) {
+            if (d == ServiceDecision.EXCLUDE || d == ServiceDecision.DEFER) {
                 return toRowDecision(d);
             }
-            Long cl = ctx.ancestry.headerChainlength(block);
-            if (cl == null) {
-                return RowDecision.DEFER;
+            Long cl = ctx.ancestry.chainlengthForBlock(block);
+            if (cl != null) {
+                if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
+                    return RowDecision.EXCLUDE;
+                }
+                return toRowDecision(d);
             }
-            if (cl < ctx.windowStart || cl > ctx.cp.chainlength()) {
-                return RowDecision.EXCLUDE;
+            if (d == ServiceDecision.FLOOR) {
+                return RowDecision.FLOOR;
             }
-            return RowDecision.INCLUDE;
+            return RowDecision.DEFER;
         }
         throw new FailClosedException("unknown withdraw key " + key);
     }

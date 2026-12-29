@@ -2051,6 +2051,36 @@ class SnapshotStateCollectorCanonicalTest {
                 r.deferred().toString());
     }
 
+    @Test
+    void vaultFloorBaselinePostFloorReleaseIsIncludedAsTransition() throws Exception {
+        Fixture f = new Fixture();
+        Block peg = crosstangleBlock(f.params, f.genesis, false, "cid", null, 10L);
+        f.putBlock(peg, 4890L, -1L, true);
+        Block floorBeacon = f.beacon(f.genesis, f.genesis, 4990L, 39_990L, List.of());
+        Block release = crosstangleBlock(f.params, floorBeacon, true, "cid",
+                peg.getHash() + ":0", 4995L);
+        f.putBlock(release, 4995L, -1L, true);
+        f.prevReward.put(release.getHash(), floorBeacon.getHash());
+        Block c = f.beacon(release, release, 5000L, 40_000L,
+                List.of(release.getHash()));
+        f.recordConfirmed(c, List.of(release));
+        String utxo = h(141).toString();
+        StateTree.Leaf floorLeaf = vaultLeaf("cid", utxo, peg.getHash().toString(), false);
+        installFloor(f, "bridge", 4990L, 39_990L, floorBeacon, List.of(floorLeaf));
+
+        List<Row> rows = List.of(vaultRow("cid", utxo, peg.getHash().toString(), true));
+        SnapshotStateCollector.Result r = collector(f, List.of(),
+                table("vault", VAULT_KINDS, rows)).collect(c.getHash());
+        List<StateTree.Leaf> bridge = r.moduleLeaves().get("bridge");
+        assertTrue(hasLeaf(bridge, vaultLeaf("cid", utxo, peg.getHash().toString(), true)),
+                "above-floor VaultReleaseInfo is a post-floor transition; deferred="
+                        + r.deferred());
+        assertFalse(hasLeaf(bridge, floorLeaf),
+                "the floor baseline spent=false value must not replace the transition");
+        assertTrue(r.deferred().stream().noneMatch(d -> d.contains("vault")),
+                r.deferred().toString());
+    }
+
     // ---------------------------------------------------------------
     // stake_deposits lifecycle
     // ---------------------------------------------------------------

@@ -69,6 +69,9 @@ class SnapshotStateCollectorTest {
     }
 
     private static boolean hasLeaf(List<StateTree.Leaf> leaves, StateTree.Leaf expected) {
+        if (leaves == null) {
+            return false;
+        }
         for (StateTree.Leaf leaf : leaves) {
             if (Arrays.equals(leaf.keyMaterial(), expected.keyMaterial())
                     && Arrays.equals(leaf.valueBytes(), expected.valueBytes())) {
@@ -76,6 +79,12 @@ class SnapshotStateCollectorTest {
             }
         }
         return false;
+    }
+
+    private static StateTree.Leaf posLeaf(String service, String key, byte[] value) {
+        return StateRows.rowLeaf("pos_state:" + service,
+                List.of(c("key", StateRows.Kind.TEXT)), List.of(key),
+                List.of(c("value", StateRows.Kind.BYTES)), List.of((Object) value));
     }
 
     private static final class ConstantsHolder {
@@ -1418,6 +1427,182 @@ class SnapshotStateCollectorTest {
                 "unknown prev position must defer: " + result.deferred());
         assertEquals(List.of("deferred:txreward:state-at-c-deferred=1"),
                 result.deferred().stream().filter(d -> d.contains("txreward")).toList());
+    }
+
+    @Test
+    void floorBaselinePosStateServicesUseFloorMembershipNotDefer() throws Exception {
+        Sha256Hash c = h(200);
+        Sha256Hash above = h(201);
+        Sha256Hash floorHash = h(202);
+        Sha256Hash unknown = h(203);
+        Sha256Hash tx = h(204);
+        long floorCl = C_CL - 10;
+        StoreFixture sf = new StoreFixture();
+        sf.link(c, C_CL, above).slot(c, C_SLOT);
+        sf.link(above, C_CL - 5, floorHash).slot(above, C_SLOT - 2);
+        sf.link(floorHash, floorCl, null);
+        String fh = floorHash.toString();
+        String ah = above.toString();
+        String uh = unknown.toString();
+        String th = tx.toString();
+        long slotFloor = C_SLOT - 1;
+        long slotAbove = C_SLOT - 2;
+        long slotUnknown = C_SLOT - 3;
+        byte[] empty = new byte[0];
+        byte[] brFloorVal = new byte[] {1};
+        byte[] postxFloorVal = new byte[] {3};
+        byte[] bridgeFloorVal = new byte[] {6};
+
+        Map<String, List<StateTree.Leaf>> floorLeaves = Map.of(
+                "lookback", List.of(
+                        posLeaf("brfact", "b_" + fh, brFloorVal),
+                        posLeaf("slotmap", "beacon_" + slotFloor, floorHash.getBytes())),
+                "stake", List.of(
+                        posLeaf("postx", "x_" + fh, postxFloorVal),
+                        posLeaf("leak", "leakb_620", floorHash.getBytes()),
+                        posLeaf("leak", "owner_" + fh, "620".getBytes()),
+                        posLeaf("withdraw", "relb_" + fh + "_620", empty),
+                        posLeaf("withdraw", "rel_620", empty),
+                        posLeaf("withdraw", "wep_" + fh + "_620", empty),
+                        posLeaf("withdraw", "brel_aa:1:" + fh, empty),
+                        posLeaf("withdraw", "wrel_" + fh + "_aa", empty),
+                        posLeaf("withdraw", "bondrel_" + fh + "_" + th + "_0", empty)),
+                "bridge", List.of(
+                        posLeaf("bridge_confirm", "c|" + fh, bridgeFloorVal)));
+        installFloor(sf, floorCl, floorHash, floorLeaves);
+
+        FakeRowSource src = new FakeRowSource();
+        src.set(table("blocks", kinds(
+                "hash", StateRows.Kind.BYTES,
+                "prevblockhash", StateRows.Kind.BYTES,
+                "prevbranchblockhash", StateRows.Kind.BYTES,
+                "chainlength", StateRows.Kind.I64,
+                "slot", StateRows.Kind.I64,
+                "height", StateRows.Kind.I64,
+                "confirmingbeacon", StateRows.Kind.BYTES),
+                blocksRows(List.of(
+                        block(c, C_CL, "BLOCKTYPE_BEACON", C_SLOT),
+                        block(above, C_CL - 5, "BLOCKTYPE_BEACON", slotAbove)))));
+        Map<String, StateRows.Kind> posKinds = Map.of(
+                "service", StateRows.Kind.TEXT,
+                "key", StateRows.Kind.TEXT,
+                "value", StateRows.Kind.BYTES);
+        List<Row> posRows = List.of(
+                // brfact: floor baseline, above-floor transition, absent floor leaf
+                new Row(List.of("brfact", "b_" + fh), List.of(brFloorVal)),
+                new Row(List.of("brfact", "b_" + ah), List.of(new byte[] {2})),
+                new Row(List.of("brfact", "b_" + uh), List.of(new byte[] {9})),
+                // postx: floor baseline, above-floor marker, mixed floor+above owner
+                new Row(List.of("postx", "x_" + fh), List.of(postxFloorVal)),
+                new Row(List.of("postx", "x_" + ah), List.of(new byte[] {4})),
+                new Row(List.of("postx", "b_" + fh + "_" + ah), List.of(new byte[] {5})),
+                // leak: floor baseline boundary-keyed alias and leakb row
+                new Row(List.of("leak", "leakb_620"), List.of(floorHash.getBytes())),
+                new Row(List.of("leak", "owner_" + fh), List.of("620".getBytes())),
+                // slotmap: floor baseline, above-floor, absent floor leaf
+                new Row(List.of("slotmap", "beacon_" + slotFloor),
+                        List.of(floorHash.getBytes())),
+                new Row(List.of("slotmap", "beacon_" + slotAbove),
+                        List.of(above.getBytes())),
+                new Row(List.of("slotmap", "beacon_" + slotUnknown),
+                        List.of(unknown.getBytes())),
+                // bridge_confirm: floor baseline, above-floor, absent floor leaf
+                new Row(List.of("bridge_confirm", "c|" + fh),
+                        List.of(bridgeFloorVal)),
+                new Row(List.of("bridge_confirm", "cs|" + ah),
+                        List.of(new byte[] {7})),
+                new Row(List.of("bridge_confirm", "c|" + uh),
+                        List.of(new byte[] {10})),
+                // withdraw: floor-baseline release rows and above-floor transitions
+                new Row(List.of("withdraw", "relb_" + fh + "_620"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "rel_620"), List.of((Object) empty)),
+                new Row(List.of("withdraw", "wep_" + fh + "_620"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "brel_aa:1:" + fh),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "wrel_" + fh + "_aa"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "bondrel_" + fh + "_" + th + "_0"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "relb_" + ah + "_621"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "rel_621"), List.of((Object) empty)),
+                new Row(List.of("withdraw", "wep_" + ah + "_621"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "brel_aa:1:" + ah),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "wrel_" + ah + "_aa"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "bondrel_" + ah + "_" + th + "_0"),
+                        List.of((Object) empty)),
+                // absent floor leaves must be excluded, not deferred
+                new Row(List.of("withdraw", "relb_" + uh + "_622"),
+                        List.of((Object) empty)),
+                new Row(List.of("withdraw", "rel_622"), List.of((Object) empty)));
+        src.set(table("pos_state", posKinds, posRows));
+
+        SnapshotStateCollector collector = new SnapshotStateCollector(sf.store, src, params());
+        SnapshotStateCollector.Result result = collector.collect(c);
+
+        assertTrue(result.deferred().stream().noneMatch(d ->
+                        d.contains("pos_state:brfact")
+                                || d.contains("pos_state:postx")
+                                || d.contains("pos_state:slotmap")
+                                || d.contains("pos_state:bridge_confirm")
+                                || d.contains("pos_state:withdraw")
+                                || d.contains("pos_state:leak")),
+                "floor-baseline and above-floor services must not defer: "
+                        + result.deferred());
+        List<StateTree.Leaf> lookback = result.moduleLeaves().get("lookback");
+        assertTrue(hasLeaf(lookback, posLeaf("brfact", "b_" + fh, brFloorVal)),
+                "floor baseline brfact leaf");
+        assertTrue(hasLeaf(lookback, posLeaf("brfact", "b_" + ah, new byte[] {2})),
+                "above-floor brfact leaf");
+        assertFalse(hasLeaf(lookback, posLeaf("brfact", "b_" + uh, new byte[] {9})),
+                "absent floor brfact leaf must be excluded");
+        assertTrue(hasLeaf(lookback, posLeaf("slotmap", "beacon_" + slotFloor,
+                floorHash.getBytes())), "floor baseline slotmap leaf");
+        assertTrue(hasLeaf(lookback, posLeaf("slotmap", "beacon_" + slotAbove,
+                above.getBytes())), "above-floor slotmap leaf");
+        assertFalse(hasLeaf(lookback, posLeaf("slotmap", "beacon_" + slotUnknown,
+                unknown.getBytes())), "absent floor slotmap leaf must be excluded");
+
+        List<StateTree.Leaf> stake = result.moduleLeaves().get("stake");
+        assertTrue(hasLeaf(stake, posLeaf("postx", "x_" + fh, postxFloorVal)),
+                "floor baseline postx leaf");
+        assertTrue(hasLeaf(stake, posLeaf("postx", "x_" + ah, new byte[] {4})),
+                "above-floor postx leaf");
+        assertTrue(hasLeaf(stake, posLeaf("postx", "b_" + fh + "_" + ah,
+                new byte[] {5})), "post-floor transition postx leaf");
+        assertTrue(hasLeaf(stake, posLeaf("leak", "leakb_620",
+                floorHash.getBytes())), "floor baseline leakb leaf");
+        assertTrue(hasLeaf(stake, posLeaf("leak", "owner_" + fh,
+                "620".getBytes())), "floor baseline leak owner leaf");
+        for (String key : List.of("relb_" + fh + "_620", "rel_620",
+                "wep_" + fh + "_620", "brel_aa:1:" + fh, "wrel_" + fh + "_aa",
+                "bondrel_" + fh + "_" + th + "_0")) {
+            assertTrue(hasLeaf(stake, posLeaf("withdraw", key, empty)),
+                    "floor baseline withdraw leaf " + key);
+        }
+        for (String key : List.of("relb_" + ah + "_621", "rel_621",
+                "wep_" + ah + "_621", "brel_aa:1:" + ah, "wrel_" + ah + "_aa",
+                "bondrel_" + ah + "_" + th + "_0")) {
+            assertTrue(hasLeaf(stake, posLeaf("withdraw", key, empty)),
+                    "above-floor withdraw leaf " + key);
+        }
+        assertFalse(hasLeaf(stake, posLeaf("withdraw", "relb_" + uh + "_622", empty)),
+                "absent floor relb leaf must be excluded");
+        assertFalse(hasLeaf(stake, posLeaf("withdraw", "rel_622", empty)),
+                "absent floor rel leaf must be excluded");
+
+        List<StateTree.Leaf> bridge = result.moduleLeaves().get("bridge");
+        assertTrue(hasLeaf(bridge, posLeaf("bridge_confirm", "c|" + fh,
+                bridgeFloorVal)), "floor baseline bridge_confirm leaf");
+        assertTrue(hasLeaf(bridge, posLeaf("bridge_confirm", "cs|" + ah,
+                new byte[] {7})), "above-floor bridge_confirm leaf");
+        assertFalse(hasLeaf(bridge, posLeaf("bridge_confirm", "c|" + uh,
+                new byte[] {10})), "absent floor bridge_confirm leaf must be excluded");
     }
 
     @Test
