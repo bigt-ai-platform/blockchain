@@ -888,6 +888,41 @@ performed.
   0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS; log
   `logs/mvn-verify-final21.log`, `mvn-verify.exit`).
 
+### Follow-up: consecutive above-floor leak epoch replay (commit `44780fb6b`)
+
+- **Consecutive above-floor inactivity-leak epochs (High):**
+  `CasperService.canonicalLeakDelta` now replays each leak epoch from the
+  canonical epoch basis `pre` (the chain-derived active weight at the leak
+  boundary) instead of clamping `applied` against the mutable C-tip
+  `stake_deposits` row. With several consecutive above-floor leak epochs, the
+  old C-tip clamp reduced earlier epochs' recorded `applied` to the final
+  post-leak amount, so `SnapshotStateCollector.resolveAboveFloorLeaks`
+  under-counted and reconstructed `stored - topUps + leakApplied` above the
+  verified floor leaf, deferring the stake row and the pre-floor
+  slashout/`posslash` references. Canonical leak bond replay also excludes
+  replacement bonds minted by the current or a later leak boundary, so each
+  epoch's burn list, bonded total and minted replacement reflect the bond set
+  that existed when that leak applied.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `consecutiveAboveFloorLeakEpochsAuthenticateFloorBaselineAndMatchFullNode`,
+  covering three consecutive above-floor leak epochs (32 slots, delays 5/6/7)
+  with and without an above-floor top-up and with and without an above-floor
+  slash/`posslash` branch row. It asserts each epoch's historical
+  `applied`/`minted` delta and single prior-bond burn, no deferral on either
+  node, and identical `stake_deposits`/`slashout`/`posslash` leaves between
+  the full and floor collectors.
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` (38 tests, 0
+  failures), the combined snapshot/collector/import/sync/parity plus leak
+  replay DB suite (156 tests across 17 classes, 0 failures, including
+  `SnapshotStateCollectorDbTest` 2, `SnapshotSyncDbTest` 3,
+  `SnapshotCommitmentDbTest` 3, `SnapshotStateRootParityDbTest`, and
+  `InactivityLeakReplayTest`/`LeakDeferralOrderTest`/`LeakTopUpSlashTest`),
+  `mvn -q -DskipTests package` (exit 0), `helper/check-layer-deps.sh`
+  (`layer-dependency guard: OK`) and full `mvn -B verify` on committed tree
+  `44780fb6b` (exit 0, `BUILD SUCCESS`, 35:32 min, 3508 tests, 0 failures,
+  0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS; log
+  `logs/mvn-verify-final22.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -1000,6 +1035,11 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (above-floor inactivity-leak floor-baseline follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (above-floor inactivity-leak floor-baseline follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `02384b345`, above-floor inactivity-leak floor-baseline follow-up) | exit 0, `BUILD SUCCESS`, 35:27 min, 3507 tests, 0 failures, 0 errors, 26 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final21.log`) |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotStateCollectorCanonicalTest -Dsurefire.failIfNoSpecifiedTests=false test` (consecutive above-floor leak epoch replay follow-up) | exit 0, 38 tests, 0 failures |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest,AncestryFoldTest,AncestryFoldReleaseFinalityTest,SnapshotCommitmentDbTest,InactivityLeakReplayTest,LeakDeferralOrderTest,LeakTopUpSlashTest' -Dsurefire.failIfNoSpecifiedTests=false` (consecutive above-floor leak epoch replay follow-up) | exit 0, 156 tests across 17 classes, 0 failures, including real-PostgreSQL collector/sync/commitment/parity DB tests and leak replay tests |
+| `mvn -q -DskipTests package` (consecutive above-floor leak epoch replay follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (consecutive above-floor leak epoch replay follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `44780fb6b`, consecutive above-floor leak epoch replay follow-up) | exit 0, `BUILD SUCCESS`, 35:32 min, 3508 tests, 0 failures, 0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final22.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
