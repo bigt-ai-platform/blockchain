@@ -2,9 +2,12 @@ package net.bigtai.server.service;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,11 +20,14 @@ import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PreDestroy;
 
+import net.bigtai.core.TXReward;
+import net.bigtai.core.UtilGeneseBlock;
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.params.NetworkParameters;
 import net.bigtai.server.service.SnapshotRuntimeCoordinator.RecoveryBinding;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
+import net.bigtai.state.TrustAnchorCodec;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.KafkaFloorOffsetMarker;
 import net.bigtai.store.KafkaFloorOffsetTracker;
@@ -29,6 +35,7 @@ import net.bigtai.store.PostgreSQLFullBlockStore;
 import net.bigtai.store.PostgreSQLSnapshotImportStore;
 import net.bigtai.store.SnapfloorCoreJournal;
 import net.bigtai.store.SnapfloorState;
+import net.bigtai.store.SnapshotComputation;
 import net.bigtai.store.SnapshotImportCoordinator;
 import net.bigtai.store.SnapshotImportStore;
 import net.bigtai.store.SnapshotRootCache;
@@ -184,9 +191,11 @@ public class SnapshotRuntimeBootstrap {
             KafkaFloorOffsetMarker.OffsetResolver resolver = activeOffsetResolver();
             SnapfloorCoreJournal journalWriter = new SnapfloorCoreJournal(coreStore, resolver);
             long slotsPerEpoch = snapshotSlotsPerEpoch(coreStore);
+            SnapshotImportCoordinator.ChainExpectation expectation =
+                    resolveChainExpectation(coreStore, slotsPerEpoch);
             SnapshotImportCoordinator coordinator =
                     new SnapshotImportCoordinator(journalWriter, stores, false, null,
-                            slotsPerEpoch);
+                            slotsPerEpoch, expectation);
             // Attach before recovery so the runtime service constructs its
             // coordinator with this import coordinator and shared readiness.
             runtimeService.attach(coordinator, null, null, null);
@@ -268,6 +277,103 @@ public class SnapshotRuntimeBootstrap {
             return params.getSlotsPerEpoch();
         }
         return net.bigtai.state.SnapshotConstants.SLOTS_PER_EPOCH;
+    }
+
+    /**
+     * Builds the trusted local chain expectation for import-journal recovery
+     * from the store's own chain parameters/genesis and the operator-pinned
+     * trust anchor, when both are available. Absent or incomplete local
+     * identity means no expectation; COMMITTED recovery then fails closed
+     * instead of verifying a floor against its own identity.
+     */
+    private SnapshotImportCoordinator.ChainExpectation resolveChainExpectation(
+            BlockStoreInterface coreStore, long slotsPerEpoch) {
+        NetworkParameters params;
+        try {
+            params = coreStore.getParams();
+        } catch (RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: chain parameters are unreadable: {}",
+                    e.toString());
+            return null;
+        }
+        if (params == null || params.getChainId() == null) {
+            return null;
+        }
+        byte[] genesisHash = resolveGenesisHash(coreStore, params);
+        if (genesisHash == null || genesisHash.length != 32) {
+            return null;
+        }
+        TrustAnchorCodec.TrustAnchor anchor = loadConfiguredTrustAnchor();
+        if (anchor == null) {
+            return null;
+        }
+        try {
+            return new SnapshotImportCoordinator.ChainExpectation(
+                    SnapshotComputation.defaultCoverage().schemaVersion(),
+                    params.getSnapshotRuleVersion(), params.consensusDigest(),
+                    params.getChainId(), 0L, genesisHash, slotsPerEpoch,
+                    anchor.checkpointHash(), anchor.checkpointChainlength(),
+                    anchor.checkpointSlot(), anchor.checkpointEpoch());
+        } catch (RuntimeException e) {
+            log.warn("snapshot runtime bootstrap: chain expectation is unavailable: {}",
+                    e.toString());
+            return null;
+        }
+    }
+
+    private static byte[] resolveGenesisHash(BlockStoreInterface store, NetworkParameters params) {
+        try {
+            TXReward genesisReward = store.getRewardConfirmedAtHeight(0);
+            if (genesisReward != null && genesisReward.getBlockHash() != null) {
+                return genesisReward.getBlockHash().getBytes();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        if (params == null) {
+            return null;
+        }
+        try {
+            return UtilGeneseBlock.createGenesis(params).getHash().getBytes();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private TrustAnchorCodec.TrustAnchor loadConfiguredTrustAnchor() {
+        if (settings == null || settings.getServing() == null) {
+            return null;
+        }
+        SnapshotRuntimeSettings.Serving serving = settings.getServing();
+        String inline = serving.getTrustAnchorBase64();
+        String path = serving.getTrustAnchorPath();
+        boolean hasInline = inline != null && !inline.isBlank();
+        boolean hasPath = path != null && !path.isBlank();
+        if (!hasInline && !hasPath) {
+            return null;
+        }
+        if (hasInline && hasPath) {
+            log.warn("snapshot runtime bootstrap: ambiguous trust anchor configuration");
+            return null;
+        }
+        try {
+            byte[] bytes = hasInline
+                    ? Base64.getDecoder().decode(inline)
+                    : Files.readAllBytes(Path.of(path));
+            if (bytes.length == 0 || bytes.length > SnapshotServingCredentials.MAX_TRUST_ANCHOR_BYTES) {
+                log.warn("snapshot runtime bootstrap: trust anchor size out of range");
+                return null;
+            }
+            TrustAnchorCodec.TrustAnchor anchor = TrustAnchorCodec.TrustAnchor.decode(bytes);
+            if (!Arrays.equals(anchor.encode(), bytes)) {
+                log.warn("snapshot runtime bootstrap: trust anchor bytes are not canonical");
+                return null;
+            }
+            return anchor;
+        } catch (Exception e) {
+            log.warn("snapshot runtime bootstrap: trust anchor is unreadable: {}", e.toString());
+            return null;
+        }
     }
 
     private KafkaFloorOffsetMarker.OffsetResolver activeOffsetResolver() {

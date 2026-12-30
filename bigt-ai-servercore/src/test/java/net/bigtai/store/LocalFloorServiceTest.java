@@ -93,13 +93,31 @@ class LocalFloorServiceTest {
         List<StateTree.Leaf> lookback = new ArrayList<>();
         // Authenticated lookback entries: the finality singleton, the
         // checkpoint-epoch ckpt binding and the windowed floorterm rows.
-        lookback.add(new LookbackCodec.FinalityEntry(highestFinalized, h(6), true).toLeaf());
+        byte[] finalizedHash = highestFinalized >= 0L ? h(6) : new byte[32];
+        lookback.add(new LookbackCodec.FinalityEntry(highestFinalized, finalizedHash, true)
+                .toLeaf());
         // The authenticated ckpt entry binds the epoch boundary: the checkpoint
         // itself at an exact boundary, otherwise the ancestor at epoch * SLOTS.
         long boundaryChainlength = Math.min(chainlength, epoch * SLOTS);
         byte[] boundaryHash = boundaryChainlength == chainlength ? checkpointHash : h(9);
+        boolean ckptFinalized = epoch == 0L
+                || (highestFinalized >= 0L && epoch <= highestFinalized);
         lookback.add(new LookbackCodec.CkptEntry(epoch, boundaryHash, boundaryChainlength, true,
-                false).toLeaf());
+                ckptFinalized).toLeaf());
+        long checkpointSourceEpoch = highestFinalized >= 0L && highestFinalized < epoch
+                ? highestFinalized : -1L;
+        lookback.add(new LookbackCodec.JustEntry(epoch, checkpointSourceEpoch,
+                checkpointSourceEpoch >= 0L ? finalizedHash : new byte[32], epoch,
+                boundaryHash, true).toLeaf());
+        if (highestFinalized >= 0L) {
+            long finalizedBoundaryCl = Math.min(chainlength, highestFinalized * SLOTS);
+            lookback.add(new LookbackCodec.CkptEntry(highestFinalized, finalizedHash,
+                    finalizedBoundaryCl, true, true).toLeaf());
+            long finalizedSourceEpoch = highestFinalized > 0L ? highestFinalized - 1L : -1L;
+            lookback.add(new LookbackCodec.JustEntry(highestFinalized, finalizedSourceEpoch,
+                    finalizedSourceEpoch >= 0L ? h(10) : new byte[32], highestFinalized,
+                    finalizedHash, true).toLeaf());
+        }
         lookback.add(new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf());
         modules.put("lookback", lookback);
 

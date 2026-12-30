@@ -424,6 +424,24 @@ public final class SnapshotSyncService {
         return List.copyOf(anchorValidatorEntries(anchor));
     }
 
+    /**
+     * Trusted local chain expectation derived from this node's configured
+     * chain identity and the operator-pinned anchor. The import coordinator
+     * verifies the imported floor against this expectation instead of an
+     * identity copied from the floor itself.
+     */
+    private SnapshotImportCoordinator.ChainExpectation chainExpectation() {
+        TrustAnchorCodec.TrustAnchor anchor = config.pinnedAnchor;
+        if (anchor == null) {
+            throw new IllegalStateException("pinned anchor is required for chain expectation");
+        }
+        return new SnapshotImportCoordinator.ChainExpectation(config.schemaVersion,
+                config.ruleVersion, config.parametersDigest, config.chainId, config.eraId,
+                config.genesisHash, config.slotsPerEpoch, anchor.checkpointHash(),
+                anchor.checkpointChainlength(), anchor.checkpointSlot(),
+                anchor.checkpointEpoch());
+    }
+
     // ------------------------------------------------------------------
     // Main sync flow
     // ------------------------------------------------------------------
@@ -491,7 +509,7 @@ public final class SnapshotSyncService {
                         bundle.anchor(), bundle.terminator(),
                         bundle.expectedHighestFinalizedEpoch(),
                         bundle.expectedFinalityComplete(), staged,
-                        bundle.lookbackEvidence());
+                        bundle.lookbackEvidence(), chainExpectation());
         coordinator.importSnapshot(request, config.slotsPerEpoch);
 
         // Post-import: no PREPARED/COMMITTED journal may remain and the floor
@@ -501,7 +519,7 @@ public final class SnapshotSyncService {
         try {
             SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(),
                     bundle.membershipImages(), bundle.anchor(), bundle.terminator(),
-                    bundle.identity(), bundle.expectedHighestFinalizedEpoch(),
+                    chainExpectation().identity(), bundle.expectedHighestFinalizedEpoch(),
                     bundle.expectedFinalityComplete(), bundle.lookbackEvidence());
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new Refusal("post-import floor/terminator verification failed: "

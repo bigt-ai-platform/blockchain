@@ -59,11 +59,30 @@ class SnapshotFloorTerminatorDerivationTest {
         List<StateTree.Leaf> lookback = new ArrayList<>();
         // Authenticated lookback evidence bound to this checkpoint: the
         // finality singleton and the checkpoint-epoch ckpt entry.
-        lookback.add(new LookbackCodec.FinalityEntry(highestFinalizedEpoch, h(12), true).toLeaf());
+        byte[] finalizedHash = highestFinalizedEpoch >= 0L ? h(12) : new byte[32];
+        lookback.add(new LookbackCodec.FinalityEntry(highestFinalizedEpoch, finalizedHash, true)
+                .toLeaf());
         long ckptBoundaryChainlength = Math.min(chainlength, epoch * SLOTS);
         byte[] ckptBoundaryHash = ckptBoundaryChainlength == chainlength ? h(4) : h(13);
+        boolean ckptFinalized = epoch == 0L
+                || (highestFinalizedEpoch >= 0L && epoch <= highestFinalizedEpoch);
         lookback.add(new LookbackCodec.CkptEntry(epoch, ckptBoundaryHash, ckptBoundaryChainlength,
-                true, epoch <= highestFinalizedEpoch).toLeaf());
+                true, ckptFinalized).toLeaf());
+        long checkpointSourceEpoch = highestFinalizedEpoch >= 0L && highestFinalizedEpoch < epoch
+                ? highestFinalizedEpoch : -1L;
+        lookback.add(new LookbackCodec.JustEntry(epoch, checkpointSourceEpoch,
+                checkpointSourceEpoch >= 0L ? finalizedHash : new byte[32], epoch,
+                ckptBoundaryHash, true).toLeaf());
+        if (highestFinalizedEpoch >= 0L) {
+            long finalizedBoundaryCl = Math.min(chainlength, highestFinalizedEpoch * SLOTS);
+            lookback.add(new LookbackCodec.CkptEntry(highestFinalizedEpoch, finalizedHash,
+                    finalizedBoundaryCl, true, true).toLeaf());
+            long finalizedSourceEpoch = highestFinalizedEpoch > 0L
+                    ? highestFinalizedEpoch - 1L : -1L;
+            lookback.add(new LookbackCodec.JustEntry(highestFinalizedEpoch, finalizedSourceEpoch,
+                    finalizedSourceEpoch >= 0L ? h(14) : new byte[32], highestFinalizedEpoch,
+                    finalizedHash, true).toLeaf());
+        }
         List<FloorTerminator.BeaconRow> beaconRows =
                 List.of(new FloorTerminator.BeaconRow(h(4), chainlength, epoch, true));
         List<FloorTerminator.EventRow> eventRows = List.of(new FloorTerminator.EventRow(

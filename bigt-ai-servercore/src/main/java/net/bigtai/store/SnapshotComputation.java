@@ -181,7 +181,7 @@ public final class SnapshotComputation {
         LookbackStateBuilder.Result lookback = LookbackStateBuilder.build(store, params, checkpoint,
                 cp.chainlength(), cp.slot(), cp.epoch(), witness);
         ValidatorModuleBuilder.Result validator = ValidatorModuleBuilder.build(store, params,
-                checkpoint, cp.chainlength(), cp.epoch());
+                checkpoint, cp.chainlength(), cp.epoch(), witness);
 
         Map<String, List<StateTree.Leaf>> merged = new TreeMap<>();
         for (Map.Entry<String, List<StateTree.Leaf>> e : collected.moduleLeaves().entrySet()) {

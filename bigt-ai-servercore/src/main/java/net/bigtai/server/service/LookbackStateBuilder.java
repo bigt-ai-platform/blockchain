@@ -215,6 +215,20 @@ public final class LookbackStateBuilder {
                 windowBoundaries.put(epoch, boundary);
             }
         }
+        // The floor verifier binds finality.highestFinalizedCheckpointHash to
+        // the authenticated ckpt/just entries for the highest finalized epoch,
+        // so that boundary entry must exist even when finality lagged behind
+        // the lookback window.
+        if (highestFinalizedEpoch >= 0L
+                && !windowBoundaries.containsKey(highestFinalizedEpoch)) {
+            Boundary boundary = boundaries.forEpoch(highestFinalizedEpoch);
+            if (boundary == null) {
+                throw new TransientCheckException(
+                        "lookback finalized checkpoint boundary is unavailable at epoch "
+                                + highestFinalizedEpoch + " for " + checkpoint);
+            }
+            windowBoundaries.put(highestFinalizedEpoch, boundary);
+        }
 
         List<CkptEntry> ckptEntries = new ArrayList<>();
         List<JustEntry> justEntries = new ArrayList<>();

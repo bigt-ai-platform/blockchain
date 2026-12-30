@@ -199,9 +199,18 @@ class ValidatorModuleBuilderTest {
         store.activeByEpoch = Map.of(
                 2L, List.of(record(1, 1_000_000L)),
                 3L, List.of(record(1, 1_000_000L), record(2, 2_000_000L)));
+        // A reward-ancestry witness at chainlength 25 whose parent is the
+        // checkpoint at chainlength 23 proves the missed epoch-3 boundary at
+        // chainlength 24.
+        Map<Sha256Hash, Long> chainlengthByHash = new HashMap<>();
+        store.putFact(checkpoint, 23L, null, chainlengthByHash);
+        Sha256Hash witnessHash = Sha256Hash.of("validator-witness-25".getBytes());
+        store.putFact(witnessHash, 25L, checkpoint, chainlengthByHash);
+        net.bigtai.state.SnapshotSelector.Witness witness =
+                new net.bigtai.state.SnapshotSelector.Witness(witnessHash.getBytes(), 25L);
 
         ValidatorModuleBuilder.Result logical = ValidatorModuleBuilder.build(store.proxy(),
-                params, checkpoint, 23L, 3L);
+                params, checkpoint, 23L, 3L, witness);
         ValidatorModuleBuilder.Result derived = ValidatorModuleBuilder.build(store.proxy(),
                 params, checkpoint, 23L);
 
@@ -221,6 +230,24 @@ class ValidatorModuleBuilderTest {
         assertArrayEquals(ValidatorModuleBuilder.fromStakeRecords(seated).validatorRoot(),
                 logical.validatorRoot(),
                 "validator entries must equal seatValidatorsForEpoch(logicalEpoch, ...)");
+
+        // A missed-slot claim without a witness is refused.
+        assertThrows(TransientCheckException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 23L, 3L, null));
+        // A forged self-witness claiming a chainlength above the boundary is refused.
+        assertThrows(TransientCheckException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 23L, 3L,
+                new net.bigtai.state.SnapshotSelector.Witness(checkpoint.getBytes(), 25L)));
+        // A witness above the boundary whose canonical walk lands on a different
+        // block is refused.
+        Sha256Hash other = Sha256Hash.of("other-boundary-23".getBytes());
+        Map<Sha256Hash, Long> otherChain = new HashMap<>();
+        store.putFact(other, 23L, null, otherChain);
+        Sha256Hash wrongWitness = Sha256Hash.of("wrong-witness-25".getBytes());
+        store.putFact(wrongWitness, 25L, other, otherChain);
+        assertThrows(TransientCheckException.class, () -> ValidatorModuleBuilder.build(
+                store.proxy(), params, checkpoint, 23L, 3L,
+                new net.bigtai.state.SnapshotSelector.Witness(wrongWitness.getBytes(), 25L)));
 
         // A logical epoch beyond derived + 1 is refused.
         assertThrows(MalformedEncodingException.class, () -> ValidatorModuleBuilder.build(
@@ -242,6 +269,8 @@ class ValidatorModuleBuilderTest {
         final List<ActiveRead> ancestryReads = new ArrayList<>();
         boolean failOnActiveRead;
         Map<Long, List<StakeRecord>> activeByEpoch = Map.of();
+        final Map<String, byte[]> pos = new HashMap<>();
+        final Map<Sha256Hash, Long> chainlengthByHash = new HashMap<>();
 
         List<StakeRecord> activeAt(long epoch) {
             List<StakeRecord> byEpoch = activeByEpoch.get(epoch);
@@ -256,6 +285,16 @@ class ValidatorModuleBuilderTest {
         BlockStoreInterface proxy() {
             return (BlockStoreInterface) Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[] { BlockStoreInterface.class }, this);
+        }
+
+        void putFact(Sha256Hash hash, long chainlength, Sha256Hash prev,
+                Map<Sha256Hash, Long> chain) {
+            chain.put(hash, chainlength);
+            chainlengthByHash.put(hash, chainlength);
+            String body = "C|1\nR|" + chainlength + "|0|"
+                    + (prev == null ? "-" : prev.toString()) + "\n";
+            pos.put("brfact/" + BranchFacts.key(hash),
+                    body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
 
         @Override
@@ -285,7 +324,9 @@ class ValidatorModuleBuilderTest {
                 case "getBlockType":
                     return null;
                 case "getPosState":
-                    return null;
+                    return pos.get(args[0] + "/" + args[1]);
+                case "getRewardChainLength":
+                    return chainlengthByHash.getOrDefault(args[0], -1L);
                 case "getPosStateKeysByServicePrefix":
                     return new java.util.HashSet<>();
                 case "getPosStateByServicePrefix":

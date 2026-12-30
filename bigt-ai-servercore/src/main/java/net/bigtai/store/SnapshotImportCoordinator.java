@@ -113,6 +113,86 @@ public final class SnapshotImportCoordinator {
     }
 
     /**
+     * Trusted local chain expectation for a snapshot import or recovery: the
+     * chain identity/schema/rule/parameters the node expects plus the
+     * operator-pinned anchor checkpoint the snapshot must equal. A floor
+     * verified only against an identity copied from itself proves nothing;
+     * callers must supply this expectation explicitly and snapshot
+     * import/recovery fail closed without one.
+     */
+    public record ChainExpectation(int schemaVersion, int ruleVersion,
+            byte[] parametersDigest, String chainId, long eraId, byte[] genesisHash,
+            long slotsPerEpoch, byte[] pinnedCheckpointHash, long pinnedCheckpointChainlength,
+            long pinnedCheckpointSlot, long pinnedCheckpointEpoch) {
+        public ChainExpectation {
+            if (parametersDigest == null || parametersDigest.length != 32) {
+                throw new IllegalArgumentException("parametersDigest must be 32 bytes");
+            }
+            if (genesisHash == null || genesisHash.length != 32) {
+                throw new IllegalArgumentException("genesisHash must be 32 bytes");
+            }
+            if (chainId == null || chainId.isEmpty()) {
+                throw new IllegalArgumentException("chainId is required");
+            }
+            if (eraId < 0) {
+                throw new IllegalArgumentException("eraId must be >= 0");
+            }
+            if (slotsPerEpoch <= 0) {
+                throw new IllegalArgumentException("slotsPerEpoch must be positive");
+            }
+            if (pinnedCheckpointHash == null || pinnedCheckpointHash.length != 32) {
+                throw new IllegalArgumentException("pinnedCheckpointHash must be 32 bytes");
+            }
+            if (pinnedCheckpointChainlength < 0 || pinnedCheckpointSlot < 0
+                    || pinnedCheckpointEpoch < 0) {
+                throw new IllegalArgumentException(
+                        "pinned checkpoint chainlength/slot/epoch must be >= 0");
+            }
+            parametersDigest = parametersDigest.clone();
+            genesisHash = genesisHash.clone();
+            pinnedCheckpointHash = pinnedCheckpointHash.clone();
+        }
+
+        /** Verifier identity view (identity only, no pinned anchor). */
+        public SnapshotFloorVerifier.ChainIdentity identity() {
+            return new SnapshotFloorVerifier.ChainIdentity(schemaVersion, ruleVersion,
+                    parametersDigest, chainId, eraId, genesisHash, slotsPerEpoch);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof ChainExpectation that)) {
+                return false;
+            }
+            return schemaVersion == that.schemaVersion
+                    && ruleVersion == that.ruleVersion
+                    && eraId == that.eraId
+                    && slotsPerEpoch == that.slotsPerEpoch
+                    && pinnedCheckpointChainlength == that.pinnedCheckpointChainlength
+                    && pinnedCheckpointSlot == that.pinnedCheckpointSlot
+                    && pinnedCheckpointEpoch == that.pinnedCheckpointEpoch
+                    && chainId.equals(that.chainId)
+                    && Arrays.equals(parametersDigest, that.parametersDigest)
+                    && Arrays.equals(genesisHash, that.genesisHash)
+                    && Arrays.equals(pinnedCheckpointHash, that.pinnedCheckpointHash);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = java.util.Objects.hash(schemaVersion, ruleVersion, chainId, eraId,
+                    slotsPerEpoch, pinnedCheckpointChainlength, pinnedCheckpointSlot,
+                    pinnedCheckpointEpoch);
+            result = 31 * result + Arrays.hashCode(parametersDigest);
+            result = 31 * result + Arrays.hashCode(genesisHash);
+            result = 31 * result + Arrays.hashCode(pinnedCheckpointHash);
+            return result;
+        }
+    }
+
+    /**
      * One complete verified import attempt: the snapshot identity, the floor
      * completion bundle and the staged rows per store name.
      */
@@ -123,7 +203,8 @@ public final class SnapshotImportCoordinator {
             HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
             long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
             Map<String, List<StagedRow>> stagedRowsByStore,
-            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
+            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence,
+            ChainExpectation expectation) {
         public ImportRequest {
             membershipImages = membershipImages == null
                     ? Map.of()
@@ -131,6 +212,22 @@ public final class SnapshotImportCoordinator {
             stagedRowsByStore = stagedRowsByStore == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(stagedRowsByStore));
+        }
+
+        /** Request without an explicit chain expectation (must come from coordinator). */
+        public ImportRequest(byte[] snapshotId, byte[] snapshotCommitment,
+                long checkpointChainlength, long checkpointSlot, long checkpointEpoch,
+                byte[] stateRoot, byte[] stateCoverageDigest, SnapshotFloor floor,
+                FloorMembership membership, Map<String, FloorMembershipImage> membershipImages,
+                HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+                long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
+                Map<String, List<StagedRow>> stagedRowsByStore,
+                SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
+            this(snapshotId, snapshotCommitment, checkpointChainlength, checkpointSlot,
+                    checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
+                    membershipImages, headerChainAnchor, floorTerminator,
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
+                    lookbackEvidence, null);
         }
 
         /** Request without lookback evidence (fails bundle verification). */
@@ -145,7 +242,7 @@ public final class SnapshotImportCoordinator {
                     checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
                     membershipImages, headerChainAnchor, floorTerminator,
                     expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
-                    null);
+                    null, null);
         }
     }
 
@@ -165,6 +262,7 @@ public final class SnapshotImportCoordinator {
     private final boolean writeActiveCompletionMarker;
     private final CompletionResolver completionResolver;
     private volatile long slotsPerEpoch;
+    private volatile ChainExpectation expectation;
     private volatile Completion pendingCompletion;
 
     public SnapshotImportCoordinator(BlockStoreInterface coreStore,
@@ -208,6 +306,13 @@ public final class SnapshotImportCoordinator {
     public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
             boolean writeActiveCompletionMarker, CompletionResolver completionResolver,
             long slotsPerEpoch) {
+        this(coreJournal, stores, writeActiveCompletionMarker, completionResolver, slotsPerEpoch,
+                null);
+    }
+
+    public SnapshotImportCoordinator(CoreJournal coreJournal, List<SnapshotImportStore> stores,
+            boolean writeActiveCompletionMarker, CompletionResolver completionResolver,
+            long slotsPerEpoch, ChainExpectation expectation) {
         if (coreJournal == null) {
             throw new IllegalArgumentException("coreJournal is required");
         }
@@ -216,6 +321,10 @@ public final class SnapshotImportCoordinator {
         }
         if (slotsPerEpoch <= 0) {
             throw new IllegalArgumentException("slotsPerEpoch must be positive");
+        }
+        if (expectation != null && expectation.slotsPerEpoch() != slotsPerEpoch) {
+            throw new IllegalArgumentException(
+                    "chain expectation slotsPerEpoch disagrees with the coordinator");
         }
         List<SnapshotImportStore> copy = new ArrayList<>(stores);
         copy.sort((a, b) -> compareUtf8(requireStore(a).storeName(), requireStore(b).storeName()));
@@ -230,11 +339,17 @@ public final class SnapshotImportCoordinator {
         this.writeActiveCompletionMarker = writeActiveCompletionMarker;
         this.completionResolver = completionResolver;
         this.slotsPerEpoch = slotsPerEpoch;
+        this.expectation = expectation;
     }
 
     /** The chain slots-per-epoch this coordinator verifies floor bundles with. */
     public long slotsPerEpoch() {
         return slotsPerEpoch;
+    }
+
+    /** The configured trusted chain expectation, or null when none is configured. */
+    public ChainExpectation chainExpectation() {
+        return expectation;
     }
 
     /** Stores in deterministic name order (immutable). */
@@ -275,7 +390,8 @@ public final class SnapshotImportCoordinator {
      * the journal in place for {@link #recover()} (reads stay refused).
      */
     public void importSnapshot(ImportRequest request) throws BlockStoreException {
-        importSnapshot(request, slotsPerEpoch);
+        ChainExpectation resolved = resolveImportExpectation(request, null);
+        importSnapshotInternal(request, resolved);
     }
 
     /**
@@ -289,22 +405,54 @@ public final class SnapshotImportCoordinator {
         if (expectedSlotsPerEpoch <= 0) {
             throw new BlockStoreException("expected slotsPerEpoch must be positive");
         }
+        ChainExpectation resolved = resolveImportExpectation(request, expectedSlotsPerEpoch);
+        importSnapshotInternal(request, resolved);
+    }
+
+    private ChainExpectation resolveImportExpectation(ImportRequest request, Long expectedSlots)
+            throws BlockStoreException {
+        if (request == null) {
+            throw new BlockStoreException("import request is required");
+        }
+        ChainExpectation configured = expectation;
+        ChainExpectation requested = request.expectation();
+        if (configured != null && requested != null && !configured.equals(requested)) {
+            throw new BlockStoreException(
+                    "import chain expectation disagrees with the coordinator expectation");
+        }
+        ChainExpectation resolved = requested != null ? requested : configured;
+        if (resolved == null) {
+            throw new BlockStoreException(
+                    "trusted chain expectation is required for snapshot import");
+        }
+        if (expectedSlots != null && resolved.slotsPerEpoch() != expectedSlots.longValue()) {
+            throw new BlockStoreException("import chain expectation slotsPerEpoch "
+                    + resolved.slotsPerEpoch() + " disagrees with requested slotsPerEpoch "
+                    + expectedSlots);
+        }
+        return resolved;
+    }
+
+    private void importSnapshotInternal(ImportRequest request, ChainExpectation chainExpectation)
+            throws BlockStoreException {
         validateRequest(request);
         SnapshotFloor floor = request.floor();
         validateCompletionBundle(new Completion(floor, request.membership(),
                 request.membershipImages(), request.headerChainAnchor(),
                 request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
                 request.expectedFinalityComplete(), null, request.lookbackEvidence()),
-                expectedSlotsPerEpoch);
+                chainExpectation);
         // R24/A.10: the staged rows must be exactly the state the authenticated
         // floor membership images commit to (no missing, extra, unknown-domain
         // or value-tampered row), and no unowned store key may be supplied.
         validateStagedStoreNames(request);
         validateStagedRowsMatchMembership(request);
         // Recovery on this coordinator (crash between PREPARED/COMMITTED and
-        // completion) must validate the same chain parameters the import was
-        // accepted under, even when the coordinator was built with defaults.
-        this.slotsPerEpoch = expectedSlotsPerEpoch;
+        // completion) must validate the same chain parameters and pinned
+        // anchor the import was accepted under, even when the coordinator was
+        // built with defaults.
+        this.slotsPerEpoch = chainExpectation.slotsPerEpoch();
+        this.expectation = chainExpectation;
 
         // R17/R24: the authoritative floor may only be replaced by a strictly
         // higher verified floor (or an identical idempotent floor). Enforce
@@ -399,7 +547,7 @@ public final class SnapshotImportCoordinator {
 
     /** Recovery entry point using the configured resolver/pending completion. */
     public RecoveryResult recover() throws BlockStoreException {
-        return recover(null);
+        return recoverInternal(null, expectation);
     }
 
     /**
@@ -408,6 +556,26 @@ public final class SnapshotImportCoordinator {
      * by the snapshot service).
      */
     public RecoveryResult recover(Completion explicitCompletion) throws BlockStoreException {
+        return recoverInternal(explicitCompletion, expectation);
+    }
+
+    /** Recovery with an explicit trusted chain expectation. */
+    public RecoveryResult recoverWithExpectation(ChainExpectation expectation)
+            throws BlockStoreException {
+        return recoverInternal(null, expectation);
+    }
+
+    /**
+     * Recovery with an explicit completion bundle and explicit trusted chain
+     * expectation for the {@code COMMITTED} branch.
+     */
+    public RecoveryResult recover(Completion explicitCompletion, ChainExpectation expectation)
+            throws BlockStoreException {
+        return recoverInternal(explicitCompletion, expectation);
+    }
+
+    private RecoveryResult recoverInternal(Completion explicitCompletion,
+            ChainExpectation chainExpectation) throws BlockStoreException {
         ImportJournal journal = coreJournal.loadJournal();
         if (journal == null) {
             cleanupNoJournal();
@@ -429,11 +597,15 @@ public final class SnapshotImportCoordinator {
                         journal.snapshotId.clone());
             }
             case ImportJournal.PHASE_COMMITTED: {
+                if (chainExpectation == null) {
+                    throw new BlockStoreException("trusted chain expectation is required to "
+                            + "recover a COMMITTED snapshot import");
+                }
                 Completion completion = explicitCompletion != null
                         ? explicitCompletion
                         : resolveCompletion(journal);
                 validateCompletionMatchesJournal(completion, journal);
-                validateCompletionBundle(completion, slotsPerEpoch);
+                validateCompletionBundle(completion, chainExpectation);
                 // R17/R24: floor monotonicity is validated BEFORE any staging
                 // discard, store swap or marker write. A refused roll-forward
                 // must leave every live store, marker, journal and the existing
@@ -647,13 +819,17 @@ public final class SnapshotImportCoordinator {
         }
     }
 
-    private static void validateCompletionBundle(Completion completion, long slotsPerEpoch)
-            throws BlockStoreException {
+    private static void validateCompletionBundle(Completion completion,
+            ChainExpectation expectation) throws BlockStoreException {
         if (completion == null || completion.floor() == null
                 || completion.membership() == null || completion.membershipImages() == null
                 || completion.headerChainAnchor() == null
                 || completion.floorTerminator() == null) {
             throw new BlockStoreException("incomplete snapshot completion bundle");
+        }
+        if (expectation == null) {
+            throw new BlockStoreException(
+                    "trusted chain expectation is required for snapshot floor verification");
         }
         if (completion.expectedHighestFinalizedEpoch() == null
                 || completion.expectedFinalityComplete() == null) {
@@ -664,18 +840,43 @@ public final class SnapshotImportCoordinator {
         if (floor.floorSource != SnapshotFloor.FLOOR_SOURCE_SNAPSHOT) {
             throw new BlockStoreException("snapshot import completion requires floorSource=1");
         }
+        validateFloorMatchesExpectation(floor, expectation);
         try {
             SnapshotFloorVerifier.verify(floor, completion.membership(),
                     completion.membershipImages(), completion.headerChainAnchor(),
                     completion.floorTerminator(),
-                    new SnapshotFloorVerifier.ChainIdentity((int) floor.schemaVersion,
-                            (int) floor.ruleVersion, floor.parametersDigest, floor.chainId,
-                            floor.eraId, floor.genesisHash, slotsPerEpoch),
+                    expectation.identity(),
                     completion.expectedHighestFinalizedEpoch(),
                     completion.expectedFinalityComplete(), completion.lookbackEvidence());
         } catch (RuntimeException e) {
             throw new BlockStoreException("invalid snapshot floor completion bundle: "
                     + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Binds the floor identity and its checkpoint to the trusted local
+     * expectation/pinned anchor before the verifier runs, so a floor can never
+     * be verified against an identity copied from itself.
+     */
+    private static void validateFloorMatchesExpectation(SnapshotFloor floor,
+            ChainExpectation expectation) throws BlockStoreException {
+        if (floor.schemaVersion != expectation.schemaVersion()
+                || floor.ruleVersion != expectation.ruleVersion()
+                || !Arrays.equals(floor.parametersDigest, expectation.parametersDigest())
+                || !expectation.chainId().equals(floor.chainId)
+                || floor.eraId != expectation.eraId()
+                || !Arrays.equals(floor.genesisHash, expectation.genesisHash())) {
+            throw new BlockStoreException(
+                    "snapshot floor chain identity/schema/rule/parameters disagrees with the "
+                            + "trusted local expectation");
+        }
+        if (!Arrays.equals(floor.checkpointHash, expectation.pinnedCheckpointHash())
+                || floor.checkpointChainlength != expectation.pinnedCheckpointChainlength()
+                || floor.checkpointSlot != expectation.pinnedCheckpointSlot()
+                || floor.checkpointEpoch != expectation.pinnedCheckpointEpoch()) {
+            throw new BlockStoreException(
+                    "snapshot floor checkpoint disagrees with the pinned trust anchor");
         }
     }
 

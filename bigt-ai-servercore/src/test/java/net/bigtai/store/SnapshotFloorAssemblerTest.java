@@ -62,13 +62,15 @@ public class SnapshotFloorAssemblerTest {
         }
         modules.put("core", core);
         List<StateTree.Leaf> lookback = new ArrayList<>();
-        for (int i = 0; i < 3; i++) {
-            lookback.add(leaf("lookback:ckpt", i));
-        }
         // Authenticated finality singleton and the checkpoint-epoch ckpt entry
         // that binds the floor checkpoint (h(4), CL) to its logical epoch.
         lookback.add(new LookbackCodec.FinalityEntry(EPOCH - 1, h(7), true).toLeaf());
         lookback.add(new LookbackCodec.CkptEntry(EPOCH, h(4), CL, true, false).toLeaf());
+        lookback.add(new LookbackCodec.CkptEntry(EPOCH - 1, h(7), CL - SLOTS, true, true).toLeaf());
+        lookback.add(new LookbackCodec.JustEntry(EPOCH, EPOCH - 1, h(7), EPOCH, h(4), true)
+                .toLeaf());
+        lookback.add(new LookbackCodec.JustEntry(EPOCH - 1, EPOCH - 2, h(8), EPOCH - 1, h(7),
+                true).toLeaf());
         lookback.add(new LookbackCodec.FloorTermEntry(
                 List.of(new SnapshotRecords.FloorTerminator.BeaconRow(h(4), CL, EPOCH, true)),
                 List.of(new SnapshotRecords.FloorTerminator.ConfirmedRow(h(9), CL, h(4))),
@@ -215,6 +217,84 @@ public class SnapshotFloorAssemblerTest {
         assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
                 inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, withoutFloorTerm,
                         rebuilt)));
+    }
+
+    @Test
+    void floorAssemblyRequiresCompleteJustificationAndFinalizedEvidence() throws Exception {
+        Map<String, List<StateTree.Leaf>> modules = moduleLeaves();
+        StateSnapshotBuilder.Result built = build(modules);
+
+        // A lookback module without the checkpoint-epoch lookback:just leaf is
+        // refused even when the other leaves are intact.
+        Map<String, List<StateTree.Leaf>> withoutJust = new LinkedHashMap<>(modules);
+        List<StateTree.Leaf> noJustLeaves = new ArrayList<>(modules.get("lookback"));
+        noJustLeaves.removeIf(l -> l.keyMaterial().length > 0
+                && containsDomain(l, LookbackCodec.DOMAIN_JUST)
+                && containsEpoch(l, EPOCH));
+        withoutJust.put("lookback", noJustLeaves);
+        StateSnapshotBuilder.Result rebuiltWithoutJust = build(withoutJust);
+        assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
+                inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, withoutJust,
+                        rebuiltWithoutJust)));
+
+        // A lookback module without the highest-finalized epoch ckpt leaf is
+        // refused: finality.highestFinalizedCheckpointHash must bind a leaf.
+        Map<String, List<StateTree.Leaf>> withoutFinalized = new LinkedHashMap<>(modules);
+        List<StateTree.Leaf> noFinalizedLeaves = new ArrayList<>(modules.get("lookback"));
+        noFinalizedLeaves.removeIf(l -> containsDomain(l, LookbackCodec.DOMAIN_CKPT)
+                && containsEpoch(l, EPOCH - 1));
+        withoutFinalized.put("lookback", noFinalizedLeaves);
+        StateSnapshotBuilder.Result rebuiltWithoutFinalized = build(withoutFinalized);
+        assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
+                inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, withoutFinalized,
+                        rebuiltWithoutFinalized)));
+
+        // A finalized epoch whose ckpt is not justified is semantically
+        // impossible and refused by the verifier during assembly.
+        Map<String, List<StateTree.Leaf>> unjustified = new LinkedHashMap<>(modules);
+        List<StateTree.Leaf> unjustifiedLeaves = new ArrayList<>();
+        for (StateTree.Leaf l : modules.get("lookback")) {
+            if (containsDomain(l, LookbackCodec.DOMAIN_CKPT) && containsEpoch(l, EPOCH - 1)) {
+                unjustifiedLeaves.add(new LookbackCodec.CkptEntry(EPOCH - 1, h(7), CL - SLOTS,
+                        false, true).toLeaf());
+            } else if (containsDomain(l, LookbackCodec.DOMAIN_JUST)
+                    && containsEpoch(l, EPOCH - 1)) {
+                unjustifiedLeaves.add(new LookbackCodec.JustEntry(EPOCH - 1, EPOCH - 2, h(8),
+                        EPOCH - 1, h(7), false).toLeaf());
+            } else {
+                unjustifiedLeaves.add(l);
+            }
+        }
+        unjustified.put("lookback", unjustifiedLeaves);
+        StateSnapshotBuilder.Result rebuiltUnjustified = build(unjustified);
+        assertThrows(BlockStoreException.class, () -> SnapshotFloorAssembler.assemble(
+                inputs(SnapshotRecords.SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, unjustified,
+                        rebuiltUnjustified)));
+    }
+
+    private static boolean containsDomain(StateTree.Leaf leaf, String domain) {
+        return new String(leaf.keyMaterial(), StandardCharsets.UTF_8).contains(domain);
+    }
+
+    private static boolean containsEpoch(StateTree.Leaf leaf, long epoch) {
+        byte[] key = new StateCodec.Writer().u64(epoch).toBytes();
+        byte[] material = leaf.keyMaterial();
+        if (material.length < key.length) {
+            return false;
+        }
+        for (int i = 0; i + key.length <= material.length; i++) {
+            boolean same = true;
+            for (int j = 0; j < key.length; j++) {
+                if (material[i + j] != key[j]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean allZero(byte[] b) {

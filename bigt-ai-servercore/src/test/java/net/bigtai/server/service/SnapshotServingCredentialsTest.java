@@ -127,6 +127,13 @@ class SnapshotServingCredentialsTest {
                     new LookbackCodec.FinalityEntry(EPOCH - 1L, filled(12, 32), true).toLeaf(),
                     new LookbackCodec.CkptEntry(EPOCH, ckptBoundaryHash, ckptBoundaryChainlength,
                             true, false).toLeaf(),
+                    new LookbackCodec.CkptEntry(EPOCH - 1L, filled(12, 32),
+                            Math.min(CL, (EPOCH - 1L) * SnapshotConstants.SLOTS_PER_EPOCH),
+                            true, true).toLeaf(),
+                    new LookbackCodec.JustEntry(EPOCH, EPOCH - 1L, filled(12, 32), EPOCH,
+                            ckptBoundaryHash, true).toLeaf(),
+                    new LookbackCodec.JustEntry(EPOCH - 1L, EPOCH - 2L, filled(14, 32),
+                            EPOCH - 1L, filled(12, 32), true).toLeaf(),
                     new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()).toLeaf()));
             leaves.put("validator", validatorResult.validatorLeaves());
             moduleLeaves = Map.copyOf(leaves);

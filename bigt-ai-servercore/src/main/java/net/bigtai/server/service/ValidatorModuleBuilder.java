@@ -74,7 +74,7 @@ public final class ValidatorModuleBuilder {
 
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength) {
-        return build(store, params, checkpoint, checkpointChainlength, -1L);
+        return build(store, params, checkpoint, checkpointChainlength, -1L, null);
     }
 
     /**
@@ -87,6 +87,21 @@ public final class ValidatorModuleBuilder {
      */
     public static Result build(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, long checkpointChainlength, long logicalCheckpointEpoch) {
+        return build(store, params, checkpoint, checkpointChainlength, logicalCheckpointEpoch,
+                null);
+    }
+
+    /**
+     * Same build with the reward-ancestry {@code witness} that proves a
+     * missed-slot logical checkpoint epoch boundary. A claim that the
+     * checkpoint belongs to {@code derivedEpoch + 1} is refused unless the
+     * witness is authenticated against chain state via
+     * {@link CasperService#witnessedEpochBoundaryHash} and its canonical
+     * boundary walk lands on the checkpoint.
+     */
+    public static Result build(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, long checkpointChainlength, long logicalCheckpointEpoch,
+            net.bigtai.state.SnapshotSelector.Witness witness) {
         if (store == null || checkpoint == null) {
             throw new MalformedEncodingException(
                     "validator build requires store and checkpoint");
@@ -119,6 +134,29 @@ public final class ValidatorModuleBuilder {
                 throw new MalformedEncodingException("logical checkpoint epoch "
                         + logicalCheckpointEpoch + " is not a missed-slot boundary for "
                         + "chainlength " + checkpointChainlength + " at " + checkpoint);
+            }
+            if (logicalCheckpointEpoch == chainEpoch + 1L) {
+                if (witness == null) {
+                    throw new TransientCheckException("logical checkpoint epoch "
+                            + logicalCheckpointEpoch + " claims a missed-slot boundary for "
+                            + "chainlength " + checkpointChainlength + " at " + checkpoint
+                            + " without a reward-ancestry witness");
+                }
+                Sha256Hash canonical;
+                try {
+                    canonical = CasperService.witnessedEpochBoundaryHash(
+                            logicalCheckpointEpoch, witness, slotsPerEpoch, store);
+                } catch (TransientCheckException e) {
+                    throw e;
+                } catch (RuntimeException e) {
+                    throw new TransientCheckException("canonical epoch boundary of logical epoch "
+                            + logicalCheckpointEpoch + " is unavailable for " + checkpoint, e);
+                }
+                if (canonical == null || !checkpoint.equals(canonical)) {
+                    throw new TransientCheckException("checkpoint " + checkpoint
+                            + " is not the canonical boundary of logical epoch "
+                            + logicalCheckpointEpoch + " on the authenticated witness ancestry");
+                }
             }
             chainEpoch = logicalCheckpointEpoch;
         }

@@ -61,7 +61,21 @@ public final class SnapshotFloorVerifier {
      */
     public record LookbackEvidence(LookbackCodec.FinalityEntry finality,
             LookbackCodec.FloorTermEntry floorTerm,
-            LookbackCodec.CkptEntry checkpointEpoch) {
+            LookbackCodec.CkptEntry checkpointEpoch,
+            LookbackCodec.JustEntry checkpointJustification,
+            LookbackCodec.CkptEntry highestFinalizedCheckpoint,
+            LookbackCodec.JustEntry highestFinalizedJustification) {
+
+        /**
+         * Compatibility view without justification/finalized evidence. Such a
+         * bundle cannot pass verification because the missing entries fail
+         * closed; production callers must supply the complete evidence.
+         */
+        public LookbackEvidence(LookbackCodec.FinalityEntry finality,
+                LookbackCodec.FloorTermEntry floorTerm,
+                LookbackCodec.CkptEntry checkpointEpoch) {
+            this(finality, floorTerm, checkpointEpoch, null, null, null);
+        }
     }
 
     /**
@@ -90,7 +104,8 @@ public final class SnapshotFloorVerifier {
                     "lookback:finality expectations are required for floor verification");
         }
         if (evidence == null || evidence.finality() == null || evidence.floorTerm() == null
-                || evidence.checkpointEpoch() == null) {
+                || evidence.checkpointEpoch() == null
+                || evidence.checkpointJustification() == null) {
             throw new CorruptFloorException(
                     "authenticated lookback evidence is required for floor verification");
         }
@@ -262,8 +277,65 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException("lookback:finality disagrees with the verified "
                     + "finality expectations");
         }
+        if (finality.highestFinalizedEpoch < -1L) {
+            throw new CorruptFloorException("lookback:finality highestFinalizedEpoch out of range");
+        }
         requireLookbackLeaf("lookback", lookback,
                 LookbackCodec.DOMAIN_FINALITY, new byte[0], finality.valueBytes());
+
+        boolean finalizedHashZero = allZero(finality.highestFinalizedCheckpointHash);
+        if (finality.highestFinalizedEpoch < 0L) {
+            if (!finalizedHashZero) {
+                throw new CorruptFloorException("lookback:finality carries a non-zero finalized "
+                        + "checkpoint hash without a finalized epoch");
+            }
+            if (evidence.highestFinalizedCheckpoint() != null
+                    || evidence.highestFinalizedJustification() != null) {
+                throw new CorruptFloorException("authenticated lookback evidence carries a "
+                        + "finalized checkpoint entry without a finalized epoch");
+            }
+        } else {
+            if (finalizedHashZero) {
+                throw new CorruptFloorException("lookback:finality carries an all-zero finalized "
+                        + "checkpoint hash for epoch " + finality.highestFinalizedEpoch);
+            }
+            LookbackCodec.CkptEntry finalizedCkpt = evidence.highestFinalizedCheckpoint();
+            if (finalizedCkpt == null) {
+                throw new CorruptFloorException("authenticated lookback evidence lacks the "
+                        + "highest-finalized epoch lookback:ckpt entry");
+            }
+            if (finalizedCkpt.epoch != finality.highestFinalizedEpoch) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry epoch "
+                        + finalizedCkpt.epoch + " does not match the finalized epoch "
+                        + finality.highestFinalizedEpoch);
+            }
+            if (!Arrays.equals(finality.highestFinalizedCheckpointHash,
+                    finalizedCkpt.checkpointHash)) {
+                throw new CorruptFloorException("lookback:finality highestFinalizedCheckpointHash "
+                        + "does not match the finalized epoch boundary hash");
+            }
+            if (!finalizedCkpt.finalized) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry for the "
+                        + "highest finalized epoch is not marked finalized");
+            }
+            if (!finalizedCkpt.justified) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry for the "
+                        + "highest finalized epoch is finalized without justification");
+            }
+            LookbackCodec.JustEntry finalizedJust = evidence.highestFinalizedJustification();
+            if (finalizedJust == null) {
+                throw new CorruptFloorException("authenticated lookback evidence lacks the "
+                        + "highest-finalized epoch lookback:just entry");
+            }
+            verifyJustificationEntry(finalizedJust, finalizedCkpt);
+            requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_CKPT,
+                    new LookbackCodec.CkptEntry(finalizedCkpt.epoch, finalizedCkpt.checkpointHash,
+                            finalizedCkpt.boundaryChainlength, finalizedCkpt.justified,
+                            finalizedCkpt.finalized).keyBytes(),
+                    finalizedCkpt.valueBytes());
+            requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_JUST,
+                    finalizedJust.keyBytes(), finalizedJust.valueBytes());
+        }
 
         byte[] terminatorRows;
         try {
@@ -332,14 +404,77 @@ public final class SnapshotFloorVerifier {
                         + floor.checkpointEpoch);
             }
         }
-        if (ckpt.finalized != (floor.checkpointEpoch <= expectedHighestFinalizedEpoch)) {
+        if (floor.checkpointEpoch == 0L && !ckpt.justified) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry for epoch 0 must "
+                    + "be justified");
+        }
+        if (ckpt.finalized && !ckpt.justified) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry cannot be "
+                    + "finalized without justification");
+        }
+        boolean expectedFinalized = floor.checkpointEpoch == 0L
+                || (expectedHighestFinalizedEpoch >= 0L
+                        && floor.checkpointEpoch <= expectedHighestFinalizedEpoch);
+        if (ckpt.finalized != expectedFinalized) {
             throw new CorruptFloorException("authenticated lookback:ckpt finality flag "
                     + "disagrees with the verified finality epoch");
         }
+        LookbackCodec.JustEntry just = evidence.checkpointJustification();
+        if (just == null) {
+            throw new CorruptFloorException("authenticated lookback evidence lacks the "
+                    + "checkpoint-epoch lookback:just entry");
+        }
+        if (just.epoch != floor.checkpointEpoch) {
+            throw new CorruptFloorException("authenticated lookback:just entry epoch "
+                    + just.epoch + " does not bind logical epoch " + floor.checkpointEpoch);
+        }
+        verifyJustificationEntry(just, ckpt);
+        requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_JUST,
+                just.keyBytes(), just.valueBytes());
         requireLookbackLeaf("lookback", lookback, LookbackCodec.DOMAIN_CKPT,
                 new LookbackCodec.CkptEntry(ckpt.epoch, ckpt.checkpointHash,
                         ckpt.boundaryChainlength, ckpt.justified, ckpt.finalized).keyBytes(),
                 ckpt.valueBytes());
+    }
+
+    /**
+     * Checks the builder invariants for one {@code lookback:just} record
+     * against the matching {@code lookback:ckpt} entry: same epoch, same
+     * justification flag, a prior source epoch (or -1 with ZERO hash), the
+     * same target epoch/hash, and epoch-0 justification.
+     */
+    private static void verifyJustificationEntry(LookbackCodec.JustEntry just,
+            LookbackCodec.CkptEntry ckpt) {
+        if (just.epoch != ckpt.epoch) {
+            throw new CorruptFloorException("authenticated lookback:just entry epoch "
+                    + just.epoch + " does not match lookback:ckpt epoch " + ckpt.epoch);
+        }
+        if (just.justified != ckpt.justified) {
+            throw new CorruptFloorException("authenticated lookback:just justified flag "
+                    + "disagrees with lookback:ckpt for epoch " + ckpt.epoch);
+        }
+        if (just.epoch == 0L && !just.justified) {
+            throw new CorruptFloorException("authenticated lookback:just entry for epoch 0 "
+                    + "must be justified");
+        }
+        if (just.targetEpoch != ckpt.epoch
+                || !Arrays.equals(just.targetCheckpointHash, ckpt.checkpointHash)) {
+            throw new CorruptFloorException("authenticated lookback:just target disagrees with "
+                    + "lookback:ckpt for epoch " + ckpt.epoch);
+        }
+        if (just.sourceEpoch < -1L || just.sourceEpoch >= just.epoch) {
+            throw new CorruptFloorException("authenticated lookback:just source epoch "
+                    + just.sourceEpoch + " is not a prior epoch for " + just.epoch);
+        }
+        if (just.sourceEpoch < 0L) {
+            if (!allZero(just.sourceCheckpointHash)) {
+                throw new CorruptFloorException("authenticated lookback:just entry carries a "
+                        + "non-zero source hash without a source epoch");
+            }
+        } else if (allZero(just.sourceCheckpointHash)) {
+            throw new CorruptFloorException("authenticated lookback:just entry carries an "
+                    + "all-zero source checkpoint hash for source epoch " + just.sourceEpoch);
+        }
     }
 
     private static void requireLookbackLeaf(String moduleName, FloorMembershipImage image,

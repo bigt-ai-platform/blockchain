@@ -182,13 +182,24 @@ class SnapshotSyncServiceTest {
             // finalized epoch (epoch - 1) this fixture reports.
             LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(epoch, ckptBoundaryHash,
                     ckptBoundaryChainlength, true, false);
+            long finalizedEpoch = epoch - 1L;
+            long finalizedBoundaryCl = Math.min(CL, finalizedEpoch * slotsPerEpoch);
+            LookbackCodec.CkptEntry finalizedCkpt = new LookbackCodec.CkptEntry(finalizedEpoch,
+                    HIGHEST_FINALIZED, finalizedBoundaryCl, true, true);
+            LookbackCodec.JustEntry checkpointJust = new LookbackCodec.JustEntry(epoch,
+                    finalizedEpoch, HIGHEST_FINALIZED, epoch, ckptBoundaryHash, true);
+            LookbackCodec.JustEntry finalizedJust = new LookbackCodec.JustEntry(finalizedEpoch,
+                    finalizedEpoch > 0L ? finalizedEpoch - 1L : -1L,
+                    finalizedEpoch > 0L ? h(52) : new byte[32], finalizedEpoch,
+                    HIGHEST_FINALIZED, true);
             LookbackCodec.FloorTermEntry floorTerm = new LookbackCodec.FloorTermEntry(
                     List.of(new SnapshotRecords.FloorTerminator.BeaconRow(CHECKPOINT, CL, epoch,
                             true)),
                     List.of(), List.of());
             moduleLeaves.put("lookback",
                     List.of(lookbackLeaf(fin), lookbackLeaf(hdr), lookbackLeaf(ckpt),
-                            floorTerm.toLeaf()));
+                            lookbackLeaf(finalizedCkpt), lookbackLeaf(checkpointJust),
+                            lookbackLeaf(finalizedJust), floorTerm.toLeaf()));
             List<StateTree.Leaf> validatorLeaves = new ArrayList<>();
             for (int i = 0; i < VALIDATORS.size(); i++) {
                 ValidatorModule.Entry e = VALIDATORS.get(i);

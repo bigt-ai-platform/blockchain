@@ -147,6 +147,11 @@ public final class LookbackCodec {
                     .toBytes();
         }
 
+        public StateTree.Leaf toLeaf() {
+            return new StateTree.Leaf(
+                    StateTree.keyMaterial(DOMAIN_JUST, keyBytes()), valueBytes());
+        }
+
         public static JustEntry decode(byte[] keyBytes, byte[] valueBytes) {
             Reader key = new Reader(keyBytes);
             long epoch = readEpoch(key);
