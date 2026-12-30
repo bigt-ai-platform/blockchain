@@ -925,7 +925,58 @@ public final class SnapshotStateCollector {
     }
 
     /** Canonical stake lifecycle columns as of the verified floor checkpoint. */
-    private record StakeLifecycle(boolean slashed, boolean exiting, long withdrawableEpoch) {
+    private record StakeLifecycle(boolean slashed, boolean exiting, long withdrawableEpoch,
+            Long baselineAmount) {
+    }
+
+    /**
+     * Total amount of proven above-floor STAKE top-ups for {@code pubHex} on
+     * {@code ancestry(C)}. A floor-baseline row's live amount includes those
+     * top-ups while the verified floor image still carries the pre-top-up
+     * amount. Returns {@code null} when an above-floor STAKE event amount is
+     * not readable so the caller fails closed instead of guessing.
+     */
+    private static BigInteger aboveFloorStakeTopUpAmount(Context ctx,
+            AncestryFold.Derived derived, String pubHex) {
+        if (derived == null || derived.lifecycleEvents() == null) {
+            return BigInteger.ZERO;
+        }
+        BigInteger total = BigInteger.ZERO;
+        for (AncestryFold.LifecycleEvent ev : derived.lifecycleEvents()) {
+            if (ev == null || ev.kind() != 'S' || ev.pubkey() == null
+                    || !pubHex.equals(hex(ev.pubkey()))) {
+                continue;
+            }
+            if (ctx.ancestry.ownerDecision(ev.blockHash()) != OwnerDecision.ON_ANCESTRY) {
+                continue;
+            }
+            BigInteger amount = stakeEventAmount(ctx, ev.blockHash());
+            if (amount == null) {
+                return null;
+            }
+            total = total.add(amount);
+        }
+        return total;
+    }
+
+    private static BigInteger stakeEventAmount(Context ctx, Sha256Hash blockHash) {
+        if (blockHash == null) {
+            return null;
+        }
+        SnapshotCanonicalPosRules.ActionFact af = ctx.posRules.readActionFact(blockHash);
+        if (af != null && af.kind() == 'S' && af.amount() != null) {
+            return af.amount();
+        }
+        try {
+            Block body = ctx.store.get(blockHash);
+            if (body == null) {
+                return null;
+            }
+            StakeRecord record = StakeService.stakeRecordFromBlock(body, ctx.store, ctx.params);
+            return record == null ? null : record.getAmount();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private record StakeBaselineResult(FloorCheck check, StakeLifecycle lifecycle) {
@@ -957,7 +1008,26 @@ public final class SnapshotStateCollector {
      */
     private static List<StakeLifecycle> baselineStakeLifecycles(Context ctx,
             AncestryFold.Derived derived, String pubHex, boolean storedSlashed,
-            boolean storedExiting, long storedWithdrawable) {
+            boolean storedExiting, long storedWithdrawable, Long storedAmount) {
+        if (storedAmount == null) {
+            return List.of();
+        }
+        Long baselineAmount = storedAmount;
+        BigInteger topUps = aboveFloorStakeTopUpAmount(ctx, derived, pubHex);
+        if (topUps == null) {
+            return List.of();
+        }
+        if (topUps.signum() > 0) {
+            BigInteger baseline = BigInteger.valueOf(storedAmount).subtract(topUps);
+            if (baseline.signum() <= 0 || baseline.bitLength() > 63) {
+                return List.of();
+            }
+            try {
+                baselineAmount = baseline.longValueExact();
+            } catch (ArithmeticException e) {
+                return List.of();
+            }
+        }
         boolean preSlashed = false;
         boolean preExiting = false;
         long earliestPreExit = Long.MAX_VALUE;
@@ -998,17 +1068,20 @@ public final class SnapshotStateCollector {
             long withdrawable = preExiting
                     ? stakeWithdrawableEpoch(ctx, earliestPreExit)
                     : stakeWithdrawableEpoch(ctx, earliestPreSlash);
-            candidates.add(new StakeLifecycle(preSlashed, preExiting, withdrawable));
+            candidates.add(new StakeLifecycle(preSlashed, preExiting, withdrawable,
+                    baselineAmount));
         } else if (hasAbove) {
-            candidates.add(new StakeLifecycle(false, false, -1L));
+            candidates.add(new StakeLifecycle(false, false, -1L, baselineAmount));
         } else {
-            candidates.add(new StakeLifecycle(storedSlashed, storedExiting, storedWithdrawable));
+            candidates.add(new StakeLifecycle(storedSlashed, storedExiting,
+                    storedWithdrawable, baselineAmount));
         }
         if (hasAbove) {
             boolean bSlashed = storedSlashed && !aboveSlashed;
             boolean bExiting = storedExiting && !aboveExiting;
             long bWithdrawable = (bSlashed || bExiting) ? storedWithdrawable : -1L;
-            StakeLifecycle stripped = new StakeLifecycle(bSlashed, bExiting, bWithdrawable);
+            StakeLifecycle stripped = new StakeLifecycle(bSlashed, bExiting, bWithdrawable,
+                    baselineAmount);
             if (!candidates.contains(stripped)) {
                 candidates.add(stripped);
             }
@@ -1034,6 +1107,9 @@ public final class SnapshotStateCollector {
             RowView baseline = candidate.copy();
             setStakeOffenceLifecycle(baseline, lifecycle.slashed(), lifecycle.exiting(),
                     lifecycle.withdrawableEpoch());
+            if (lifecycle.baselineAmount() != null && baseline.hasInc("amount")) {
+                baseline.setInc("amount", lifecycle.baselineAmount());
+            }
             FloorCheck fc = ctx.floorCheck("stake", stakeDepositsLeaf(baseline));
             if (fc == FloorCheck.ALLOW) {
                 return new StakeBaselineResult(fc, lifecycle);
@@ -1043,14 +1119,16 @@ public final class SnapshotStateCollector {
             }
         }
         return new StakeBaselineResult(
-                deferred ? FloorCheck.DEFER : FloorCheck.EXCLUDE, null);
+                candidates.isEmpty() || deferred ? FloorCheck.DEFER : FloorCheck.EXCLUDE,
+                null);
     }
 
     private static RowDecision authenticateFloorStakeDecision(Context ctx, RowView candidate,
             AncestryFold.Derived derived, String pubHex, boolean storedSlashed,
             boolean storedExiting, long storedWithdrawable) {
+        Long storedAmount = asLong(candidate.inc("amount"));
         List<StakeLifecycle> candidates = baselineStakeLifecycles(ctx, derived, pubHex,
-                storedSlashed, storedExiting, storedWithdrawable);
+                storedSlashed, storedExiting, storedWithdrawable, storedAmount);
         StakeBaselineResult baseline = checkStakeBaseline(ctx, candidate, candidates);
         if (baseline.check() == FloorCheck.DEFER) {
             ctx.noteDefer("owner-below-floor-value-mismatch");
@@ -3450,6 +3528,23 @@ public final class SnapshotStateCollector {
             if (row == null) {
                 return SnapshotCanonicalPosRules.BaselineStake.absent();
             }
+            Sha256Hash rowBlockHash = asHash(row.inc("blockhash"));
+            Sha256Hash rowTxHash = asHash(row.inc("txhash"));
+            if (rowBlockHash == null && rowTxHash != null) {
+                // A genesis-seed row carries no STAKE block identity and is
+                // excluded from floor membership (stakeDepositsPredicate
+                // drops null-blockhash rows). Treat the seed as an absent
+                // bonded baseline so slashOrExit's configured-seed generation
+                // fallback runs instead of failing floor authentication.
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
+            }
+            if (rowBlockHash != null
+                    && ancestry.ownerDecision(rowBlockHash) == OwnerDecision.ON_ANCESTRY) {
+                // The current row's STAKE generation started above the floor;
+                // it is not a floor-baseline row, so there is nothing to
+                // authenticate against the floor membership image.
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
+            }
             AncestryFold.Derived derived = posRules.derivedC();
             if (derived == null) {
                 return SnapshotCanonicalPosRules.BaselineStake.deferred(
@@ -3461,24 +3556,30 @@ public final class SnapshotStateCollector {
                     ? asLong(row.inc("withdrawable_epoch")) : null;
             long storedWithdrawable = storedWithdrawableValue == null
                     ? -1L : storedWithdrawableValue;
+            Long storedAmount = asLong(row.inc("amount"));
             List<StakeLifecycle> candidates = baselineStakeLifecycles(this, derived, normalized,
-                    storedSlashed, storedExiting, storedWithdrawable);
+                    storedSlashed, storedExiting, storedWithdrawable, storedAmount);
             StakeBaselineResult baseline = checkStakeBaseline(this, row, candidates);
             if (baseline.check() == FloorCheck.DEFER) {
                 return SnapshotCanonicalPosRules.BaselineStake.deferred(
                         "owner-below-floor-value-mismatch");
+            }
+            if (baseline.check() == FloorCheck.EXCLUDE) {
+                // The pubkey is absent from the verified floor membership
+                // image: there is no pre-floor bonded baseline for it.
+                return SnapshotCanonicalPosRules.BaselineStake.absent();
             }
             if (baseline.check() != FloorCheck.ALLOW || baseline.lifecycle() == null) {
                 return SnapshotCanonicalPosRules.BaselineStake.deferred(
                         "floor-baseline-not-authenticated");
             }
             byte[] pub = asBytes(row.key("pubkey"));
-            Long amountValue = asLong(row.inc("amount"));
+            Long amountValue = storedAmount;
             BigInteger amount = amountValue == null
                     ? BigInteger.ZERO : BigInteger.valueOf(amountValue);
             StakeRecord record = new StakeRecord(pub, amount,
                     asBytes(row.inc("withdrawal_credentials")));
-            Sha256Hash blockHash = asHash(row.inc("blockhash"));
+            Sha256Hash blockHash = rowBlockHash;
             if (blockHash == null) {
                 return SnapshotCanonicalPosRules.BaselineStake.deferred(
                         "stake-baseline-blockhash-missing");

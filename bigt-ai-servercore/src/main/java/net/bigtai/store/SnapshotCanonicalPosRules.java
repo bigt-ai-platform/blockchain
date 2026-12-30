@@ -695,24 +695,27 @@ final class SnapshotCanonicalPosRules {
             // confirming beacon's branch, else the authenticated pre-floor
             // baseline generation, else the configured genesis-seed id.
             Sha256Hash expectedGeneration = latestGeneration(branchDerived, pubHex);
-            if (expectedGeneration == null) {
-                BaselineStake baseline = floorBaselineStake(pubHex);
-                if (baseline != null) {
-                    if (baseline.availability() == BaselineAvailability.DEFERRED) {
-                        return Result.deferred(service + "-branch-floor-baseline:"
-                                + baseline.reason());
-                    }
-                    if (baseline.availability() == BaselineAvailability.AUTHENTICATED
-                            && baseline.record() != null
-                            && baseline.record().getBlockHash() != null) {
-                        expectedGeneration = baseline.record().getBlockHash();
+            BaselineStake baseline = floorBaselineStake(pubHex);
+            if (baseline != null) {
+                if (baseline.availability() == BaselineAvailability.DEFERRED) {
+                    return Result.deferred(service + "-branch-floor-baseline:"
+                            + baseline.reason());
+                }
+                if (baseline.availability() == BaselineAvailability.AUTHENTICATED
+                        && baseline.record() != null
+                        && baseline.record().getBlockHash() != null) {
+                    Sha256Hash baselineGeneration = baseline.record().getBlockHash();
+                    if (expectedGeneration == null
+                            || isFloorTopUpContinuation(branchDerived, pubHex,
+                                    baselineGeneration, baseline.record())) {
+                        expectedGeneration = baselineGeneration;
                     }
                 }
-                if (expectedGeneration == null) {
-                    GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
-                    if (seed != null) {
-                        expectedGeneration = Sha256Hash.of(pub);
-                    }
+            }
+            if (expectedGeneration == null) {
+                GenesisValidatorSeeds.Seed seed = GenesisValidatorSeeds.configuredSeed(pub);
+                if (seed != null) {
+                    expectedGeneration = Sha256Hash.of(pub);
                 }
             }
             if (expectedGeneration == null) {
@@ -839,6 +842,47 @@ final class SnapshotCanonicalPosRules {
             }
         }
         return false;
+    }
+
+    /**
+     * True when the latest windowed STAKE generation on a branch fold is an
+     * above-floor top-up on an active pre-floor baseline rather than a new
+     * generation. A pre-window origin is no longer present as an S event in
+     * the floor fold, so the floor fold represents its above-floor top-up as a
+     * fresh generation; the branch row's expected generation must still be the
+     * authenticated origin baseline identity.
+     */
+    private boolean isFloorTopUpContinuation(AncestryFold.Derived branchDerived,
+            String pubHex, Sha256Hash baselineGeneration, StakeRecord baselineRecord) {
+        if (baselineRecord == null || baselineRecord.getBlockHash() == null
+                || baselineRecord.isSlashed() || baselineRecord.isExiting()) {
+            return false;
+        }
+        byte[] pub = decodeHex(pubHex);
+        if (pub == null) {
+            return false;
+        }
+        AncestryFold.BranchGeneration latest = latestGeneration(branchDerived, pub);
+        if (latest == null || latest.originStakeBlock() == null
+                || latest.originStakeBlock().equals(baselineGeneration)) {
+            return false;
+        }
+        if (floorCheckpointChainlength == null) {
+            return false;
+        }
+        for (AncestryFold.LifecycleEvent ev : branchDerived.lifecycleEvents()) {
+            if (ev == null || ev.pubkey() == null || !pubHex.equals(hex(ev.pubkey()))) {
+                continue;
+            }
+            if (ev.kind() != 'X' && ev.kind() != 'L') {
+                continue;
+            }
+            if (ev.effectivePosition() >= 0
+                    && ev.effectivePosition() < latest.startPosition()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     Result posSlashEv(String key, byte[] value) {

@@ -3062,4 +3062,244 @@ class SnapshotStateCollectorCanonicalTest {
         assertTrue(bad.deferred().stream().anyMatch(d -> d.contains("stake_deposits")),
                 bad.deferred().toString());
     }
+
+    @Test
+    void aboveFloorStakeTopUpAuthenticatesFloorBaselineAndMatchesFullNode()
+            throws Exception {
+        for (boolean inWindow : new boolean[] {true, false}) {
+            Fixture f = new Fixture();
+            PQKey validator = PQKey.createNew();
+            byte[] pub = validator.getPubKey();
+            String pubHex = hex(pub);
+            byte[] creds = validator.getPubKeyHash();
+
+            Block stake = BranchFactTestSupport.stakeBlock(f.params, f.genesis, validator,
+                    StakeService.MIN_STAKE, 10L);
+            long stakeCl = inWindow ? 4800L : 50L;
+            long oldBeaconCl = inWindow ? 4810L : 100L;
+            f.putBlock(stake, stakeCl, -1L, true);
+            Block oldBeacon = f.beacon(f.genesis, f.genesis, oldBeaconCl,
+                    oldBeaconCl * SLOTS, List.of(stake.getHash()));
+            f.recordConfirmed(oldBeacon, List.of(stake));
+            Block floorBeacon = f.beacon(oldBeacon, oldBeacon, 4900L, 39_200L, List.of());
+            f.recordConfirmed(floorBeacon, List.of());
+
+            Block topUp = BranchFactTestSupport.stakeBlock(f.params, floorBeacon, validator,
+                    StakeService.MIN_STAKE, 20L);
+            f.putBlock(topUp, 4949L, -1L, true);
+            Block topUpBeacon = f.beacon(floorBeacon, floorBeacon, 4950L, 39_600L,
+                    List.of(topUp.getHash()));
+            f.recordConfirmed(topUpBeacon, List.of(topUp));
+
+            Block slash = slashingBlock(f.params, topUpBeacon, pub, 4951L, h(600).getBytes());
+            setActionFact(f, slash, actionFact('L', pub));
+            f.putBlock(slash, 4951L, -1L, true);
+            Block slashBeacon = f.beacon(topUpBeacon, topUpBeacon, 4952L, 39_616L,
+                    List.of(slash.getHash()));
+            f.recordConfirmed(slashBeacon, List.of(slash));
+            Block c = f.beacon(slashBeacon, slashBeacon, 5000L, 40_000L, List.of());
+            f.recordConfirmed(c, List.of());
+            Block c2 = f.beacon(c, c, 5002L, 40_016L, List.of());
+            f.recordConfirmed(c2, List.of());
+
+            long activation = 10L;
+            byte[] activationBytes = Long.toString(activation)
+                    .getBytes(StandardCharsets.UTF_8);
+            f.pos.put("stakeact/" + stake.getHash(), activationBytes);
+            f.pos.put("stakeact/" + topUp.getHash(), activationBytes);
+
+            AncestryFold.Derived fullDerived = AncestryFold
+                    .walk(c2.getHash(), 5002L, f.store, f.params).derive(f.store);
+            AncestryFold.BranchGeneration gen = null;
+            for (AncestryFold.BranchGeneration g : fullDerived.generations()) {
+                if (g != null && pubHex.equals(g.pubkeyHex())) {
+                    gen = g;
+                }
+            }
+            assertNotNull(gen, "full fixture must derive a generation");
+            BigInteger total = StakeService.MIN_STAKE.multiply(BigInteger.valueOf(2));
+            assertEquals(total, gen.amount(), "generation amount includes the top-up");
+            assertEquals(stake.getHash(), gen.originStakeBlock(),
+                    "top-up keeps the origin generation identity");
+            assertEquals(activation, gen.activationEpoch(),
+                    "top-up keeps the origin activation");
+            assertTrue(gen.slashPosition() >= 0, "above-floor slash must end the generation");
+            long burn = 4951L;
+            long withdrawable = burn / SLOTS + StakeService.withdrawalDelayEpochs(SLOTS);
+            assertEquals(withdrawable, gen.withdrawableEpoch(),
+                    "generation withdrawable must match the above-floor slash position");
+            long slashEffective = -1L;
+            for (AncestryFold.LifecycleEvent ev : fullDerived.lifecycleEvents()) {
+                if (ev != null && ev.kind() == 'L' && ev.pubkey() != null
+                        && pubHex.equals(hex(ev.pubkey()))) {
+                    slashEffective = ev.effectivePosition();
+                }
+            }
+            assertTrue(slashEffective >= 0, "slash lifecycle position must be derived");
+
+            StakeService.CanonicalSlashOutcome canonical =
+                    StakeService.canonicalSlashOutcome(slash, pub, stake.getHash(),
+                            slashBeacon.getHash(), burn, f.store, f.params);
+            assertTrue(canonical.available(), canonical.deferReason());
+            String slashKey = slashBeacon.getHash() + "|" + slash.getHash();
+            String slashValue = slashOutcomeValue("applied", pubHex,
+                    stake.getHash().toString(), total.longValueExact(), hex(creds), activation,
+                    -1L, false, true, stake.getTransactions().get(0).getHash().toString(),
+                    canonical.seized().longValueExact(), canonical.penalty().longValueExact(),
+                    true, burn, withdrawable, h(601).toString(), slash.getHash().toString());
+            byte[] slashValueBytes = slashValue.getBytes(StandardCharsets.UTF_8);
+            String branchKey = pubHex + ":" + slashBeacon.getHash();
+            String branchValue = slashEffective + ":" + stake.getHash();
+            byte[] branchValueBytes = branchValue.getBytes(StandardCharsets.UTF_8);
+
+            byte[] randao = StakeService.randaoCommitmentFromStakeBlock(stake);
+            byte[] txHashBytes = stake.getTransactions().get(0).getHash().getBytes();
+            Row raw = stakeRow(pub, total, creds, activation, true, false, withdrawable,
+                    stake.getHash().getBytes(), txHashBytes, false, randao);
+            TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS, List.of(raw));
+            List<Row> posRows = List.of(
+                    posRow("slashout", slashKey, slashValueBytes),
+                    posRow("posslash", branchKey, branchValueBytes));
+
+            SnapshotStateCollector.Result full = collector(f, posRows, stakeTable)
+                    .collect(c2.getHash());
+            StateTree.Leaf slashLeaf = posLeaf("slashout", slashKey, slashValueBytes);
+            StateTree.Leaf branchLeaf = posLeaf("posslash", branchKey, branchValueBytes);
+            StateTree.Leaf stakeAtC = stakeLeaf(pub, total, creds, activation, true, false,
+                    withdrawable, stake.getHash().getBytes(), txHashBytes, false, randao);
+            assertTrue(full.deferred().stream()
+                            .noneMatch(d -> d.contains("stake_deposits")
+                                    || d.contains("pos_state:slashout")
+                                    || d.contains("pos_state:posslash")),
+                    "full node must not defer: " + full.deferred());
+            assertTrue(hasLeaf(full.moduleLeaves().get("stake"), slashLeaf),
+                    "full node includes the applied slashout; deferred=" + full.deferred());
+            assertTrue(hasLeaf(full.moduleLeaves().get("stake"), branchLeaf),
+                    "full node includes the branch slash row; deferred=" + full.deferred());
+            assertTrue(hasLeaf(full.moduleLeaves().get("stake"), stakeAtC),
+                    "full node emits the topped-up stake leaf; deferred=" + full.deferred());
+
+            StateTree.Leaf floorStakeLeaf = stakeLeaf(pub, StakeService.MIN_STAKE, creds,
+                    activation, false, false, -1L, stake.getHash().getBytes(), txHashBytes,
+                    false, randao);
+            installFloor(f, "stake", 4900L, 39_200L, floorBeacon, List.of(floorStakeLeaf));
+            installFloorTerminator(f, floorBeacon, 4900L, 39_200L);
+
+            SnapshotStateCollector.Result floorNode;
+            if (inWindow) {
+                floorNode = collector(f, posRows, stakeTable).collect(c2.getHash());
+            } else {
+                f.unreadable.add(stake.getHash());
+                Set<Sha256Hash> trimmed = new HashSet<>();
+                trimmed.add(stake.getHash());
+                trimmed.add(oldBeacon.getHash());
+                floorNode = collector(f, f.blocksTableExcluding(trimmed), posRows, stakeTable)
+                        .collect(c2.getHash());
+            }
+            String label = inWindow ? "in-window" : "pre-window";
+            assertTrue(floorNode.deferred().stream()
+                            .noneMatch(d -> d.contains("stake_deposits")
+                                    || d.contains("pos_state:slashout")
+                                    || d.contains("pos_state:posslash")),
+                    label + " floor node must not defer: " + floorNode.deferred());
+            assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"), slashLeaf),
+                    label + " floor node includes the applied slashout; deferred="
+                            + floorNode.deferred());
+            assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"), branchLeaf),
+                    label + " floor node includes the branch slash row; deferred="
+                            + floorNode.deferred());
+            assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"), stakeAtC),
+                    label + " floor node emits the topped-up stake leaf; deferred="
+                            + floorNode.deferred());
+            assertSameLeaves(label + " stake row leaves",
+                    rowLeavesOnly(full.moduleLeaves().get("stake")),
+                    rowLeavesOnly(floorNode.moduleLeaves().get("stake")));
+        }
+    }
+
+    @Test
+    void unreplacedGenesisSeedBranchRowDoesNotDeferOnFloorNode() throws Exception {
+        String prevSeeds = System.getProperty(GenesisValidatorSeeds.PROPERTY);
+        try {
+            for (boolean exit : new boolean[] {true, false}) {
+                Fixture f = new Fixture();
+                PQKey validator = PQKey.createNew();
+                byte[] pub = validator.getPubKey();
+                String pubHex = hex(pub);
+                long seedAmount = StakeService.MIN_STAKE.longValueExact();
+                System.setProperty(GenesisValidatorSeeds.PROPERTY,
+                        pubHex + ":" + seedAmount);
+
+                Block floorBeacon = f.beacon(f.genesis, f.genesis, 4900L, 39_200L, List.of());
+                f.recordConfirmed(floorBeacon, List.of());
+                Block offence = exit
+                        ? exitBlock(f.params, floorBeacon, pub, 12L, 4951L)
+                        : slashingBlock(f.params, floorBeacon, pub, 4951L, h(700).getBytes());
+                setActionFact(f, offence, actionFact(exit ? 'X' : 'L', pub));
+                f.putBlock(offence, 4951L, -1L, true);
+                Block aboveBeacon = f.beacon(floorBeacon, floorBeacon, 4950L, 39_600L,
+                        List.of(offence.getHash()));
+                f.recordConfirmed(aboveBeacon, List.of(offence));
+                Block c = f.beacon(aboveBeacon, aboveBeacon, 5000L, 40_000L, List.of());
+                f.recordConfirmed(c, List.of());
+
+                AncestryFold.Derived fullDerived = AncestryFold
+                        .walk(c.getHash(), 5000L, f.store, f.params).derive(f.store);
+                char kind = exit ? 'X' : 'L';
+                long position = -1L;
+                for (AncestryFold.LifecycleEvent ev : fullDerived.lifecycleEvents()) {
+                    if (ev != null && ev.kind() == kind && ev.pubkey() != null
+                            && pubHex.equals(hex(ev.pubkey()))) {
+                        position = ev.effectivePosition();
+                    }
+                }
+                assertTrue(position >= 0, "above-floor seed offence position must be derived");
+
+                String service = exit ? "posexit" : "posslash";
+                String key = pubHex + ":" + aboveBeacon.getHash();
+                byte[] value = (position + ":" + Sha256Hash.of(pub))
+                        .getBytes(StandardCharsets.UTF_8);
+                List<Row> posRows = List.of(posRow(service, key, value));
+                Row seedRow = stakeRow(pub, BigInteger.valueOf(seedAmount),
+                        GenesisValidatorSeeds.withdrawalCredentials(pub), 0L, false, false,
+                        -1L, null, GenesisValidatorSeeds.seedMarker(pub).getBytes(), false,
+                        null);
+                TableSnapshot stakeTable = table("stake_deposits", STAKE_KINDS,
+                        List.of(seedRow));
+
+                SnapshotStateCollector.Result full = collector(f, posRows, stakeTable)
+                        .collect(c.getHash());
+                assertTrue(full.deferred().stream()
+                                .noneMatch(d -> d.contains(service)
+                                        || d.contains("stake_deposits")),
+                        "full node must not defer: " + full.deferred());
+                assertTrue(hasLeaf(full.moduleLeaves().get("stake"),
+                                posLeaf(service, key, value)),
+                        "full node includes the seed branch row; deferred="
+                                + full.deferred());
+
+                installFloor(f, "stake", 4900L, 39_200L, floorBeacon, List.of());
+                installFloorTerminator(f, floorBeacon, 4900L, 39_200L);
+                SnapshotStateCollector.Result floorNode = collector(f, posRows, stakeTable)
+                        .collect(c.getHash());
+                assertTrue(floorNode.deferred().stream()
+                                .noneMatch(d -> d.contains(service)
+                                        || d.contains("stake_deposits")),
+                        "floor node must not defer: " + floorNode.deferred());
+                assertTrue(hasLeaf(floorNode.moduleLeaves().get("stake"),
+                                posLeaf(service, key, value)),
+                        "floor node includes the seed branch row; deferred="
+                                + floorNode.deferred());
+                assertSameLeaves(service + " stake row leaves",
+                        rowLeavesOnly(full.moduleLeaves().get("stake")),
+                        rowLeavesOnly(floorNode.moduleLeaves().get("stake")));
+            }
+        } finally {
+            if (prevSeeds == null) {
+                System.clearProperty(GenesisValidatorSeeds.PROPERTY);
+            } else {
+                System.setProperty(GenesisValidatorSeeds.PROPERTY, prevSeeds);
+            }
+        }
+    }
 }
