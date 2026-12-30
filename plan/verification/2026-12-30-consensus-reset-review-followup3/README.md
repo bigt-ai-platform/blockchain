@@ -4,6 +4,8 @@ Baseline commit: `791479698` (`docs(verification): record R1-R4 snapshot
 follow-up review fixes`) on branch `consensus-reset`.
 Implementation commit: `9706be9d0` (`fix(snapshot): derive candidate witness
 chainlength and validate mid-epoch ckpt`).
+Review record: `plan/consensus-review-2026-12-30-followup3.md`.
+Plan disposition: `plan/consensus-state-snapshot-history-compaction.md` §16.20.
 
 Scope: code and tests for the two latest review findings plus this evidence
 document. No production reset, upgrade, image push, chain re-cut, or running
@@ -117,6 +119,8 @@ Logs are under the local scratch path (`/tmp/r5-verify.log`,
 | `bigt-ai-core/src/test/java/net/bigtai/state/SnapshotFloorVerifierTest.java` | `e40497c6e56522abad3248b8336e54a8c82b2dcec1b90f2c8e863dcbd52751de` |
 | `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotCommitmentServiceTest.java` | `a68d631def22c57ac3b867bd81099a2f21e19b9c24885762adea969345c3b731` |
 | `bigt-ai-servercore/src/test/java/net/bigtai/server/service/SnapshotCommitmentDbTest.java` | `9e856cef2efde1c97942fd70e05474aeff321f537616a36c6c0d3618816423a8` |
+
+These hashes were recomputed from commit `9706be9d0` and match the table.
 
 ## Deliberate deferrals / gaps
 

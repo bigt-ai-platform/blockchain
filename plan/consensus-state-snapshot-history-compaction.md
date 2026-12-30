@@ -2686,6 +2686,55 @@ authenticated against chain state.
 | R3: `SnapshotImportCoordinator.recover()` bound staged rows only to the COMMITTED journal, not to `completion.membershipImages()` | resolved (implementation) | R24, A.10, §16.3 | `verifyStagedRowsMatchJournal` re-validates row hashes and returns staged rows; recovery calls `validateStagedRowsMatchMembership` against the completion membership images before any discard, swap, marker or completion write; jointly stale journal+staging recovery test added |
 | R4: `SnapshotFloorVerifier` rejected authentic mid-epoch `lookback:ckpt` boundary ancestors when the epoch boundary chainlength was skipped | resolved (implementation) | R24, A.9, A.10, §16.3 | Mid-epoch ckpt entries accept an authenticated boundary ancestor chainlength at or below `epoch * slotsPerEpoch` and strictly below the checkpoint; exact and missed-slot own-boundary checkpoints keep exact chainlength and hash binding; tests accept `CL - 1` and reject `CL + 1` |
 
+### 16.20 Snapshot review R5 findings (2026-12-30)
+
+Findings from the R5 snapshot review
+(`plan/consensus-review-2026-12-30-followup3.md`, implementation commit
+`9706be9d0`) are dispositioned here. Evidence, commands, exit codes and
+artifact hashes are in
+`plan/verification/2026-12-30-consensus-reset-review-followup3/README.md`.
+This pass extends the §16.19 cross-cutting rule with the candidate-path witness
+chainlength and the mid-epoch `lookback:ckpt` canonicality checks.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| R5.1: candidate-path commitment witness used the candidate beacon's declared chainlength instead of the stored reward parent's actual chain-state chainlength, so `CasperService.witnessedEpochBoundaryHash` rejected every missed-slot finalized anchor and proposal/validation deferred | resolved (implementation) | R4, A.9, §16.3 | `SnapshotCommitmentService` derives the reward parent chainlength through `CanonicalConfirmation.rewardChainlengthOf`, defers when the parent is unreadable or below a missed-slot boundary, passes the actual tip chainlength to ancestry finality and the witness, and emits a witness only when the tip strictly crosses the selected checkpoint's logical epoch boundary; `SnapshotCommitmentServiceTest` and `SnapshotCommitmentDbTest` cover the accepted and deferred cases |
+| R5.2: arbitrary signed mid-epoch `lookback:ckpt` boundary chainlengths/resources were accepted (`boundaryChainlength < 0` or an all-zero boundary hash passed the upper-bound-only check) | resolved (implementation) | R24, A.9, A.10, §16.3 | `SnapshotFloorVerifier.verifyLookbackEvidence` rejects a negative mid-epoch boundary chainlength and an all-zero boundary checkpoint hash before the ancestor threshold checks; `SnapshotFloorVerifierTest.midEpochCheckpointBindsItsEpochBoundaryAncestor` covers both negative cases alongside the valid exact, mid-epoch, skipped-boundary, above-threshold and self-boundary cases |
+
+Cross-cutting rule after R1/R4/R5: a missed-slot logical epoch claim is only
+accepted when a reward-ancestry witness hash names a reward block whose actual
+chain-state chainlength crosses `logicalEpoch * slotsPerEpoch` and the
+canonical boundary walk from it lands on the checkpoint. On the candidate path
+that actual chainlength is the stored reward parent's chain-state chainlength,
+never the candidate beacon's declared chainlength; a parent that has not
+crossed the boundary defers. In the authenticated `lookback:ckpt` leaf, a
+checkpoint at or below its logical epoch threshold binds itself (hash and
+chainlength); a mid-epoch checkpoint binds an ancestor with a non-negative
+chainlength at or below the threshold and strictly below the checkpoint, with
+a non-zero block hash.
+
+R5 deliberate deferrals (tracked, not silently dropped): the earlier R1-R4
+deferrals remain open (optional Phase 5 monotonic ancestry hardening and the
+"when available" terminator/floor-identity cross-check); a reward parent that
+exists but has no readable chainlength defers; and a parent that has not
+crossed a missed-slot epoch boundary defers until a later block can witness it.
+
+### 16.21 Snapshot review follow-up S1-S5 findings (2026-12-30)
+
+Findings from the consensus-reset snapshot/floor review
+(`plan/consensus-review-2026-12-30-followup4.md`, implementation commit
+`39efc8db3`) are dispositioned here. Evidence, commands, exit codes and
+artifact hashes are in
+`plan/verification/2026-12-30-consensus-reset-review-followup4/README.md`.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| S1: snapshot import/recovery verified a floor against a `ChainIdentity` built from the floor itself; direct coordinator callers and `recover(Completion)` did not compare chainId/genesis/parameters/era/schema/rule or the pinned anchor against a trusted local expectation | resolved (implementation) | R24, A.10, §16.3 | Added `SnapshotImportCoordinator.ChainExpectation` (local chain identity/schema/rule/parameters/era/genesis/slots plus pinned anchor checkpoint hash/chainlength/slot/epoch). `SnapshotSyncService` builds it from config + pinned trust anchor; `SnapshotRuntimeBootstrap` derives it from local parameters/genesis + configured trust anchor; `importSnapshot` and `recover`/`recover(Completion, expectation)` fail closed without one, compare floor identity and checkpoint to it before verification, and use it as the verifier `ChainIdentity`. Negative tests cover each mismatched field, missing expectation and COMMITTED recovery refusal leaving floor/journal/staging/markers/live stores unchanged |
+| S2: authenticated `lookback:ckpt`/finality evidence did not check `ckpt.justified`, `finality.highestFinalizedCheckpointHash`, or the `lookback:just` records; semantically impossible `finalized => !justified` or epoch-0 unjustified sets could pass | resolved (implementation) | R24, A.9, A.10, §16.3 | `SnapshotFloorVerifier.LookbackEvidence` now carries the checkpoint-epoch `JustEntry`, highest-finalized-epoch `CkptEntry` and its `JustEntry`; `verifyLookbackEvidence` requires each authenticated leaf exactly once, checks `finalized => justified`, epoch-0 justification, justification target/source shape, `ckpt.justified` against its `lookback:just`, and `highestFinalizedCheckpointHash` zero iff no finalized epoch and otherwise equal to the finalized boundary ckpt hash. `SnapshotFloorAssembler` collects the entries by epoch; `LookbackStateBuilder` keeps the highest-finalized boundary entry even if it lags the lookback window. Negative tests added in `SnapshotFloorVerifierTest`, `SnapshotFloorAssemblerTest` and `SnapshotImportCoordinatorTest`; all lookback fixtures updated |
+| S3: `ValidatorModuleBuilder.build(..., logicalEpoch)` accepted a missed-slot `derivedEpoch + 1` claim without any witness, so a public caller could seat validators for an unproven epoch | resolved (implementation) | A.5, A.7, R24, §16.3 | Added a witness-aware `ValidatorModuleBuilder.build(..., logicalEpoch, witness)`; a missed-slot claim without a witness defers and a forged or non-landing witness defers, using `CasperService.witnessedEpochBoundaryHash`. `SnapshotComputation` threads the collector-validated witness; derived/mid-epoch behavior is unchanged. `ValidatorModuleBuilderTest` covers missing, forged self, wrong-boundary and valid witness paths |
+| S4: R5 review/disposition trail was missing (no R5 review record, no plan §16.20, followup3 README lacked review record, cross-cutting rule lacked R5 details) | resolved (documentation) | §16.19, §16.20, review/evidence records | Added `plan/consensus-review-2026-12-30-followup3.md`, plan §16.20, updated `plan/verification/2026-12-30-consensus-reset-review-followup3/README.md` with review/plan links and verified artifact hashes, and updated the cross-cutting rule with R5 details |
+| S5: local-floor/terminator live-identity cross-check and Phase 5 monotonic ancestry hardening remain tracked deferrals | deferred (tracked) | §16.3, R24, B16/B17 | Not changed or claimed fixed by this pass; both remain explicit deferrals in the R1-R5 verification records and here |
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store

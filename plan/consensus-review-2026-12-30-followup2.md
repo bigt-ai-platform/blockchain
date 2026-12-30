@@ -15,7 +15,8 @@ Result: all four findings (R1-R4) are resolved in code and tests.
 | R3 | Medium | `SnapshotImportCoordinator.recover()` validated only that staged rows matched the COMMITTED journal (`verifyStagedRowsMatchJournal`) before swapping; it did not bind staged rows to `completion.membershipImages()`, so jointly stale/tampered journal and staging could be applied. | `verifyStagedRowsMatchJournal` now also validates row hashes and returns the durable staged rows by store. Recovery calls the shared `validateStagedRowsMatchMembership(stagedByStore, completion.membershipImages())` before any staging discard, swap, marker or completion write. New test `committedRecoveryBindsStagingToMembershipImagesNotJustTheJournal` stages rows whose journal count/hash agree but whose value differs from the membership image and asserts no swap/marker/completion occurs and staging is preserved. |
 | R4 | Medium | `SnapshotFloorVerifier.verifyLookbackEvidence` required `ckpt.boundaryChainlength == min(checkpointChainlength, epoch * slotsPerEpoch)`. For a mid-epoch checkpoint whose epoch boundary chainlength was skipped, the authentic boundary ancestor sits below `epoch * slotsPerEpoch` and was rejected. | Mid-epoch (`checkpointChainlength > epoch * slotsPerEpoch`) now accepts an authenticated boundary ancestor chainlength at or below the threshold and strictly below the checkpoint (still refusing the checkpoint hash itself as its own boundary); exact and missed-slot own-boundary checkpoints keep exact chainlength equality and checkpoint hash binding. Tests in `SnapshotFloorVerifierTest` accept a skipped boundary chainlength (`CL - 1`) and reject one above the threshold (`CL + 1`). |
 
-## Cross-cutting rule after R1/R4
+## Cross-cutting rule after R1/R4 (R5 additions in
+`plan/consensus-review-2026-12-30-followup3.md`)
 
 A missed-slot logical epoch claim is only accepted when a reward-ancestry
 witness hash names a reward block whose actual chain-state chainlength crosses
@@ -24,3 +25,8 @@ the checkpoint. In the authenticated `lookback:ckpt` leaf, a checkpoint at or
 below its logical epoch's threshold binds itself (hash and chainlength); a
 mid-epoch checkpoint binds an ancestor chainlength at or below the threshold
 and strictly below the checkpoint.
+
+R5 extends the rule: on the candidate path the witness uses the stored reward
+parent's actual chain-state chainlength (never the candidate beacon's declared
+chainlength), and the mid-epoch boundary ancestor must carry a non-negative
+chainlength and a non-zero boundary hash.
