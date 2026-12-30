@@ -1,19 +1,20 @@
 command: mvn -B verify
-commit: 44780fb6b (consecutive above-floor leak epoch replay; verify ran on the committed tree)
-started: 2026-12-30T02:25:18Z
-finished: 2026-12-30T03:00:51Z
-duration: 35:32 min
+commit: 527dc1bd2 (canonical leak boundary transitions and branch-confirmed bonds; verify ran on the committed tree)
+started: 2026-12-30T03:36:00Z
+finished: 2026-12-30T04:11:32Z
+duration: 35:31 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge,
   layer0-server, l1-order-server, l1-payment-server, l1-social-server SUCCESS
-tests: 10 module result records, 3508 tests, 0 failures, 0 errors, 26 skipped, 795 unique test classes
-targeted tests: SnapshotStateCollectorCanonicalTest 38/38 (final tree);
-  combined snapshot/collector/import/sync/parity plus leak replay DB suite 156/156;
+tests: 3510 tests, 0 failures, 0 errors, 27 skipped, 796 test classes
+targeted tests: SnapshotStateCollectorCanonicalTest 40/40 (final tree);
+  combined snapshot/collector/import/sync/parity plus leak replay DB suite 158/158;
   mvn -q -DskipTests package exit 0; helper/check-layer-deps.sh OK
-log: logs/mvn-verify-final22.log
+log: logs/mvn-verify-final23.log
 
 prior full runs:
+- 44780fb6b: exit 0, BUILD SUCCESS, 35:32 min, 3508 tests, 0 failures, 0 errors, 26 skipped, 795 unique test classes (log logs/mvn-verify-final22.log)
 - 02384b345: exit 0, BUILD SUCCESS, 35:27 min, 3507 tests, 0 failures, 0 errors, 26 skipped (log logs/mvn-verify-final21.log)
 - 67880e6c1: exit 0, BUILD SUCCESS, 39:02 min, 3506 tests, 0 failures, 0 errors, 27 skipped (log logs/mvn-verify-final20.log)
 - 60366a16d: exit 0, BUILD SUCCESS, 35:34 min, 806 test-run records / 7008 tests, 52 skipped, 795 test classes (log logs/mvn-verify-final19.log)

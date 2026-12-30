@@ -923,6 +923,50 @@ performed.
   0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS; log
   `logs/mvn-verify-final22.log`, `mvn-verify.exit`).
 
+### Follow-up: canonical leak boundary transitions and branch-confirmed bonds (commit `527dc1bd2`)
+
+- **Boundary top-up/slash application-time current (High):** `CasperService`
+  now replays the canonical STAKE/SLASHING/EXIT transitions confirmed on the
+  boundary ancestry between the epoch-end basis bound `(epoch+1)*slots-1`
+  and the leak boundary, in the same `(chainlength, blockHash)` order as
+  `PosTransitionService` (transitions before the leak at the same
+  chainlength). `canonicalLeakDelta` therefore derives the leak's
+  application-time current row (for example `A+T` for a boundary-confirmed
+  top-up, or the slash-materialized generation amount) while the quadratic
+  delta is still computed from the canonical epoch basis `pre`. A boundary
+  slash materializes the canonical generation at the confirming beacon's
+  parent position, with a branch-confirmed STAKE-bond fallback for pre-floor
+  generations.
+- **Later top-up bonds excluded from earlier leak boundaries (High):**
+  `canonicalLeakBondsAtBoundary` now resolves a STAKE bond's existence with
+  the branch-keyed `StakeService.stakeConfirmedOnAncestry(..., boundaryHash,
+  boundaryChainlength, ...)` check instead of the legacy single-key
+  `stakeConfirmingChainlength` reader. A top-up bond confirmed after an
+  earlier leak boundary (production writes only
+  `<stakeHash>:<beaconHash>`) can no longer enter that earlier epoch's burn
+  list, bonded total, minted replacement or `delta_` record bytes.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `aboveFloorLeakReplayExcludesTopUpConfirmedAfterEarlierBoundary` (a top-up
+  confirmed between leak epochs 5 and 6: epoch 5's exact v4 record excludes
+  it while epoch 6 burns both the replacement and top-up bonds) and
+  `sameBoundaryLeakTransitionsRecordApplicationTimeCurrentAndFloorBaseline`
+  (a boundary-confirmed top-up and a boundary-confirmed slash, each with
+  exact `delta_` record bytes and full-vs-floor `stake_deposits`/`slashout`/
+  `posslash` parity after pre-window stake trim). The canonical fixture
+  `recordConfirmed` now writes the production branch-keyed `stakeconf` row
+  for accepted STAKE blocks.
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` (40 tests, 0
+  failures), the combined snapshot/collector/import/sync/parity plus leak
+  replay DB suite (158 tests across 17 classes, 0 failures, including
+  `SnapshotStateCollectorDbTest` 2, `SnapshotSyncDbTest` 3,
+  `SnapshotCommitmentDbTest` 3, `SnapshotStateRootParityDbTest`, and
+  `InactivityLeakReplayTest`/`LeakDeferralOrderTest`/`LeakTopUpSlashTest`),
+  `mvn -q -DskipTests package` plus `helper/check-layer-deps.sh`
+  (`layer-dependency guard: OK`), and full `mvn -B verify` on committed tree
+  `527dc1bd2` (exit 0, `BUILD SUCCESS`, 35:31 min, 3510 tests, 0 failures,
+  0 errors, 27 skipped, 796 test classes, all 8 modules SUCCESS; log
+  `logs/mvn-verify-final23.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -1040,6 +1084,10 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (consecutive above-floor leak epoch replay follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (consecutive above-floor leak epoch replay follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `44780fb6b`, consecutive above-floor leak epoch replay follow-up) | exit 0, `BUILD SUCCESS`, 35:32 min, 3508 tests, 0 failures, 0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final22.log`) |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest,AncestryFoldTest,AncestryFoldReleaseFinalityTest,SnapshotCommitmentDbTest,InactivityLeakReplayTest,LeakDeferralOrderTest,LeakTopUpSlashTest' -Dsurefire.failIfNoSpecifiedTests=false` (canonical leak boundary transitions follow-up) | exit 0, 158 tests across 17 classes, 0 failures, including real-PostgreSQL collector/sync/commitment/parity DB tests and leak replay tests (log: `logs/mvn-targeted-leak-fix.log`) |
+| `mvn -q -DskipTests package` (canonical leak boundary transitions follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (canonical leak boundary transitions follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `527dc1bd2`, canonical leak boundary transitions follow-up) | exit 0, `BUILD SUCCESS`, 35:31 min, 3510 tests, 0 failures, 0 errors, 27 skipped, 796 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final23.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
