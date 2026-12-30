@@ -1,0 +1,44 @@
+command: mvn -B verify
+commit: 3f4d2f9cc (code/test content; plan, review and evidence docs added after)
+started: 2026-12-30T11:25:42Z
+finished: 2026-12-30T12:00:41Z
+duration: 34:57 min
+exit: 0
+result: BUILD SUCCESS, all 8 modules SUCCESS
+totals: 3564 tests, 0 failures, 0 errors, 26 skipped
+module totals:
+- bigt-ai-core: 675 tests, 0 failures/errors, 8 skipped
+- bigt-ai-servercore: 1838 surefire + 16 failsafe, 0 failures/errors
+- bigt-ai-bridge: 294 tests, 0 failures/errors
+- layer0-server: 292 surefire (9 skipped) + 98 failsafe (1 skipped), 0 failures/errors
+- l1-order-server: 274 surefire (8 skipped) + 3 failsafe, 0 failures/errors
+- l1-payment-server: 8 tests, 0 failures/errors
+- l1-social-server: 66 tests, 0 failures/errors
+log: /goal-home/.jcode/scratch/r-fix-verify.log
+
+targeted gate:
+command: mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotFloorVerifierTest,SnapshotSelectorTest,LookbackCodecTest,SnapshotRecordsTest,StateTreeTest,SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotFloorTerminatorDerivationTest,SnapshotImportCoordinatorTest,SnapshotImportStoreDbTest,SnapshotImportTableSwapDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotRootCacheTest,SnapshotRootCachePersistenceTest,LocalFloorServiceTest,SnapshotCommitmentServiceTest,SnapshotCommitmentDbTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,ValidatorModuleBuilderTest,LookbackStateBuilderTest,AncestryCheckpointIndexFloorTest,FloorTerminatorReadTest,SnapshotServingCredentialsTest,SnapshotServingCredentialToolTest,SnapshotServingSourceRebuilderTest' -Dsurefire.failIfNoSpecifiedTests=false
+started: 2026-12-30T11:23:48Z
+finished: 2026-12-30T11:25:00Z
+duration: 1:10 min
+exit: 0
+result: BUILD SUCCESS
+tests: 296 tests (54 bigt-ai-core, 242 bigt-ai-servercore), 0 failures, 0 errors, 0 skipped
+log: /goal-home/.jcode/scratch/r-fix-target-all.log
+
+package gate:
+command: mvn -q -DskipTests package
+commit: 3f4d2f9cc
+exit: 0
+log: /goal-home/.jcode/scratch/r-fix-package.log
+
+layer dependency guard:
+command: helper/check-layer-deps.sh
+commit: 3f4d2f9cc + docs
+exit: 0
+result: layer-dependency guard: OK
+
+whitespace gate:
+command: git diff --check
+commit: 3f4d2f9cc + docs
+exit: 0

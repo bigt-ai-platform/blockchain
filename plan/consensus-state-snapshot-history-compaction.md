@@ -2669,6 +2669,23 @@ the witness rule below; it does not change R1-R3, R5-R23, R25-R27.
 | F7: `SnapshotSelector.select` passed `epoch - 1` as the exclusive cap, excluding the latest finalized epoch `epoch - 1` that production `defaultSelector` selects | resolved (implementation) | R4, §16.3 | `select` passes `epoch` as the exclusive cap and `Selection` carries the witness; `SnapshotSelectorTest` and `SnapshotCommitmentServiceTest` prove parity with `defaultSelector` at exact and off-boundary chainlengths |
 | F8: `BoundaryCache.resolve` returned null when `checkpointChainlength < epoch * slotsPerEpoch`, silently omitting `ckpt`/`just` entries for the checkpoint's own missed-slot logical epoch | resolved (implementation) | R4, A.9, §16.3 | `LookbackStateBuilder` accepts the witness and the logical checkpoint epoch; the checkpoint's own logical epoch resolves to the checkpoint itself only when a witness proves the missed-slot boundary, and is omitted (fail closed) when the boundary cannot be proven; deterministic in `LookbackStateBuilderTest` and consistent with `SnapshotComputation` and the floor verifier |
 
+
+### 16.19 Snapshot follow-up review 2 findings R1-R4 (2026-12-30)
+
+Findings from the second snapshot follow-up review
+(`plan/consensus-review-2026-12-30-followup2.md`) are dispositioned here.
+Evidence, commands, exit codes and results are in
+`plan/verification/2026-12-30-consensus-reset-review-followup2/README.md`.
+This pass supersedes the F1/F8 witness detail in §16.18: a witness must be
+authenticated against chain state.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| R1: missed-slot witness proof trusted the caller's `Witness.chainlength()`, so a self-witness claiming a chainlength above the boundary passed | resolved (implementation) | R4, A.9, §16.3 | `CasperService.witnessedEpochBoundaryHash` loads the witness hash's actual reward chainlength (`CanonicalConfirmation.rewardChainlengthOf`), requires equality with the claimed chainlength and strictly above `epoch * slotsPerEpoch`, then walks the boundary. Collector and lookback builder use it; negative self-witness tests added |
+| R2: the production local-floor path dropped the canonical logical epoch and witness (`LocalFloorAdvanceHook` called the epoch-less `LocalFloorService` overload) | resolved (implementation) | R4, R24, §16.3 | `LocalFloorService` gained logical-epoch + witness overloads (row source and PostgreSQL); `LocalFloorAdvanceHook` passes `finalizedEpoch` and resolves a crossing reward-tip witness for missed-slot checkpoints, deferring when none exists; real-PostgreSQL missed-slot production-path test in `SnapshotCommitmentDbTest` |
+| R3: `SnapshotImportCoordinator.recover()` bound staged rows only to the COMMITTED journal, not to `completion.membershipImages()` | resolved (implementation) | R24, A.10, §16.3 | `verifyStagedRowsMatchJournal` re-validates row hashes and returns staged rows; recovery calls `validateStagedRowsMatchMembership` against the completion membership images before any discard, swap, marker or completion write; jointly stale journal+staging recovery test added |
+| R4: `SnapshotFloorVerifier` rejected authentic mid-epoch `lookback:ckpt` boundary ancestors when the epoch boundary chainlength was skipped | resolved (implementation) | R24, A.9, A.10, §16.3 | Mid-epoch ckpt entries accept an authenticated boundary ancestor chainlength at or below `epoch * slotsPerEpoch` and strictly below the checkpoint; exact and missed-slot own-boundary checkpoints keep exact chainlength and hash binding; tests accept `CL - 1` and reject `CL + 1` |
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
