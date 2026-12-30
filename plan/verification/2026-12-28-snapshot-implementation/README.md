@@ -853,6 +853,41 @@ performed.
   0 errors, 27 skipped, all 8 modules SUCCESS; log
   `logs/mvn-verify-final20.log`, `mvn-verify.exit`).
 
+### Follow-up: above-floor inactivity-leak floor baselines (commit `02384b345`)
+
+- **Above-floor inactivity-leak reductions on floor baselines (High):**
+  `SnapshotStateCollector` now reconstructs a floor-baseline
+  `stake_deposits` amount with the applied above-floor inactivity-leak
+  reductions in addition to subtracting proven above-floor `S` top-ups
+  (`baseline = stored - topUps + leakApplied`). The applied reductions come
+  from the canonical `SnapshotCanonicalPosRules.leakEpochOutcome`/
+  `leakEpochScheduled` processing outcomes for leak epochs whose canonical
+  boundary sits above the verified floor. Unavailable or ambiguous boundaries,
+  schedules, processing outcomes and per-pubkey `deltaDeferReasons` fail
+  closed with explicit defers. Authenticated baseline candidates compare
+  against the reconstructed pre-leak floor leaf, while the emitted stake
+  candidate keeps its stored post-leak amount so it matches a full node. The
+  floor-baseline `StakeRecord` used by pre-floor slashout generations carries
+  the nominal full-generation STAKE amount (`baseline + topUps`) so
+  above-floor slashout seized/penalty replay matches the full node.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `aboveFloorLeakReductionAuthenticatesFloorBaselineAndMatchesFullNode`,
+  covering a floor-baseline validator leaked above the floor with and without
+  an above-floor top-up and with and without an above-floor slash/`posslash`
+  branch row, in-window and pre-window. It asserts no deferrals, matching
+  `stake_deposits`/`slashout`/`posslash` leaves and a fail-closed defer when
+  the canonical leak delta for the pubkey is unavailable.
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` (37 tests, 0
+  failures), the combined snapshot/collector/import/sync/parity DB suite (130
+  tests across 14 classes, 0 failures, including
+  `SnapshotStateCollectorDbTest` 2, `SnapshotSyncDbTest` 3,
+  `SnapshotCommitmentDbTest` 3 and `SnapshotStateRootParityDbTest`),
+  `mvn -q -DskipTests package` (exit 0), `helper/check-layer-deps.sh`
+  (`layer-dependency guard: OK`) and full `mvn -B verify` on committed tree
+  `02384b345` (exit 0, `BUILD SUCCESS`, 35:27 min, 3507 tests, 0 failures,
+  0 errors, 26 skipped, 795 unique test classes, all 8 modules SUCCESS; log
+  `logs/mvn-verify-final21.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -960,6 +995,11 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (above-floor top-up and seed floor-row follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (above-floor top-up and seed floor-row follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `67880e6c1`, above-floor stake top-ups and genesis-seed floor rows follow-up) | exit 0, `BUILD SUCCESS`, 39:02 min, 3506 tests, 0 failures, 0 errors, 27 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final20.log`) |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotStateCollectorCanonicalTest -Dsurefire.failIfNoSpecifiedTests=false test` (above-floor inactivity-leak floor-baseline follow-up) | exit 0, 37 tests, 0 failures |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest,AncestryFoldTest,AncestryFoldReleaseFinalityTest,SnapshotCommitmentDbTest' -Dsurefire.failIfNoSpecifiedTests=false` (above-floor inactivity-leak floor-baseline follow-up) | exit 0, 130 tests, 0 failures, including real-PostgreSQL collector/sync/commitment/parity DB tests |
+| `mvn -q -DskipTests package` (above-floor inactivity-leak floor-baseline follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (above-floor inactivity-leak floor-baseline follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `02384b345`, above-floor inactivity-leak floor-baseline follow-up) | exit 0, `BUILD SUCCESS`, 35:27 min, 3507 tests, 0 failures, 0 errors, 26 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final21.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 

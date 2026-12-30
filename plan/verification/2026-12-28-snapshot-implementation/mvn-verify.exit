@@ -1,19 +1,20 @@
 command: mvn -B verify
-commit: 67880e6c1 (above-floor stake top-ups and genesis-seed floor rows; verify ran on the committed tree)
-started: 2026-12-30T00:17:38Z
-finished: 2026-12-30T00:56:43Z
-duration: 39:02 min
+commit: 02384b345 (above-floor inactivity-leak floor baselines; verify ran on the committed tree)
+started: 2026-12-30T01:18:12Z
+finished: 2026-12-30T01:53:40Z
+duration: 35:27 min
 exit: 0
 result: BUILD SUCCESS
 modules: bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge,
   layer0-server, l1-order-server, l1-payment-server, l1-social-server SUCCESS
-tests: 10 module result records, 3506 tests, 0 failures, 0 errors, 27 skipped
-targeted tests: SnapshotStateCollectorCanonicalTest 36/36 (final tree);
-  combined snapshot/collector/import/sync/parity DB suite 129/129;
+tests: 10 module result records, 3507 tests, 0 failures, 0 errors, 26 skipped, 795 unique test classes
+targeted tests: SnapshotStateCollectorCanonicalTest 37/37 (final tree);
+  combined snapshot/collector/import/sync/parity DB suite 130/130;
   mvn -q -DskipTests package exit 0; helper/check-layer-deps.sh OK
-log: logs/mvn-verify-final20.log
+log: logs/mvn-verify-final21.log
 
 prior full runs:
+- 67880e6c1: exit 0, BUILD SUCCESS, 39:02 min, 3506 tests, 0 failures, 0 errors, 27 skipped (log logs/mvn-verify-final20.log)
 - 60366a16d: exit 0, BUILD SUCCESS, 35:34 min, 806 test-run records / 7008 tests, 52 skipped, 795 test classes (log logs/mvn-verify-final19.log)
 - 690280bd0: exit 0, BUILD SUCCESS, 36:08 min, 806 test-run records / 7002 tests, 54 skipped, 795 test classes (log logs/mvn-verify-final18.log)
 - 63109763a: exit 1 only on l1-social-server UserdataL1Test.testSaveUserDataWithECKey flake; isolated and standalone resume passed 66/66 (logs logs/mvn-verify-final16.log, logs/mvn-verify-final17.log, logs/mvn-verify-final17-social-resume.log)
