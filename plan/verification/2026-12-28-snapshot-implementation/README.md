@@ -967,6 +967,51 @@ performed.
   0 errors, 27 skipped, 796 test classes, all 8 modules SUCCESS; log
   `logs/mvn-verify-final23.log`, `mvn-verify.exit`).
 
+### Follow-up: canonical leak basis identity and pruned bond creation (commit `6edfa2064`)
+
+- **Application-time row from the epoch basis (High):**
+  `CasperService.canonicalLeakOutcome` now builds the leak replay row from
+  the epoch-basis `StakeRecord` (`activeByPubkey`) and replays the
+  same-boundary STAKE/SLASHING/EXIT transitions, instead of seeding it from
+  the C-tip `stake_deposits` row. A post-boundary slash/exit flag or a
+  replaced seed identity no longer skips a boundary top-up or turns a seed
+  replacement into an addition; the `delta_` record bytes match the live
+  application-time record.
+- **Missing slash outcome fails closed (High):**
+  `canonicalLeakDelta` now defers (throws `TransientCheckException`) when a
+  boundary slashing transition has no recorded branch outcome
+  (`slashAppliedOnBranch` returns `null`) instead of fabricating an applied
+  slash from incomplete state. A recorded `noop` remains a skip.
+- **Pruned bond creation resolved from branch facts/ledger (High):**
+  `bondExistsAtBoundary` resolves a missing creating block from
+  `BranchFacts` action/beacon facts, the self-confirmation row written for
+  leak replacement bonds (`StakeService.selfStakeConfirmationPosition`) and
+  the branch-keyed `stakeconf` ledger. A top-up confirmed after an earlier
+  leak boundary can no longer enter that epoch's burn list even when its
+  STAKE block is pruned; replacement beacons must sit strictly below and on
+  the boundary's reward ancestry; an unresolvable creation kind/confirmation
+  defers via `TransientCheckException` instead of admitting the bond.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `boundaryTopUpReplaysWhenCTipRowIsSlashedOrExiting` (slashed and exiting
+  C-tip variants, exact `recordValue` and collector `delta_` inclusion),
+  `boundarySeedReplacementReplaysFromBasisNotCTipIdentity` (seed replacement
+  exact record bytes and collector inclusion),
+  `boundarySlashWithoutRecordedOutcomeDefersInsteadOfApplying` (delta defer
+  reason and collector deferral), plus pruned-block and unresolvable-creation
+  assertions in `aboveFloorLeakReplayExcludesTopUpConfirmedAfterEarlierBoundary`.
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` 43/43 passed;
+  the full verify run exercised the real-PostgreSQL snapshot DB suite
+  (`SnapshotStateCollectorDbTest` 2/2, `SnapshotStateRootParityDbTest` 1/1,
+  `SnapshotImportStoreDbTest` 1/1, `SnapshotImportTableSwapDbTest` 6/6,
+  `SnapshotSyncDbTest` 3/3); `mvn -q -DskipTests package` and
+  `helper/check-layer-deps.sh` passed; full `mvn -B verify` on committed tree
+  `6edfa2064` was SUCCESS through all modules except the pre-existing
+  `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey` NPE flake
+  (35:27 min, 3513 tests, 0 failures, 1 error, 26 skipped, 796 per-class
+  records/795 unique classes), and the standalone `l1-social-server` rerun
+  passed 66/66 (`logs/mvn-verify-final24.log`,
+  `logs/mvn-verify-final24-social-resume.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -1088,6 +1133,10 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (canonical leak boundary transitions follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (canonical leak boundary transitions follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `527dc1bd2`, canonical leak boundary transitions follow-up) | exit 0, `BUILD SUCCESS`, 35:31 min, 3510 tests, 0 failures, 0 errors, 27 skipped, 796 test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final23.log`) |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotStateCollectorCanonicalTest -Dsurefire.failIfNoSpecifiedTests=false test` (leak basis identity and pruned bond creation follow-up) | exit 0, 43 tests, 0 failures (includes C-tip slash/exit flag replay, boundary seed replacement, missing slash-outcome deferral, and pruned between-boundary top-up bond exclusion) |
+| `mvn -q -DskipTests package` (leak basis identity and pruned bond creation follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (leak basis identity and pruned bond creation follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `6edfa2064`, leak basis identity and pruned bond creation follow-up) | exit 1 only on the pre-existing `l1-social-server` `UserdataL1Test.testSaveUserDataWithECKey` flake; bigt-ai, bigt-ai-core, bigt-ai-servercore, bigt-ai-bridge, layer0-server, l1-order-server and l1-payment-server SUCCESS, 35:27 min, 3513 tests, 0 failures, 1 error, 26 skipped, 796 per-class records/795 unique classes; snapshot DB tests passed in the full run (`SnapshotStateCollectorDbTest` 2/2, `SnapshotStateRootParityDbTest` 1/1, `SnapshotImportStoreDbTest` 1/1, `SnapshotImportTableSwapDbTest` 6/6, `SnapshotSyncDbTest` 3/3); standalone `l1-social-server` rerun 66/66 passed (see `mvn-verify.exit`; logs: `logs/mvn-verify-final24.log`, `logs/mvn-verify-final24-social-resume.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
