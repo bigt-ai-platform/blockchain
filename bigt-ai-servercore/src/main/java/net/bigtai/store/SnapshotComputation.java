@@ -21,6 +21,7 @@ import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.LookbackCodec;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
@@ -169,7 +170,8 @@ public final class SnapshotComputation {
                     + " and body builder are required");
         }
         CoverageManifest coverage = defaultCoverage();
-        SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params);
+        SnapshotStateCollector collector = new SnapshotStateCollector(store, rowSource, params,
+                SnapshotStateCollector.defaultSelectedModules(), eraId);
         SnapshotStateCollector.Result collected = collector.collect(checkpoint,
                 logicalCheckpointEpoch, witness);
         if (collected.hasDeferred()) {
@@ -270,7 +272,7 @@ public final class SnapshotComputation {
                 eraId, params.getChainId(), genesisHash, checkpoint.getBytes(), cp.chainlength(),
                 cp.slot(), cp.epoch(), cp.slotsPerEpoch(), floorSource, headerChainDigest, merged,
                 body, finality.highestFinalizedEpoch, finality.complete, beacons, confirmed,
-                events);
+                events, witness == null ? null : SnapshotFloorVerifier.BoundaryProof.witness(witness));
         SnapshotFloorAssembler.Bundle floorBundle = SnapshotFloorAssembler.assemble(inputs);
         return new Result(collected, lookback, validator, merged, body, coverage, floorBundle,
                 headerChainDigest, finality.highestFinalizedEpoch, finality.complete);

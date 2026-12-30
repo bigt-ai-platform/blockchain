@@ -92,6 +92,13 @@ public class LocalFloorAdvanceHook {
                 Sha256Hash checkpoint) throws Exception;
     }
 
+    /** Era-aware advancement seam used to prove configured-era propagation. */
+    @FunctionalInterface
+    public interface EraAdvancer {
+        AdvanceResult advance(BlockStoreInterface store, long finalizedEpoch,
+                Sha256Hash checkpoint, long eraId) throws Exception;
+    }
+
     /** Test/module seam: publishes a computed serving source to the runtime. */
     @FunctionalInterface
     public interface ServingRegistrar {
@@ -119,6 +126,9 @@ public class LocalFloorAdvanceHook {
 
     /** Explicit advancer seam (tests/modules); null uses LocalFloorService. */
     volatile Advancer advancer;
+
+    /** Explicit era-aware advancer seam (tests); null derives from advancer. */
+    volatile EraAdvancer eraAdvancer;
 
     /** Explicit serving registrar seam (tests/modules); null uses runtime service. */
     volatile ServingRegistrar servingRegistrar;
@@ -148,6 +158,7 @@ public class LocalFloorAdvanceHook {
         this.networkParameters = networkParameters;
         this.floorOffsetTracker = floorOffsetTracker;
         this.advancer = advancer;
+        this.eraAdvancer = null;
         this.servingRegistrar = servingRegistrar;
         this.servingCredentials = servingCredentials;
         this.snapshotRuntimeService = null;
@@ -165,6 +176,16 @@ public class LocalFloorAdvanceHook {
 
     public boolean isEnabled() {
         return settings != null && settings.isLocalFloorAdvanceEnabled();
+    }
+
+    /** Test seam: an era-aware advancer that receives the configured era. */
+    void configureEraAdvancer(EraAdvancer advancer) {
+        this.eraAdvancer = advancer;
+        this.advancer = null;
+    }
+
+    long configuredEraId() {
+        return settings != null ? settings.getEraId() : 0L;
     }
 
     /** True when the snapshot runtime serving/master flag is enabled. */
@@ -191,7 +212,8 @@ public class LocalFloorAdvanceHook {
                     "local floor already advanced for checkpoint " + checkpoint);
         }
         try {
-            AdvanceResult advanced = effectiveAdvancer().advance(store, finalizedEpoch, checkpoint);
+            AdvanceResult advanced = effectiveEraAdvancer().advance(store, finalizedEpoch,
+                    checkpoint, configuredEraId());
             if (advanced == null || advanced.floor() == null) {
                 return new Result(Outcome.NOT_APPLICABLE, null,
                         "local floor advancer unavailable for this store");
@@ -232,10 +254,15 @@ public class LocalFloorAdvanceHook {
         }
     }
 
-    private Advancer effectiveAdvancer() {
+    private EraAdvancer effectiveEraAdvancer() {
+        EraAdvancer explicitEra = eraAdvancer;
+        if (explicitEra != null) {
+            return explicitEra;
+        }
         Advancer configured = advancer;
         if (configured != null) {
-            return configured;
+            return (store, epoch, checkpoint, eraId) -> configured.advance(store, epoch,
+                    checkpoint);
         }
         return this::advanceWithLocalFloorService;
     }
@@ -333,7 +360,7 @@ public class LocalFloorAdvanceHook {
      * checkpoint and commits it through {@link LocalFloorService}.
      */
     private AdvanceResult advanceWithLocalFloorService(BlockStoreInterface store,
-            long finalizedEpoch, Sha256Hash checkpoint) throws Exception {
+            long finalizedEpoch, Sha256Hash checkpoint, long eraId) throws Exception {
         NetworkParameters params = networkParameters;
         if (!(store instanceof PostgreSQLFullBlockStore pg) || params == null) {
             log.debug("local floor advance skipped: requires PostgreSQLFullBlockStore and NetworkParameters");
@@ -357,7 +384,7 @@ public class LocalFloorAdvanceHook {
         SnapshotSelector.Witness witness =
                 resolveMissedSlotWitness(pg, params, checkpoint, finalizedEpoch);
         LocalFloorService.ComputedAdvance advanced =
-                service.computeAndAdvanceWithResult(pg, params, checkpoint, 0L, genesisHash,
+                service.computeAndAdvanceWithResult(pg, params, checkpoint, eraId, genesisHash,
                         finalizedEpoch, witness);
         return new AdvanceResult(advanced.floor(), advanced.result());
     }

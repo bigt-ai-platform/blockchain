@@ -81,6 +81,23 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
     }
 
     @Override
+    public void savePendingCompletion(SnapshotImportCoordinator.Completion completion)
+            throws BlockStoreException {
+        snapfloor.savePendingCompletion(completion);
+    }
+
+    @Override
+    public SnapshotImportCoordinator.Completion loadPendingCompletion()
+            throws BlockStoreException {
+        return snapfloor.loadPendingCompletion();
+    }
+
+    @Override
+    public void clearPendingCompletion() throws BlockStoreException {
+        snapfloor.clearPendingCompletion();
+    }
+
+    @Override
     public void writeCompletion(SnapshotImportCoordinator.Completion completion)
             throws BlockStoreException {
         if (completion == null || completion.floor() == null
@@ -137,6 +154,9 @@ public final class SnapfloorCoreJournal implements SnapshotImportCoordinator.Cor
             } else {
                 snapfloor.clearJournal();
             }
+            // The verified bundle is now durably applied; any restart
+            // roll-forward artifact is stale in the same transaction.
+            snapfloor.clearPendingCompletion();
             // R9 node-local Kafka offset-to-floor bootstrap marker, written in
             // the same completion transaction as the floor. It is Node-local
             // metadata (settings table), never consensus state. A resolver /

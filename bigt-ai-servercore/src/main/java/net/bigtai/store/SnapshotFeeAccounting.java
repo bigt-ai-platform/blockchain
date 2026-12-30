@@ -77,21 +77,29 @@ public final class SnapshotFeeAccounting {
     /** A.7 canonical fee surplus value at C, or a deterministic defer reason. */
     public static Result canonicalFeeAtC(BlockStoreInterface store, NetworkParameters params,
             Sha256Hash checkpoint, SnapshotStateCollector.CheckpointContext cp) {
+        return canonicalFeeAtC(store, params, checkpoint, cp, 0L);
+    }
+
+    /** A.7 canonical fee surplus using the configured chain era for the floor baseline. */
+    public static Result canonicalFeeAtC(BlockStoreInterface store, NetworkParameters params,
+            Sha256Hash checkpoint, SnapshotStateCollector.CheckpointContext cp,
+            long expectedEraId) {
         if (store == null || params == null || checkpoint == null || cp == null) {
             return Result.defer("missing-fee-computation-inputs");
         }
-        SnapshotFloor floor;
+        long windowStart = net.bigtai.state.SnapshotSelector.confirmedWindowStart(
+                cp.chainlength(), cp.slotsPerEpoch());
+        VerifiedFloorBaseline baseline;
         try {
-            floor = new SnapfloorState(store).loadFloor();
+            baseline = VerifiedFloorBaseline.load(store, params, checkpoint, cp.chainlength(),
+                    windowStart, expectedEraId);
         } catch (TransientCheckException e) {
             throw e;
-        } catch (BlockStoreException e) {
-            return Result.defer("snapfloor-unreadable:" + e.getMessage());
         } catch (RuntimeException e) {
             return Result.defer("snapfloor-unreadable:" + e.getMessage());
         }
-        if (floor != null && (floor.flags & SnapshotFloor.FLAG_VERIFIED) != 0) {
-            return canonicalFeeAcrossVerifiedFloor(store, params, checkpoint, cp, floor);
+        if (baseline != null) {
+            return canonicalFeeAcrossVerifiedFloor(store, params, checkpoint, cp, baseline);
         }
         return canonicalFeeFromGenesis(store, params, checkpoint, cp);
     }
@@ -126,7 +134,8 @@ public final class SnapshotFeeAccounting {
      */
     private static Result canonicalFeeAcrossVerifiedFloor(BlockStoreInterface store,
             NetworkParameters params, Sha256Hash checkpoint,
-            SnapshotStateCollector.CheckpointContext cp, SnapshotFloor floor) {
+            SnapshotStateCollector.CheckpointContext cp, VerifiedFloorBaseline baseline) {
+        SnapshotFloor floor = baseline.floor;
         if (floor.checkpointChainlength > cp.chainlength()) {
             return Result.defer(DEFER_FLOOR_BASELINE);
         }
@@ -139,7 +148,7 @@ public final class SnapshotFeeAccounting {
             return Result.defer("missing-fee-service-entry");
         }
 
-        byte[] targetValueHash = verifiedFloorFeeValueHash(store, floor, feeEntry, chainId);
+        byte[] targetValueHash = verifiedFloorFeeValueHash(baseline, feeEntry, chainId);
         if (targetValueHash == null) {
             return Result.defer(DEFER_FLOOR_BASELINE);
         }
@@ -191,64 +200,10 @@ public final class SnapshotFeeAccounting {
      * floor membership image. Any missing/inconsistent metadata returns null
      * (the caller defers the baseline).
      */
-    private static byte[] verifiedFloorFeeValueHash(BlockStoreInterface store, SnapshotFloor floor,
+    private static byte[] verifiedFloorFeeValueHash(VerifiedFloorBaseline baseline,
             CoverageEntry feeEntry, String chainId) {
-        SnapfloorState sf = new SnapfloorState(store);
-        FloorMembership membership;
-        FloorMembershipImage image;
-        try {
-            membership = sf.loadMembership();
-            if (membership == null) {
-                return null;
-            }
-            if (!Arrays.equals(membership.floorStateRoot, floor.stateRoot)
-                    || !Arrays.equals(membership.floorCoverageDigest, floor.stateCoverageDigest)
-                    || membership.floorChainlength != floor.checkpointChainlength) {
-                return null;
-            }
-            SnapshotFloor.ModuleEntry floorModule = null;
-            for (SnapshotFloor.ModuleEntry m : floor.modules) {
-                if (m.name.equals(feeEntry.module())) {
-                    floorModule = m;
-                    break;
-                }
-            }
-            if (floorModule == null) {
-                return null;
-            }
-            FloorMembership.MembershipModule membershipModule = null;
-            for (FloorMembership.MembershipModule m : membership.modules) {
-                if (m.moduleName.equals(feeEntry.module())) {
-                    membershipModule = m;
-                    break;
-                }
-            }
-            if (membershipModule == null
-                    || !Arrays.equals(membershipModule.moduleRoot, floorModule.root)
-                    || membershipModule.leafCount != floorModule.leafCount) {
-                return null;
-            }
-            image = sf.loadMembershipImage(feeEntry.module());
-            if (image == null
-                    || !Arrays.equals(image.moduleRoot, floorModule.root)
-                    || image.leafCount != floorModule.leafCount
-                    || image.leaves.size() != floorModule.leafCount) {
-                return null;
-            }
-        } catch (TransientCheckException e) {
-            throw e;
-        } catch (BlockStoreException e) {
-            return null;
-        } catch (RuntimeException e) {
-            return null;
-        }
         byte[] keyMaterial = feeLeafKeyMaterial(feeEntry, chainId);
-        for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {
-            if (leaf != null && Arrays.equals(leaf.keyMaterial, keyMaterial)) {
-                return leaf.valueHash;
-            }
-        }
-        return null;
+        return baseline.valueHash(feeEntry.module(), keyMaterial);
     }
 
     /**

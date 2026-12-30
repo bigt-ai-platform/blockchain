@@ -7,9 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Field;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +20,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import net.bigtai.core.UtilGeneseBlock;
+import net.bigtai.crypto.pq.BcPQSignatureProvider;
+import net.bigtai.exception.BlockStoreException;
+import net.bigtai.params.NetworkParameters;
+import net.bigtai.params.TestParams;
 import net.bigtai.state.SnapshotConstants;
 import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
@@ -25,10 +33,13 @@ import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.StateCodec;
 import net.bigtai.state.StateSnapshotBuilder;
 import net.bigtai.state.StateTree;
+import net.bigtai.state.TrustAnchorCodec;
+import net.bigtai.state.ValidatorModule;
 import net.bigtai.store.BlockStoreInterface;
 import net.bigtai.store.KafkaFloorOffsetTracker;
 import net.bigtai.store.SnapfloorState;
 import net.bigtai.store.SnapshotImportCoordinator;
+import net.bigtai.store.SnapshotImportCoordinator.CoreJournal;
 
 /** Startup/lifecycle wiring tests without a Spring context or real database. */
 class SnapshotRuntimeBootstrapTest {
@@ -62,6 +73,7 @@ class SnapshotRuntimeBootstrapTest {
         final Map<String, Map<String, byte[]>> services = new LinkedHashMap<>();
         final AtomicInteger closes = new AtomicInteger();
         final AtomicInteger writes = new AtomicInteger();
+        NetworkParameters params;
         final BlockStoreInterface proxy;
 
         FakeStore() {
@@ -88,6 +100,8 @@ class SnapshotRuntimeBootstrapTest {
                                 }
                                 return null;
                             }
+                            case "getParams":
+                                return params;
                             case "close":
                                 closes.incrementAndGet();
                                 return null;
@@ -188,6 +202,185 @@ class SnapshotRuntimeBootstrapTest {
         public void onImportFailed() {
             importFailed++;
         }
+    }
+
+    @Test
+    void chainExpectationParityWithSyncServiceAcrossConfiguredEraRuleAndSchema()
+            throws Exception {
+        NetworkParameters params = new TestParams();
+        long slots = params.getSlotsPerEpoch();
+        byte[] genesis = UtilGeneseBlock.createGenesis(params).getHash().getBytes();
+        byte[] parametersDigest = params.consensusDigest();
+        int schema = CoverageManifest.SCHEMA_VERSION;
+        int defaultRule = params.getSnapshotRuleVersion();
+
+        long[] eras = {0L, 7L};
+        int[] rules = {defaultRule, 5};
+        int[] schemas = {schema, schema};
+        for (int i = 0; i < eras.length; i++) {
+            SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+            settings.setEnabled(true);
+            settings.setRecoverOnStartup(false);
+            settings.setEraId(eras[i]);
+            settings.setRuleVersion(rules[i]);
+            settings.setSchemaVersion(schemas[i]);
+            TrustAnchorCodec.TrustAnchor anchor = trustAnchor(params.getChainId(), eras[i],
+                    schemas[i], rules[i], genesis, parametersDigest);
+            settings.getServing().setTrustAnchorBase64(
+                    Base64.getEncoder().encodeToString(anchor.encode()));
+
+            SnapshotRuntimeBootstrap bootstrap = bootstrapWith(params, settings);
+            SnapshotRuntimeBootstrap.WiringResult result = bootstrap.wireAndRecover();
+            assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED, result.status(),
+                    result.reason());
+            SnapshotImportCoordinator.ChainExpectation bootstrapped =
+                    coordinatorExpectation(bootstrap.importCoordinator());
+            SnapshotImportCoordinator.ChainExpectation synced = syncExpectation(
+                    params, anchor, eras[i], schemas[i], rules[i], genesis, parametersDigest,
+                    slots);
+
+            assertNotNull(bootstrapped, "bootstrap must publish a chain expectation");
+            assertSameExpectation(bootstrapped, synced);
+            assertEquals(eras[i], bootstrapped.eraId());
+            assertEquals(rules[i], bootstrapped.ruleVersion());
+            assertEquals(schemas[i], bootstrapped.schemaVersion());
+            bootstrap.shutdown();
+        }
+    }
+
+    @Test
+    void chainExpectationRefusesAnchorIdentityDisagreementAndMissingAnchor() throws Exception {
+        NetworkParameters params = new TestParams();
+        byte[] genesis = UtilGeneseBlock.createGenesis(params).getHash().getBytes();
+        byte[] parametersDigest = params.consensusDigest();
+        int schema = CoverageManifest.SCHEMA_VERSION;
+        int rule = params.getSnapshotRuleVersion();
+        TrustAnchorCodec.TrustAnchor anchor = trustAnchor(params.getChainId(), 3L, schema, rule,
+                genesis, parametersDigest);
+
+        SnapshotRuntimeSettings mismatch = new SnapshotRuntimeSettings();
+        mismatch.setEnabled(true);
+        mismatch.setRecoverOnStartup(false);
+        mismatch.setEraId(4L); // anchor says era 3
+        mismatch.setRuleVersion(rule);
+        mismatch.setSchemaVersion(schema);
+        mismatch.getServing().setTrustAnchorBase64(
+                Base64.getEncoder().encodeToString(anchor.encode()));
+        SnapshotRuntimeBootstrap mismatched = bootstrapWith(params, mismatch);
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED,
+                mismatched.wireAndRecover().status());
+        assertEquals(null, coordinatorExpectation(mismatched.importCoordinator()),
+                "anchor identity disagreement must fail closed with no expectation");
+        mismatched.shutdown();
+
+        SnapshotRuntimeSettings missing = new SnapshotRuntimeSettings();
+        missing.setEnabled(true);
+        missing.setRecoverOnStartup(false);
+        SnapshotRuntimeBootstrap absent = bootstrapWith(params, missing);
+        assertEquals(SnapshotRuntimeBootstrap.Status.RECOVERED,
+                absent.wireAndRecover().status());
+        assertEquals(null, coordinatorExpectation(absent.importCoordinator()),
+                "no configured trust anchor must fail closed with no expectation");
+        absent.shutdown();
+    }
+
+    private static SnapshotRuntimeBootstrap bootstrapWith(NetworkParameters params,
+            SnapshotRuntimeSettings settings) throws Exception {
+        FakeStore store = new FakeStore();
+        store.params = params;
+        store.put(SnapfloorState.SERVICE, SnapfloorState.FLOOR_KEY, floor().encode());
+        FakeStoreService storeService = new FakeStoreService(store.proxy);
+        RecordingRuntimeService runtime = new RecordingRuntimeService();
+        SnapshotRuntimeBootstrap bootstrap = new SnapshotRuntimeBootstrap();
+        bootstrap.runtimeService = runtime;
+        bootstrap.storeService = storeService;
+        bootstrap.settings = settings;
+        bootstrap.storeProviders = List.of(core -> List.of(new FakeImportStore()));
+        return bootstrap;
+    }
+
+    private static SnapshotImportCoordinator.ChainExpectation coordinatorExpectation(
+            SnapshotImportCoordinator coordinator) throws Exception {
+        Field field = SnapshotImportCoordinator.class.getDeclaredField("expectation");
+        field.setAccessible(true);
+        return (SnapshotImportCoordinator.ChainExpectation) field.get(coordinator);
+    }
+
+    private static SnapshotImportCoordinator.ChainExpectation syncExpectation(
+            NetworkParameters params, TrustAnchorCodec.TrustAnchor anchor, long era, int schema,
+            int rule, byte[] genesis, byte[] parametersDigest, long slots) {
+        SnapshotSyncService.Config config = SnapshotSyncService.Config.builder(
+                params.getChainId(), era, genesis, parametersDigest,
+                new BcPQSignatureProvider())
+                .ruleVersion(rule)
+                .schemaVersion(schema)
+                .slotsPerEpoch(slots)
+                .moduleSetAuthorityPubkey(filled(0x7a))
+                .localCoverage(CoverageManifest.baseline(Map.of()))
+                .pinnedAnchor(anchor)
+                .build();
+        SnapshotSyncService service = new SnapshotSyncService((command, frame) -> null, config,
+                dummyCoordinator());
+        return service.chainExpectation();
+    }
+
+    private static SnapshotImportCoordinator dummyCoordinator() {
+        CoreJournal journal = new CoreJournal() {
+            @Override
+            public ImportJournal loadJournal() throws BlockStoreException {
+                return null;
+            }
+
+            @Override
+            public void saveJournal(ImportJournal journal) throws BlockStoreException {
+            }
+
+            @Override
+            public void clearJournal() throws BlockStoreException {
+            }
+
+            @Override
+            public SnapshotFloor loadFloor() throws BlockStoreException {
+                return null;
+            }
+
+            @Override
+            public void writeCompletion(SnapshotImportCoordinator.Completion completion)
+                    throws BlockStoreException {
+            }
+        };
+        return new SnapshotImportCoordinator(journal, List.of(new FakeImportStore()), false,
+                null, 8L, null);
+    }
+
+    private static TrustAnchorCodec.TrustAnchor trustAnchor(String chainId, long era, int schema,
+            int rule, byte[] genesis, byte[] parametersDigest) {
+        byte[] pubkey = new byte[ValidatorModule.PUBKEY_BYTES];
+        Arrays.fill(pubkey, (byte) 7);
+        List<ValidatorModule.Entry> entries = List.of(
+                new ValidatorModule.Entry(pubkey, BigInteger.ONE));
+        byte[] root = ValidatorModule.root(entries);
+        return new TrustAnchorCodec.TrustAnchor(TrustAnchorCodec.VERSION, schema, rule, chainId,
+                era, genesis, parametersDigest, filled(8), 5000L, 40_000L, 625L, root,
+                List.of(new TrustAnchorCodec.Validator(pubkey, BigInteger.ONE, 0L)));
+    }
+
+    private static void assertSameExpectation(
+            SnapshotImportCoordinator.ChainExpectation actual,
+            SnapshotImportCoordinator.ChainExpectation expected) {
+        assertEquals(expected.schemaVersion(), actual.schemaVersion());
+        assertEquals(expected.ruleVersion(), actual.ruleVersion());
+        assertEquals(expected.chainId(), actual.chainId());
+        assertEquals(expected.eraId(), actual.eraId());
+        assertEquals(expected.slotsPerEpoch(), actual.slotsPerEpoch());
+        assertEquals(expected.pinnedCheckpointChainlength(),
+                actual.pinnedCheckpointChainlength());
+        assertEquals(expected.pinnedCheckpointSlot(), actual.pinnedCheckpointSlot());
+        assertEquals(expected.pinnedCheckpointEpoch(), actual.pinnedCheckpointEpoch());
+        assertTrue(Arrays.equals(expected.parametersDigest(), actual.parametersDigest()));
+        assertTrue(Arrays.equals(expected.genesisHash(), actual.genesisHash()));
+        assertTrue(Arrays.equals(expected.pinnedCheckpointHash(),
+                actual.pinnedCheckpointHash()));
     }
 
     @Test

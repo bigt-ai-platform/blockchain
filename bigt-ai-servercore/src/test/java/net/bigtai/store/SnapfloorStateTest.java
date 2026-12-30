@@ -20,15 +20,19 @@ import org.junit.jupiter.api.Test;
 
 import net.bigtai.exception.BlockStoreException;
 import net.bigtai.state.SnapshotConstants;
+import net.bigtai.state.LookbackCodec;
+import net.bigtai.state.SnapshotFloorVerifier;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembership.MembershipModule;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage.ImageLeaf;
+import net.bigtai.state.SnapshotRecords.FloorTerminator;
 import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.ImportJournal;
 import net.bigtai.state.SnapshotRecords.ImportJournal.StoreEntry;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor.ModuleEntry;
+import net.bigtai.state.SnapshotSelector;
 
 /**
  * DB-free coverage of the Node-local {@code snapfloor} typed accessors over
@@ -170,6 +174,65 @@ class SnapfloorStateTest {
         assertTrue(all.containsKey(0L));
         assertTrue(all.containsKey(311L));
         assertNull(state.loadHeaderChainAnchor(999L));
+    }
+
+    @Test
+    void pendingCompletionRoundTripAndClear() throws Exception {
+        assertNull(state.loadPendingCompletion());
+        SnapshotFloor f = floor();
+        byte[] moduleRoot = hash(20);
+        FloorMembership membership = new FloorMembership(hash(4), hash(7), 5000L,
+                List.of(new MembershipModule("core", moduleRoot, 1L, 42L + 36L + 5L, hash(30))));
+        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, 1L,
+                List.of(new ImageLeaf(keyMaterial("blocks", new byte[] { 1, 2, 3 }), hash(31))));
+        HeaderChainAnchor anchor = new HeaderChainAnchor(5000L, hash(3), 311L, hash(8));
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(hash(3), 5000L, 625L, 4000L, 624L, true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(hash(4), hash(5), hash(6), hash(7)));
+        LookbackCodec.FinalityEntry finality = new LookbackCodec.FinalityEntry(624L, hash(40),
+                true);
+        LookbackCodec.CkptEntry ckpt = new LookbackCodec.CkptEntry(625L, hash(3), 5000L, true,
+                false);
+        LookbackCodec.JustEntry just = new LookbackCodec.JustEntry(625L, 624L, hash(40), 625L,
+                hash(3), true);
+        LookbackCodec.CkptEntry finalizedCkpt = new LookbackCodec.CkptEntry(624L, hash(40), 4992L,
+                true, true);
+        LookbackCodec.JustEntry finalizedJust = new LookbackCodec.JustEntry(624L, 623L, hash(41),
+                624L, hash(40), true);
+        SnapshotFloorVerifier.LookbackEvidence evidence =
+                new SnapshotFloorVerifier.LookbackEvidence(finality,
+                        new LookbackCodec.FloorTermEntry(List.of(), List.of(), List.of()), ckpt,
+                        just, finalizedCkpt, finalizedJust);
+        SnapshotFloorVerifier.BoundaryProof proof = SnapshotFloorVerifier.BoundaryProof.witness(
+                new SnapshotSelector.Witness(hash(50), 5001L));
+        SnapshotImportCoordinator.Completion completion =
+                new SnapshotImportCoordinator.Completion(f, membership, Map.of("core", image),
+                        anchor, terminator, 624L, true, null, evidence, proof);
+
+        state.savePendingCompletion(completion);
+        SnapshotImportCoordinator.Completion loaded = state.loadPendingCompletion();
+        assertNotNull(loaded);
+        assertArrayEquals(f.encode(), loaded.floor().encode());
+        assertArrayEquals(membership.encode(), loaded.membership().encode());
+        assertArrayEquals(image.encode(), loaded.membershipImages().get("core").encode());
+        assertArrayEquals(anchor.encode(), loaded.headerChainAnchor().encode());
+        assertArrayEquals(terminator.toBytes(), loaded.floorTerminator().toBytes());
+        assertEquals(624L, loaded.expectedHighestFinalizedEpoch());
+        assertEquals(true, loaded.expectedFinalityComplete());
+        assertArrayEquals(ckpt.valueBytes(), loaded.lookbackEvidence().checkpointEpoch().valueBytes());
+        assertArrayEquals(finalizedJust.valueBytes(),
+                loaded.lookbackEvidence().highestFinalizedJustification().valueBytes());
+        assertNotNull(loaded.boundaryProof());
+        assertArrayEquals(hash(50), loaded.boundaryProof().witness().hash());
+        assertEquals(5001L, loaded.boundaryProof().witness().chainlength());
+
+        state.clearPendingCompletion();
+        assertNull(state.loadPendingCompletion());
+        assertNull(pos.get(SnapfloorState.SERVICE + "\0" + SnapfloorState.PENDING_COMPLETION_KEY));
+        // Clearing an absent artifact is a no-op.
+        state.clearPendingCompletion();
+        assertNull(state.loadPendingCompletion());
     }
 
     @Test

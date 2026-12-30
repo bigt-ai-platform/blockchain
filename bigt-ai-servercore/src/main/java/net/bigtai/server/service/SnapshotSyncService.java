@@ -430,7 +430,7 @@ public final class SnapshotSyncService {
      * verifies the imported floor against this expectation instead of an
      * identity copied from the floor itself.
      */
-    private SnapshotImportCoordinator.ChainExpectation chainExpectation() {
+    SnapshotImportCoordinator.ChainExpectation chainExpectation() {
         TrustAnchorCodec.TrustAnchor anchor = config.pinnedAnchor;
         if (anchor == null) {
             throw new IllegalStateException("pinned anchor is required for chain expectation");
@@ -520,7 +520,10 @@ public final class SnapshotSyncService {
             SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(),
                     bundle.membershipImages(), bundle.anchor(), bundle.terminator(),
                     chainExpectation().identity(), bundle.expectedHighestFinalizedEpoch(),
-                    bundle.expectedFinalityComplete(), bundle.lookbackEvidence());
+                    bundle.expectedFinalityComplete(), bundle.lookbackEvidence(),
+                    bundle.boundaryProof() != null
+                            ? bundle.boundaryProof()
+                            : SnapshotFloorVerifier.BoundaryProof.pinnedAnchor());
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new Refusal("post-import floor/terminator verification failed: "
                     + e.getMessage());
@@ -1128,7 +1131,8 @@ public final class SnapshotSyncService {
                 body.checkpointChainlength(), body.checkpointSlot(), body.checkpointEpoch(),
                 config.slotsPerEpoch, SnapshotFloor.FLOOR_SOURCE_SNAPSHOT, headerChainDigest,
                 moduleLeaves, built, highestFinalizedEpoch, finalityComplete,
-                floorTerm.beacons, floorTerm.confirmed, floorTerm.events);
+                floorTerm.beacons, floorTerm.confirmed, floorTerm.events,
+                SnapshotFloorVerifier.BoundaryProof.pinnedAnchor());
         try {
             return SnapshotFloorAssembler.assemble(inputs);
         } catch (BlockStoreException e) {

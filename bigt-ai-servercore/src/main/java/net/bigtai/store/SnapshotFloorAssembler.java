@@ -51,7 +51,8 @@ public final class SnapshotFloorAssembler {
             long highestFinalizedEpoch, boolean finalityComplete,
             List<FloorTerminator.BeaconRow> beacons,
             List<FloorTerminator.ConfirmedRow> confirmed,
-            List<FloorTerminator.EventRow> events) {
+            List<FloorTerminator.EventRow> events,
+            SnapshotFloorVerifier.BoundaryProof boundaryProof) {
         public Inputs {
             parametersDigest = parametersDigest.clone();
             genesisHash = genesisHash.clone();
@@ -67,6 +68,25 @@ public final class SnapshotFloorAssembler {
             confirmed = confirmed == null ? List.of() : List.copyOf(confirmed);
             events = events == null ? List.of() : List.copyOf(events);
         }
+
+        /** Inputs without an explicit missed-slot boundary proof. */
+        public Inputs(int coverageSchemaVersion, long ruleVersion, byte[] parametersDigest,
+                long eraId, String chainId, byte[] genesisHash,
+                byte[] checkpointHash, long checkpointChainlength, long checkpointSlot,
+                long checkpointEpoch, long slotsPerEpoch, int floorSource,
+                byte[] headerChainDigest,
+                Map<String, List<StateTree.Leaf>> moduleLeaves,
+                StateSnapshotBuilder.Result built,
+                long highestFinalizedEpoch, boolean finalityComplete,
+                List<FloorTerminator.BeaconRow> beacons,
+                List<FloorTerminator.ConfirmedRow> confirmed,
+                List<FloorTerminator.EventRow> events) {
+            this(coverageSchemaVersion, ruleVersion, parametersDigest, eraId, chainId,
+                    genesisHash, checkpointHash, checkpointChainlength, checkpointSlot,
+                    checkpointEpoch, slotsPerEpoch, floorSource, headerChainDigest,
+                    moduleLeaves, built, highestFinalizedEpoch, finalityComplete, beacons,
+                    confirmed, events, null);
+        }
     }
 
     /** Assembled completion bundle; also directly usable by the import coordinator. */
@@ -75,7 +95,8 @@ public final class SnapshotFloorAssembler {
             FloorTerminator terminator, SnapshotImportCoordinator.Completion completion,
             SnapshotFloorVerifier.ChainIdentity identity,
             long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
-            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
+            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence,
+            SnapshotFloorVerifier.BoundaryProof boundaryProof) {
         public Bundle {
             membershipImages = java.util.Collections.unmodifiableMap(
                     new LinkedHashMap<>(membershipImages));
@@ -181,16 +202,19 @@ public final class SnapshotFloorAssembler {
                 in.chainId(), in.eraId(), in.genesisHash(), in.slotsPerEpoch());
         try {
             SnapshotFloorVerifier.verify(floor, membership, images, anchor, terminator, identity,
-                    in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence);
+                    in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence,
+                    in.boundaryProof());
         } catch (SnapshotFloorVerifier.CorruptFloorException e) {
             throw new BlockStoreException(
                     "assembled floor bundle failed verification: " + e.getMessage(), e);
         }
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
                 floor, membership, images, anchor, terminator,
-                in.highestFinalizedEpoch(), in.finalityComplete(), null, lookbackEvidence);
+                in.highestFinalizedEpoch(), in.finalityComplete(), null, lookbackEvidence,
+                in.boundaryProof());
         return new Bundle(floor, membership, images, anchor, terminator, completion, identity,
-                in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence);
+                in.highestFinalizedEpoch(), in.finalityComplete(), lookbackEvidence,
+                in.boundaryProof());
     }
 
     /** Commits a verified bundle through the core-store completion transaction. */

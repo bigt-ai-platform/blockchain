@@ -58,6 +58,10 @@ public final class LookbackCodec {
                 boolean justified, boolean finalized) {
             this.epoch = epoch;
             this.checkpointHash = requireHash(checkpointHash, "checkpointHash");
+            if (boundaryChainlength < 0L) {
+                throw new MalformedEncodingException(
+                        "lookback:ckpt boundaryChainlength must be >= 0: " + boundaryChainlength);
+            }
             this.boundaryChainlength = boundaryChainlength;
             this.justified = justified;
             this.finalized = finalized;

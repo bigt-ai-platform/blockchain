@@ -94,6 +94,7 @@ public final class SnapshotStateCollector {
     private final SnapshotStateRowSource rowSource;
     private final NetworkParameters params;
     private final Set<String> selectedModules;
+    private final long expectedEraId;
 
     public SnapshotStateCollector(BlockStoreInterface store, SnapshotStateRowSource rowSource,
             NetworkParameters params) {
@@ -102,6 +103,11 @@ public final class SnapshotStateCollector {
 
     public SnapshotStateCollector(BlockStoreInterface store, SnapshotStateRowSource rowSource,
             NetworkParameters params, Set<String> selectedModules) {
+        this(store, rowSource, params, selectedModules, 0L);
+    }
+
+    public SnapshotStateCollector(BlockStoreInterface store, SnapshotStateRowSource rowSource,
+            NetworkParameters params, Set<String> selectedModules, long expectedEraId) {
         if (store == null || rowSource == null || params == null) {
             throw new IllegalArgumentException("store, row source and params are required");
         }
@@ -111,6 +117,7 @@ public final class SnapshotStateCollector {
         this.selectedModules = selectedModules == null
                 ? defaultSelectedModules()
                 : Set.copyOf(selectedModules);
+        this.expectedEraId = expectedEraId;
     }
 
     /** All A.8 modules, so the default collector does not treat any module table as Drop. */
@@ -242,8 +249,9 @@ public final class SnapshotStateCollector {
         CheckpointContext cp = resolveContext(checkpoint, logicalEpoch, witness);
         long windowStart = SnapshotSelector.confirmedWindowStart(cp.chainlength(),
                 cp.slotsPerEpoch());
-        FloorView floor = FloorView.load(store, cp, windowStart);
-        Context ctx = new Context(cp, windowStart, floor, store, rowSource, selectedModules, params);
+        FloorView floor = FloorView.load(store, params, cp, windowStart, expectedEraId);
+        Context ctx = new Context(cp, windowStart, floor, store, rowSource, selectedModules, params,
+                expectedEraId);
 
         // blocks is read first: its header rows are the retained chainlength /
         // slot / blocktype index used by ancestry and A.4 window positions.
@@ -3363,8 +3371,8 @@ public final class SnapshotStateCollector {
         // <= C.cl, never copied from a local surplus row.
         CoverageEntry fee = SERVICE_ENTRIES.get("fee");
         if (fee != null && isSelected(ctx, fee.module())) {
-            SnapshotFeeAccounting.Result feeValue = SnapshotFeeAccounting.canonicalFeeAtC(
-                    ctx.store, ctx.params, ctx.cp.checkpoint(), ctx.cp);
+        SnapshotFeeAccounting.Result feeValue = SnapshotFeeAccounting.canonicalFeeAtC(
+                ctx.store, ctx.params, ctx.cp.checkpoint(), ctx.cp, ctx.eraId);
             if (feeValue.deferred()) {
                 ctx.deferRow("pos_state:fee", feeValue.deferReason());
             } else {
@@ -3547,6 +3555,7 @@ public final class SnapshotStateCollector {
         final SnapshotStateRowSource rowSource;
         final Set<String> selectedModules;
         final NetworkParameters params;
+        final long eraId;
         final long windowStart;
         final FloorView floor;
         final Map<String, TableSnapshot> tables = new HashMap<>();
@@ -3572,12 +3581,13 @@ public final class SnapshotStateCollector {
 
         Context(CheckpointContext cp, long windowStart, FloorView floor,
                 BlockStoreInterface store, SnapshotStateRowSource rowSource,
-                Set<String> selectedModules, NetworkParameters params) {
+                Set<String> selectedModules, NetworkParameters params, long eraId) {
             this.cp = cp;
             this.store = store;
             this.rowSource = rowSource;
             this.selectedModules = selectedModules;
             this.params = params;
+            this.eraId = eraId;
             this.windowStart = windowStart;
             this.floor = floor;
         }
@@ -4274,108 +4284,26 @@ public final class SnapshotStateCollector {
 
     /** Verified A.21 floor baseline view over FloorMembershipImage leaves. */
     private static final class FloorView {
-        final SnapfloorState snapfloorState;
         final SnapshotFloor floor;
-        final FloorMembership membership;
-        final Map<String, FloorMembershipImage> images = new HashMap<>();
-        final Map<String, Map<String, byte[]>> imageValues = new HashMap<>();
+        final VerifiedFloorBaseline baseline;
 
-        FloorView(SnapfloorState snapfloorState, SnapshotFloor floor,
-                FloorMembership membership) {
-            this.snapfloorState = snapfloorState;
-            this.floor = floor;
-            this.membership = membership;
+        FloorView(VerifiedFloorBaseline baseline) {
+            this.baseline = baseline;
+            this.floor = baseline.floor;
         }
 
-        static FloorView load(BlockStoreInterface store, CheckpointContext cp, long windowStart) {
-            SnapfloorState sf = new SnapfloorState(store);
-            SnapshotFloor floor;
-            FloorMembership membership;
-            try {
-                floor = sf.loadFloor();
-                if (floor == null) {
-                    return null;
-                }
-                if ((floor.flags & SnapshotFloor.FLAG_VERIFIED) == 0) {
-                    throw new TransientCheckException("snapfloor/floor is not verified");
-                }
-                if (floor.checkpointChainlength > cp.chainlength()) {
-                    throw new TransientCheckException("snapfloor floor is above checkpoint C");
-                }
-                if (floor.checkpointChainlength < windowStart) {
-                    throw new TransientCheckException("snapfloor floor is older than W_confirmed");
-                }
-                membership = sf.loadMembership();
-                if (membership == null) {
-                    throw new TransientCheckException("snapfloor/membership is missing");
-                }
-            } catch (BlockStoreException e) {
-                throw new TransientCheckException("snapfloor metadata is unreadable", e);
-            }
-            if (!Arrays.equals(membership.floorStateRoot, floor.stateRoot)
-                    || !Arrays.equals(membership.floorCoverageDigest, floor.stateCoverageDigest)
-                    || membership.floorChainlength != floor.checkpointChainlength) {
-                throw new TransientCheckException("snapfloor membership disagrees with floor");
-            }
-            Map<String, SnapshotFloor.ModuleEntry> floorModules = new HashMap<>();
-            for (SnapshotFloor.ModuleEntry m : floor.modules) {
-                floorModules.put(m.name, m);
-            }
-            Set<String> memModules = new HashSet<>();
-            for (FloorMembership.MembershipModule m : membership.modules) {
-                memModules.add(m.moduleName);
-                SnapshotFloor.ModuleEntry fm = floorModules.get(m.moduleName);
-                if (fm == null || !Arrays.equals(fm.root, m.moduleRoot)
-                        || fm.leafCount != m.leafCount) {
-                    throw new TransientCheckException("snapfloor membership module "
-                            + m.moduleName + " disagrees with floor");
-                }
-            }
-            if (!memModules.equals(floorModules.keySet())) {
-                throw new TransientCheckException("snapfloor membership module set disagrees");
-            }
-            return new FloorView(sf, floor, membership);
+        static FloorView load(BlockStoreInterface store, NetworkParameters params,
+                CheckpointContext cp, long windowStart, long expectedEraId) {
+            VerifiedFloorBaseline baseline = VerifiedFloorBaseline.load(store, params,
+                    cp.checkpoint(), cp.chainlength(), windowStart, expectedEraId);
+            return baseline == null ? null : new FloorView(baseline);
         }
 
         FloorCheck check(String module, StateTree.Leaf leaf) {
-            SnapshotFloor.ModuleEntry fm = null;
-            for (SnapshotFloor.ModuleEntry m : floor.modules) {
-                if (m.name.equals(module)) {
-                    fm = m;
-                    break;
-                }
-            }
-            if (fm == null) {
+            if (!baseline.hasModule(module)) {
                 return FloorCheck.EXCLUDE; // module not in the floor baseline
             }
-            try {
-                images.computeIfAbsent(module, m -> {
-                    try {
-                        return snapfloorState.loadMembershipImage(m);
-                    } catch (BlockStoreException e) {
-                        throw new TransientCheckException("snapfloor image unreadable for " + m, e);
-                    }
-                });
-            } catch (TransientCheckException e) {
-                throw e;
-            }
-            FloorMembershipImage image = images.get(module);
-            if (image == null) {
-                throw new TransientCheckException("snapfloor image missing for module " + module);
-            }
-            if (!Arrays.equals(image.moduleRoot, fm.root) || image.leafCount != fm.leafCount
-                    || image.leaves.size() != fm.leafCount) {
-                throw new TransientCheckException("snapfloor image disagrees with floor module "
-                        + module);
-            }
-            Map<String, byte[]> values = imageValues.computeIfAbsent(module, m -> {
-                Map<String, byte[]> out = new HashMap<>();
-                for (FloorMembershipImage.ImageLeaf il : image.leaves) {
-                    out.put(hex(il.keyMaterial), il.valueHash);
-                }
-                return out;
-            });
-            byte[] valueHash = values.get(hex(leaf.keyMaterial()));
+            byte[] valueHash = baseline.valueHash(module, leaf.keyMaterial());
             if (valueHash == null) {
                 return FloorCheck.EXCLUDE;
             }

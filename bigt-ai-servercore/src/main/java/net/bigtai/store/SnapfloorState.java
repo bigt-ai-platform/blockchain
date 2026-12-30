@@ -31,6 +31,12 @@ public final class SnapfloorState {
 
     public static final String FLOOR_KEY = "floor";
     public static final String JOURNAL_KEY = "journal";
+    /**
+     * Node-local verified completion bundle persisted alongside a
+     * {@code COMMITTED} import journal so recovery can roll the import
+     * forward after a process restart.
+     */
+    public static final String PENDING_COMPLETION_KEY = "pendingcompletion";
     public static final String MEMBERSHIP_KEY = "membership";
     public static final String MODULE_TREE_PREFIX = "mtree_";
     public static final String HEADER_CHAIN_PREFIX = "hdranchain_";
@@ -95,6 +101,37 @@ public final class SnapfloorState {
     /** Clears the import journal key (completion/recovery/shared journal). */
     public void clearJournal() throws BlockStoreException {
         store.deletePosState(SERVICE, JOURNAL_KEY);
+    }
+
+    // ------------------------------------------------------------------
+    // pending verified completion (restart roll-forward)
+    // ------------------------------------------------------------------
+
+    public void savePendingCompletion(SnapshotImportCoordinator.Completion completion)
+            throws BlockStoreException {
+        if (completion == null) {
+            throw new IllegalArgumentException("completion is required");
+        }
+        store.savePosState(SERVICE, PENDING_COMPLETION_KEY,
+                SnapshotCompletionRecord.encode(completion));
+    }
+
+    /** The persisted verified completion bundle, or {@code null} when absent. */
+    public SnapshotImportCoordinator.Completion loadPendingCompletion()
+            throws BlockStoreException {
+        byte[] raw = store.getPosState(SERVICE, PENDING_COMPLETION_KEY);
+        if (raw == null) {
+            return null;
+        }
+        return SnapshotCompletionRecord.decode(raw);
+    }
+
+    /** Clears the pending completion key when present (no write when absent). */
+    public void clearPendingCompletion() throws BlockStoreException {
+        byte[] raw = store.getPosState(SERVICE, PENDING_COMPLETION_KEY);
+        if (raw != null) {
+            store.deletePosState(SERVICE, PENDING_COMPLETION_KEY);
+        }
     }
 
     // ------------------------------------------------------------------

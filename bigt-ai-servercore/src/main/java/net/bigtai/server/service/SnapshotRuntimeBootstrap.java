@@ -194,8 +194,9 @@ public class SnapshotRuntimeBootstrap {
             SnapshotImportCoordinator.ChainExpectation expectation =
                     resolveChainExpectation(coreStore, slotsPerEpoch);
             SnapshotImportCoordinator coordinator =
-                    new SnapshotImportCoordinator(journalWriter, stores, false, null,
-                            slotsPerEpoch, expectation);
+                    new SnapshotImportCoordinator(journalWriter, stores, false,
+                            ignored -> journalWriter.loadPendingCompletion(), slotsPerEpoch,
+                            expectation);
             // Attach before recovery so the runtime service constructs its
             // coordinator with this import coordinator and shared readiness.
             runtimeService.attach(coordinator, null, null, null);
@@ -308,10 +309,29 @@ public class SnapshotRuntimeBootstrap {
             return null;
         }
         try {
+            int schemaVersion = settings != null && settings.getSchemaVersion() >= 0
+                    ? settings.getSchemaVersion()
+                    : SnapshotComputation.defaultCoverage().schemaVersion();
+            int ruleVersion = settings != null && settings.getRuleVersion() >= 0
+                    ? settings.getRuleVersion()
+                    : params.getSnapshotRuleVersion();
+            long eraId = settings != null ? settings.getEraId() : 0L;
+            byte[] parametersDigest = params.consensusDigest();
+            if (anchor.schemaVersion() != schemaVersion
+                    || anchor.ruleVersion() != ruleVersion
+                    || !params.getChainId().equals(anchor.chainId())
+                    || anchor.eraId() != eraId
+                    || !Arrays.equals(anchor.genesisHash(), genesisHash)
+                    || !Arrays.equals(anchor.parametersDigest(), parametersDigest)) {
+                log.warn("snapshot runtime bootstrap: trust anchor identity disagrees with the "
+                        + "configured chain metadata");
+                return null;
+            }
+            TrustAnchorCodec.validate(anchor, ruleVersion, params.getChainId(), eraId,
+                    genesisHash, parametersDigest, anchor.checkpointSlot());
             return new SnapshotImportCoordinator.ChainExpectation(
-                    SnapshotComputation.defaultCoverage().schemaVersion(),
-                    params.getSnapshotRuleVersion(), params.consensusDigest(),
-                    params.getChainId(), 0L, genesisHash, slotsPerEpoch,
+                    schemaVersion, ruleVersion, parametersDigest,
+                    params.getChainId(), eraId, genesisHash, slotsPerEpoch,
                     anchor.checkpointHash(), anchor.checkpointChainlength(),
                     anchor.checkpointSlot(), anchor.checkpointEpoch());
         } catch (RuntimeException e) {

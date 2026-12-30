@@ -105,6 +105,16 @@ class LookbackCodecTest {
         byte[] badBool = value.clone();
         badBool[badBool.length - 1] = 2;
         assertThrows(MalformedEncodingException.class, () -> CkptEntry.decode(key, badBool));
+
+        // A negative boundary chainlength is not a canonical chain position.
+        byte[] negativeBoundary = value.clone();
+        for (int i = 34; i < 42; i++) {
+            negativeBoundary[i] = (byte) 0xFF;
+        }
+        assertThrows(MalformedEncodingException.class,
+                () -> CkptEntry.decode(key, negativeBoundary));
+        assertThrows(MalformedEncodingException.class,
+                () -> new CkptEntry(7L, hash(1), -1L, true, false));
     }
 
     @Test

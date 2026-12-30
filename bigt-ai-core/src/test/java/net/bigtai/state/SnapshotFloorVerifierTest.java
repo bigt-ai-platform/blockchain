@@ -265,11 +265,9 @@ public class SnapshotFloorVerifierTest {
                 modules(5, lookbackLeaves(ownChainlength)), ownChainlength), EPOCH - 1, true);
 
         // A negative boundary chainlength is not a canonical chain position
-        // even when it sits below the epoch threshold.
-        SnapshotFloorVerifier.LookbackEvidence negativeBoundary =
-                evidence(EPOCH, -1L, bytes(44));
-        verifyFails(build(true, SLOTS, cl, SLOT, EPOCH,
-                modules(5, lookbackLeaves(negativeBoundary)), negativeBoundary), EPOCH - 1, true);
+        // and is rejected by the codec at construction/decode time.
+        assertThrows(StateCodec.MalformedEncodingException.class,
+                () -> evidence(EPOCH, -1L, bytes(44)));
 
         // An all-zero boundary hash is not a canonical block hash.
         SnapshotFloorVerifier.LookbackEvidence zeroBoundaryHash =
@@ -284,17 +282,27 @@ public class SnapshotFloorVerifierTest {
     }
 
     private static void verifyOk(Bundle b, Long expectedHighestFinalized, Boolean complete) {
+        verifyOk(b, expectedHighestFinalized, complete, null);
+    }
+
+    private static void verifyOk(Bundle b, Long expectedHighestFinalized, Boolean complete,
+            SnapshotFloorVerifier.BoundaryProof proof) {
         assertDoesNotThrow(() -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
                 b.anchor, b.terminator, b.identity, expectedHighestFinalized, complete,
-                b.evidence));
+                b.evidence, proof));
     }
 
     private static void verifyFails(Bundle b, Long expectedHighestFinalized, Boolean complete)
             throws AssertionError {
+        verifyFails(b, expectedHighestFinalized, complete, null);
+    }
+
+    private static void verifyFails(Bundle b, Long expectedHighestFinalized, Boolean complete,
+            SnapshotFloorVerifier.BoundaryProof proof) throws AssertionError {
         assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
                 () -> SnapshotFloorVerifier.verify(b.floor, b.membership, b.images,
                         b.anchor, b.terminator, b.identity, expectedHighestFinalized, complete,
-                        b.evidence));
+                        b.evidence, proof));
     }
 
     @Test
@@ -642,8 +650,20 @@ public class SnapshotFloorVerifierTest {
         SnapshotFloorVerifier.LookbackEvidence bound = evidence(epoch, cl, bytes(3));
         Bundle valid = build(true, SLOTS, cl, SLOT, epoch, modules(5, lookbackLeaves(bound)),
                 bound);
-        // Structural missed-slot claim is accepted only with the binding.
-        verifyOk(valid, epoch - 1, true);
+        long boundary = epoch * SLOTS;
+        SnapshotFloorVerifier.BoundaryProof witnessProof =
+                SnapshotFloorVerifier.BoundaryProof.witness(
+                        new SnapshotSelector.Witness(bytes(77), boundary + 1L));
+        // Structural missed-slot claim is accepted only with a canonical
+        // boundary proof (witness or pinned anchor).
+        verifyFails(valid, epoch - 1, true, null);
+        verifyFails(valid, epoch - 1, true, SnapshotFloorVerifier.BoundaryProof.witness(
+                new SnapshotSelector.Witness(bytes(77), boundary)));
+        verifyFails(valid, epoch - 1, true, SnapshotFloorVerifier.BoundaryProof.witness(
+                new SnapshotSelector.Witness(bytes(3), boundary + 1L)));
+        verifyOk(valid, epoch - 1, true, witnessProof);
+        verifyOk(valid, epoch - 1, true,
+                SnapshotFloorVerifier.BoundaryProof.pinnedAnchor());
 
         // Same claim, but the authenticated ckpt entry binds another block.
         SnapshotFloorVerifier.LookbackEvidence wrongHash = evidence(epoch, cl, bytes(44));
@@ -656,6 +676,62 @@ public class SnapshotFloorVerifierTest {
         Bundle wrongEpoch = build(true, SLOTS, cl, SLOT, epoch,
                 modules(5, lookbackLeaves(derived)), derived);
         verifyFails(wrongEpoch, epoch - 1, true);
+    }
+
+    @Test
+    void highestFinalizedBoundaryAndZeroHashesAreValidated() {
+        SnapshotFloorVerifier.LookbackEvidence good = evidence(EPOCH, CL, bytes(3));
+        // Finalized boundary above the highest finalized epoch threshold.
+        SnapshotFloorVerifier.LookbackEvidence aboveThreshold =
+                new SnapshotFloorVerifier.LookbackEvidence(good.finality(), good.floorTerm(),
+                        good.checkpointEpoch(), good.checkpointJustification(),
+                        new LookbackCodec.CkptEntry(EPOCH - 1L, FINALITY_HASH,
+                                (EPOCH - 1L) * SLOTS + 1L, true, true),
+                        good.highestFinalizedJustification());
+        verifyFails(buildWithEvidence(aboveThreshold), EPOCH - 1, true);
+        // Finalized boundary at or above the floor checkpoint is refused.
+        SnapshotFloorVerifier.LookbackEvidence atFloor =
+                new SnapshotFloorVerifier.LookbackEvidence(good.finality(), good.floorTerm(),
+                        good.checkpointEpoch(), good.checkpointJustification(),
+                        new LookbackCodec.CkptEntry(EPOCH - 1L, FINALITY_HASH, CL, true, true),
+                        good.highestFinalizedJustification());
+        verifyFails(buildWithEvidence(atFloor), EPOCH - 1, true);
+
+        // An all-zero floor checkpoint hash is refused even at an exact epoch
+        // boundary / epoch 0.
+        Bundle zeroFloorHash = bundle(true);
+        zeroFloorHash.floor = withCheckpointHash(zeroFloorHash.floor, new byte[32]);
+        verifyFails(zeroFloorHash, EPOCH - 1, true);
+        Bundle zeroAnchorHash = bundle(true);
+        zeroAnchorHash.anchor = new SnapshotRecords.HeaderChainAnchor(CL, new byte[32],
+                ANCHOR_CL, bytes(12));
+        verifyFails(zeroAnchorHash, EPOCH - 1, true);
+        Bundle zeroTerminatorHash = bundle(true);
+        zeroTerminatorHash.terminator = new SnapshotRecords.FloorTerminator(
+                new SnapshotRecords.FloorTerminator.Header(new byte[32], CL, EPOCH, SLOT,
+                        EPOCH - 1, true),
+                List.of(), List.of(), List.of(), zeroTerminatorHash.terminator.digest);
+        verifyFails(zeroTerminatorHash, EPOCH - 1, true);
+    }
+
+    @Test
+    void duplicateOrNonCanonicalLookbackEpochLeavesAreRejected() {
+        Bundle b = bundle(true);
+        SnapshotRecords.FloorMembershipImage original = b.images.get("lookback");
+        // An extra ckpt leaf with a non-canonical (4-byte) epoch key.
+        List<SnapshotRecords.FloorMembershipImage.ImageLeaf> malformed = new ArrayList<>(
+                original.leaves);
+        malformed.add(new SnapshotRecords.FloorMembershipImage.ImageLeaf(
+                StateTree.keyMaterial(LookbackCodec.DOMAIN_CKPT, new byte[] { 0, 0, 0, 1 }),
+                bytes(88)));
+        Map<String, SnapshotRecords.FloorMembershipImage> images = new LinkedHashMap<>(b.images);
+        // Rebuild the lookback image root/membership so only the leaf-key rule
+        // is under test (the verifier fails closed either way).
+        images.put("lookback", new SnapshotRecords.FloorMembershipImage(
+                original.moduleRoot, malformed.size(), malformed));
+        assertThrows(SnapshotFloorVerifier.CorruptFloorException.class,
+                () -> SnapshotFloorVerifier.verify(b.floor, b.membership, images, b.anchor,
+                        b.terminator, b.identity, EPOCH - 1, true, b.evidence));
     }
 
     @Test
@@ -827,5 +903,14 @@ public class SnapshotFloorVerifierTest {
                 f.stateCoverageDigest, f.modules,
                 SnapshotConstants.expectedHeaderAnchorChainlength(Math.max(0L, cl), SLOTS),
                 f.headerChainDigest, f.floorSource, f.flags);
+    }
+
+    private static SnapshotRecords.SnapshotFloor withCheckpointHash(
+            SnapshotRecords.SnapshotFloor f, byte[] checkpointHash) {
+        return new SnapshotRecords.SnapshotFloor(f.schemaVersion, f.ruleVersion,
+                f.parametersDigest, f.eraId, f.chainId, f.genesisHash, checkpointHash,
+                f.checkpointChainlength, f.checkpointSlot, f.checkpointEpoch, f.stateRoot,
+                f.snapshotId, f.snapshotCommitment, f.stateCoverageDigest, f.modules,
+                f.headerAnchorChainlength, f.headerChainDigest, f.floorSource, f.flags);
     }
 }

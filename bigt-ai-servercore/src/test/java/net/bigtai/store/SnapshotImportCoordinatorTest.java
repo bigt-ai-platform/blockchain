@@ -452,6 +452,7 @@ class SnapshotImportCoordinatorTest {
         ImportJournal journal;
         SnapshotFloor floor;
         SnapshotImportCoordinator.Completion lastCompletion;
+        SnapshotImportCoordinator.Completion pending;
         int completionWrites;
         int crashBeforeSavePhase = -1;
         boolean crashBeforeCompletion;
@@ -490,11 +491,27 @@ class SnapshotImportCoordinatorTest {
             lastCompletion = completion;
             floor = completion.floor();
             journal = completion.activeJournal();
+            pending = null;
             completionWrites++;
             if (crashAfterCompletion) {
                 crashAfterCompletion = false;
                 throw new CrashError("crash after completion transaction commit");
             }
+        }
+
+        @Override
+        public void savePendingCompletion(SnapshotImportCoordinator.Completion completion) {
+            pending = completion;
+        }
+
+        @Override
+        public SnapshotImportCoordinator.Completion loadPendingCompletion() {
+            return pending;
+        }
+
+        @Override
+        public void clearPendingCompletion() {
+            pending = null;
         }
 
         void setActiveJournal(ImportJournal active) {
@@ -1097,6 +1114,100 @@ class SnapshotImportCoordinatorTest {
         assertEquals(1, core.completionWrites);
         assertNotNull(core.floor);
         assertNull(core.journal);
+    }
+
+    @Test
+    void committedRecoveryRollsForwardFromPersistedCompletionWithConfiguredResolver()
+            throws Exception {
+        Fixture f = fixture();
+        FakeCoreJournal core = new FakeCoreJournal();
+        ImportJournal journal = new ImportJournal(ImportJournal.PHASE_COMMITTED,
+                f.snapshotId(), f.commitment(), CL, SLOT, EPOCH, f.stateRoot(),
+                f.coverageDigest(),
+                List.of(new StoreEntry("a-store", f.rows().size(),
+                        SnapshotRecords.stagedHash(f.rows()))));
+        core.journal = journal;
+        FakeStore a = new FakeStore("a-store");
+        a.stage(f.snapshotId(), f.rows());
+        SnapshotImportCoordinator.Completion verified =
+                new SnapshotImportCoordinator.Completion(f.floor(), f.membership(), f.images(),
+                        f.anchor(), f.terminator(), EPOCH - 1, true, null, f.evidence());
+        core.savePendingCompletion(verified);
+
+        // A fresh coordinator after a process restart has no in-memory
+        // completion; the configured resolver rebuilds it from persisted state.
+        SnapshotImportCoordinator restarted =
+                new SnapshotImportCoordinator(core, stores(a), false,
+                        ignored -> core.loadPendingCompletion(), 8L, f.expectation());
+        SnapshotImportCoordinator.RecoveryResult first = restarted.recover();
+
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.ROLLED_FORWARD_COMMITTED_IMPORT,
+                first.action());
+        assertArrayEquals(f.snapshotId(), first.snapshotId());
+        assertEquals(1, core.completionWrites);
+        assertArrayEquals(f.floor().encode(), core.floor.encode());
+        assertNull(core.journal);
+        assertNull(core.pending, "completion roll-forward clears the recovery artifact");
+        assertMarker(journal, a, f);
+        assertFalse(a.hasStaging());
+        byte[] floorBytes = core.floor.encode();
+
+        // Recovery is idempotent: a second pass has nothing left to do and
+        // performs no completion, swap or staging write.
+        SnapshotImportCoordinator.RecoveryResult second = restarted.recover();
+        assertEquals(SnapshotImportCoordinator.RecoveryAction.NO_JOURNAL_CLEANUP,
+                second.action());
+        assertEquals(1, core.completionWrites);
+        assertArrayEquals(floorBytes, core.floor.encode());
+        assertFalse(a.hasStaging());
+        assertEquals(1, a.swapCalls);
+    }
+
+    @Test
+    void committedRecoveryWithoutResolverOrArtifactFailsClosedAndPreservesState()
+            throws Exception {
+        Fixture f = fixture();
+        Fixture lower = fixtureAt(4992L, 624L, 4992L, 31);
+        List<SnapshotImportCoordinator.CompletionResolver> resolvers = new ArrayList<>();
+        resolvers.add(null);
+        resolvers.add(journal -> null);
+        for (SnapshotImportCoordinator.CompletionResolver resolver : resolvers) {
+            FakeCoreJournal core = new FakeCoreJournal();
+            core.floor = lower.floor();
+            core.journal = new ImportJournal(ImportJournal.PHASE_COMMITTED, f.snapshotId(),
+                    f.commitment(), CL, SLOT, EPOCH, f.stateRoot(), f.coverageDigest(),
+                    List.of(new StoreEntry("a-store", f.rows().size(),
+                            SnapshotRecords.stagedHash(f.rows()))));
+            FakeStore a = new FakeStore("a-store");
+            a.stage(f.snapshotId(), f.rows());
+            a.writeAppliedMarker(hash(88), hash(89), 70L);
+            byte[] floorBytes = core.floor.encode();
+            byte[] journalBytes = core.journal.encode();
+            byte[] stagedBytes = SnapshotRecords.stagedHash(a.readStaged(f.snapshotId()));
+            List<byte[]> stagedIds = a.listStagedSnapshotIds();
+
+            SnapshotImportCoordinator restarted =
+                    new SnapshotImportCoordinator(core, stores(a), false, resolver, 8L,
+                            f.expectation());
+            assertThrows(BlockStoreException.class, restarted::recover,
+                    "missing completion resolver/artifact must fail closed");
+
+            assertArrayEquals(floorBytes, core.floor.encode());
+            assertEquals(ImportJournal.PHASE_COMMITTED, core.journal.phase);
+            assertArrayEquals(journalBytes, core.journal.encode());
+            assertEquals(0, core.completionWrites);
+            assertEquals(0, a.swapCalls);
+            assertEquals(0, a.liveDomains());
+            SnapshotImportStore.AppliedMarker marker = a.readAppliedMarker();
+            assertNotNull(marker);
+            assertArrayEquals(hash(88), marker.appliedSnapshotId);
+            assertArrayEquals(hash(89), marker.appliedCheckpointHash);
+            assertEquals(70L, marker.appliedCheckpointChainlength);
+            assertEquals(stagedIds.size(), a.listStagedSnapshotIds().size());
+            assertArrayEquals(stagedBytes,
+                    SnapshotRecords.stagedHash(a.readStaged(f.snapshotId())));
+            assertTrue(a.hasStaging());
+        }
     }
 
     // ------------------------------------------------------------------

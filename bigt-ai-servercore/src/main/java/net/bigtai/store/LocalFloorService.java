@@ -335,7 +335,8 @@ public final class LocalFloorService {
         SnapshotImportCoordinator.Completion completion = new SnapshotImportCoordinator.Completion(
                 floor, bundle.membership(), bundle.membershipImages(), bundle.anchor(),
                 bundle.terminator(), effectiveHighestFinalizedEpoch,
-                effectiveFinalityComplete, null, bundle.lookbackEvidence());
+                effectiveFinalityComplete, null, bundle.lookbackEvidence(),
+                bundle.boundaryProof());
         journal.writeCompletion(completion);
         log.info("local floor advanced to checkpoint {} (cl {}) floorSource=0",
                 hexShort(floor.checkpointHash), floor.checkpointChainlength);
@@ -349,7 +350,7 @@ public final class LocalFloorService {
             SnapshotFloorVerifier.verify(bundle.floor(), bundle.membership(),
                     bundle.membershipImages(), bundle.anchor(), bundle.terminator(),
                     bundle.identity(), expectedHighestFinalizedEpoch, expectedFinalityComplete,
-                    bundle.lookbackEvidence());
+                    bundle.lookbackEvidence(), bundle.boundaryProof());
             // The terminator must also serialize canonically (R17 V|2 format).
             bundle.terminator().toBytes();
         } catch (RuntimeException e) {

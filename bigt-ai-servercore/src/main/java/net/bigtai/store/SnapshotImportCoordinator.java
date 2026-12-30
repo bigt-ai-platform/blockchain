@@ -72,6 +72,23 @@ public final class SnapshotImportCoordinator {
 
         /** One atomic core-store transaction writing the completion bundle. */
         void writeCompletion(Completion completion) throws BlockStoreException;
+
+        /**
+         * Persists the verified completion bundle for {@code COMMITTED}
+         * restart recovery. The default is a no-op for minimal test journals;
+         * production uses {@link SnapfloorCoreJournal}.
+         */
+        default void savePendingCompletion(Completion completion) throws BlockStoreException {
+        }
+
+        /** Loads the persisted verified completion bundle, or null. */
+        default Completion loadPendingCompletion() throws BlockStoreException {
+            return null;
+        }
+
+        /** Clears any persisted verified completion bundle (idempotent). */
+        default void clearPendingCompletion() throws BlockStoreException {
+        }
     }
 
     /** Resolves the verified completion bundle for a COMMITTED import on restart. */
@@ -94,11 +111,23 @@ public final class SnapshotImportCoordinator {
             Map<String, FloorMembershipImage> membershipImages, HeaderChainAnchor headerChainAnchor,
             FloorTerminator floorTerminator, Long expectedHighestFinalizedEpoch,
             Boolean expectedFinalityComplete, ImportJournal activeJournal,
-            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
+            SnapshotFloorVerifier.LookbackEvidence lookbackEvidence,
+            SnapshotFloorVerifier.BoundaryProof boundaryProof) {
         public Completion {
             membershipImages = membershipImages == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(membershipImages));
+        }
+
+        /** Completion without a boundary proof (pinned-anchor proof applies on import). */
+        public Completion(SnapshotFloor floor, FloorMembership membership,
+                Map<String, FloorMembershipImage> membershipImages,
+                HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+                Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
+                ImportJournal activeJournal, SnapshotFloorVerifier.LookbackEvidence lookbackEvidence) {
+            this(floor, membership, membershipImages, headerChainAnchor, floorTerminator,
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, activeJournal,
+                    lookbackEvidence, null);
         }
 
         /** Completion without lookback evidence (cannot pass bundle verification). */
@@ -108,7 +137,8 @@ public final class SnapshotImportCoordinator {
                 Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
                 ImportJournal activeJournal) {
             this(floor, membership, membershipImages, headerChainAnchor, floorTerminator,
-                    expectedHighestFinalizedEpoch, expectedFinalityComplete, activeJournal, null);
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, activeJournal, null,
+                    null);
         }
     }
 
@@ -204,7 +234,8 @@ public final class SnapshotImportCoordinator {
             long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
             Map<String, List<StagedRow>> stagedRowsByStore,
             SnapshotFloorVerifier.LookbackEvidence lookbackEvidence,
-            ChainExpectation expectation) {
+            ChainExpectation expectation,
+            SnapshotFloorVerifier.BoundaryProof boundaryProof) {
         public ImportRequest {
             membershipImages = membershipImages == null
                     ? Map.of()
@@ -212,6 +243,23 @@ public final class SnapshotImportCoordinator {
             stagedRowsByStore = stagedRowsByStore == null
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(stagedRowsByStore));
+        }
+
+        /** Request without an explicit missed-slot boundary proof. */
+        public ImportRequest(byte[] snapshotId, byte[] snapshotCommitment,
+                long checkpointChainlength, long checkpointSlot, long checkpointEpoch,
+                byte[] stateRoot, byte[] stateCoverageDigest, SnapshotFloor floor,
+                FloorMembership membership, Map<String, FloorMembershipImage> membershipImages,
+                HeaderChainAnchor headerChainAnchor, FloorTerminator floorTerminator,
+                long expectedHighestFinalizedEpoch, boolean expectedFinalityComplete,
+                Map<String, List<StagedRow>> stagedRowsByStore,
+                SnapshotFloorVerifier.LookbackEvidence lookbackEvidence,
+                ChainExpectation expectation) {
+            this(snapshotId, snapshotCommitment, checkpointChainlength, checkpointSlot,
+                    checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
+                    membershipImages, headerChainAnchor, floorTerminator,
+                    expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
+                    lookbackEvidence, expectation, null);
         }
 
         /** Request without an explicit chain expectation (must come from coordinator). */
@@ -227,7 +275,7 @@ public final class SnapshotImportCoordinator {
                     checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
                     membershipImages, headerChainAnchor, floorTerminator,
                     expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
-                    lookbackEvidence, null);
+                    lookbackEvidence, null, null);
         }
 
         /** Request without lookback evidence (fails bundle verification). */
@@ -242,7 +290,7 @@ public final class SnapshotImportCoordinator {
                     checkpointEpoch, stateRoot, stateCoverageDigest, floor, membership,
                     membershipImages, headerChainAnchor, floorTerminator,
                     expectedHighestFinalizedEpoch, expectedFinalityComplete, stagedRowsByStore,
-                    null, null);
+                    null, null, null);
         }
     }
 
@@ -440,7 +488,8 @@ public final class SnapshotImportCoordinator {
         validateCompletionBundle(new Completion(floor, request.membership(),
                 request.membershipImages(), request.headerChainAnchor(),
                 request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
-                request.expectedFinalityComplete(), null, request.lookbackEvidence()),
+                request.expectedFinalityComplete(), null, request.lookbackEvidence(),
+                request.boundaryProof()),
                 chainExpectation);
         // R24/A.10: the staged rows must be exactly the state the authenticated
         // floor membership images commit to (no missing, extra, unknown-domain
@@ -513,9 +562,13 @@ public final class SnapshotImportCoordinator {
                     request.membershipImages(), request.headerChainAnchor(),
                     request.floorTerminator(), request.expectedHighestFinalizedEpoch(),
                     request.expectedFinalityComplete(), activeJournal,
-                    request.lookbackEvidence());
+                    request.lookbackEvidence(), request.boundaryProof());
             pendingCompletion = completion;
 
+            // Persist the verified bundle before the COMMITTED journal so a
+            // process restart can roll the import forward. A failure before
+            // COMMITTED discards this record in cleanupPreCommitted.
+            coreJournal.savePendingCompletion(completion);
             coreJournal.saveJournal(prepared);
             coreJournal.saveJournal(committedJournal);
             committed = true;
@@ -592,6 +645,7 @@ public final class SnapshotImportCoordinator {
             case ImportJournal.PHASE_PREPARED: {
                 discardAllStaging();
                 coreJournal.clearJournal();
+                coreJournal.clearPendingCompletion();
                 reconcileMarkers();
                 return new RecoveryResult(RecoveryAction.DISCARDED_PREPARED_IMPORT,
                         journal.snapshotId.clone());
@@ -669,6 +723,7 @@ public final class SnapshotImportCoordinator {
 
     private void cleanupNoJournal() throws BlockStoreException {
         SnapshotFloor floor = coreJournal.loadFloor();
+        coreJournal.clearPendingCompletion();
         discardAllStaging();
         reconcileMarkers(floor);
     }
@@ -770,6 +825,11 @@ public final class SnapshotImportCoordinator {
             journalUnknown = true;
         }
         if (!committedJournal && !journalUnknown) {
+            try {
+                coreJournal.clearPendingCompletion();
+            } catch (Exception e) {
+                primary.addSuppressed(e);
+            }
             for (SnapshotImportStore store : stores) {
                 try {
                     store.discardStaging(snapshotId);
@@ -847,7 +907,10 @@ public final class SnapshotImportCoordinator {
                     completion.floorTerminator(),
                     expectation.identity(),
                     completion.expectedHighestFinalizedEpoch(),
-                    completion.expectedFinalityComplete(), completion.lookbackEvidence());
+                    completion.expectedFinalityComplete(), completion.lookbackEvidence(),
+                    completion.boundaryProof() != null
+                            ? completion.boundaryProof()
+                            : SnapshotFloorVerifier.BoundaryProof.pinnedAnchor());
         } catch (RuntimeException e) {
             throw new BlockStoreException("invalid snapshot floor completion bundle: "
                     + e.getMessage(), e);

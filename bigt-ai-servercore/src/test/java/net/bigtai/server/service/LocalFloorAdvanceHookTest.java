@@ -33,6 +33,33 @@ import net.bigtai.store.SnapshotComputation;
 class LocalFloorAdvanceHookTest {
 
     @Test
+    void configuredEraIdReachesEraAwareAdvancer() {
+        for (long era : new long[] {0L, 7L}) {
+            SnapshotRuntimeSettings settings = new SnapshotRuntimeSettings();
+            settings.setLocalFloorAdvanceEnabled(true);
+            settings.setEraId(era);
+            AtomicReference<Long> seenEra = new AtomicReference<>();
+            AtomicInteger calls = new AtomicInteger();
+            LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
+            hook.configure(settings, null, null, (LocalFloorAdvanceHook.Advancer) null);
+            hook.configureEraAdvancer((store, epoch, checkpoint, eraId) -> {
+                calls.incrementAndGet();
+                seenEra.set(eraId);
+                return LocalFloorAdvanceHook.AdvanceResult
+                        .floorOnly(SnapshotFloorFixture.floor());
+            });
+
+            assertEquals(era, hook.configuredEraId());
+            LocalFloorAdvanceHook.Result result = hook.onFinalizedCheckpoint(5L + era,
+                    Sha256Hash.of(new byte[] {(byte) era}), mockStore());
+            assertEquals(LocalFloorAdvanceHook.Outcome.ADVANCED, result.outcome());
+            assertEquals(1, calls.get());
+            assertEquals(era, seenEra.get(),
+                    "era-aware advancer must receive the configured era id");
+        }
+    }
+
+    @Test
     void disabledByDefaultIsNoOp() {
         LocalFloorAdvanceHook hook = new LocalFloorAdvanceHook();
         hook.configure(new SnapshotRuntimeSettings(), null, null, (store, epoch, cp) -> {

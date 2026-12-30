@@ -2,11 +2,13 @@ package net.bigtai.state;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.nio.charset.StandardCharsets;
 
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
@@ -44,6 +46,35 @@ public final class SnapshotFloorVerifier {
         public ChainIdentity {
             parametersDigest = parametersDigest.clone();
             genesisHash = genesisHash.clone();
+        }
+    }
+
+    /**
+     * Proof that a floor checkpoint claiming {@code derivedEpoch + 1} is the
+     * canonical missed-slot logical epoch boundary. Either the caller supplies
+     * a reward-ancestry witness that crosses the epoch boundary (the collector
+     * and local-floor paths additionally verify the canonical boundary walk
+     * against the store), or the checkpoint is pinned by the operator-trusted
+     * {@code C == A} anchor expectation (the import/recovery path). A floor
+     * that asserts {@code derivedEpoch + 1} without one of these fails closed.
+     */
+    public record BoundaryProof(SnapshotSelector.Witness witness, boolean pinnedToAnchor) {
+        public BoundaryProof {
+            if (!pinnedToAnchor && witness == null) {
+                throw new IllegalArgumentException(
+                        "boundary proof requires a witness or a pinned anchor");
+            }
+        }
+
+        public static BoundaryProof witness(SnapshotSelector.Witness witness) {
+            if (witness == null) {
+                throw new IllegalArgumentException("witness is required");
+            }
+            return new BoundaryProof(witness, false);
+        }
+
+        public static BoundaryProof pinnedAnchor() {
+            return new BoundaryProof(null, true);
         }
     }
 
@@ -95,6 +126,19 @@ public final class SnapshotFloorVerifier {
             SnapshotRecords.FloorTerminator terminator, ChainIdentity identity,
             Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
             LookbackEvidence evidence) {
+        verify(floor, membership, images, anchor, terminator, identity,
+                expectedHighestFinalizedEpoch, expectedFinalityComplete, evidence, null);
+    }
+
+    /**
+     * Verifies the bundle including the canonical boundary proof required for
+     * a missed-slot {@code derivedEpoch + 1} checkpoint claim.
+     */
+    public static void verify(SnapshotFloor floor, FloorMembership membership,
+            Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
+            SnapshotRecords.FloorTerminator terminator, ChainIdentity identity,
+            Long expectedHighestFinalizedEpoch, Boolean expectedFinalityComplete,
+            LookbackEvidence evidence, BoundaryProof boundaryProof) {
         if (floor == null || membership == null || images == null || anchor == null
                 || terminator == null || identity == null) {
             throw new CorruptFloorException("missing floor bundle record");
@@ -109,6 +153,117 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException(
                     "authenticated lookback evidence is required for floor verification");
         }
+        verifyStructuralAndIdentity(floor, membership, images, identity, boundaryProof);
+        if (allZero(floor.checkpointHash)) {
+            throw new CorruptFloorException("floor checkpointHash must be non-zero");
+        }
+        if (allZero(anchor.checkpointHash)) {
+            throw new CorruptFloorException("header anchor checkpointHash must be non-zero");
+        }
+
+        // Durable HeaderChainAnchor must match the floor fields.
+        if (anchor.checkpointChainlength != floor.checkpointChainlength
+                || !Arrays.equals(anchor.checkpointHash, floor.checkpointHash)
+                || anchor.anchorChainlength != floor.headerAnchorChainlength
+                || !Arrays.equals(anchor.headerChainDigest, floor.headerChainDigest)) {
+            throw new CorruptFloorException("durable HeaderChainAnchor disagrees with the floor");
+        }
+
+        // floor_<C> terminator agreement (R17/§5.2).
+        SnapshotRecords.FloorTerminator.Header h = terminator.header;
+        if (!Arrays.equals(h.checkpointHash, floor.checkpointHash)
+                || h.chainlength != floor.checkpointChainlength
+                || h.slot != floor.checkpointSlot
+                || h.epoch != floor.checkpointEpoch) {
+            throw new CorruptFloorException("floor terminator H| line disagrees with the floor");
+        }
+        if (h.finalityComplete != ((floor.flags & SnapshotFloor.FLAG_VERIFIED) != 0)) {
+            throw new CorruptFloorException("floor terminator finality flag disagrees with floor flags");
+        }
+        if (h.highestFinalizedEpoch != expectedHighestFinalizedEpoch) {
+            throw new CorruptFloorException("floor terminator highestFinalizedEpoch disagrees "
+                    + "with lookback:finality");
+        }
+        if (h.finalityComplete != expectedFinalityComplete) {
+            throw new CorruptFloorException("floor terminator finalityComplete disagrees "
+                    + "with lookback:finality");
+        }
+        if (h.highestFinalizedEpoch < -1L || h.highestFinalizedEpoch > floor.checkpointEpoch - 1L) {
+            throw new CorruptFloorException("floor terminator highestFinalizedEpoch out of range");
+        }
+        SnapshotRecords.FloorTerminator.DigestRow d = terminator.digest;
+        if (!Arrays.equals(d.stateRoot, floor.stateRoot)
+                || !Arrays.equals(d.snapshotId, floor.snapshotId)
+                || !Arrays.equals(d.snapshotCommitment, floor.snapshotCommitment)
+                || !Arrays.equals(d.coverageDigest, floor.stateCoverageDigest)) {
+            throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
+        }
+        verifyTerminator(terminator, identity.slotsPerEpoch());
+        verifyLookbackEvidence(floor, terminator, images, expectedHighestFinalizedEpoch,
+                expectedFinalityComplete, evidence, identity.slotsPerEpoch());
+    }
+
+    /**
+     * Verifies a locally persisted floor baseline bundle from its stored
+     * records alone (floor, membership header, compact images, durable header
+     * anchor and {@code floor_<C>} terminator). This is the fail-closed
+     * re-validation used when a node reloads its own floor as the R21
+     * baseline; unlike {@link #verify} it cannot decode the leaf-only lookback
+     * values, so it binds the stored terminator and header anchor to their
+     * authenticated lookback membership leaves and requires the finality and
+     * checkpoint leaves to be present exactly once.
+     */
+    public static void verifyStoredFloorBundle(SnapshotFloor floor, FloorMembership membership,
+            Map<String, FloorMembershipImage> images, HeaderChainAnchor anchor,
+            SnapshotRecords.FloorTerminator terminator, ChainIdentity identity,
+            BoundaryProof boundaryProof) {
+        if (floor == null || membership == null || images == null || anchor == null
+                || terminator == null || identity == null) {
+            throw new CorruptFloorException("missing floor baseline record");
+        }
+        verifyStructuralAndIdentity(floor, membership, images, identity, boundaryProof);
+        if (allZero(floor.checkpointHash) || allZero(anchor.checkpointHash)) {
+            throw new CorruptFloorException("floor/anchor checkpointHash must be non-zero");
+        }
+        if (terminator.header == null || terminator.digest == null) {
+            throw new CorruptFloorException("floor terminator is missing its header or digest");
+        }
+        SnapshotRecords.FloorTerminator.Header h = terminator.header;
+        if (!Arrays.equals(h.checkpointHash, floor.checkpointHash)
+                || h.chainlength != floor.checkpointChainlength
+                || h.slot != floor.checkpointSlot
+                || h.epoch != floor.checkpointEpoch) {
+            throw new CorruptFloorException("floor terminator H| line disagrees with the floor");
+        }
+        if (h.finalityComplete != ((floor.flags & SnapshotFloor.FLAG_VERIFIED) != 0)) {
+            throw new CorruptFloorException("floor terminator finality flag disagrees with floor flags");
+        }
+        if (h.highestFinalizedEpoch < -1L || h.highestFinalizedEpoch > floor.checkpointEpoch - 1L) {
+            throw new CorruptFloorException("floor terminator highestFinalizedEpoch out of range");
+        }
+        SnapshotRecords.FloorTerminator.DigestRow d = terminator.digest;
+        if (!Arrays.equals(d.stateRoot, floor.stateRoot)
+                || !Arrays.equals(d.snapshotId, floor.snapshotId)
+                || !Arrays.equals(d.snapshotCommitment, floor.snapshotCommitment)
+                || !Arrays.equals(d.coverageDigest, floor.stateCoverageDigest)) {
+            throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
+        }
+        if (anchor.checkpointChainlength != floor.checkpointChainlength
+                || !Arrays.equals(anchor.checkpointHash, floor.checkpointHash)
+                || anchor.anchorChainlength != floor.headerAnchorChainlength
+                || !Arrays.equals(anchor.headerChainDigest, floor.headerChainDigest)) {
+            throw new CorruptFloorException("durable HeaderChainAnchor disagrees with the floor");
+        }
+        verifyTerminator(terminator, identity.slotsPerEpoch());
+    }
+
+    /**
+     * Shared floor/membership/image identity and structural validation,
+     * including the epoch derivation and canonical missed-slot boundary proof.
+     */
+    private static void verifyStructuralAndIdentity(SnapshotFloor floor,
+            FloorMembership membership, Map<String, FloorMembershipImage> images,
+            ChainIdentity identity, BoundaryProof boundaryProof) {
         // Trigger the floor's structural validation.
         try {
             floor.encode();
@@ -127,11 +282,15 @@ public final class SnapshotFloorVerifier {
         if (floor.checkpointEpoch < 0) {
             throw new CorruptFloorException("floor checkpointEpoch must be >= 0");
         }
+        if (allZero(floor.checkpointHash)) {
+            throw new CorruptFloorException("floor checkpointHash must be non-zero");
+        }
         // The checkpoint epoch is normally chainlength / slotsPerEpoch. At a
         // missed-slot epoch boundary the selected boundary beacon can sit
         // below the epoch's chainlength boundary, so the canonical logical
         // epoch can be one above the derived chainlength epoch. Never accept
-        // an epoch below the derived epoch or an unbounded forward lie.
+        // an epoch below the derived epoch or an unbounded forward lie, and
+        // require an explicit boundary proof for the one-epoch-forward claim.
         long derivedEpoch = floor.checkpointChainlength / identity.slotsPerEpoch();
         if (floor.checkpointEpoch < derivedEpoch
                 || floor.checkpointEpoch > derivedEpoch + 1L) {
@@ -150,6 +309,7 @@ public final class SnapshotFloorVerifier {
                         + floor.checkpointEpoch + " is not a missed-slot boundary epoch for "
                         + "chainlength " + floor.checkpointChainlength);
             }
+            requireBoundaryProof(floor, identity.slotsPerEpoch(), boundaryProof);
         }
         if (floor.schemaVersion != identity.schemaVersion()
                 || floor.ruleVersion != identity.ruleVersion()
@@ -205,47 +365,39 @@ public final class SnapshotFloorVerifier {
             }
             verifyImage(moduleName, mem, images.get(moduleName));
         }
+    }
 
-        // Durable HeaderChainAnchor must match the floor fields.
-        if (anchor.checkpointChainlength != floor.checkpointChainlength
-                || !Arrays.equals(anchor.checkpointHash, floor.checkpointHash)
-                || anchor.anchorChainlength != floor.headerAnchorChainlength
-                || !Arrays.equals(anchor.headerChainDigest, floor.headerChainDigest)) {
-            throw new CorruptFloorException("durable HeaderChainAnchor disagrees with the floor");
+    private static void requireBoundaryProof(SnapshotFloor floor, long slotsPerEpoch,
+            BoundaryProof boundaryProof) {
+        if (boundaryProof == null) {
+            throw new CorruptFloorException("floor checkpointEpoch " + floor.checkpointEpoch
+                    + " requires a witness or pinned-anchor proof of the missed-slot boundary");
         }
-
-        // floor_<C> terminator agreement (R17/§5.2).
-        SnapshotRecords.FloorTerminator.Header h = terminator.header;
-        if (!Arrays.equals(h.checkpointHash, floor.checkpointHash)
-                || h.chainlength != floor.checkpointChainlength
-                || h.slot != floor.checkpointSlot
-                || h.epoch != floor.checkpointEpoch) {
-            throw new CorruptFloorException("floor terminator H| line disagrees with the floor");
+        SnapshotSelector.Witness witness = boundaryProof.witness();
+        if (witness != null) {
+            if (allZero(witness.hash())) {
+                throw new CorruptFloorException(
+                        "missed-slot boundary witness hash must be non-zero");
+            }
+            long boundary;
+            try {
+                boundary = Math.multiplyExact(floor.checkpointEpoch, slotsPerEpoch);
+            } catch (ArithmeticException overflow) {
+                throw new CorruptFloorException("floor checkpointEpoch " + floor.checkpointEpoch
+                        + " overflows its chainlength boundary");
+            }
+            if (witness.chainlength() <= boundary) {
+                throw new CorruptFloorException("missed-slot boundary witness chainlength "
+                        + witness.chainlength() + " does not cross " + boundary);
+            }
+            if (Arrays.equals(witness.hash(), floor.checkpointHash)) {
+                throw new CorruptFloorException(
+                        "floor checkpoint cannot witness its own missed-slot boundary");
+            }
+        } else if (!boundaryProof.pinnedToAnchor()) {
+            throw new CorruptFloorException(
+                    "missed-slot boundary proof lacks a witness and pinned anchor");
         }
-        if (h.finalityComplete != ((floor.flags & SnapshotFloor.FLAG_VERIFIED) != 0)) {
-            throw new CorruptFloorException("floor terminator finality flag disagrees with floor flags");
-        }
-        if (h.highestFinalizedEpoch != expectedHighestFinalizedEpoch) {
-            throw new CorruptFloorException("floor terminator highestFinalizedEpoch disagrees "
-                    + "with lookback:finality");
-        }
-        if (h.finalityComplete != expectedFinalityComplete) {
-            throw new CorruptFloorException("floor terminator finalityComplete disagrees "
-                    + "with lookback:finality");
-        }
-        if (h.highestFinalizedEpoch < -1L || h.highestFinalizedEpoch > floor.checkpointEpoch - 1L) {
-            throw new CorruptFloorException("floor terminator highestFinalizedEpoch out of range");
-        }
-        SnapshotRecords.FloorTerminator.DigestRow d = terminator.digest;
-        if (!Arrays.equals(d.stateRoot, floor.stateRoot)
-                || !Arrays.equals(d.snapshotId, floor.snapshotId)
-                || !Arrays.equals(d.snapshotCommitment, floor.snapshotCommitment)
-                || !Arrays.equals(d.coverageDigest, floor.stateCoverageDigest)) {
-            throw new CorruptFloorException("floor terminator D| binding disagrees with the floor");
-        }
-        verifyTerminator(terminator, identity.slotsPerEpoch());
-        verifyLookbackEvidence(floor, terminator, images, expectedHighestFinalizedEpoch,
-                expectedFinalityComplete, evidence, identity.slotsPerEpoch());
     }
 
     /**
@@ -271,6 +423,7 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException(
                     "floor membership images lack the authenticated lookback module");
         }
+        verifyLookbackEpochLeaves(lookback);
         LookbackCodec.FinalityEntry finality = evidence.finality();
         if (finality.highestFinalizedEpoch != expectedHighestFinalizedEpoch
                 || finality.finalityComplete != expectedFinalityComplete) {
@@ -308,6 +461,26 @@ public final class SnapshotFloorVerifier {
                 throw new CorruptFloorException("authenticated lookback:ckpt entry epoch "
                         + finalizedCkpt.epoch + " does not match the finalized epoch "
                         + finality.highestFinalizedEpoch);
+            }
+            if (allZero(finalizedCkpt.checkpointHash)) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry for the "
+                        + "highest finalized epoch carries an all-zero boundary hash");
+            }
+            long finalizedThreshold;
+            try {
+                finalizedThreshold = Math.multiplyExact(finality.highestFinalizedEpoch,
+                        slotsPerEpoch);
+            } catch (ArithmeticException overflow) {
+                throw new CorruptFloorException("highest finalized epoch "
+                        + finality.highestFinalizedEpoch + " overflows its chainlength boundary");
+            }
+            if (finalizedCkpt.boundaryChainlength < 0
+                    || finalizedCkpt.boundaryChainlength > finalizedThreshold
+                    || finalizedCkpt.boundaryChainlength >= floor.checkpointChainlength) {
+                throw new CorruptFloorException("authenticated lookback:ckpt entry for the "
+                        + "highest finalized epoch binds boundary chainlength "
+                        + finalizedCkpt.boundaryChainlength + " outside [0, "
+                        + finalizedThreshold + "] below the floor checkpoint");
             }
             if (!Arrays.equals(finality.highestFinalizedCheckpointHash,
                     finalizedCkpt.checkpointHash)) {
@@ -371,6 +544,14 @@ public final class SnapshotFloorVerifier {
             throw new CorruptFloorException("authenticated lookback:ckpt entry epoch "
                     + ckpt.epoch + " does not bind logical epoch " + floor.checkpointEpoch);
         }
+        if (ckpt.boundaryChainlength < 0) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry claims a "
+                    + "negative boundary chainlength for logical epoch " + floor.checkpointEpoch);
+        }
+        if (allZero(ckpt.checkpointHash)) {
+            throw new CorruptFloorException("authenticated lookback:ckpt entry claims an "
+                    + "all-zero boundary hash for logical epoch " + floor.checkpointEpoch);
+        }
         if (floor.checkpointChainlength <= boundaryChainlength) {
             if (ckpt.boundaryChainlength != floor.checkpointChainlength) {
                 throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
@@ -382,16 +563,6 @@ public final class SnapshotFloorVerifier {
                         + "the floor checkpoint to logical epoch " + floor.checkpointEpoch);
             }
         } else {
-            if (ckpt.boundaryChainlength < 0) {
-                throw new CorruptFloorException("authenticated lookback:ckpt entry claims a "
-                        + "negative mid-epoch boundary chainlength for logical epoch "
-                        + floor.checkpointEpoch);
-            }
-            if (allZero(ckpt.checkpointHash)) {
-                throw new CorruptFloorException("authenticated lookback:ckpt entry claims an "
-                        + "all-zero mid-epoch boundary hash for logical epoch "
-                        + floor.checkpointEpoch);
-            }
             if (ckpt.boundaryChainlength > boundaryChainlength
                     || ckpt.boundaryChainlength >= floor.checkpointChainlength) {
                 throw new CorruptFloorException("authenticated lookback:ckpt entry does not bind "
@@ -506,6 +677,63 @@ public final class SnapshotFloorVerifier {
         }
     }
 
+    /**
+     * Rejects duplicate or non-canonical epoch-keyed {@code lookback:ckpt} and
+     * {@code lookback:just} leaves per epoch. Keys are fixed 8-byte big-endian
+     * epochs; a second leaf for the same epoch (whatever its value) is a
+     * conflicting lookback claim.
+     */
+    private static void verifyLookbackEpochLeaves(FloorMembershipImage image) {
+        Set<Long> ckptEpochs = new HashSet<>();
+        Set<Long> justEpochs = new HashSet<>();
+        for (FloorMembershipImage.ImageLeaf leaf : image.leaves) {
+            if (leaf == null || leaf.keyMaterial == null) {
+                throw new CorruptFloorException("malformed floor membership leaf for lookback");
+            }
+            String domainTag;
+            byte[] keyBytes;
+            try {
+                StateCodec.Reader reader = new StateCodec.Reader(leaf.keyMaterial);
+                int tagLen = reader.u16();
+                if (tagLen <= 0 || tagLen > reader.remaining()) {
+                    throw new StateCodec.MalformedEncodingException(
+                            "malformed lookback keyMaterial domain tag");
+                }
+                domainTag = new String(reader.raw(tagLen), StandardCharsets.UTF_8);
+                keyBytes = reader.raw(reader.remaining());
+            } catch (RuntimeException e) {
+                throw new CorruptFloorException("malformed lookback keyMaterial: "
+                        + e.getMessage());
+            }
+            if (!LookbackCodec.DOMAIN_CKPT.equals(domainTag)
+                    && !LookbackCodec.DOMAIN_JUST.equals(domainTag)) {
+                continue;
+            }
+            if (keyBytes.length != 8) {
+                throw new CorruptFloorException("non-canonical " + domainTag
+                        + " epoch key length " + keyBytes.length);
+            }
+            long epoch;
+            try {
+                StateCodec.Reader reader = new StateCodec.Reader(keyBytes);
+                epoch = reader.u64();
+                reader.requireFinished();
+            } catch (RuntimeException e) {
+                throw new CorruptFloorException("malformed " + domainTag + " epoch key: "
+                        + e.getMessage());
+            }
+            if (epoch < 0L) {
+                throw new CorruptFloorException("negative " + domainTag + " epoch " + epoch);
+            }
+            Set<Long> seen = LookbackCodec.DOMAIN_CKPT.equals(domainTag)
+                    ? ckptEpochs : justEpochs;
+            if (!seen.add(epoch)) {
+                throw new CorruptFloorException("duplicate or conflicting " + domainTag
+                        + " leaf for epoch " + epoch);
+            }
+        }
+    }
+
     private static void verifyFloorSource(SnapshotFloor floor) {
         boolean local = floor.floorSource == SnapshotFloor.FLOOR_SOURCE_LOCAL;
         boolean snapshot = floor.floorSource == SnapshotFloor.FLOOR_SOURCE_SNAPSHOT;
@@ -576,6 +804,10 @@ public final class SnapshotFloorVerifier {
         if (header.checkpointHash == null || header.checkpointHash.length != 32) {
             throw new CorruptFloorException(
                     "floor terminator H| checkpointHash must be 32 bytes");
+        }
+        if (allZero(header.checkpointHash)) {
+            throw new CorruptFloorException(
+                    "floor terminator H| checkpointHash must be non-zero");
         }
         if (header.chainlength < 0 || header.epoch < 0 || header.slot < 0) {
             throw new CorruptFloorException(

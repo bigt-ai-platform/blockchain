@@ -39,6 +39,19 @@ public class SnapshotRuntimeSettings {
     private boolean localFloorAdvanceEnabled = false;
 
     /**
+     * Configured snapshot chain metadata. Defaults reproduce the protocol
+     * baseline (era 0, the compiled coverage schema and the chain-parameter
+     * snapshot rule version); a non-default chain sets the same values its
+     * snapshot sync configuration uses so bootstrap/recovery expectations and
+     * local floors agree on one identity.
+     */
+    private long eraId = 0L;
+    /** {@code < 0} uses the compiled {@code defaultCoverage().schemaVersion()}. */
+    private int schemaVersion = -1;
+    /** {@code < 0} uses {@code NetworkParameters.getSnapshotRuleVersion()}. */
+    private int ruleVersion = -1;
+
+    /**
      * Operator-supplied serving credentials: a signed {@code
      * ModuleSelectionManifest} and a snapshot QC signed by the validated
      * checkpoint validators. Provided out of band as files (or inline base64
@@ -172,10 +185,39 @@ public class SnapshotRuntimeSettings {
         this.localFloorAdvanceEnabled = localFloorAdvanceEnabled;
     }
 
+    public long getEraId() {
+        return eraId;
+    }
+
+    public void setEraId(long eraId) {
+        if (eraId < 0L) {
+            throw new IllegalArgumentException("eraId must be >= 0");
+        }
+        this.eraId = eraId;
+    }
+
+    public int getSchemaVersion() {
+        return schemaVersion;
+    }
+
+    public void setSchemaVersion(int schemaVersion) {
+        this.schemaVersion = schemaVersion;
+    }
+
+    public int getRuleVersion() {
+        return ruleVersion;
+    }
+
+    public void setRuleVersion(int ruleVersion) {
+        this.ruleVersion = ruleVersion;
+    }
+
     @Override
     public String toString() {
         return "SnapshotRuntimeSettings [enabled=" + enabled + ", recoverOnStartup="
                 + recoverOnStartup + ", localFloorAdvanceEnabled=" + localFloorAdvanceEnabled
+                + ", eraId=" + eraId + ", schemaVersion=" + schemaVersion
+                + ", ruleVersion=" + ruleVersion
                 + ", serving=" + serving + "]";
     }
 }

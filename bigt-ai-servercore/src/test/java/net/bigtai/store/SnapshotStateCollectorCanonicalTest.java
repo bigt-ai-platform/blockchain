@@ -52,6 +52,7 @@ import net.bigtai.server.service.PenaltySink;
 import net.bigtai.server.service.SlotService;
 import net.bigtai.server.service.StakeService;
 import net.bigtai.script.ScriptBuilder;
+import net.bigtai.state.CoverageManifest;
 import net.bigtai.state.CoverageEntries;
 import net.bigtai.state.CoverageEntry;
 import net.bigtai.state.SnapshotConstants;
@@ -59,6 +60,7 @@ import net.bigtai.state.SnapshotRecords;
 import net.bigtai.state.SnapshotRecords.FloorMembership;
 import net.bigtai.state.SnapshotRecords.FloorMembershipImage;
 import net.bigtai.state.SnapshotRecords.FloorTerminator;
+import net.bigtai.state.SnapshotRecords.HeaderChainAnchor;
 import net.bigtai.state.SnapshotRecords.SnapshotFloor;
 import net.bigtai.state.SnapshotSelector;
 import net.bigtai.state.StateRows;
@@ -408,6 +410,7 @@ class SnapshotStateCollectorCanonicalTest {
     private static void installFloorTerminator(Fixture f, Block floorBeacon, long floorCl,
             long slot, long highestFinalizedEpoch, boolean finalityComplete) throws Exception {
         long slots = f.params.getSlotsPerEpoch();
+        SnapshotFloor floor = SnapshotFloor.decode(f.pos.get("snapfloor/floor"));
         AncestryFold fold = AncestryFold.walk(floorBeacon.getHash(), floorCl, f.store, f.params);
         long windowStart = Math.max(0L, floorCl - SnapshotConstants.wConfirmed(slots));
         List<FloorTerminator.BeaconRow> beacons = new ArrayList<>();
@@ -441,8 +444,8 @@ class SnapshotStateCollectorCanonicalTest {
                 new FloorTerminator.Header(floorBeacon.getHash().getBytes(), floorCl,
                         floorCl / slots, slot, highestFinalizedEpoch, finalityComplete),
                 beacons, confirmed, events,
-                new FloorTerminator.DigestRow(h(400).getBytes(), h(401).getBytes(),
-                        new byte[32], h(402).getBytes()));
+                new FloorTerminator.DigestRow(floor.stateRoot, floor.snapshotId,
+                        floor.snapshotCommitment, floor.stateCoverageDigest));
         f.pos.put("ancckpt/" + FloorTerminator.floorKey(floorBeacon.getHash().getBytes()),
                 terminator.toBytes());
     }
@@ -531,18 +534,34 @@ class SnapshotStateCollectorCanonicalTest {
         byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
         byte[] coverageDigest = h(200).getBytes();
         long slots = f.params.getSlotsPerEpoch();
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                h(201).getBytes(), 0L, "test", h(202).getBytes(),
-                checkpointBeacon.getHash().getBytes(), cl, slot, cl / slots, stateRoot,
+        long epoch = cl / slots;
+        byte[] headerChainDigest = h(203).getBytes();
+        long anchorCl = SnapshotConstants.expectedHeaderAnchorChainlength(cl, slots);
+        SnapshotFloor floor = new SnapshotFloor(CoverageManifest.SCHEMA_VERSION,
+                f.params.getSnapshotRuleVersion(),
+                f.params.consensusDigest(), 0L, f.params.getChainId(),
+                f.genesis.getHash().getBytes(),
+                checkpointBeacon.getHash().getBytes(), cl, slot, epoch, stateRoot,
                 new byte[32], new byte[32], coverageDigest, List.of(floorModule),
-                SnapshotConstants.expectedHeaderAnchorChainlength(cl, slots),
-                h(203).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
+                anchorCl, headerChainDigest, SnapshotFloor.FLOOR_SOURCE_LOCAL,
                 SnapshotFloor.FLAG_VERIFIED);
         FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, cl,
                 List.of(membershipModule));
+        HeaderChainAnchor anchor = new HeaderChainAnchor(cl,
+                checkpointBeacon.getHash().getBytes(), anchorCl, headerChainDigest);
+        long highestFinalized = epoch > 0L ? epoch - 1L : -1L;
+        FloorTerminator terminator = new FloorTerminator(
+                new FloorTerminator.Header(checkpointBeacon.getHash().getBytes(), cl, epoch,
+                        slot, highestFinalized, true),
+                List.of(), List.of(), List.of(),
+                new FloorTerminator.DigestRow(stateRoot, new byte[32], new byte[32],
+                        coverageDigest));
         f.pos.put("snapfloor/floor", floor.encode());
         f.pos.put("snapfloor/membership", membership.encode());
         f.pos.put("snapfloor/mtree_" + module, image.encode());
+        f.pos.put("snapfloor/" + HeaderChainAnchor.stateKey(anchorCl), anchor.encode());
+        f.pos.put("ancckpt/" + FloorTerminator.floorKey(checkpointBeacon.getHash().getBytes()),
+                terminator.toBytes());
     }
 
     // ---------------------------------------------------------------
@@ -648,20 +667,31 @@ class SnapshotStateCollectorCanonicalTest {
         addFeeTransaction(c, f.params, 1000L, 900L);
         f.putBlock(c, 10L, 80L, true);
         f.recordConfirmed(c, List.of());
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                h(120).getBytes(), 0L, "test", h(121).getBytes(), c.getHash().getBytes(),
-                10L, 80L, 1L, h(122).getBytes(), new byte[32], new byte[32], h(123).getBytes(),
-                List.of(), SnapshotConstants.expectedHeaderAnchorChainlength(10L, SLOTS),
-                h(124).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
-                SnapshotFloor.FLAG_VERIFIED);
-        f.pos.put("snapfloor/floor", floor.encode());
+        Block floorBeacon = f.beacon(f.genesis, f.genesis, 5L, 40L, List.of());
+        f.putBlock(floorBeacon, 5L, 40L, true);
+        f.recordConfirmed(floorBeacon, List.of());
+        Block c2 = BranchFactTestSupport.beacon(f.params, floorBeacon,
+                floorBeacon.getHash(), 10L, List.of());
+        addFeeTransaction(c2, f.params, 500L, 450L);
+        f.putBlock(c2, 10L, 80L, true);
+        f.recordConfirmed(c2, List.of());
+        // A verified floor with no fee leaf authenticates the baseline but
+        // cannot prove any candidate fee value, so the rule defers.
+        installFloor(f, "core", 5L, 40L, floorBeacon, List.of());
         SnapshotStateCollector.CheckpointContext cp =
-                new SnapshotStateCollector.CheckpointContext(c.getHash(), 10L, 80L, 1L, SLOTS);
+                new SnapshotStateCollector.CheckpointContext(c2.getHash(), 10L, 80L, 1L, SLOTS);
         SnapshotFeeAccounting.Result result = SnapshotFeeAccounting.canonicalFeeAtC(
-                f.store, f.params, c.getHash(), cp);
+                f.store, f.params, c2.getHash(), cp);
         assertTrue(result.deferred());
         assertEquals("verified-floor-fee-baseline-unavailable", result.deferReason());
         assertEquals(null, result.value());
+
+        // A floor whose identity/image state is not verified fails closed
+        // instead of being trusted as the R21 baseline.
+        f.pos.put("snapfloor/mtree_core", h(250).getBytes());
+        assertThrows(TransientCheckException.class,
+                () -> SnapshotFeeAccounting.canonicalFeeAtC(f.store, f.params, c2.getHash(),
+                        cp));
     }
 
     @Test
@@ -679,36 +709,12 @@ class SnapshotStateCollectorCanonicalTest {
         f.recordConfirmed(c, List.of());
 
         String chainId = f.params.getChainId();
-        StateRows.Column keyCol = new StateRows.Column("key", StateRows.Kind.TEXT, false);
-        StateRows.Column valueCol = new StateRows.Column("value", StateRows.Kind.BYTES, true);
         StateTree.Leaf feeLeaf = StateRows.rowLeaf("pos_state:fee",
-                List.of(keyCol), List.of(chainId),
-                List.of(valueCol), List.of((Object) BigInteger.valueOf(100).toByteArray()));
-        byte[] moduleRoot = StateTree.root("core", List.of(feeLeaf));
-        FloorMembershipImage.ImageLeaf imageLeaf = new FloorMembershipImage.ImageLeaf(
-                feeLeaf.keyMaterial(), StateTree.valueHash(feeLeaf.valueBytes()));
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot, List.of(imageLeaf));
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("core", 1L,
-                List.of(StateTree.keyHash("core", feeLeaf.keyMaterial())));
-        FloorMembership.MembershipModule membershipModule = new FloorMembership.MembershipModule(
-                "core", moduleRoot, 1L, FloorMembershipImage.encodedSize(image.leaves),
-                keySetDigest);
-        SnapshotFloor.ModuleEntry floorModule = new SnapshotFloor.ModuleEntry("core", 1L,
-                moduleRoot, new byte[32], 1L, 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = h(150).getBytes();
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE, 1L,
-                h(151).getBytes(), 0L, "test", h(152).getBytes(), b1.getHash().getBytes(),
-                5L, 40L, 0L, stateRoot, new byte[32], new byte[32], coverageDigest,
-                List.of(floorModule),
-                SnapshotConstants.expectedHeaderAnchorChainlength(5L, SLOTS),
-                h(153).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
-                SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, 5L,
-                List.of(membershipModule));
-        f.pos.put("snapfloor/floor", floor.encode());
-        f.pos.put("snapfloor/membership", membership.encode());
-        f.pos.put("snapfloor/mtree_core", image.encode());
+                List.of(new StateRows.Column("key", StateRows.Kind.TEXT, false)),
+                List.of(chainId),
+                List.of(new StateRows.Column("value", StateRows.Kind.BYTES, true)),
+                List.of((Object) BigInteger.valueOf(100).toByteArray()));
+        installFloor(f, "core", 5L, 40L, b1, List.of(feeLeaf));
 
         SnapshotStateCollector.CheckpointContext cp =
                 new SnapshotStateCollector.CheckpointContext(c.getHash(), 10L, 80L, 1L, SLOTS);
@@ -2156,32 +2162,7 @@ class SnapshotStateCollectorCanonicalTest {
         f.recordConfirmed(c, List.of());
         String utxo = h(141).toString();
         StateTree.Leaf floorLeaf = vaultLeaf("cid", utxo, peg.getHash().toString(), true);
-        byte[] moduleRoot = StateTree.root("bridge", List.of(floorLeaf));
-        FloorMembershipImage.ImageLeaf imageLeaf = new FloorMembershipImage.ImageLeaf(
-                floorLeaf.keyMaterial(), StateTree.valueHash(floorLeaf.valueBytes()));
-        FloorMembershipImage image = new FloorMembershipImage(moduleRoot,
-                List.of(imageLeaf));
-        byte[] keySetDigest = SnapshotRecords.keySetDigest("bridge", 1L,
-                List.of(StateTree.keyHash("bridge", floorLeaf.keyMaterial())));
-        FloorMembership.MembershipModule membershipModule =
-                new FloorMembership.MembershipModule("bridge", moduleRoot, 1L,
-                        FloorMembershipImage.encodedSize(image.leaves), keySetDigest);
-        SnapshotFloor.ModuleEntry floorModule = new SnapshotFloor.ModuleEntry("bridge", 1L,
-                moduleRoot, new byte[32], 1L, 0L);
-        byte[] stateRoot = SnapshotRecords.stateRoot(List.of(floorModule));
-        byte[] coverageDigest = h(142).getBytes();
-        SnapshotFloor floor = new SnapshotFloor(SnapshotConstants.SCHEMA_VERSION_BASELINE,
-                1L, h(143).getBytes(), 0L, "test", h(144).getBytes(),
-                floorBeacon.getHash().getBytes(), 4990L, 39_990L, 4990L / SLOTS, stateRoot,
-                new byte[32], new byte[32], coverageDigest, List.of(floorModule),
-                SnapshotConstants.expectedHeaderAnchorChainlength(4990L, SLOTS),
-                h(145).getBytes(), SnapshotFloor.FLOOR_SOURCE_LOCAL,
-                SnapshotFloor.FLAG_VERIFIED);
-        FloorMembership membership = new FloorMembership(stateRoot, coverageDigest, 4990L,
-                List.of(membershipModule));
-        f.pos.put("snapfloor/floor", floor.encode());
-        f.pos.put("snapfloor/membership", membership.encode());
-        f.pos.put("snapfloor/mtree_bridge", image.encode());
+        installFloor(f, "bridge", 4990L, 39_990L, floorBeacon, List.of(floorLeaf));
 
         List<Row> rows = List.of(vaultRow("cid", utxo, peg.getHash().toString(), true));
         SnapshotStateCollector.Result r = collector(f, List.of(),
@@ -3492,8 +3473,10 @@ class SnapshotStateCollectorCanonicalTest {
                         // An unavailable canonical leak delta for this pubkey
                         // must fail closed: the baseline cannot be reconstructed
                         // and the stake row must defer instead of guessing.
-                        when(f.store.getStakeDeposit(pub))
-                                .thenThrow(new RuntimeException("leak-stake-unavailable"));
+                        when(f.store.getActiveStakeDepositsOnAncestry(anyLong(),
+                                any(Sha256Hash.class)))
+                                .thenThrow(new TransientCheckException(
+                                        "leak-basis-unavailable"));
                         SnapshotStateCollector.Result unavailable = collector(f, posRows,
                                 stakeTable).collect(c.getHash());
                         assertFalse(hasLeaf(unavailable.moduleLeaves().get("stake"),
