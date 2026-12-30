@@ -1012,6 +1012,53 @@ performed.
   passed 66/66 (`logs/mvn-verify-final24.log`,
   `logs/mvn-verify-final24-social-resume.log`, `mvn-verify.exit`).
 
+### Follow-up: validator snapshot basis identity and fallback lifecycle (commit `481e74e77`)
+
+- **Encoded validator snapshot identity (High):** `SlotService`
+  `encodeValidatorSnapshot` now persists withdrawal credentials, the STAKE tx
+  hash (or synthetic genesis-seed marker), the activation epoch and an explicit
+  seed flag alongside the election fields; `decodeSnapshot` restores them and
+  still accepts legacy 4/5-field rows. The canonical leak replay no longer
+  receives a credential-less `activatedEpoch = -1` basis from a frozen
+  boundary row, so value-real `delta_` bytes and seed-replacement arithmetic
+  match a live apply.
+- **Authoritative epoch-basis replay row (High):** `CasperService`
+  `canonicalLeakOutcome` walks and derives the boundary ancestry once, builds
+  each validator's application-time basis row from the stake generation active
+  at the epoch basis bound or the configured/seeded genesis identity, hydrates
+  missing legacy immutable fields only from matching identity sources, and
+  clears mutable slashed/exiting flags. `canonicalLeakDelta` also starts from a
+  plain active basis rather than trusting raw seat columns, so a validator
+  slashed/exited after the boundary still receives a same-boundary top-up.
+- **Non-snapshot fallback lifecycle (High):** when no boundary snapshot is
+  available, `SlotService.seatValidatorsForEpoch` now wraps the ancestry read
+  in `chainMembershipCopies`, clearing node-local `slashed`/`exiting` columns
+  while preserving immutable identity. Mutated post-boundary fallback identity
+  is repaired from the active generation or configured seed configuration.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `encodedValidatorSnapshotRestoresBasisIdentityForValueRealLeakRecord`,
+  `encodedValidatorSnapshotPreservesSeedIdentityForBoundaryReplacement`,
+  `fallbackSeatRowClearsPostBoundaryLifecycleFlagsForBoundaryTopUp` and
+  `fallbackSeatRowHydratesSeedIdentityReplacedAfterBasis`, all driving
+  `SlotService.seatValidatorsForEpoch` and asserting exact `recordValue()`
+  bytes and seed-replacement arithmetic.
+  `ValidatorSnapshotRevealCommitmentTest` gains
+  `legacyFiveFieldBoundarySnapshotStillDecodes` for the backward-compatible
+  read.
+- **Verification evidence:** `SnapshotStateCollectorCanonicalTest` 47/47,
+  `ValidatorSnapshotRevealCommitmentTest` 4/4, targeted snapshot/election/leak
+  unit suite 128 tests across 10 classes, PostgreSQL-backed snapshot/leak/fold
+  suite 26 tests across 12 classes (including `SnapshotSyncDbTest` 3/3,
+  `SnapshotStateCollectorDbTest` 2/2, `SnapshotCommitmentDbTest` 3/3,
+  `SnapshotStateRootParityDbTest` 1/1, `ValueRealLeakDigestDbTest` 1/1 and
+  `LeakTopUpSlashDbTest` 3/3), 0 failures; `mvn -q -DskipTests package` exit 0;
+  `helper/check-layer-deps.sh` `layer-dependency guard: OK`; full
+  `mvn -B verify` on committed tree `481e74e77` exit 0, `BUILD SUCCESS`,
+  35:34 min, 3518 tests, 0 failures, 0 errors, 27 skipped, 796 test classes,
+  all 8 modules SUCCESS (log
+  `/goal-home/.jcode/scratch/mvn-verify-leakbasis.log`,
+  `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
