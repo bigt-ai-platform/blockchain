@@ -4,6 +4,8 @@ Plan: `plan/consensus-state-snapshot-history-compaction.md` (implementation
 detail updates in R4, R24, Appendix A.7, A.10, §16.3 and disposition history
 §16.17).
 
+Review record: `plan/consensus-review-2026-12-30.md`.
+
 Implementation commit: `426ebcaf1` (`fix(snapshot): close C1-C7 review
 findings`).
 Branch: `consensus-reset`.
