@@ -7,7 +7,49 @@
 > decision record for the gate matrix (including the strict-finality topology
 > caveat, which is now an accepted operational risk).
 
-Status: **plan — not executed.** This document is the decision record for
+> **Superseded as an operating procedure (2026-12-30):** do **not** execute
+> §2–§8 from this document. They predate the current reset tooling and the
+> fixed 100B staking/bridge genesis rules, and following them would omit
+> mandatory genesis inputs or reintroduce removed gates. Keep §0 and §3.1
+> only as decision/history records. Current authoritative sources are:
+>
+> - `helper/prod/l0-reset.md` — L0 reset/upgrade runbook: `GENESIS_VALIDATORS`,
+>   genesis payout/multisig, bridge vault/bootstrap preflight, `prod.sh reset`
+>   and upgrade/rollback, readiness and verification gates.
+> - `helper/prod/reset-order.md` — ORDER reset runbook, including the
+>   `ORDER_RESET_KEEP_BIG` / `ORDER_RESET_CARRYOVER` safety guards and
+>   carried-token handling.
+> - `AGENTS.md` — consensus fixes are unconditional from genesis; there are no
+>   activation epoch/height gates, no legacy-path fallback and no agent
+>   production deployment.
+> - `plan/staking-economics-100b.md` — fixed 100B BIG supply pre-minted at
+>   genesis, no post-genesis mint, L1 chains receive BIG only by bridge peg,
+>   staking/seat/churn parameters, and bridge committee/full-set root rules.
+>   `plan/staking-bridge-committee-design.md` covers the bridge committee
+>   design.
+>
+> Stale-section disposition:
+>
+> | Section | Status | Current source |
+> |---|---|---|
+> | §2 Scope | superseded; chain matrix and DB/Kafka/bridge wipe order changed | `helper/prod/l0-reset.md`, `helper/prod/reset-order.md` |
+> | §3 Gate matrix / `L0_CONSENSUS_FIX_*` / `L1_TOKEN_CREATION_FIX_*` | removed; fixes are unconditional and no gate env values exist | `AGENTS.md` §"Consensus fixes are unconditional" |
+> | §3.1 N2 strict-finality topology | historical accepted-risk decision record only; not an operating instruction | `helper/prod/l0-reset.md` |
+> | §3.2 N3/N4 election validity | historical rationale; current rules live in consensus code/tests | `plan/consensus-state-snapshot-history-compaction.md` |
+> | §4 ORDER carry-over | superseded; current defaults and fail-closed guards are in the ORDER script/runbook | `helper/prod/reset-order.md`, `helper/prod/prod-order.sh` |
+> | §5 G4 inactivity leak stays off | stale gate decision; leak is unconditional from genesis | `AGENTS.md` |
+> | §6 Tooling gap / manual reset | superseded; L0 reset is implemented through `prod.sh reset` and guarded by `l0-reset-test.sh` | `helper/prod/l0-reset.md`, `helper/prod/l0-reset-test.sh` |
+> | §7 Procedure (manual steps) | unsafe/stale; do not use | `helper/prod/l0-reset.md`, `helper/prod/reset-order.md` |
+> | §8 Verification snapshots | historical 2026-11-30 evidence only; current evidence is under `plan/verification/` | latest `plan/verification/2026-12-30-*` records |
+>
+> Missing from §2–§8 and mandatory on any current fresh genesis: fixed
+> 100,000,000,000 BIG supply minted once in the L0 genesis coinbase (no
+> additional minting; L1 BIG only via bridge peg), `GENESIS_VALIDATORS` on
+> every PoS chain, and bridge vault/bootstrap identity plus preflight state
+> (`plan/staking-economics-100b.md`, `helper/prod/l0-reset.md`).
+
+Status: **superseded as an operating procedure; §0/§3.1 are decision
+history.** This document was the decision record for
 re-cutting L0 and the `ordermatch` ORDER chain from genesis so the gated
 consensus fixes can ship **active at epoch 0** instead of behind default-off
 epoch gates. `AGENTS.md` §"Activation policy" permits this.

@@ -2735,6 +2735,34 @@ artifact hashes are in
 | S4: R5 review/disposition trail was missing (no R5 review record, no plan §16.20, followup3 README lacked review record, cross-cutting rule lacked R5 details) | resolved (documentation) | §16.19, §16.20, review/evidence records | Added `plan/consensus-review-2026-12-30-followup3.md`, plan §16.20, updated `plan/verification/2026-12-30-consensus-reset-review-followup3/README.md` with review/plan links and verified artifact hashes, and updated the cross-cutting rule with R5 details |
 | S5: local-floor/terminator live-identity cross-check and Phase 5 monotonic ancestry hardening remain tracked deferrals | deferred (tracked) | §16.3, R24, B16/B17 | Not changed or claimed fixed by this pass; both remain explicit deferrals in the R1-R5 verification records and here |
 
+### 16.22 Consensus-reset snapshot review T1-T6 findings (2026-12-30)
+
+Findings from the follow-up consensus-reset snapshot/floor/import review
+(`plan/consensus-review-2026-12-30-followup5.md`, baseline commit
+`151f59520`) are dispositioned here. Evidence, commands, exit codes and
+artifact hashes are in
+`plan/verification/2026-12-30-consensus-reset-review-followup5/README.md`.
+This pass adds validation-only fail-closed checks; it changes no consensus
+rule, genesis rule, production script or deployment.
+
+| Finding | Status | Plan location | Resolution / artifact |
+|---|---|---|---|
+| T1: `COMMITTED` recovery had no production completion source (`CompletionResolver` was `null`) | resolved (implementation) | R24, A.10, §16.21 | `SnapshotImportCoordinator.CoreJournal` gained pending-completion hooks; `importSnapshot` persists the verified completion before PREPARED/COMMITTED, recovery clears it on discard/cleanup, and `SnapfloorCoreJournal` writes/clears it with completion. Added `SnapshotCompletionRecord` codec and `SnapfloorState.pendingcompletion`; bootstrap wires the resolver from the persisted artifact. `SnapshotImportCoordinatorTest` covers configured-resolver roll-forward and fail-closed missing resolver/artifact with no mutations; `SnapfloorStateTest` covers round-trip, clear and corrupt bytes |
+| T2: `SnapshotStateCollector.FloorView` and `SnapshotFeeAccounting` trusted a partially validated persisted floor | resolved (implementation) | R21, A.10, R24, §16.21 | Added `VerifiedFloorBaseline.load`: validates chainId, parameters digest, schema/rule/era, genesis, floor/membership/images/anchor/terminator bundle, missed-slot witness, and reward-chain ancestry from C to the floor; rejects floors above C or older than `W_confirmed`. Collector `FloorView`, fee accounting and canonical position baseline reads use the verified view. `SnapshotFloorVerifier.verifyStoredFloorBundle` validates the bundle. `VerifiedFloorBaselineTest` covers identity, ancestry/window, tampered image, missing artifact and missed-slot witness rejections with zero store writes |
+| T3: negative `CkptEntry` boundary accepted; highest-finalized boundary, zero hashes and duplicate `ckpt`/`just` leaves unchecked | resolved (implementation) | R24, A.9, A.10, §16.21 | `LookbackCodec.CkptEntry` rejects negative `boundaryChainlength`. `SnapshotFloorVerifier` validates highest-finalized boundary range, rejects all-zero floor/anchor/terminator hashes, and rejects duplicate/non-canonical/negative `lookback:ckpt`/`lookback:just` leaves. Tests in `SnapshotFloorVerifierTest` and `LookbackCodecTest` |
+| T4: `derivedEpoch + 1` floor epoch accepted without a witness/canonical-boundary proof | resolved (implementation) | R4, A.9, §16.21 | Added `SnapshotFloorVerifier.BoundaryProof` requiring either a crossing reward-ancestry witness (non-zero, strictly above boundary, not the floor hash) or an explicit operator-pinned anchor expectation. Assembler, coordinator, computation, local floor, sync and verified-floor-baseline paths thread the proof; accept/reject tests added |
+| T5: bootstrap expectation and local-floor hook hardcoded era/schema/rule and disagreed with snapshot sync | resolved (implementation) | R24, A.10, §16.21 | `SnapshotRuntimeSettings` carries `eraId`, `schemaVersion`, `ruleVersion`; `SnapshotRuntimeBootstrap` derives the expectation from those settings, local parameters/genesis and the configured trust anchor, validating identity agreement. `LocalFloorAdvanceHook` gained `EraAdvancer` and passes the configured era. Bootstrap/sync parity and hook era tests added |
+| T6: `plan/fresh-reset-l0-order.md` stale/unsafe (removed gates, manual reset steps, stale ORDER carry-over, missing 100B staking/bridge genesis rules) | resolved (documentation) | fresh-reset plan record | Marked §2–§8 superseded as an operating procedure with a disposition table and current sources (`helper/prod/l0-reset.md`, `helper/prod/reset-order.md`, `AGENTS.md`, `plan/staking-economics-100b.md`, `plan/staking-bridge-committee-design.md`), and called out the mandatory fixed-100B supply/staking/bridge genesis inputs. Added `plan/consensus-review-2026-12-30-followup5.md`, this section and the followup5 verification record |
+
+Cross-cutting rule after T1-T5: a persisted floor is trusted only through
+centralized fail-closed `VerifiedFloorBaseline` validation, never its
+`FLAG_VERIFIED` bit alone. `COMMITTED` recovery requires a trusted chain
+expectation plus a configured persisted completion or fails closed without
+mutating floor/journal/staging/markers/live stores. A `derivedEpoch + 1` floor
+requires an authenticated crossing witness or pinned anchor proof, and
+bootstrap/hook schema/rule/era must come from the same configured values as
+snapshot sync.
+
 ## Appendix A. Complete state coverage manifest
 
 Generated from every `CREATE TABLE`/`ALTER TABLE ADD COLUMN` in the store
