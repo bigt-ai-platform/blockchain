@@ -1,0 +1,60 @@
+command: mvn -B verify
+commit: dce5dfa62 (code/test content; plan, review and evidence docs added after)
+started: 2026-12-30T10:25:08Z
+finished: 2026-12-30T10:59:58Z
+duration: 34:50 min
+exit: 0
+result: BUILD SUCCESS, all 8 modules SUCCESS
+tests: 3562 tests, 0 failures, 0 errors, 27 skipped, 797 test-record entries / 796 unique classes
+module totals:
+- bigt-ai-core: 675 tests, 0 failures/errors, 8 skipped
+- bigt-ai-servercore: 1836 surefire + 16 failsafe, 0 failures/errors
+- bigt-ai-bridge: 294 tests, 0 failures/errors
+- layer0-server: 292 surefire (10 skipped) + 98 failsafe (1 skipped), 0 failures/errors
+- l1-order-server: 274 surefire (8 skipped) + 3 failsafe, 0 failures/errors
+- l1-payment-server: 8 tests, 0 failures/errors
+- l1-social-server: 66 tests, 0 failures/errors
+log: /tmp/verify-followup2.log
+
+targeted F1-F8 gate:
+command: mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotFloorVerifierTest,SnapshotSelectorTest,LookbackCodecTest,SnapshotRecordsTest,StateTreeTest,SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotStateRootParityDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotFloorTerminatorDerivationTest,SnapshotImportCoordinatorTest,SnapshotImportStoreDbTest,SnapshotImportTableSwapDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotRootCacheTest,SnapshotRootCachePersistenceTest,LocalFloorServiceTest,SnapshotCommitmentServiceTest,SnapshotCommitmentDbTest,SlotServiceSnapshotCommitmentTest,BeaconSnapshotCommitmentValidationTest,ValidatorModuleBuilderTest,LookbackStateBuilderTest,AncestryCheckpointIndexFloorTest,FloorTerminatorReadTest,SnapshotServingCredentialsTest,SnapshotServingCredentialToolTest,SnapshotServingSourceRebuilderTest' -Dsurefire.failIfNoSpecifiedTests=false
+started: 2026-12-30T11:00:49Z
+finished: 2026-12-30T11:01:57Z
+duration: 1:08 min
+exit: 0
+result: BUILD SUCCESS
+tests: 294 tests across 31 classes (54 bigt-ai-core, 240 bigt-ai-servercore), 0 failures, 0 errors, 0 skipped
+log: /tmp/t-final.log
+
+package gate:
+command: mvn -q -DskipTests package
+commit: dce5dfa62
+exit: 0
+log: /tmp/pkg2.log
+
+layer dependency guard:
+command: helper/check-layer-deps.sh
+commit: dce5dfa62
+exit: 0
+result: layer-dependency guard: OK
+
+whitespace gate:
+command: git diff --check
+commit: dce5dfa62
+exit: 0
+
+earlier failed full run:
+commit: dce5dfa62 before five fixture updates
+started: 2026-12-30T10:11:12Z
+finished: 2026-12-30T10:24:06Z
+exit: 1
+result: bigt-ai-servercore 1836 tests, 3 failures + 17 errors, all in test fixtures
+  that lacked authenticated lookback evidence (SnapshotSyncServiceTest 3,
+  SnapshotServingCredentialsTest 8, SnapshotServingCredentialToolTest 3,
+  SnapshotFloorTerminatorDerivationTest 2, SnapshotServingSourceRebuilderTest 4)
+cause: F3 requires the floor's lookback:finality/lookback:floorterm/checkpoint-epoch
+  lookback:ckpt leaves to be authenticated in the floor bundle; those fixtures built
+  floors with placeholder or missing lookback entries
+resolution: added real authenticated lookback entries to the five fixtures; the
+  classes and the full verify above pass
+log: /tmp/verify-followup.log
