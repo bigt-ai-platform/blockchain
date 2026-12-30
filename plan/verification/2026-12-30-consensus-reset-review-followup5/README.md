@@ -107,6 +107,8 @@ changes are chain-agnostic (`bigt-ai-core`/`bigt-ai-servercore`).
 The latest review of the T1-T6 tree raised four remaining critiques; all are
 resolved. No consensus rule, genesis rule, production script, deployment,
 chain reset, image push or running-chain mutation is involved.
+Implementation commit: `b07409f92` (`fix(snapshot): close latest
+consensus-reset review findings`).
 
 ### Finding 1: stored floor baseline lookback binding
 
