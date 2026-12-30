@@ -6710,7 +6710,14 @@ public class CasperService {
         if (delta.signum() <= 0) {
             return null;
         }
-        BigInteger current = v.getAmount();
+        // Canonical in-order replay: the leak at this epoch's boundary acted
+        // on the then-current row, which in canonical order is the epoch basis
+        // `pre` (the chain-derived active weight at the boundary). The mutable
+        // store row is the C-tip value after every later transition (further
+        // leak epochs, top-ups, slashes); clamping `applied` to it under-counts
+        // each earlier leak epoch once later leaks have lowered the row,
+        // breaking floor-baseline reconstruction for consecutive leaks.
+        BigInteger current = pre;
         BigInteger newAmount = current.subtract(delta).max(BigInteger.ZERO);
         BigInteger applied = current.subtract(newAmount);
         if (applied.signum() <= 0) {
@@ -6785,6 +6792,9 @@ public class CasperService {
                 burnable.add(bond); // burned by the very leak being replayed
                 continue;
             }
+            if (!bondExistsAtBoundary(bond, boundaryChainlength, store)) {
+                continue;
+            }
             if (StakeService.burnVisibleOnAncestry(bond, boundaryHash, boundaryChainlength,
                     store)) {
                 continue;
@@ -6795,6 +6805,36 @@ public class CasperService {
             burnable.add(bond);
         }
         return burnable;
+    }
+
+    /**
+     * True when {@code bond} was already issued at or before the leak
+     * boundary. A replacement bond minted by THIS boundary (or a later leak
+     * epoch) did not exist when this leak applied: including it would inflate
+     * {@code bondedTotal} and the recorded burn list when replaying consecutive
+     * leak epochs from the C-tip bond table.
+     */
+    private static boolean bondExistsAtBoundary(net.bigtai.core.StakeBond bond,
+            long boundaryChainlength, BlockStoreInterface store) throws Exception {
+        if (bond.getBlockHash() == null || boundaryChainlength < 0) {
+            return true;
+        }
+        Block creation = store.get(bond.getBlockHash());
+        if (creation == null) {
+            return true; // legacy row whose creating block is unavailable
+        }
+        if (creation.getBlockType() == BlockType.BLOCKTYPE_BEACON) {
+            long position = chainlengthOfBlock(creation, store);
+            return position >= 0 && position < boundaryChainlength;
+        }
+        if (creation.getBlockType() == BlockType.BLOCKTYPE_STAKE) {
+            long confirmedAt = StakeService.stakeConfirmingChainlength(
+                    bond.getBlockHash(), store);
+            if (confirmedAt >= 0 && confirmedAt > boundaryChainlength) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static LeakBondSwap planLeakBondSwapWithBonds(long epoch, Block boundaryBeacon,
