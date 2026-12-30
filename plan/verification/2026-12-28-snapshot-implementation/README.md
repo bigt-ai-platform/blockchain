@@ -809,6 +809,50 @@ performed.
   52 skipped, 795 unique test classes, all 8 modules SUCCESS; log
   `logs/mvn-verify-final19.log`, `mvn-verify.exit`).
 
+### Follow-up: above-floor stake top-ups and genesis-seed floor rows (commit `67880e6c1`)
+
+- **Above-floor stake top-ups on floor baselines (High):**
+  `SnapshotStateCollector` now reconstructs the pre-top-up floor baseline
+  amount for every floor-baseline `stake_deposits` candidate by subtracting
+  the proven above-floor `S` top-up amounts from the live row, then requires
+  that reconstructed baseline leaf to match the verified floor membership
+  image. The updated leaf keeps the origin `blockhash`/`txhash`/`activation`
+  identity, so the emitted `stake_deposits` leaf matches a full node, the
+  slashout generation resolves against the authenticated origin baseline
+  (using the stored total amount for exact seized/penalty replay), and the
+  same validator's above-floor branch rows resolve to the origin generation.
+  `SnapshotCanonicalPosRules.slashOrExit` maps a floor-fold top-up generation
+  back to the authenticated origin baseline generation when the baseline is
+  active and no earlier above-floor exit/slash ended it. Unreadable top-up
+  facts, malformed baseline amounts and tampered present floor leaves fail
+  closed with explicit defers; pubkeys absent from floor membership and
+  above-floor stake generations resolve as absent baselines instead of
+  deferring.
+- **Genesis-seed floor baseline rows (Medium):** `resolveFloorBaselineStake`
+  recognizes an unreplaced genesis seed (`StakeService.isGenesisSeed`: null
+  blockhash with the synthetic seed-marker tx hash) as a seed identity and
+  reports no bonded floor baseline, so `slashOrExit`'s configured-seed
+  generation fallback (`Sha256Hash.of(pubkey)`) runs on floor nodes exactly as
+  on full nodes.
+- **Tests:** `SnapshotStateCollectorCanonicalTest` gains
+  `aboveFloorStakeTopUpAuthenticatesFloorBaselineAndMatchesFullNode`
+  (in-window and pre-window origin stakes topped up above the floor, with the
+  updated leaf, applied slashout and above-floor `posslash` branch row
+  compared between full and floor nodes) and
+  `unreplacedGenesisSeedBranchRowDoesNotDeferOnFloorNode` (real seed
+  `stake_deposits` row, seed-less floor membership image and above-floor
+  `posexit`/`posslash` branch rows carrying the synthetic seed generation).
+- **Targeted evidence:** `SnapshotStateCollectorCanonicalTest` (36 tests, 0
+  failures), the combined snapshot/collector/import/sync/parity DB suite
+  (129 tests across 14 classes, 0 failures, including
+  `SnapshotStateCollectorDbTest` 2, `SnapshotSyncDbTest` 3,
+  `SnapshotCommitmentDbTest` 3 and `SnapshotStateRootParityDbTest`),
+  `mvn -q -DskipTests package` (exit 0), `helper/check-layer-deps.sh`
+  (`layer-dependency guard: OK`) and full `mvn -B verify` on committed tree
+  `67880e6c1` (exit 0, `BUILD SUCCESS`, 39:02 min, 3506 tests, 0 failures,
+  0 errors, 27 skipped, all 8 modules SUCCESS; log
+  `logs/mvn-verify-final20.log`, `mvn-verify.exit`).
+
 ## Tests run
 
 Commands in `/home/jcui/git/blockchain` were run across `5dca0a651` and the
@@ -911,6 +955,11 @@ NPE under full-build load; the isolated test and standalone
 | `mvn -q -DskipTests package` (pre-floor stake generation follow-up) | exit 0 |
 | `helper/check-layer-deps.sh` (pre-floor stake generation follow-up) | exit 0 (`layer-dependency guard: OK`) |
 | `mvn -B verify` (commit `60366a16d`, pre-floor stake generation from floor baseline follow-up) | exit 0, `BUILD SUCCESS`, 35:34 min, 806 test-run records / 7008 tests, 0 failures, 0 errors, 52 skipped, 795 unique test classes, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final19.log`) |
+| `mvn -q -pl bigt-ai-servercore -am -Dtest=SnapshotStateCollectorCanonicalTest -Dsurefire.failIfNoSpecifiedTests=false test` (above-floor top-up and seed floor-row follow-up) | exit 0, 36 tests, 0 failures |
+| `mvn -B -pl bigt-ai-servercore -am test -Dtest='SnapshotStateCollectorTest,SnapshotStateCollectorCanonicalTest,SnapshotStateCollectorDbTest,SnapshotComputationTest,SnapshotFloorAssemblerTest,SnapshotImportCoordinatorTest,SnapshotStateRootParityDbTest,SnapshotSyncServiceTest,SnapshotSyncDbTest,SnapshotFloorTerminatorDerivationTest,FloorTerminatorReadTest,AncestryFoldTest,AncestryFoldReleaseFinalityTest,SnapshotCommitmentDbTest' -Dsurefire.failIfNoSpecifiedTests=false` (above-floor top-up and seed floor-row follow-up) | exit 0, 129 tests, 0 failures, including real-PostgreSQL collector/sync/commitment/parity DB tests |
+| `mvn -q -DskipTests package` (above-floor top-up and seed floor-row follow-up) | exit 0 |
+| `helper/check-layer-deps.sh` (above-floor top-up and seed floor-row follow-up) | exit 0 (`layer-dependency guard: OK`) |
+| `mvn -B verify` (commit `67880e6c1`, above-floor stake top-ups and genesis-seed floor rows follow-up) | exit 0, `BUILD SUCCESS`, 39:02 min, 3506 tests, 0 failures, 0 errors, 27 skipped, all 8 modules SUCCESS (see `mvn-verify.exit`; log: `logs/mvn-verify-final20.log`) |
 
 ## Gates not yet satisfied (honest accounting)
 
